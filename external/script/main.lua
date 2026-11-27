@@ -219,6 +219,11 @@ end
 if getCommandLineValue("-udpport") ~= nil then
 	modifyGameOption('Netplay.Rollback.Port', getCommandLineValue("-udpport"))
 end
+-- -menu <path>: menu item names, one per menu level, that the menus select at
+-- startup (see main.f_menuPathItem)
+if getCommandLineValue("-menu") ~= nil then
+	main.menuPath = main.f_strsplit('%.', getCommandLineValue("-menu"))
+end
 
 -- Lua Hook System
 -- Allows hooking additional code into existing functions, from within external
@@ -2993,6 +2998,106 @@ end
 local demoFrameCounter = 0
 local introWaitCycles = 0
 
+-- Appends to list the dotted paths of the given items of a menu table and of
+-- the items of their submenus (the options menu's too).
+local function menuPathList(tbl, items, prefix, list)
+	for _, v in ipairs(items) do
+		if not v.itemname:match('^spacer%d*$') then
+			table.insert(list, prefix .. v.itemname)
+			local sub = tbl.submenu ~= nil and tbl.submenu[v.itemname] or nil
+			if v.itemname == 'options' and tbl ~= options.menu and (sub == nil or sub.items == nil or #sub.items == 0) then
+				sub = options.menu
+			end
+			if sub ~= nil and sub.items ~= nil and #sub.items > 0 then
+				menuPathList(sub, sub.items, prefix .. v.itemname .. '.', list)
+			end
+		end
+	end
+	return list
+end
+
+-- -menu <path>: returns the index in t (the visible items of menu table tbl)
+-- of the item that the path selects next, or nil. A name that this menu does
+-- not have, but one of its submenus does (only one), stands for the path to
+-- it, so that "-menu training" works whether training is in the main menu or
+-- in a submenu. An unknown name prints this menu's item paths and ends the
+-- path, leaving the player in this menu.
+function main.f_menuPathItem(tbl, t)
+	if main.menuPath == nil then
+		return nil
+	end
+	local name = main.menuPath[1]
+	for i, v in ipairs(t) do
+		if v.itemname == name then
+			return i
+		end
+	end
+	local list = menuPathList(tbl, t, '', {})
+	local found = {}
+	for _, v in ipairs(list) do
+		if v:sub(-#name - 1) == '.' .. name then
+			table.insert(found, v)
+		end
+	end
+	if #found == 1 then
+		table.remove(main.menuPath, 1)
+		for i, v in ipairs(main.f_strsplit('%.', found[1])) do
+			table.insert(main.menuPath, i, v)
+		end
+		return main.f_menuPathItem(tbl, t)
+	end
+	local title = (tbl.title ~= nil and tbl.title ~= '') and tbl.title or 'this menu'
+	if #found > 1 then
+		print('-menu: "' .. name .. '" is in more than one submenu of ' .. title .. ', choose one:')
+		list = found
+	else
+		print('-menu: ' .. title .. ' has no item "' .. name .. '". Its items:')
+	end
+	for _, v in ipairs(list) do
+		print('  ' .. v)
+	end
+	main.menuPath = nil
+	return nil
+end
+
+-- -menu: returns item i and the cursor row that shows it, for menu section sec.
+function main.f_menuPathCursor(t, i, sec)
+	local m = sec.menu or sec
+	local visible = #t
+	if m.window and m.window.visibleitems ~= nil and m.window.visibleitems > 0 then
+		visible = m.window.visibleitems
+	end
+	main.menuSnap = true
+	return i, math.min(i, visible)
+end
+
+-- -menu: the item that main.f_menuPathItem returned is being selected.
+function main.f_menuPathNext()
+	table.remove(main.menuPath, 1)
+	if #main.menuPath == 0 then
+		main.menuPath = nil
+	end
+end
+
+-- -menu: runs f(...) with the first getInput call that asks for keys (a
+-- screenpack's menu.done.key list) answering that they were pressed, for
+-- the options menu items that read the confirm button themselves.
+function main.f_menuPathConfirm(keys, f, ...)
+	local getInputSav = getInput
+	getInput = function(pn, ...)
+		for i = 1, select('#', ...) do
+			if select(i, ...) == keys then
+				getInput = getInputSav
+				return true
+			end
+		end
+		return getInputSav(pn, ...)
+	end
+	local ret = f(...)
+	getInput = getInputSav
+	return ret
+end
+
 -- Returns the action function name and visible items table if the given menu table has exactly one actionable entry.
 function main.f_getSingleMenuAction(tbl)
 	if tbl == nil or tbl.items == nil then
@@ -3061,7 +3166,7 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 			end
 		end
 		--more than 1 item (or newly unlocked ones), continue loop
-		if bool_main then
+		if bool_main and main.menuPath == nil then
 			if motif.files.logo.storyboard ~= '' then
 				main.f_storyboard(motif.files.logo.storyboard)
 			end
@@ -3091,6 +3196,10 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 			elseif main.menu.f ~= nil then
 				main.f_unlock(false)
 				main.menu.f()
+				if main.menuPath ~= nil then
+					print('-menu: ' .. table.concat(main.menuPath, '.') .. ' not reached, as the item before it does not open a menu')
+					main.menuPath = nil
+				end
 				main.f_default()
 				main.f_unlock(false)
 				t = main.f_hiddenItems(tbl.items)
@@ -3100,6 +3209,10 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 					main.f_demo()
 				end
 				local item_sav = item
+				local pathItem = main.f_menuPathItem(tbl, t)
+				if pathItem ~= nil then
+					item, cursorPosY = main.f_menuPathCursor(t, pathItem, motif[main.group])
+				end
 				cursorPosY, moveTxt, item = main.f_menuCommonCalc(t, item, cursorPosY, moveTxt, motif[main.group], motif[main.group].cursor)
 				textImgSetText(motif[main.group].title.TextSpriteData, tbl.title)
 				if item_sav ~= item then
@@ -3167,8 +3280,11 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 					tbl.items = main.f_editIP(item, t)
 				elseif main.f_hiscoreDisplay(t[item].itemname) then
 					demoFrameCounter = 0
-				elseif getInput(-1, motif[main.group].menu.done.key) then
+				elseif pathItem ~= nil or getInput(-1, motif[main.group].menu.done.key) then
 					demoFrameCounter = 0
+					if pathItem ~= nil then
+						main.f_menuPathNext()
+					end
 					local f = t[item].itemname
 					if f == 'back' then
 						sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
@@ -3187,6 +3303,15 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 							-- If so, treat that as if it was selected directly here, so fadeout uses the current menu.
 							local single_f2, single_t2 = main.f_getSingleMenuAction(tbl.submenu[f])
 							if single_f2 ~= nil then
+								-- -menu: the path may name the item that is selected here for the submenu
+								if main.menuPath ~= nil then
+									for _, v in ipairs(tbl.submenu[f].items) do
+										if v.itemname == main.menuPath[1] then
+											main.f_menuPathNext()
+											break
+										end
+									end
+								end
 								f = single_f2
 								call_t_override = single_t2
 								call_item_override = 1
@@ -3204,6 +3329,10 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 					end
 					if f ~= '' then
 						main.f_default()
+						-- -menu: the path selects for player 1, as no controller has pressed anything
+						if pathItem ~= nil and getLastInputController() == -1 then
+							setLastInputController(1)
+						end
 						if f == 'joinadd' then
 							tbl.items = main.t_itemname[f](t, item)
 						elseif main.t_itemname[f] ~= nil then
@@ -3778,6 +3907,10 @@ end
 --attract mode loop
 function main.f_attractMode()
 	setCredits(0)
+	-- -menu: straight to the menu, as after a press of start with a credit
+	if main.menuPath ~= nil then
+		main.menu.loop()
+	end
 	while true do --outer loop
 		local startScreen = false
 		while true do --inner loop (attract mode)

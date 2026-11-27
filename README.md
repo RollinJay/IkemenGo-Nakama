@@ -82,6 +82,22 @@ It covers Windows, Linux, macOS, Android, and iOS.
 ### Debugging
 In order to run the compiled Ikemen GO executable, you will need to download the [engine dependencies](https://github.com/ikemen-engine/Ikemen-GO-Screenpack) and unpack them into the Ikemen-GO source directory. After that, you can use [Goland](https://www.jetbrains.com/go/) or [Visual Studio Code](https://code.visualstudio.com/) to debug.
 
+### Starting in a menu
+`-menu <path>` starts the game in a place of its menus, with the full screenpack, music, mods and online features, which makes testing quicker. It skips the logo and intro storyboards and the title screen (attract mode's too), then selects each item of the path in turn, as if the player had moved the cursor to it and confirmed it. After that the game is the player's, and backing out works as usual.
+
+The path is the menu items' names, one per menu level, separated by dots: the names in the screenpack's `menu.itemname` keys in `[Title Info]`, and in `[Option Info]` after `options`. A name that is not in a menu but in one of its submenus (only one) stands for the path to it, so `-menu training` works whether the screenpack puts training in the main menu or in a submenu, and `-menu menuvideo` opens the options' video settings. A wrong name prints the paths of that menu's items and leaves the player in it. In the options menu, a setting that the path confirms changes as a press of confirm would change it.
+
+```
+./Ikemen_GO -menu training
+./Ikemen_GO -menu menuversus.versus
+./Ikemen_GO -menu menunetwork.onlinelobby
+./Ikemen_GO -menu menunetwork.onlinematch -nakama-config host-profile.json
+./Ikemen_GO -menu options.menuvideo
+./Ikemen_GO -menu nonsense      # prints the main menu's item names
+```
+
+Android and iOS have no command line, so this is for the desktop builds.
+
 ## Troubleshooting
 If you run into any issues with Ikemen Go, you can report it on our [issue tracker](https://github.com/ikemen-engine/Ikemen-GO/issues). It is recommend to read [this page](https://github.com/ikemen-engine/Ikemen-GO/blob/develop/CONTRIBUTING.md) before submitting a bug report.
 

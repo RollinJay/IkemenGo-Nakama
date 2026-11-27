@@ -337,6 +337,10 @@ func processCommandLine() {
 -nakama-connection <type> Reports the connection type as wired, wifi or mobile
 -replay <path>          Plays a match replay (or a ranked set's), then quits
 -replay-stats <path>    With -replay: writes each match's statistics as JSON
+-menu <path>            Skips the intro and title screen, then selects menu items,
+                        eg. -menu versus, -menu menunetwork.onlinelobby or
+                        -menu options.menuvideo (item names from the screenpack's
+                        menu.itemname keys; a wrong name lists the valid ones)
 	
 Quick VS Options:
 -p<n> <playername>      Loads player n, eg. -p3 kfm
