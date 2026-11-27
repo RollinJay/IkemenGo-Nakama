@@ -418,3 +418,144 @@ func TestLobbyWatchInRoomEngineLoading(t *testing.T) {
 		check(count('stopWatchLink') == 1, 'link left open')
 	`)
 }
+
+// Selecting the watch window: its keys and elements are in the defaults,
+// inside the window, and the enter key is not one of the bar's.
+func TestLobbyWatchFocusDefaults(t *testing.T) {
+	r := defaultLobbyInfo(t).Room
+	fk := r.Watch.Focus
+	keys := map[string][]string{
+		"enter": fk.Enter.Key, "leave": fk.Leave.Key, "rewind": fk.Rewind.Key,
+		"forward": fk.Forward.Key, "exit": fk.Exit.Key,
+	}
+	want := map[string][]string{
+		"enter": {"U"}, "leave": {"D"}, "rewind": {"L"}, "forward": {"R"}, "exit": {"a", "b", "c"},
+	}
+	for name, got := range keys {
+		if !reflect.DeepEqual(got, want[name]) {
+			t.Errorf("room.watch.focus.%s.key = %q, want %q", name, got, want[name])
+		}
+	}
+	bar := r.Watching.Menu
+	for _, k := range fk.Enter.Key {
+		for _, b := range append(append([]string{}, bar.Next.Key...), bar.Previous.Key...) {
+			if k == b {
+				t.Errorf("enter.key %q is also a menu bar key", k)
+			}
+		}
+	}
+	if !fk.Cursor.Visible || !fk.Frame.Visible || !fk.Bar.Visible {
+		t.Errorf("cursor %v frame %v bar %v", fk.Cursor.Visible, fk.Frame.Visible, fk.Bar.Visible)
+	}
+	if fk.Frame.Col == r.Watch.Frame.Col || fk.Cursor.Col == r.Watch.Frame.Col {
+		t.Error("the selected and cursor frames look like the usual frame")
+	}
+	for _, key := range []string{"cursor", "focused", "rewind", "forward", "cushion"} {
+		if fk.Hint.Text[key] == "" {
+			t.Errorf("room.watch.focus.hint.text.%s is empty", key)
+		}
+	}
+	if fk.Tip.Text == "" {
+		t.Error("room.watch.focus.tip.text is empty")
+	}
+	// The bar and hint lie inside the window.
+	w := r.Watch.Rect
+	if c := fk.Bar.Coords; c[0] < 0 || c[1] < 0 || float32(c[2]) >= w[2] || float32(c[3]) >= w[3] {
+		t.Errorf("hint bar %v leaves the %vx%v window", c, w[2], w[3])
+	}
+	if o := fk.Hint.Offset; o[0] <= 0 || o[0] >= w[2] || o[1] <= 0 || o[1] >= w[3] {
+		t.Errorf("hint offset %v outside the window", o)
+	}
+}
+
+// The window's selection as the room runs it: the cursor moves onto the
+// playing window and back, confirming selects it, its inputs are not the
+// menus', and a kick, the menu's cancel, Esc, the match's end or the
+// window closing give the cursor back to the menu.
+func TestLobbyWatchFocusStateMachine(t *testing.T) {
+	runLobbyLua(t, `
+		motif.lobby_info.cursor = {move = {}, done = {}}
+		motif.lobby_info.cancel = {}
+		motif.lobby_info.room.watch.focus = {
+			enter = {key = {'U'}}, leave = {key = {'D'}}, rewind = {key = {'L'}},
+			forward = {key = {'R'}}, exit = {key = {'a', 'b', 'c'}},
+			hint = {text = {cursor = 'C', focused = 'F', rewind = 'RW'}}, tip = {text = 'T'},
+		}
+		local keys = {cancel = {key = {'m'}}, done = {key = {'a', 'b', 'c', 'x', 'y', 'z', 's'}}}
+		held = {}
+		getInput = function(_, ks)
+			for _, k in ipairs(ks or {}) do
+				if held[k] then return true end
+			end
+			return false
+		end
+		focused, available, seek = false, false, ''
+		watchFocus = function() return focused, available, seek end
+		setWatchFocus = function(on, rw, fw)
+			table.insert(calls, {name = 'setWatchFocus', args = {on, rw, fw}})
+			focused = on and available
+			return focused
+		end
+		local function tick(rs, watching, ...)
+			held = {}
+			for _, k in ipairs({...}) do held[k] = true end
+			I.syncWatchFocus(rs, watching)
+			return I.watchFocusTick(rs, keys, watching)
+		end
+		local rs = newRoom()
+		rs.focus = 'menu'
+		-- Not while the window only waits, or before the match runs.
+		check(tick(rs, false, 'U') == false and rs.focus == 'menu', 'entered a waiting window')
+		check(tick(rs, true, 'U') == false and rs.focus == 'menu', 'entered before the match runs')
+		available = true
+		-- Other menu input is the menu's.
+		check(tick(rs, true, 'R') == false and rs.focus == 'menu', 'bar input taken')
+		-- Up moves onto the window, down back.
+		check(tick(rs, true, 'U') == true and rs.focus == 'window', 'up did not reach the window')
+		check(tick(rs, true, 'R') == true and rs.focus == 'window', 'bar moved from the window')
+		check(tick(rs, true, 'D') == true and rs.focus == 'menu', 'down did not leave the window')
+		tick(rs, true, 'U')
+		check(tick(rs, true, 'm') == true and rs.focus == 'menu', 'cancel did not leave the window')
+		check(count('setWatchFocus') == 0, 'selected without confirming')
+		-- Confirming selects it, with the rewind and forward keys.
+		tick(rs, true, 'U')
+		check(tick(rs, true, 'x') == true and rs.focus == 'control', 'confirm did not select')
+		local c = calls[lastIndex('setWatchFocus')].args
+		check(c[1] == true and c[2][1] == 'L' and c[3][1] == 'R', 'selected with the wrong keys')
+		-- Selected: every input is the window's; holding L / R or another
+		-- menu key does not leave it nor reach the menus.
+		for _, k in ipairs({'L', 'R', 'U', 'D', 'x', 's'}) do
+			check(tick(rs, true, k) == true and rs.focus == 'control', 'left the window on ' .. k)
+		end
+		check(I.drawWatchFocus(rs) == true, 'no hint while selected')
+		seek = 'rewind'
+		check(I.drawWatchFocus(rs) == true, 'no hint while rewinding')
+		seek = ''
+		-- A kick leaves it.
+		check(tick(rs, true, 'b') == true and rs.focus == 'menu', 'kick did not leave')
+		check(focused == false, 'the engine was not told')
+		-- So do the menu's cancel and Esc.
+		tick(rs, true, 'U'); tick(rs, true, 'x')
+		check(rs.focus == 'control', 'not selected again')
+		check(tick(rs, true, 'm') == true and rs.focus == 'menu' and not focused, 'cancel did not leave')
+		tick(rs, true, 'U'); tick(rs, true, 'x')
+		escDown = true
+		check(tick(rs, true) == true and rs.focus == 'menu' and not focused, 'Esc did not leave')
+		check(escDown == false, 'Esc left for the menus')
+		-- The match ends (the engine lets go): back to the menu.
+		tick(rs, true, 'U'); tick(rs, true, 'x')
+		focused, available = false, false
+		check(tick(rs, true, 'U') == false and rs.focus == 'menu', 'still selected after the match')
+		-- The window closes with the cursor on it.
+		available = true
+		tick(rs, true, 'U')
+		check(rs.focus == 'window', 'not on the window')
+		tick(rs, false)
+		check(rs.focus == 'menu', 'cursor left on a closed window')
+		-- The tip shows from the menu bar while the window can be selected.
+		check(I.drawWatchFocus(rs) == false, 'hint drawn from the menu bar')
+		-- An engine without the functions: the window is never selected.
+		watchFocus, setWatchFocus = nil, nil
+		check(tick(rs, true, 'U') == false and rs.focus == 'menu', 'entered without engine support')
+	`)
+}

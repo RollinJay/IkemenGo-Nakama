@@ -5,31 +5,40 @@ import (
 	"time"
 )
 
-// Rewinding a live stream: a viewer watching full screen (not the lobby's
-// watch window) holds back (L) to go back over what it has already watched,
-// and plays forward again from there when it lets go. Holding forward (R) or
-// an attack button fast-forwards (liveSpeedFPS), never closer to the newest
-// frame received than the cushion target, so a viewer that rewound can play
-// back up to the live edge's cushion but not into it.
+// Rewinding a live stream: a viewer watching full screen, or in the lobby's
+// watch window once it selected the window (setWatchFocus: its cursor moved
+// onto the window and confirmed), holds back (L; in the window,
+// room.watch.focus.rewind.key) to go back over what it has already watched,
+// and plays forward again from there when it lets go. Holding forward (R or
+// an attack button; in the window, room.watch.focus.forward.key, R by
+// default, as its attack buttons are the room's) fast-forwards
+// (liveSpeedFPS), never closer to the newest frame received than the
+// cushion target, so a viewer that rewound can play back up to the live
+// edge's cushion but not into it.
 //
 // A live stream only carries inputs: the game state at an earlier frame is
-// not in it. So, while the viewer watches full screen, the fight's state is
-// saved every liveRewindInterval frames (liveRewindIntervalFF while
-// fast-forwarding; the engine's rollback save states, as Replay++ does for
-// replay files), up to liveRewindHistory of them, with the stream frame each
-// was saved at. They are dropped when the stream closes or its match ends
-// (liveSeekRelease). A rewind keeps the viewer's own input and flags
-// (liveViewerVars). A rewind loads the newest saved state
-// at least liveRewindStep frames back and moves the stream's cursor
-// (liveFrame) back to its frame; the inputs from there are all still in the
-// stream's buffer. The fight then plays forward from there with the same
-// inputs, which gives the same fight (the players' match is deterministic).
+// not in it. So, while the viewer has the controls (full screen, or the
+// window selected), the fight's state is saved every liveRewindInterval
+// frames (liveRewindIntervalFF while fast-forwarding; the engine's rollback
+// save states, as Replay++ does for replay files), up to liveRewindHistory
+// of them, with the stream frame each was saved at. They are dropped when
+// the stream closes or its match ends (liveSeekRelease), and in the window
+// when the viewer lets go of it: an unselected window saves nothing (each
+// save clones the whole fight, which Android and Fire TV pay for), so a
+// rewind in the window goes back at most to when it was selected. A rewind
+// keeps the viewer's own input and flags (liveViewerVars). A rewind loads
+// the newest saved state at least liveRewindStep frames back and moves the
+// stream's cursor (liveFrame) back to its frame; the inputs from there are
+// all still in the stream's buffer. The fight then plays forward from there
+// with the same inputs, which gives the same fight (the players' match is
+// deterministic).
 //
 // Limits: a rewind stays inside the round it is in (states saved in an
 // earlier round are dropped when a round starts, as Replay++ does: a round's
 // start reloads more than a save state restores), reaches at most
 // liveRewindHistory*liveRewindInterval frames back (30 s) and never past
-// the first state saved after the viewer started watching full screen.
+// the first state saved after the viewer started watching full screen (or
+// selected the window).
 // While back is held the fight holds still on the frame it went back to; a
 // press with nothing to go back to does not stop it.
 // A viewer that rewound does not catch up by itself (liveRewound): it keeps
@@ -341,6 +350,8 @@ func (w liveViewerVars) restore() {
 type liveSeekInput struct {
 	// Watching full screen (not in the lobby's watch window).
 	fullScreen bool
+	// Watching in the lobby's watch window, which the viewer selected.
+	windowFocused bool
 	// And in the middle of a fight that can be rewound, with no menu open.
 	focused bool
 	// Back is held (and forward is not).
@@ -372,8 +383,8 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 	}
 	if !in.focused || !rf.liveStarted || rf.liveEnded {
 		ls.releaseHold()
-		if !in.fullScreen {
-			// The watch window has no controls and saves nothing.
+		if !in.fullScreen && !in.windowFocused {
+			// An unselected watch window has no controls and saves nothing.
 			ls.clearHistory()
 		}
 		return
@@ -416,20 +427,35 @@ func (ls *liveSeekState) rewindAndHold(rf *ReplayFile, in liveSeekInput) bool {
 }
 
 // liveControlsFocused reports whether the viewer of a live stream can
-// fast-forward and rewind it: watching full screen, not in the lobby's
-// watch window (whose buttons are the lobby's menus and chat), nor in a
-// menu.
+// fast-forward and rewind it: watching full screen, or in the lobby's watch
+// window once the viewer selected it (otherwise its buttons are the lobby's
+// menus and chat), and not in a menu.
 func (s *System) liveControlsFocused() bool {
-	return s.replayFile.isLiveStream() && !s.watchWindow.active && s.gameRunning && !s.motif.me.active
+	return s.replayFile.isLiveStream() && s.gameRunning && !s.motif.me.active &&
+		(!s.watchWindow.active || s.watchFocused())
 }
 
 // liveSeekKeys reads the viewer's back and fast-forward controls on every
-// local keyboard and controller: back is L; fast-forward is R or an attack
-// button (as for a replay file). Tests replace it.
+// local keyboard and controller: full screen, back is L and fast-forward is
+// R or an attack button (as for a replay file); in the selected watch
+// window, the buttons the room gave (setWatchFocus: L and R by default).
+// Tests replace it.
 var liveSeekKeys = func(s *System) (back, forward bool) {
+	backs, forwards := []int{2}, []int{3, 4, 5, 6, 7, 8, 9}
+	if w := &s.watchWindow; w.active {
+		backs, forwards = w.focusRewind, w.focusForward
+	}
+	held := func(b [14]bool, idx []int) bool {
+		for _, i := range idx {
+			if i >= 0 && i < len(b) && b[i] {
+				return true
+			}
+		}
+		return false
+	}
 	read := func(b [14]bool) {
-		back = back || b[2]
-		forward = forward || b[3] || b[4] || b[5] || b[6] || b[7] || b[8] || b[9]
+		back = back || held(b, backs)
+		forward = forward || held(b, forwards)
 	}
 	for _, kc := range s.keyConfig {
 		read(GetKeyboardState(kc))
@@ -458,6 +484,7 @@ func (s *System) liveSeekStep() {
 	}
 	in := liveSeekInput{now: time.Now(), round: s.roundNo, match: s.matchNo}
 	in.fullScreen = !s.watchWindow.active
+	in.windowFocused = s.watchWindow.active && s.watchFocused()
 	in.focused = s.liveControlsFocused() && s.liveSeekValid()
 	if in.focused {
 		back, forward := liveSeekKeys(s)

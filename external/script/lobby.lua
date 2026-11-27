@@ -1919,7 +1919,7 @@ local function drawRoom(m, focus, cursorIndex, entry, layout)
 	end
 	drawPhase(layout ~= nil and layout.watching)
 	if m ~= nil then
-		local inactive = focus == 'players' or focus == 'chat'
+		local inactive = focus == 'players' or focus == 'chat' or focus == 'window' or focus == 'control'
 		if layout ~= nil then
 			barDraw(m, inactive)
 		else
@@ -2397,7 +2397,10 @@ function lobby.newRoomState()
 	return {
 		m = newMenu(r.menu),
 		pm = newMenu(r.playermenu),
-		focus = 'menu', -- 'menu', 'chat', 'players' or 'playermenu'
+		-- 'menu', 'chat', 'players', 'playermenu', or, while the match plays
+		-- in the window, 'window' (the cursor is on it) and 'control' (it is
+		-- selected: its rewind and fast-forward controls are the player's).
+		focus = 'menu',
 		cursorIndex = 1,
 		target = nil,
 		entry = nil,
@@ -2576,6 +2579,83 @@ local function playerMenuItems(pm, target)
 	end))
 end
 
+-- ---------------------------------------------------------------------------
+-- Selecting the watch window
+--
+-- While the match plays in the window, the cursor moves from the menu bar
+-- onto the window (room.watch.focus.enter.key, up by default) and back
+-- (leave.key, or cancel). Confirming there (the room menu's done.key)
+-- selects the window (setWatchFocus): the engine then rewinds the match
+-- while rewind.key is held and fast-forwards it up to the stream's cushion
+-- while forward.key is held, and the room's menus take no input. exit.key
+-- (the kicks by default), the room menu's cancel.key and Esc (Android's
+-- Back) give the cursor back to the menu bar; the match plays on from
+-- where it is (a rewound match catches up by itself as the engine paces
+-- it). The match ending, or the window closing, does the same.
+
+-- The window's state from the engine: selected, can be selected, and what
+-- its controls do ('rewind', 'forward', 'cushion' or '').
+local function watchFocusState()
+	if watchFocus == nil or setWatchFocus == nil then
+		return false, false, ''
+	end
+	local focused, available, state = watchFocus()
+	return focused == true, available == true, state or ''
+end
+
+-- Puts the cursor back on the menu bar when the window it was on stopped
+-- playing, or is no longer selected.
+local function syncWatchFocus(rs, watching)
+	if rs.focus ~= 'window' and rs.focus ~= 'control' then
+		return
+	end
+	local focused, available = watchFocusState()
+	if not watching or not available or (rs.focus == 'control' and not focused) then
+		if focused then
+			setWatchFocus(false)
+		end
+		rs.focus = 'menu'
+	end
+end
+
+-- This frame's input for the window: moving onto it, selecting it, leaving
+-- it. Returns true when the input was the window's (the room's menus take
+-- none of it).
+local function watchFocusTick(rs, keys, watching)
+	local fk = info().room.watch.focus
+	if fk == nil then
+		return false
+	end
+	if rs.focus == 'control' then
+		if esc() or pressed(fk.exit.key) or pressed(keys.cancel.key) then
+			esc(false)
+			setWatchFocus(false)
+			snd(info().cancel.snd)
+			rs.focus = 'menu'
+		end
+		return true
+	elseif rs.focus == 'window' then
+		if cancelPressed(keys) or pressed(fk.leave.key) then
+			snd(info().cancel.snd)
+			rs.focus = 'menu'
+		elseif pressed(keys.done.key) then
+			if setWatchFocus(true, fk.rewind.key, fk.forward.key) then
+				snd(info().cursor.done.snd)
+				rs.focus = 'control'
+			end
+		end
+		return true
+	elseif rs.focus == 'menu' and watching then
+		local _, available = watchFocusState()
+		if available and pressed(fk.enter.key) then
+			snd(info().cursor.move.snd)
+			rs.focus = 'window'
+			return true
+		end
+	end
+	return false
+end
+
 -- One frame of the room: the lobby state, this player's input and what
 -- follows from them. It never waits: what does is left in rs.request for
 -- the room loop. opts.watching: run by the engine (game.watch_tick) while
@@ -2634,6 +2714,7 @@ function lobby.roomTick(rs, opts)
 	if rs.focus == 'players' and rs.cursorIndex > #members then
 		rs.cursorIndex = math.max(1, #members)
 	end
+	syncWatchFocus(rs, watching)
 	if rs.guard > 0 then
 		rs.guard = rs.guard - 1
 	elseif rs.focus == 'chat' then
@@ -2651,6 +2732,8 @@ function lobby.roomTick(rs, opts)
 		if esc() or pressed(keys.cancel.key) then
 			fadeSkip()
 		end
+	elseif watchFocusTick(rs, keys, watching) then
+		-- The window's input (moving onto it, selecting it, leaving it).
 	elseif rs.focus == 'players' then
 		if cancelPressed(keys) then
 			snd(info().cancel.snd)
@@ -2778,14 +2861,23 @@ end
 
 -- The match window's frame and background, and its text (room.watch.text,
 -- %s, %s: the players): text.waiting until the stream can play,
--- text.loading behind the fight while it loads (the fight covers it).
-local function drawWatchWindow(watching)
+-- text.loading behind the fight while it loads (the fight covers it). The
+-- frame is room.watch.focus.cursor while the cursor is on the window, and
+-- room.watch.focus.frame while it is selected.
+local function drawWatchWindow(watching, focus)
 	local w = info().room.watch
 	local x, y = watchWindow()
 	if x == nil then
 		return
 	end
-	drawBox(w.frame, x, y)
+	local fk = w.focus or {}
+	if watching and focus == 'control' and fk.frame ~= nil and fk.frame.visible then
+		drawBox(fk.frame, x, y)
+	elseif watching and focus == 'window' and fk.cursor ~= nil and fk.cursor.visible then
+		drawBox(fk.cursor, x, y)
+	else
+		drawBox(w.frame, x, y)
+	end
 	drawBox(w.bg, x, y)
 	local cur = L.state and L.state.current
 	local p1, p2 = '', ''
@@ -2810,6 +2902,38 @@ local function drawWatchTransport(rs)
 	drawText(w.transport, texts[tr] or '', x, y)
 end
 
+-- Over the playing window: the hint (room.watch.focus.hint) while the
+-- cursor is on it or it is selected, else the tip (room.watch.focus.tip)
+-- while it can be selected from the menu bar. Returns true when the hint
+-- was drawn (the transport text gives way to it).
+local function drawWatchFocus(rs)
+	local fk = info().room.watch.focus
+	local x, y = watchWindow()
+	if fk == nil or x == nil then
+		return false
+	end
+	local focused, available, state = watchFocusState()
+	local texts = fk.hint and fk.hint.text or {}
+	local text = nil
+	if rs.focus == 'control' and focused then
+		text = texts[state] or ''
+		if text == '' then
+			text = texts.focused
+		end
+	elseif rs.focus == 'window' and available then
+		text = texts.cursor
+	end
+	if text == nil then
+		if rs.focus == 'menu' and available and fk.tip ~= nil then
+			drawText(fk.tip, fk.tip.text, x, y)
+		end
+		return false
+	end
+	drawBox(fk.bar, x, y)
+	drawText(fk.hint, text, x, y)
+	return true
+end
+
 -- Draws the room. opts.watching: the match plays in the window. opts.layer:
 -- 'bg' draws what lies behind the window (game.border_bg), 'fg' the rest
 -- (game.border), nil both.
@@ -2822,7 +2946,7 @@ function lobby.roomDraw(rs, opts)
 	if opts.layer ~= 'fg' then
 		drawBackground()
 		if layout ~= nil then
-			drawWatchWindow(layout.watching)
+			drawWatchWindow(layout.watching, rs.focus)
 		end
 	end
 	if opts.layer ~= 'bg' then
@@ -2835,7 +2959,7 @@ function lobby.roomDraw(rs, opts)
 			cursor = rs.cursorIndex
 		end
 		drawRoom(shown, rs.focus, cursor, rs.entry, layout)
-		if layout ~= nil and layout.watching then
+		if layout ~= nil and layout.watching and not drawWatchFocus(rs) then
 			drawWatchTransport(rs)
 		end
 		drawForeground()
@@ -2916,6 +3040,10 @@ local function watchInRoom(rs, seq)
 		pcall(hook.stop, 'game.border_bg', 'lobbywatch')
 		pcall(hook.stop, 'game.border', 'lobbywatch')
 		rs.watching = false
+		if rs.focus == 'window' or rs.focus == 'control' then
+			-- (clearWatchWindow let the window go.)
+			rs.focus = 'menu'
+		end
 		w.seq = nil
 		w.transport = nil
 		rs.signature = nil
@@ -3121,6 +3249,9 @@ lobby.internal = {
 	matchElapsed = matchElapsed,
 	updateWatch = updateWatch,
 	watchInRoom = watchInRoom,
+	syncWatchFocus = syncWatchFocus,
+	watchFocusTick = watchFocusTick,
+	drawWatchFocus = drawWatchFocus,
 }
 
 return lobby

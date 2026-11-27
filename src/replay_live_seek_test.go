@@ -572,3 +572,201 @@ func TestLiveRewindReleasedWhenWatchingEnds(t *testing.T) {
 		t.Fatal("history kept after the match")
 	}
 }
+
+// withWatchFocus keeps the watch window's selection as it was.
+func withWatchFocus(t *testing.T) {
+	t.Helper()
+	w := &sys.watchWindow
+	focused, rewind, forward := w.focused, w.focusRewind, w.focusForward
+	t.Cleanup(func() { w.focused, w.focusRewind, w.focusForward = focused, rewind, forward })
+	w.focused = false
+}
+
+// The lobby's watch window takes the controls only once the viewer selects
+// it, and lets go of them when the match ends or the window closes.
+func TestWatchFocusSelectsTheWindowControls(t *testing.T) {
+	_, rf := liveTestStream(t, 600)
+	rf.liveStarted = true
+	back, forward := false, true
+	withLiveSystem(t, rf, true, &back, &forward)
+	withWatchFocus(t)
+	if sys.liveControlsFocused() || sys.liveFastForwardHeld() || sys.watchSeekState() != "" {
+		t.Fatal("an unselected window has the controls")
+	}
+	if !sys.setWatchFocus(true, []string{"L"}, []string{"R"}) || !sys.watchFocused() {
+		t.Fatal("the window cannot be selected")
+	}
+	if !sys.liveControlsFocused() || !sys.liveFastForwardHeld() {
+		t.Fatal("the selected window does not fast-forward")
+	}
+	if got := sys.watchSeekState(); got != "cushion" {
+		t.Fatalf("forward held, not fast-forwarding: state %q, want cushion", got)
+	}
+	rf.liveFastForward = true
+	if got := sys.watchSeekState(); got != "forward" {
+		t.Fatalf("fast-forwarding: state %q", got)
+	}
+	rf.liveFastForward = false
+	// A pause menu still takes the controls.
+	sys.motif.me.active = true
+	if sys.liveFastForwardHeld() {
+		t.Fatal("fast-forwards with a menu open")
+	}
+	sys.motif.me.active = false
+	// Letting go.
+	if sys.setWatchFocus(false, nil, nil) || sys.liveControlsFocused() {
+		t.Fatal("still selected after letting go")
+	}
+	// The match ends: the selection goes, and does not come back with the
+	// next match.
+	sys.setWatchFocus(true, nil, nil)
+	sys.gameRunning = false
+	if sys.watchFocused() {
+		t.Fatal("still selected after the match")
+	}
+	sys.gameRunning = true
+	if sys.watchFocused() || sys.liveControlsFocused() {
+		t.Fatal("selected again in the next match")
+	}
+	// Nothing to select before the match runs.
+	sys.gameRunning = false
+	if sys.setWatchFocus(true, nil, nil) {
+		t.Fatal("selected while loading")
+	}
+	sys.gameRunning = true
+	// Not a live stream (a replay file), or no window.
+	rf.fromFile = true
+	if sys.setWatchFocus(true, nil, nil) {
+		t.Fatal("a replay file's window selected")
+	}
+	rf.fromFile = false
+	sys.watchWindow.active = false
+	if sys.setWatchFocus(true, nil, nil) {
+		t.Fatal("selected with no window")
+	}
+	// Clearing the window lets go of it.
+	sys.watchWindow.active = true
+	sys.setWatchFocus(true, nil, nil)
+	oldGame := sys.presentation.game
+	t.Cleanup(func() { sys.presentation.game = oldGame })
+	sys.watchWindow.savedGame = oldGame
+	sys.clearWatchWindow()
+	if sys.watchWindow.focused {
+		t.Fatal("still selected after the window was cleared")
+	}
+	sys.watchWindow.active = true
+	// The replay closing (the stream failed or the viewer stopped) too.
+	sys.setWatchFocus(true, nil, nil)
+	rf.Close()
+	if sys.watchFocused() {
+		t.Fatal("still selected after the replay closed")
+	}
+}
+
+// The selected window reads the buttons the room gave it, not the attack
+// buttons full screen fast-forwards with (the room's: kicks leave the
+// window).
+func TestWatchFocusButtons(t *testing.T) {
+	const keyL, keyR, keyA, keyX = Key(1001), Key(1002), Key(1003), Key(1004)
+	oldKeys, oldState, oldJoy := sys.keyConfig, sys.keyState, sys.joystickConfig
+	oldActive := sys.watchWindow.active
+	withWatchFocus(t)
+	t.Cleanup(func() {
+		sys.keyConfig, sys.keyState, sys.joystickConfig = oldKeys, oldState, oldJoy
+		sys.watchWindow.active = oldActive
+	})
+	sys.keyConfig = []KeyConfig{{Joy: -1, dL: int(keyL), dR: int(keyR), bA: int(keyA), bX: int(keyX)}}
+	sys.joystickConfig = nil
+	sys.keyState = map[Key]bool{}
+	press := func(keys ...Key) (bool, bool) {
+		sys.keyState = map[Key]bool{}
+		for _, k := range keys {
+			sys.keyState[k] = true
+		}
+		return liveSeekKeys(&sys)
+	}
+	sys.watchWindow.active = false
+	if back, fwd := press(keyA); back || !fwd {
+		t.Fatalf("full screen, a: back %v forward %v", back, fwd)
+	}
+	sys.watchWindow.active = true
+	sys.watchWindow.focusRewind = watchButtons([]string{"L"}, 2)
+	sys.watchWindow.focusForward = watchButtons([]string{"R"}, 3)
+	if back, fwd := press(keyA); back || fwd {
+		t.Fatalf("window, a: back %v forward %v", back, fwd)
+	}
+	if back, fwd := press(keyR); back || !fwd {
+		t.Fatalf("window, R: back %v forward %v", back, fwd)
+	}
+	if back, fwd := press(keyL); !back || fwd {
+		t.Fatalf("window, L: back %v forward %v", back, fwd)
+	}
+	// A screenpack's own buttons; unknown tokens fall back to L and R.
+	sys.watchWindow.focusForward = watchButtons([]string{"x", " R "}, 3)
+	if _, fwd := press(keyX); !fwd {
+		t.Fatal("window, forward.key x not read")
+	}
+	if got := watchButtons([]string{"nope", ""}, 2); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("unknown tokens: %v", got)
+	}
+}
+
+// In the selected window rewind works as full screen: states are saved
+// while it is selected (also through a rebuffer, which only pauses the
+// controls), and dropped when the viewer lets go of the window.
+func TestLiveRewindInSelectedWindow(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	sel := liveSeekInput{windowFocused: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	play(ls, rf, 200, sel)
+	if f.saved != 10 {
+		t.Fatalf("selected window saved %d states in 200 frames, want 10", f.saved)
+	}
+	press := sel
+	press.back = true
+	ls.step(rf, press)
+	if !rf.liveRewound || !sys.paused || f.loaded != 1 || rf.liveFrame > 201-liveRewindStep {
+		t.Fatalf("rewind in the window: frame %d paused %v loads %d", rf.liveFrame, sys.paused, f.loaded)
+	}
+	play(ls, rf, 100, sel)
+	// A rebuffer (or a round's end) takes the controls for a while: the
+	// hold goes, the history stays.
+	kept := len(ls.history)
+	ls.step(rf, press)
+	wait := sel
+	wait.focused = false
+	ls.step(rf, wait)
+	if sys.paused || len(ls.history) == 0 || len(ls.history) > kept {
+		t.Fatalf("rebuffering: paused %v history %d (had %d)", sys.paused, len(ls.history), kept)
+	}
+	// Leaving the window (exit, the match ended): the history goes.
+	play(ls, rf, 60, sel)
+	ls.step(rf, press)
+	left := liveSeekInput{round: 1, match: 1, now: time.Unix(2100, 0)}
+	ls.step(rf, left)
+	if sys.paused || len(ls.history) != 0 {
+		t.Fatalf("after leaving the window: paused %v history %d", sys.paused, len(ls.history))
+	}
+	// The position it rewound to stays: no jump back to live.
+	if !rf.liveRewound {
+		t.Fatal("leaving the window jumped back to live")
+	}
+}
+
+// Fast-forwarding in the selected window, the room's tick keeps to 60 Hz of
+// wall time as it does while the replay catches up.
+func TestWatchTickThrottledWhileFastForwarding(t *testing.T) {
+	_, rf := liveTestStream(t, 600)
+	rf.liveStarted = true
+	old := sys.replayFile
+	t.Cleanup(func() { sys.replayFile = old })
+	sys.replayFile = rf
+	if sys.watchCatchingUp() {
+		t.Fatal("catching up at the normal pace")
+	}
+	rf.liveFastForward = true
+	if !sys.watchCatchingUp() {
+		t.Fatal("fast-forward does not throttle the room's tick")
+	}
+}

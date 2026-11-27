@@ -4532,6 +4532,9 @@ func (s *System) runMatch() (reload bool) {
 		// A watched live stream's rewind history is the match's: none is
 		// kept in the lobby until the next match.
 		liveSeekRelease(nil)
+		// So is the selected watch window: the room's cursor goes back to
+		// its menu (lobby.lua reads watchFocus).
+		s.watchWindow.focused = false
 		s.oldNextAddTime = 1
 		s.nomusic = false
 		s.allPalFX.clear()
