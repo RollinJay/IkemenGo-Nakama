@@ -114,6 +114,58 @@ func TestPauseHoldStep(t *testing.T) {
 	}
 }
 
+// In rollback netplay uiAction runs again for every re-simulated frame, with
+// the input buffers restored to that frame, so the count steps more than once
+// per real frame. Clamping it to the buffer's hold keeps a tap from opening the
+// menu however often its frames are replayed, and a hold opens it only on a
+// frame whose buffer has really been held 15 frames.
+func TestPauseHoldStepRollback(t *testing.T) {
+	ramp := func(from, to int32) []int32 {
+		var out []int32
+		for i := from; i <= to; i++ {
+			out = append(out, i)
+		}
+		return out
+	}
+	// run returns the hold length of the buffer on the frame the menu opens,
+	// or -1, checking that the count never runs ahead of the buffer.
+	run := func(held []int32) int32 {
+		var count int32
+		for _, h := range held {
+			count = pauseHoldStep(count, h)
+			if count > h && h > 0 {
+				t.Fatalf("count %d ran ahead of a %d-frame hold", count, h)
+			}
+			if count >= 15 {
+				return h
+			}
+		}
+		return -1
+	}
+	// A 7-frame tap whose frames are re-simulated three times over.
+	var tap []int32
+	tap = append(tap, ramp(1, 7)...)
+	tap = append(tap, ramp(2, 7)...)
+	tap = append(tap, ramp(1, 7)...)
+	tap = append(tap, ramp(4, 7)...)
+	tap = append(tap, 0)
+	if h := run(tap); h != -1 {
+		t.Errorf("re-simulated tap opened the menu at a %d-frame hold", h)
+	}
+	// A rollback restores a shorter hold: the count drops back to it.
+	if got := pauseHoldStep(12, 6); got != 6 {
+		t.Errorf("count after a rollback to a 6-frame hold = %d, want 6", got)
+	}
+	// A hold with rollbacks along the way opens on its 15th held frame.
+	var hold []int32
+	hold = append(hold, ramp(1, 10)...)
+	hold = append(hold, ramp(6, 13)...)
+	hold = append(hold, ramp(11, 20)...)
+	if h := run(hold); h != 15 {
+		t.Errorf("re-simulated hold opened the menu at a %d-frame hold, want 15", h)
+	}
+}
+
 func TestInputBufferHeldFrames(t *testing.T) {
 	ib := &InputBuffer{mb: 7, sb: -3, ab: 1, Db: 4}
 	for tok, want := range map[string]int32{"m": 7, "s": 0, "a": 1, "D": 4, "LS_Y+": 4, " m ": 7, "b": 0, "?": 0} {
