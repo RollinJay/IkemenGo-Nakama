@@ -23,6 +23,9 @@ lobby.requestFrames = 60 * 12
 lobby.pingInterval = 60 * 3
 lobby.reportInterval = 60 * 15
 lobby.inputGuardFrames = 12
+-- Frames the room's menus ignore after the watch window was let go while
+-- selected (syncWatchFocus).
+lobby.watchReleaseGuardFrames = 45
 -- Input ignored after a match: players mashing through the victory screen
 -- would otherwise toggle READY in the room.
 lobby.afterMatchGuardFrames = 60
@@ -2584,20 +2587,26 @@ end
 --
 -- While the match plays in the window, the cursor moves from the menu bar
 -- onto the window (room.watch.focus.enter.key, up by default) and back
--- (leave.key, exit.key or cancel). Confirming there (the room menu's
--- done.key less exit.key's buttons, so that a kick only goes back) selects
--- the window (setWatchFocus): the engine then rewinds the match
--- while rewind.key is held and fast-forwards it up to the stream's cushion
--- while forward.key is held, and the room's menus take no input. exit.key
--- (the kicks by default), the room menu's cancel.key and Esc (Android's
--- Back) give the cursor back to the menu bar; the match plays on from
--- where it is (a rewound match catches up by itself as the engine paces
--- it). The match ending, or the window closing, does the same. The engine
--- keeps rewind points while the window plays unselected too (one a second),
--- so a rewind just after selecting it reaches back before the selection.
+-- (leave.key, exit.key, Esc or the room menu's cancel.key less confirm.key's
+-- buttons). Confirming there (confirm.key; when it is empty, the room
+-- menu's done.key less exit.key's buttons, so that a kick only goes back)
+-- selects the window (setWatchFocus): the engine then rewinds the match
+-- while rewind.key is held, fast-forwards it up to the stream's cushion
+-- while forward.key is held, plays it fast up to the cushion when live.key
+-- is pressed and pauses or unpauses it when pause.key is pressed, and the
+-- room's menus take no input. A button still held from the confirm counts
+-- only once it is let go. exit.key (the kicks by default), Esc (Android's
+-- Back) and the room menu's cancel.key (less the controls' buttons: HDBZ's
+-- Start cancels the menus but pauses here) give the cursor back to the menu
+-- bar; the match plays on from where it is, unpaused (a rewound match
+-- catches up by itself as the engine paces it). The match ending, or the
+-- window closing, does the same. The engine keeps rewind points while the
+-- window plays unselected too (one a second), so a rewind just after
+-- selecting it reaches back before the selection.
 
 -- The window's state from the engine: selected, can be selected, and what
--- its controls do ('rewind', 'forward', 'cushion' or '').
+-- its controls do ('rewind', 'paused', 'live', 'forward', 'cushion' or
+-- '').
 local function watchFocusState()
 	if watchFocus == nil or setWatchFocus == nil then
 		return false, false, ''
@@ -2625,7 +2634,10 @@ local function keysWithout(keys, minus)
 end
 
 -- Puts the cursor back on the menu bar when the window it was on stopped
--- playing, or is no longer selected.
+-- playing, or is no longer selected. Let go of while selected (its match
+-- ended), the menus take no input for lobby.watchReleaseGuardFrames: the
+-- window's control buttons are also the menus' (HDBZ's punches confirm),
+-- and one pressed as the match ended must not select a menu item.
 local function syncWatchFocus(rs, watching)
 	if rs.focus ~= 'window' and rs.focus ~= 'control' then
 		return
@@ -2635,8 +2647,37 @@ local function syncWatchFocus(rs, watching)
 		if focused then
 			setWatchFocus(false)
 		end
+		if rs.focus == 'control' then
+			rs.guard = math.max(rs.guard or 0, lobby.watchReleaseGuardFrames)
+		end
 		rs.focus = 'menu'
 	end
+end
+
+-- A focus key list (room.watch.focus.<name>.key), or nil.
+local function focusKeys(fk, name)
+	return fk[name] ~= nil and fk[name].key or nil
+end
+
+-- The buttons that select the window: confirm.key, or when it is empty the
+-- room menu's done.key less exit.key's buttons.
+local function watchConfirmKeys(fk, keys)
+	local confirm = focusKeys(fk, 'confirm')
+	if confirm == nil or #confirm == 0 then
+		confirm = keysWithout(keys.done.key, focusKeys(fk, 'exit'))
+	end
+	return confirm
+end
+
+-- The selected window's control buttons (rewind, forward, live, pause).
+local function watchControlKeys(fk)
+	local out = {}
+	for _, name in ipairs({'rewind', 'forward', 'live', 'pause'}) do
+		for _, k in ipairs(focusKeys(fk, name) or {}) do
+			table.insert(out, k)
+		end
+	end
+	return out
 end
 
 -- This frame's input for the window: moving onto it, selecting it, leaving
@@ -2648,7 +2689,8 @@ local function watchFocusTick(rs, keys, watching)
 		return false
 	end
 	if rs.focus == 'control' then
-		if esc() or pressed(fk.exit.key) or pressed(keys.cancel.key) then
+		-- The room menu's cancel.key exits less the controls' buttons.
+		if esc() or pressed(focusKeys(fk, 'exit')) or pressed(keysWithout(keys.cancel.key, watchControlKeys(fk))) then
 			esc(false)
 			setWatchFocus(false)
 			snd(info().cancel.snd)
@@ -2656,12 +2698,18 @@ local function watchFocusTick(rs, keys, watching)
 		end
 		return true
 	elseif rs.focus == 'window' then
-		-- exit.key goes back here too, so its buttons do not also confirm.
-		if cancelPressed(keys) or pressed(fk.leave.key) or pressed(fk.exit.key) then
+		-- exit.key goes back here too, so its buttons do not also confirm;
+		-- the room menu's cancel.key less the confirm's buttons.
+		local confirm = watchConfirmKeys(fk, keys)
+		local back = esc()
+		if back then
+			esc(false)
+		end
+		if back or pressed(keysWithout(keys.cancel.key, confirm)) or pressed(fk.leave.key) or pressed(focusKeys(fk, 'exit')) then
 			snd(info().cancel.snd)
 			rs.focus = 'menu'
-		elseif pressed(keysWithout(keys.done.key, fk.exit.key)) then
-			if setWatchFocus(true, fk.rewind.key, fk.forward.key) then
+		elseif pressed(confirm) then
+			if setWatchFocus(true, fk.rewind.key, fk.forward.key, focusKeys(fk, 'live'), focusKeys(fk, 'pause')) then
 				snd(info().cursor.done.snd)
 				rs.focus = 'control'
 			end
@@ -3274,6 +3322,8 @@ lobby.internal = {
 	syncWatchFocus = syncWatchFocus,
 	watchFocusTick = watchFocusTick,
 	keysWithout = keysWithout,
+	watchConfirmKeys = watchConfirmKeys,
+	watchControlKeys = watchControlKeys,
 	drawWatchFocus = drawWatchFocus,
 }
 

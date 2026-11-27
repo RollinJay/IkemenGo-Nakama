@@ -190,12 +190,14 @@ type LobbyWatchProperties struct {
 
 // LobbyWatchFocusProperties: while the match plays in the window, the
 // room's cursor moves from the menu bar onto the window (enter.key) and
-// back (leave.key); confirming there (the room menu's done.key) selects
-// the window. While it is selected, holding rewind.key goes back over what
-// was watched and holding forward.key fast-forwards up to the stream's
-// cushion; exit.key, the room menu's cancel.key and Esc (Android's Back)
-// give the cursor back to the menu bar. Box coords are relative to the
-// window's x, y.
+// back (leave.key); confirming there (confirm.key, or the room menu's
+// done.key less exit.key) selects the window. While it is selected,
+// holding rewind.key goes back over what was watched, holding forward.key
+// fast-forwards up to the stream's cushion, pressing live.key plays fast up
+// to the cushion and pressing pause.key pauses and unpauses; exit.key, the
+// room menu's cancel.key (less the controls' buttons) and Esc (Android's
+// Back) give the cursor back to the menu bar. Box coords are relative to
+// the window's x, y.
 type LobbyWatchFocusProperties struct {
 	// Drawn behind the window, in place of room.watch.frame, while the
 	// cursor is on it (cursor) and while it is selected (frame).
@@ -205,8 +207,9 @@ type LobbyWatchFocusProperties struct {
 	Bar LobbyBoxProperties `ini:"bar"`
 	// Offset from the window's x, y. text.cursor while the cursor is on the
 	// window; text.focused while it is selected, or text.rewind,
-	// text.forward or text.cushion (forward held at the stream's cushion:
-	// the window plays as close to live as it can) while one applies.
+	// text.paused, text.live (going back to live), text.forward or
+	// text.cushion (forward held at the stream's cushion: the window plays
+	// as close to live as it can) while one applies.
 	Hint TextMapProperties `ini:"hint"`
 	// Offset from the window's x, y: shown while the window can be
 	// selected and the cursor is on the menu bar.
@@ -217,12 +220,23 @@ type LobbyWatchFocusProperties struct {
 	Leave struct {
 		Key []string `ini:"key"`
 	} `ini:"leave"`
+	// Selects the window; empty: the room menu's done.key less exit.key.
+	Confirm struct {
+		Key []string `ini:"key"`
+	} `ini:"confirm"`
 	Rewind struct {
 		Key []string `ini:"key"`
 	} `ini:"rewind"`
 	Forward struct {
 		Key []string `ini:"key"`
 	} `ini:"forward"`
+	// Pressed: back to live (fast up to the cushion), and pause.
+	Live struct {
+		Key []string `ini:"key"`
+	} `ini:"live"`
+	Pause struct {
+		Key []string `ini:"key"`
+	} `ini:"pause"`
 	// Back to the menu bar, from the window and from the selected window;
 	// its buttons do not select the window (of the room menu's done.key,
 	// the others do).

@@ -188,6 +188,10 @@ func (rf *ReplayFile) liveCatchingUp() bool {
 // until it is at the target, and stops there: the target is what keeps the
 // frames still on their way from running out. Otherwise it catches up or
 // keeps its cushion as it does by itself (liveCatchingUp, livePaceFPS).
+//
+// A jump back to live (liveJump: the watch window's live.key) plays as fast
+// down to exactly the target, without the hold's liveFastForwardResume
+// margin, and ends there.
 func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
 	behind, ok := rf.liveBehind()
 	target := rf.liveTarget()
@@ -195,8 +199,14 @@ func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
 		// Back at the cushion: the viewer is watching live again.
 		rf.liveRewound = false
 	}
-	ff := false
-	if fastForward && ok {
+	if rf.liveJump && (!ok || behind <= target) {
+		if ok {
+			log.Printf("Live replay back at live: %d frames behind, cushion target %d", behind, target)
+		}
+		rf.liveJump = false
+	}
+	ff := rf.liveJump
+	if !ff && fastForward && ok {
 		if rf.liveFastForward {
 			ff = behind > target
 		} else {
@@ -204,7 +214,9 @@ func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
 		}
 	}
 	if ff != rf.liveFastForward {
-		if ff {
+		if ff && rf.liveJump {
+			log.Printf("Live replay going back to live: %d frames behind, cushion target %d", behind, target)
+		} else if ff {
 			log.Printf("Live replay fast-forward: %d frames behind, cushion target %d", behind, target)
 		} else if fastForward && ok {
 			log.Printf("Live replay fast-forward stopped at the cushion: %d frames behind, target %d", behind, target)
@@ -293,6 +305,7 @@ func (rf *ReplayFile) liveSynchronize() {
 		rf.liveCatchUp = false
 		rf.liveRewound = false
 		rf.liveFastForward = false
+		rf.liveJump = false
 	}
 	// The stream's first frame waits for a cushion, however long the fight
 	// took to load (liveUpdate).

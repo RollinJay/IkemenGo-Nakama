@@ -1337,6 +1337,10 @@ type ReplayFile struct {
 	// cushion target last logged (liveTarget): for the log.
 	liveFastForward  bool
 	liveLoggedTarget int32
+	// The viewer asked to go back to live (the watch window's live.key:
+	// liveSeekState.goLive): it plays fast (liveSpeedFPS) until it is at its
+	// cushion target, never past it, and stops there.
+	liveJump bool
 	// Why the replay stopped before its end, which the fight's end clears
 	// from sys.esc: failure, when it could not play on (liveFail), or
 	// viewerLeft, when the viewer left it (Esc). See replayStopped.

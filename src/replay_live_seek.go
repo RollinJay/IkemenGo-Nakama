@@ -48,6 +48,19 @@ import (
 // A viewer that rewound does not catch up by itself (liveRewound): it keeps
 // its place, plays a little faster than 60 Hz as any spectator well behind
 // does (livePaceFPS), and can fast-forward back up to the cushion.
+//
+// The selected watch window has two more controls, pressed rather than held
+// (room.watch.focus.live.key and pause.key):
+//   - Live (goLive) plays fast (liveSpeedFPS, as fast-forward) until the
+//     viewer is exactly at the cushion target, never past it; at the cushion
+//     already (within liveJumpMargin of the target), it does nothing.
+//   - Pause (pause, resume) toggles the viewer's playback: the fight holds
+//     its frame (sys.paused) while the stream goes on arriving, and plays on
+//     from that frame when pause is pressed again. A paused viewer does not
+//     catch up by itself afterwards (liveRewound). Live, and holding
+//     forward, also unpause; a rewind while paused stays paused, on the
+//     frame it went back to. Letting go of the window, or the stream or
+//     match ending, unpauses too.
 const (
 	liveRewindInterval = 20
 	// While fast-forwarding, a state every this many frames: the same
@@ -64,6 +77,10 @@ const (
 	liveRewindStep      = 120
 	liveRewindRepeat    = 8
 	liveRewindHoldDelay = 12
+	// Live does nothing this close to the cushion target (goLive): a
+	// viewer watching live is up to two chunks past it (livePaceFPS plays
+	// at 60 Hz there, and liveSpeedFPS counts it as back at the cushion).
+	liveJumpMargin = liveFastForwardResume
 )
 
 type liveSnapshot struct {
@@ -95,6 +112,12 @@ type liveSeekState struct {
 	// The press found nothing to go back to: the rest of the hold does
 	// nothing (the fight runs on).
 	missed bool
+	// The viewer paused its playback (pause.key in the selected window;
+	// sys.paused while it lasts).
+	userPaused bool
+	// The live and pause buttons were held on the last pass (a press is
+	// the pass they go down on).
+	liveHeld, pauseHeld bool
 	// What the saves cost, logged every liveRewindHistory saves (to measure
 	// on slow devices).
 	saves    int
@@ -168,10 +191,13 @@ func (ls *liveSeekState) clearHistory() {
 	ls.history = nil
 }
 
-// releaseHold lets go of the rewind hold: the fight plays on.
+// releaseHold lets go of the rewind hold: the fight plays on, unless the
+// viewer paused it.
 func (ls *liveSeekState) releaseHold() {
 	if ls.paused {
-		sys.paused = false
+		if !ls.userPaused {
+			sys.paused = false
+		}
 		ls.paused = false
 	}
 	ls.held = 0
@@ -179,12 +205,59 @@ func (ls *liveSeekState) releaseHold() {
 	ls.pressedAt, ls.repeatedAt = time.Time{}, time.Time{}
 }
 
+// pause holds the viewer's playback on its frame (pause.key). The stream
+// goes on arriving meanwhile; once it plays on, the viewer keeps its place
+// (liveRewound) as after a rewind.
+func (ls *liveSeekState) pause(rf *ReplayFile) {
+	if ls.userPaused {
+		return
+	}
+	ls.userPaused = true
+	sys.paused = true
+	rf.liveRewound = true
+	rf.liveJump = false
+	log.Printf("Live replay paused at frame %d", rf.liveFrame)
+}
+
+// resume plays the viewer's paused playback on from its frame (unless a
+// rewind hold still holds it).
+func (ls *liveSeekState) resume() {
+	if !ls.userPaused {
+		return
+	}
+	ls.userPaused = false
+	if !ls.paused {
+		sys.paused = false
+	}
+	if ls.file != nil {
+		log.Printf("Live replay resumed at frame %d", ls.file.liveFrame)
+	}
+}
+
+// goLive (live.key) plays rf fast down to its cushion target (liveJump,
+// liveSpeedFPS), unpausing it first. At the cushion already (no more than
+// liveJumpMargin past the target, where a viewer watching live plays: the
+// frames arrive in chunks), it does nothing. It reports whether a jump
+// started.
+func (ls *liveSeekState) goLive(rf *ReplayFile) bool {
+	ls.resume()
+	behind, ok := rf.liveBehind()
+	target := rf.liveTarget()
+	if !ok || behind <= target+liveJumpMargin {
+		return false
+	}
+	rf.liveJump = true
+	return true
+}
+
 // reset forgets the stream: another stream (a Turns match's next one) or,
 // with newMatch, another match. The objects the last load gave the game are
 // left to it (and the garbage collector), not handed back to the pool: only
 // a later load in the same fight replaces them all.
 func (ls *liveSeekState) reset(newMatch bool) {
+	ls.resume()
 	ls.releaseHold()
+	ls.liveHeld, ls.pauseHeld = false, false
 	ls.clearHistory()
 	if ls.lastLoadID != 0 {
 		ls.forgetLoadState(ls.lastLoadID)
@@ -298,6 +371,7 @@ func (ls *liveSeekState) rewind(rf *ReplayFile, step int32, round, match int32) 
 	rf.ibit, rf.iaxes = snap.bits, snap.axes
 	rf.liveRewound = true
 	rf.liveCatchUp = false
+	rf.liveJump = false
 	// What a paused pass holds (holdPausedState) is the state rewound to now.
 	pausedState = nil
 	// States saved after it are of a future the viewer plays again.
@@ -366,8 +440,14 @@ type liveSeekInput struct {
 	valid bool
 	// And in the middle of a fight that can be rewound, with no menu open.
 	focused bool
-	// Back is held (and forward is not).
-	back bool
+	// Back is held (and forward is not), forward is held (and back is
+	// not).
+	back    bool
+	forward bool
+	// Live and pause went down this pass (the selected watch window's
+	// presses).
+	livePress  bool
+	pausePress bool
 	// The fight runs this pass (not paused by anything else).
 	running bool
 	round   int32
@@ -394,6 +474,7 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 		ls.buffer = rf.liveBuffer
 	}
 	if !in.focused || !rf.liveStarted || rf.liveEnded {
+		ls.resume()
 		ls.releaseHold()
 		if in.window && !in.windowFocused {
 			// An unselected watch window has no controls; it saves a
@@ -408,6 +489,20 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 			ls.clearHistory()
 		}
 		return
+	}
+	wasPaused := ls.userPaused
+	switch {
+	case in.pausePress && ls.userPaused:
+		ls.resume()
+	case in.pausePress:
+		ls.pause(rf)
+	case in.livePress:
+		ls.goLive(rf)
+	case in.forward && ls.userPaused:
+		ls.resume()
+	}
+	if ls.userPaused != wasPaused {
+		in.running = !sys.paused
 	}
 	if !in.back {
 		if ls.held > 0 {
@@ -462,27 +557,18 @@ func (s *System) liveControlsFocused() bool {
 		(!s.watchWindow.active || s.watchFocused())
 }
 
-// liveSeekKeys reads the viewer's back and fast-forward controls on every
-// local keyboard and controller: full screen, back is L and fast-forward is
-// R or an attack button (as for a replay file); in the selected watch
-// window, the buttons the room gave (setWatchFocus: L and R by default).
-// Tests replace it.
-var liveSeekKeys = func(s *System) (back, forward bool) {
-	backs, forwards := []int{2}, []int{3, 4, 5, 6, 7, 8, 9}
-	if w := &s.watchWindow; w.active {
-		backs, forwards = w.focusRewind, w.focusForward
-	}
-	held := func(b [14]bool, idx []int) bool {
-		for _, i := range idx {
-			if i >= 0 && i < len(b) && b[i] {
-				return true
-			}
-		}
-		return false
-	}
+// liveButtons are the viewer's live stream controls held this frame.
+type liveButtons struct {
+	back, forward, live, pause bool
+}
+
+// watchHeldButtons reports which buttons (GetKeyboardState indexes) are
+// held on any local keyboard or controller. Tests replace it.
+var watchHeldButtons = func(s *System) (held [14]bool) {
 	read := func(b [14]bool) {
-		back = back || held(b, backs)
-		forward = forward || held(b, forwards)
+		for i, v := range b {
+			held[i] = held[i] || v
+		}
 	}
 	for _, kc := range s.keyConfig {
 		read(GetKeyboardState(kc))
@@ -490,7 +576,31 @@ var liveSeekKeys = func(s *System) (back, forward bool) {
 	for _, kc := range s.joystickConfig {
 		read(GetJoystickState(kc))
 	}
-	return back, forward
+	return held
+}
+
+// liveSeekKeys reads the viewer's controls on every local keyboard and
+// controller: full screen, back is L and fast-forward is R or an attack
+// button (as for a replay file), and there is no live or pause; in the
+// selected watch window, the buttons the room gave (setWatchFocus: L, R, U
+// and s by default), less those still held from selecting it
+// (watchControlButtons). Tests replace it.
+var liveSeekKeys = func(s *System) liveButtons {
+	held := watchHeldButtons(s)
+	on := func(idx []int) bool {
+		for _, i := range idx {
+			if i >= 0 && i < len(held) && held[i] {
+				return true
+			}
+		}
+		return false
+	}
+	if w := &s.watchWindow; w.active {
+		held = w.controlButtons(held)
+		return liveButtons{back: on(w.focusRewind), forward: on(w.focusForward),
+			live: on(w.focusLive), pause: on(w.focusPause)}
+	}
+	return liveButtons{back: on([]int{2}), forward: on([]int{3, 4, 5, 6, 7, 8, 9})}
 }
 
 // liveFastForwardHeld reports whether the viewer fast-forwards a live
@@ -499,8 +609,16 @@ func (s *System) liveFastForwardHeld() bool {
 	if !s.liveControlsFocused() {
 		return false
 	}
-	back, forward := liveSeekKeys(s)
-	return forward && !back
+	b := liveSeekKeys(s)
+	return b.forward && !b.back
+}
+
+// presses reports whether live and pause went down since the last pass
+// (b: held this pass).
+func (ls *liveSeekState) presses(b liveButtons) (live, pause bool) {
+	live, pause = b.live && !ls.liveHeld, b.pause && !ls.pauseHeld
+	ls.liveHeld, ls.pauseHeld = b.live, b.pause
+	return live, pause
 }
 
 // liveSeekStep is liveSeekState.step for the running match.
@@ -514,10 +632,20 @@ func (s *System) liveSeekStep() {
 	in.window = s.watchWindow.active
 	in.windowFocused = s.watchWindow.active && s.watchFocused()
 	in.valid = s.liveSeekValid()
-	in.focused = s.liveControlsFocused() && in.valid
+	controls := s.liveControlsFocused()
+	in.focused = controls && in.valid
+	// The buttons are read whenever the viewer has the controls, so that a
+	// pass that cannot act (in.valid false for a moment) does not make a
+	// button still held count as pressed again on the next.
+	var b liveButtons
+	if controls {
+		b = liveSeekKeys(s)
+	}
+	livePress, pausePress := liveSeek.presses(b)
 	if in.focused {
-		back, forward := liveSeekKeys(s)
-		in.back = back && !forward
+		in.back = b.back && !b.forward
+		in.forward = b.forward && !b.back
+		in.livePress, in.pausePress = livePress, pausePress
 		in.running = !s.paused
 	} else if in.window && in.valid {
 		in.running = !s.paused
@@ -529,7 +657,7 @@ func (s *System) liveSeekStep() {
 // states, the stream it was for) once the stream closes or its match ends:
 // nothing runs liveSeekStep in the lobby to do it.
 func liveSeekRelease(rf *ReplayFile) {
-	if liveSeek.file == nil && len(liveSeek.history) == 0 && !liveSeek.paused {
+	if liveSeek.file == nil && len(liveSeek.history) == 0 && !liveSeek.paused && !liveSeek.userPaused {
 		return
 	}
 	if rf != nil && liveSeek.file != nil && liveSeek.file != rf {
