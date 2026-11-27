@@ -163,6 +163,17 @@ func TestLiveFastForwardStopsAtCushion(t *testing.T) {
 		}
 		rf.liveFrame++
 	}
+	// Held at the cushion, a chunk arriving does not start a burst: it
+	// starts again only more than liveFastForwardResume past the target.
+	rf.liveFrame = edge - liveCushionFloor - liveFastForwardResume
+	if got := rf.liveSpeedFPS(true); got == 240 {
+		t.Fatal("a burst of fast-forward for two chunks")
+	}
+	rf.liveFrame--
+	if got := rf.liveSpeedFPS(true); got != 240 {
+		t.Fatalf("%d behind holding fast-forward: %d", edge-rf.liveFrame, got)
+	}
+	rf.liveSpeedFPS(false)
 	// Without the button it does not fast-forward a spectator that is a
 	// little behind.
 	rf.liveFrame = edge - 300
@@ -175,9 +186,13 @@ func TestLiveFastForwardStopsAtCushion(t *testing.T) {
 	feedEvery(b, c, &next, 1, time.Second)
 	feedEvery(b, c, &next, 1, 3*time.Second) // target 240
 	edge = b.BufferedThrough()
+	rf.liveFrame = edge - 301
+	if got := rf.liveSpeedFPS(true); got != 240 {
+		t.Fatalf("301 behind (target 240): %d", got)
+	}
 	rf.liveFrame = edge - 241
 	if got := rf.liveSpeedFPS(true); got != 240 {
-		t.Fatalf("241 behind (target 240): %d", got)
+		t.Fatalf("241 behind (target 240), fast-forwarding: %d", got)
 	}
 	rf.liveFrame = edge - 240
 	if got := rf.liveSpeedFPS(true); got == 240 {

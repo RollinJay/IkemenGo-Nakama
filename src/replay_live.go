@@ -64,8 +64,12 @@ const (
 	liveReplayCatchUpStart = 600
 	liveReplayCatchUpStop  = 180
 	// Holding a button while watching full screen plays this many times as
-	// fast (liveSpeedFPS), as it does a replay file.
-	liveFastForwardRate = 4
+	// fast (liveSpeedFPS), as it does a replay file, from more than
+	// liveFastForwardResume frames past the cushion target down to the
+	// target. Held at the cushion, each chunk arriving does not start a
+	// burst of its own: the spectator plays on at its pace.
+	liveFastForwardRate   = 4
+	liveFastForwardResume = 2 * replayStreamChunkFrames
 )
 
 // liveWaitFrameHook replaces liveWaitFrame in tests, which have no window.
@@ -146,7 +150,8 @@ func (rf *ReplayFile) liveTarget() int32 {
 		if rf.liveLoggedTarget == 0 {
 			rf.liveLoggedTarget = liveCushionFloor
 		}
-		if d := target - rf.liveLoggedTarget; d >= 10 || d <= -10 || (target == liveCushionFloor && d != 0) {
+		// Rises as they happen; the slow decay every 30 frames.
+		if d := target - rf.liveLoggedTarget; d >= 10 || d <= -30 || (target == liveCushionFloor && d != 0) {
 			log.Printf("Live replay cushion target %d frames (was %d; longest recent wait %v)",
 				target, rf.liveLoggedTarget, rf.liveBuffer.CushionWorstGap().Round(time.Millisecond))
 			rf.liveLoggedTarget = target
@@ -178,9 +183,9 @@ func (rf *ReplayFile) liveCatchingUp() bool {
 
 // liveSpeedFPS is the speed a playing live replay runs at this frame.
 // fastForward: the viewer, watching full screen, holds a fast-forward
-// button (System.liveFastForwardHeld). It plays liveFastForwardRate times
-// as fast for as long as it is further behind the newest frame received
-// than its cushion target, and stops there: the target is what keeps the
+// button (System.liveFastForwardHeld). From more than liveFastForwardResume
+// frames past its cushion target it plays liveFastForwardRate times as fast
+// until it is at the target, and stops there: the target is what keeps the
 // frames still on their way from running out. Otherwise it catches up or
 // keeps its cushion as it does by itself (liveCatchingUp, livePaceFPS).
 func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
@@ -190,7 +195,14 @@ func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
 		// Back at the cushion: the viewer is watching live again.
 		rf.liveRewound = false
 	}
-	ff := fastForward && ok && behind > target
+	ff := false
+	if fastForward && ok {
+		if rf.liveFastForward {
+			ff = behind > target
+		} else {
+			ff = behind > target+liveFastForwardResume
+		}
+	}
 	if ff != rf.liveFastForward {
 		if ff {
 			log.Printf("Live replay fast-forward: %d frames behind, cushion target %d", behind, target)
