@@ -553,6 +553,36 @@ func (b *NakamaReplayBuffer) WaitForFrame(frame int32, timeout time.Duration) bo
 	}
 }
 
+// WaitForBuffered waits until the frames before through have all arrived
+// (BufferedThrough), for up to timeout.
+func (b *NakamaReplayBuffer) WaitForBuffered(through int32, timeout time.Duration) bool {
+	if b == nil {
+		return false
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		b.mu.RLock()
+		if b.nextFrame >= through {
+			b.mu.RUnlock()
+			return true
+		}
+		notify := b.notify
+		b.mu.RUnlock()
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-notify:
+			timer.Stop()
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
 // ReplayStreamSink is intentionally transport-agnostic. The Nakama client can
 // implement it without coupling rollback/replay logic to a websocket library.
 // Implementations must not block the simulation thread.

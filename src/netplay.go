@@ -1307,6 +1307,7 @@ type ReplayFile struct {
 	liveStarted        bool
 	liveEnded          bool
 	liveCatchUp        bool
+	liveRebuffering    bool  // waiting for a cushion (liveRebuffer)
 	liveDelay          int32 // the live stream's delay (frames)
 	ibit               [REPLAY_NUM_INPUTS]InputBits
 	iaxes              [REPLAY_NUM_INPUTS][6]int8

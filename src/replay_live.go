@@ -23,13 +23,27 @@ import (
 //     match ran on the current one: a paused replay keeps its place. A replay
 //     runs by replay timing (System.replayTiming): pausing it does not change
 //     how it runs.
-//   - Frames that are late are waited for (the window stays responsive), and
-//     a spectator far behind plays at 4x speed until it has caught up.
+//   - Frames that are late are waited for (the window stays responsive).
+//     Frames arrive in chunks (replayStreamChunkFrames), so a spectator that
+//     runs dry, and every stream's first frame, waits for a cushion
+//     (liveReplayRebufferFrames) before it plays on: otherwise it would play
+//     each chunk as it arrives and freeze until the next one.
+//   - The spectator plays slightly faster or slower than 60 Hz to keep near
+//     liveReplayTargetFrames behind the newest frame received (livePaceFPS),
+//     and one far behind plays at 4x speed until it has caught up.
 
 const (
 	// A spectator starts once this many frames are buffered (or the stream
 	// has ended): a second of cushion against network jitter.
 	liveReplayStartFrames = 60
+	// A spectator that runs out of frames, and every stream's first frame
+	// (Synchronize), waits until this many frames past the current one are
+	// buffered (or the stream has ended) before it plays on.
+	liveReplayRebufferFrames = 90
+	// livePaceFPS steers the spectator towards this many frames behind the
+	// newest frame received: the players' netTime does not run at exactly
+	// 60 Hz (time sync, round starts), the spectator's does.
+	liveReplayTargetFrames = 120
 	// Late frames (the players' connection stalled) and a Turns match's next
 	// stream are waited for this long, plus the stream's delay, before
 	// watching ends.
@@ -37,9 +51,12 @@ const (
 	// A spectator further behind the newest frame received than
 	// liveReplayCatchUpStart plays at 4x until liveReplayCatchUpStop frames
 	// are left, so that watching late ends close to the match.
-	liveReplayCatchUpStart = 240
-	liveReplayCatchUpStop  = 90
+	liveReplayCatchUpStart = 600
+	liveReplayCatchUpStop  = 180
 )
+
+// liveWaitFrameHook replaces liveWaitFrame in tests, which have no window.
+var liveWaitFrameHook func(sleep time.Duration) bool
 
 // liveReplayReady reports whether a live stream can start playing.
 func liveReplayReady(buffer *NakamaReplayBuffer) bool {
@@ -51,11 +68,17 @@ func liveReplayReady(buffer *NakamaReplayBuffer) bool {
 	if finalFrame, ended := buffer.FinalFrame(); ended && buffered >= finalFrame {
 		return true
 	}
+	return buffered >= liveReplayStartNeed(header)
+}
+
+// liveReplayStartNeed is how many frames a stream needs buffered before it
+// can start playing (liveReplayReady).
+func liveReplayStartNeed(header *ReplayStreamHeader) int32 {
 	need := int32(liveReplayStartFrames)
-	if header.DelayFrames < need {
+	if header != nil && header.DelayFrames < need {
 		need = header.DelayFrames
 	}
-	return buffered >= need
+	return need
 }
 
 // playingMatchReplay reports whether a match replay plays (a match replay
@@ -77,27 +100,58 @@ func (rf *ReplayFile) exhausted() bool {
 	return rf.isClosed() || rf.liveEnded
 }
 
-// liveCatchingUp reports whether a live replay plays fast to catch up. A
-// match replay file has nothing to catch up with.
-func (rf *ReplayFile) liveCatchingUp() bool {
-	if rf == nil || rf.liveBuffer == nil || !rf.liveStarted || rf.liveEnded || rf.fromFile {
-		return false
+// isLiveStream reports whether the replay is a watched stream, not a match
+// replay file.
+func (rf *ReplayFile) isLiveStream() bool {
+	return rf != nil && rf.liveBuffer != nil && !rf.fromFile
+}
+
+// liveBehind is how far behind the players a playing live replay is: the
+// newest frame received, or, once the stream has ended, the frame that was
+// the newest while it ran. The end sends the players' last seconds (the
+// delay) at once; they are not a backlog. ok is false when the replay is not
+// a live stream that is playing.
+func (rf *ReplayFile) liveBehind() (behind int32, ok bool) {
+	if !rf.isLiveStream() || !rf.liveStarted || rf.liveEnded {
+		return 0, false
 	}
-	// How far behind the players the spectator is: the newest frame received,
-	// or, once the stream has ended, the frame that was the newest while it
-	// ran. The end sends the players' last seconds (the delay) at once; they
-	// are not a backlog, and play at normal speed.
 	edge := rf.liveBuffer.BufferedThrough()
 	if finalFrame, ended := rf.liveBuffer.FinalFrame(); ended {
 		edge = finalFrame - rf.liveDelay
 	}
-	behind := edge - rf.liveFrame
+	return edge - rf.liveFrame, true
+}
+
+// liveCatchingUp reports whether a live replay plays fast to catch up. A
+// match replay file has nothing to catch up with.
+func (rf *ReplayFile) liveCatchingUp() bool {
+	behind, ok := rf.liveBehind()
+	if !ok {
+		return false
+	}
 	if rf.liveCatchUp {
 		rf.liveCatchUp = behind > liveReplayCatchUpStop
 	} else {
 		rf.liveCatchUp = behind > liveReplayCatchUpStart
 	}
 	return rf.liveCatchUp
+}
+
+// livePaceFPS is the speed a live replay plays at: a little faster when it
+// is well behind liveReplayTargetFrames, a little slower when its cushion
+// runs low, so that it neither drifts into the live edge (and rebuffers) nor
+// falls further behind. The difference (5%) is not noticeable.
+func (rf *ReplayFile) livePaceFPS() int {
+	behind, ok := rf.liveBehind()
+	switch {
+	case !ok:
+		return 60
+	case behind > liveReplayTargetFrames+60:
+		return 63
+	case behind < liveReplayTargetFrames/2:
+		return 57
+	}
+	return 60
 }
 
 // liveStallLimit is how long missing frames are waited for: a stream's
@@ -139,6 +193,9 @@ func (rf *ReplayFile) liveSynchronize() {
 		rf.liveEnded = false
 		rf.liveCatchUp = false
 	}
+	// The stream's first frame waits for a cushion, however long the fight
+	// took to load (liveUpdate).
+	rf.liveRebuffering = true
 	header := rf.liveBuffer.Header()
 	if header == nil {
 		rf.liveFail("Live replay synchronization failed: missing replay header")
@@ -203,6 +260,9 @@ func (rf *ReplayFile) waitNextLiveSegment() *NakamaReplayBuffer {
 // replay only keeps the window responsive (sleep). It returns false when
 // watching should stop (Esc, stopWatching or the engine closing).
 func (rf *ReplayFile) liveWaitFrame(sleep time.Duration) bool {
+	if liveWaitFrameHook != nil {
+		return liveWaitFrameHook(sleep)
+	}
 	if sys.watchWindow.active {
 		return sys.watchIdleFrame() && !sys.watchStopRequested()
 	}
@@ -222,6 +282,17 @@ func (rf *ReplayFile) liveUpdate() bool {
 	wait := 100 * time.Millisecond
 	if sys.watchWindow.active {
 		wait = time.Second / replayStreamFPS
+	}
+	if !rf.liveBuffer.WaitForFrame(rf.liveFrame, 0) {
+		if !rf.liveRebuffering {
+			if finalFrame, ended := rf.liveBuffer.FinalFrame(); !ended || rf.liveFrame < finalFrame {
+				log.Printf("Live replay rebuffering at frame %d", rf.liveFrame)
+			}
+		}
+		rf.liveRebuffering = true
+	}
+	if rf.liveRebuffering && !rf.liveRebuffer(deadline, wait) {
+		return !sys.gameEnd
 	}
 	for !rf.liveBuffer.WaitForFrame(rf.liveFrame, wait) {
 		if finalFrame, ended := rf.liveBuffer.FinalFrame(); ended && rf.liveFrame >= finalFrame {
@@ -252,4 +323,45 @@ func (rf *ReplayFile) liveUpdate() bool {
 	rf.iaxes = frame.Axes
 	rf.liveFrame++
 	return !sys.gameEnd
+}
+
+// liveRebufferNeed is the contiguous frame count (BufferedThrough) a
+// rebuffering live replay waits for: liveReplayRebufferFrames past the
+// current frame, or the end of a stream that has ended.
+func (rf *ReplayFile) liveRebufferNeed() int32 {
+	need := rf.liveFrame + liveReplayRebufferFrames
+	if finalFrame, ended := rf.liveBuffer.FinalFrame(); ended && need > finalFrame {
+		need = finalFrame
+	}
+	return need
+}
+
+// liveRebuffer waits, a frame at a time like liveUpdate's wait, until the
+// cushion (liveRebufferNeed) is buffered. It returns false when watching
+// ended instead (liveFail), the stream was withdrawn or stalled past
+// deadline, or the viewer stopped.
+func (rf *ReplayFile) liveRebuffer(deadline time.Time, wait time.Duration) bool {
+	for {
+		if rf.liveBuffer.WaitForBuffered(rf.liveRebufferNeed(), wait) {
+			break
+		}
+		if finalFrame, ended := rf.liveBuffer.FinalFrame(); ended && rf.liveFrame >= finalFrame {
+			// Nothing left to buffer: liveUpdate ends the stream.
+			break
+		}
+		if reason := rf.liveBuffer.ResetReason(); reason != "" {
+			rf.liveFail("Live replay withdrawn at frame %d: %s", rf.liveFrame, reason)
+			return false
+		}
+		if time.Now().After(deadline) {
+			rf.liveFail("Live replay stalled waiting for input frame %d", rf.liveFrame)
+			return false
+		}
+		if !rf.liveWaitFrame(0) {
+			rf.liveFail("Live replay stopped at frame %d", rf.liveFrame)
+			return false
+		}
+	}
+	rf.liveRebuffering = false
+	return true
 }
