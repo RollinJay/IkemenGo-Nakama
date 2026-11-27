@@ -1977,10 +1977,11 @@ func (s *System) currentContentFingerprint() string {
 
 	// mugencompat lives in each character's and stage's own .def, which the
 	// digest does not cover, and it changes how players push and meet the
-	// screen edge, so peers must agree on it. Hash the value of every roster
-	// entry that sets one (by roster position, as select.def fixes the order).
-	// Nothing is added when no entry sets one, so the digest of content that
-	// does not use the feature is unchanged.
+	// screen edge, so peers must agree on it. Hash the value of every
+	// character and stage named in select.def that sets one, by its path
+	// (entries added later by local play are left out, see
+	// mugenCompatRosterFrom). Nothing is added when no entry sets one, so the
+	// digest of content that does not use the feature is unchanged.
 	if roster := s.mugenCompatRoster(); roster != "" {
 		writeField("mugencompat", roster)
 	}

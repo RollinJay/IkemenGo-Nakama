@@ -14,7 +14,7 @@ Values: `ikemen`, `winmugen`, `1.0` and `1.1`. WinMUGEN means the 2002.04.14 Win
 | Character | character `.def`, `[Info] mugencompat = 1.0` | The push and corner rules of that version, for the character and its helpers. |
 | Move | `[Statedef] mugencompat = 1.0` or `= ikemen` (one state); `AssertSpecial flag = mugencompat` or `flag = nomugencompat` (one frame) | The same rules as the character layer, for one move. A move wins over the character. |
 
-For a character the order is: AssertSpecial, then the StateDef, then `[Info]`, then IKEMEN's rules. `flag = mugencompat` names no version: it uses the version the state or the character names, or 1.0. A character in another character's custom state (a throw) follows the state owner's `[Info]` setting, the same way IKEMEN applies `mugenversion`.
+For a character the order is: AssertSpecial, then the StateDef, then `[Info]`, then IKEMEN's rules. `flag = mugencompat` names no version: it uses the version the state or the character names, or 1.0. A character in another character's custom state (a throw) follows the state owner's `[Info]` setting, as it follows that state's StateDef. This holds for the whole frame, so the push, the corner checks and the `MugenCompat` trigger always agree (IKEMEN's `mugenversion` checks instead switch to the thrown character's own setting outside the state's run).
 
 ### What the character and move layer changes
 
@@ -39,7 +39,7 @@ PlayerPush priority is an IKEMEN feature and keeps its meaning: when the two pla
 | Screen bound | Float, edge as is | Truncated to whole game pixels, Width edge rounded | Float, Width edge rounded | Whole pixels; 1 extra pixel in the air, 2 lying down |
 | Stage left/right bound with `ScreenBound value = 0` | Not applied | Always applied | Applied to characters older than 1.1 | Always applied |
 
-The stage layer changes a move only where the stage or camera meets it differently in that version, as these two rules do.
+The stage layer changes a move only where the stage or camera meets it differently in that version, as these two rules do. Because such a stage stops players a little inside IKEMEN's screen bound (the truncated bound, the rounded Width edge, WinMUGEN's extra pixels), IKEMEN's cornerpush test on that stage uses the bound the stage really stops the target at, so a move using IKEMEN's rules keeps its cornerpush there.
 
 ### Two players asking for different rules
 
@@ -62,7 +62,7 @@ Everything this looks at is game state of the current frame, so both players of 
 
 The settings are read when the character and the stage load. The per-move setting comes from the current state and the AssertSpecial flags, which rollback already saves, so nothing new is saved.
 
-Character and stage `.def` files are not part of the netplay content check. The check now also covers the `mugencompat` value of every character and stage in `select.def`, so two players whose files disagree are told their content differs. A roster where nothing sets `mugencompat` gives the same digest as before. Update both players' files together; replays recorded before a change will play differently on the changed content.
+Character and stage `.def` files are not part of the netplay content check. The check now also covers the `mugencompat` value of every character and stage `select.def` names (by the path written there), so two players whose files disagree are told their content differs. Characters and stages that only arcade paths, storyboards or the training options add are left out: whether they are loaded depends on what a player did before connecting, and including them would make identical installations disagree. List such a character or stage in `select.def` too (it can be hidden) if online play must check its setting. A roster where nothing sets `mugencompat` gives the same digest as before. Update both players' files together; replays recorded before a change will play differently on the changed content.
 
 ## Examples for HDBZ
 

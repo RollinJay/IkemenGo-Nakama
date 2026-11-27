@@ -24,8 +24,8 @@ package main
 // flags), so no new rollback state is needed.
 
 import (
-	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -128,7 +128,7 @@ func (c *Char) mugenCompatEffective() (MugenCompat, int32) {
 	if c.ss.sb != nil {
 		stateMode = c.ss.sb.mugenCompat
 	}
-	charMode := c.stWgi().mugenCompat
+	charMode := c.mugenCompatCharSetting()
 	if c.asf(ASF_mugencompat) {
 		// The flag carries no version: use the one the state or the character
 		// names, or MUGEN 1.0
@@ -147,6 +147,24 @@ func (c *Char) mugenCompatEffective() (MugenCompat, int32) {
 		return charMode, mcLevelChar
 	}
 	return MugenCompatIkemen, mcLevelDefault
+}
+
+// mugenCompatCharSetting is the character layer's setting for this char: the
+// [Info] mugencompat of the player whose state the char is in. A char in
+// another player's custom state (a throw) follows that player, as the StateDef
+// layer does. It depends on the current state only, never on the phase of the
+// frame: stWgi() switches to the char's own info outside the run of its
+// current state, so the push (run after the states) and the MugenCompat
+// trigger (run inside them) would disagree.
+func (c *Char) mugenCompatCharSetting() MugenCompat {
+	pn := c.playerNo
+	if c.ss.sb != nil {
+		pn = c.ss.sb.playerNo
+	}
+	if pn < 0 || pn >= len(sys.cgi) {
+		return MugenCompatUnset
+	}
+	return sys.cgi[pn].mugenCompat
 }
 
 // mugenCompatMode is the rules this char asks for (IKEMEN when nothing is set).
@@ -384,6 +402,14 @@ func mcScreenBounds(m MugenCompat) (float32, float32) {
 
 // mugenScreenClamp is xScreenBound's screen part for a stage in a MUGEN mode.
 func (c *Char) mugenScreenClamp(m MugenCompat, x float32) float32 {
+	lo, hi := c.mugenScreenLimits(m)
+	return Clamp(x*c.localscl, lo, hi) / c.localscl
+}
+
+// mugenScreenLimits is the range, in world units, a stage in MUGEN mode m keeps
+// this char's x in: the version's screen bounds less the Width edge facing
+// each wall.
+func (c *Char) mugenScreenLimits(m MugenCompat) (float32, float32) {
 	left, right := mcScreenBounds(m)
 	scl := c.localscl
 	// Width edge of the side that faces each wall
@@ -408,7 +434,43 @@ func (c *Char) mugenScreenClamp(m MugenCompat, x float32) float32 {
 		px := m.gamePxPer320() / (sys.gameWidth / 320)
 		edgeL, edgeR = mcRound(edgeL, px), mcRound(edgeR, px)
 	}
-	return Clamp(x*scl, left+edgeL, right-edgeR) / scl
+	return left + edgeL, right - edgeR
+}
+
+// ikemenScreenLimits is the same range for an IKEMEN stage, as xScreenBound
+// computes it.
+func (c *Char) ikemenScreenLimits() (float32, float32) {
+	min, max := c.widthEdge[0], -c.widthEdge[1]
+	if c.facing > 0 {
+		min, max = -max, -min
+	}
+	scl := c.localscl
+	return (min + sys.xmin/scl) * scl, (max + sys.xmax/scl) * scl
+}
+
+// cornerScreenBounds returns the screen bounds IKEMEN's cornerpush test
+// compares this char (the target) with, and the tolerance of that test, in
+// world units.
+//
+// On an IKEMEN stage they are sys.xmin and sys.xmax with no tolerance, as
+// before. A stage in a MUGEN mode stops players a little inside them (bounds
+// truncated to game pixels, the Width edge rounded, WinMUGEN's extra pixel in
+// the air and two lying down), so a target resting at the wall would never
+// reach them and an IKEMEN move would lose its cornerpush there. The bounds
+// move by exactly the amount the stage clamp moves the target's limits, so
+// the stage changes a move only where that version's stage really differs.
+// The tolerance covers float rounding between the clamp and this test.
+func (c *Char) cornerScreenBounds() (xmin, xmax, tol float32) {
+	m := MugenCompatUnset
+	if sys.stage != nil {
+		m = sys.stage.mugenCompat
+	}
+	if !m.isMugen() {
+		return sys.xmin, sys.xmax, 0
+	}
+	ilo, ihi := c.ikemenScreenLimits()
+	mlo, mhi := c.mugenScreenLimits(m)
+	return sys.xmin + (mlo - ilo), sys.xmax + (mhi - ihi), 0.001
 }
 
 // mugenStageClampAlways reports whether a stage in mode m keeps this char inside
@@ -454,20 +516,81 @@ func (cl *CharList) anyMugenCompat() bool {
 	return false
 }
 
-// mugenCompatRoster lists the mugencompat setting of every select.def
-// character and stage that has one, for the netplay content fingerprint.
+// mugenCompatRoster lists the mugencompat setting of every character and
+// stage named in select.def that has one, for the netplay content fingerprint.
 // Empty when none has one.
 func (s *System) mugenCompatRoster() string {
-	var b strings.Builder
-	for i := range s.sel.charlist {
-		if m := s.sel.charlist[i].mugenCompat; m != MugenCompatUnset {
-			fmt.Fprintf(&b, "c%d=%s;", i, m)
-		}
+	text := ""
+	if s.motif.Files.Select != "" {
+		text, _ = LoadText(s.motif.Files.Select)
 	}
-	for i := range s.sel.stagelist {
-		if m := s.sel.stagelist[i].mugenCompat; m != MugenCompatUnset {
-			fmt.Fprintf(&b, "s%d=%s;", i, m)
+	return mugenCompatRosterFrom(text, s.sel.charlist, s.sel.stagelist)
+}
+
+// mugenCompatRosterFrom builds mugenCompatRoster from select.def's text and the
+// loaded roster.
+//
+// The roster lists grow while the game runs: arcade paths, storyboards and
+// the training options add characters and stages select.def does not name,
+// so what they hold depends on what this player did before connecting. Only
+// entries added under a path select.def names are used, keyed by that path
+// (not by list position), sorted and without duplicates, so two players with
+// the same files get the same text whatever they played before.
+func mugenCompatRosterFrom(selectText string, chars []SelectChar, stages []SelectStage) string {
+	named := mcSelectDefPaths(selectText)
+	collect := func(kind string, n int, get func(int) (string, MugenCompat)) []string {
+		seen := make(map[string]bool)
+		var out []string
+		for i := 0; i < n; i++ {
+			path, m := get(i)
+			key := mcNormPath(path)
+			if m == MugenCompatUnset || key == "" || !named[key] {
+				continue
+			}
+			e := kind + ":" + key + "=" + m.String() + ";"
+			if !seen[e] {
+				seen[e] = true
+				out = append(out, e)
+			}
 		}
+		sort.Strings(out)
+		return out
+	}
+	var b strings.Builder
+	for _, e := range collect("c", len(chars), func(i int) (string, MugenCompat) {
+		return chars[i].addedAs, chars[i].mugenCompat
+	}) {
+		b.WriteString(e)
+	}
+	for _, e := range collect("s", len(stages), func(i int) (string, MugenCompat) {
+		return stages[i].addedAs, stages[i].mugenCompat
+	}) {
+		b.WriteString(e)
 	}
 	return b.String()
+}
+
+// mcNormPath is a roster path as compared with select.def's text.
+func mcNormPath(p string) string {
+	return strings.ToLower(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")))
+}
+
+// mcSelectDefPaths returns every value select.def's lines hold, comments
+// removed and split at commas and equals signs: a character's path is a line's
+// first field, a stage's is an [ExtraStages] line's first field or a
+// character's stage parameter. Other values (numbers, parameter names) never
+// match a roster path, so the set need not know select.def's sections.
+func mcSelectDefPaths(text string) map[string]bool {
+	set := make(map[string]bool)
+	for _, line := range strings.Split(text, "\n") {
+		line = StripComment(line)
+		for _, field := range strings.Split(line, ",") {
+			for _, v := range strings.Split(field, "=") {
+				if v = mcNormPath(v); v != "" {
+					set[v] = true
+				}
+			}
+		}
+	}
+	return set
 }

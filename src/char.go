@@ -10047,7 +10047,10 @@ func (c *Char) checkCornerPush() (pushDist float32, pushMul float32) {
 		// In Mugen 1.0 and 1.1 this threshold is bugged, varying with game resolution
 		// In Ikemen, this threshold is obsolete
 		getterNextPos := (getter.pos[0] + getter.vel[0]*getter.facing) * getter.localscl
-		getterCornered := getterNextPos <= sys.xmin || getterNextPos >= sys.xmax
+		// The screen bounds, moved to where the stage actually stops the target
+		// when the stage is in a MUGEN mode (mugencompat)
+		xmin, xmax, tol := getter.cornerScreenBounds()
+		getterCornered := getterNextPos <= xmin+tol || getterNextPos >= xmax-tol
 		// With MUGEN rules (mugencompat) the target also counts as cornered
 		// within that version's few pixels of the screen bound. Whether the
 		// hit gives cornerpush at all was decided when it landed
@@ -10069,10 +10072,10 @@ func (c *Char) checkCornerPush() (pushDist float32, pushMul float32) {
 			getterPos := getter.pos[0] * getter.localscl
 			getterMove := getterNextPos - getterPos
 
-			if getterNextPos > sys.xmax {
-				getterMove = sys.xmax - getterPos
-			} else if getterNextPos < sys.xmin {
-				getterMove = sys.xmin - getterPos
+			if getterNextPos > xmax {
+				getterMove = xmax - getterPos
+			} else if getterNextPos < xmin {
+				getterMove = xmin - getterPos
 			}
 
 			if Abs(getterMove) < Abs(pushDist) {

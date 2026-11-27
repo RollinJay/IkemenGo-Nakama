@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -415,14 +417,22 @@ func TestMugenCornered(t *testing.T) {
 	}
 }
 
-// The netplay content fingerprint covers roster mugencompat settings, and is
-// unchanged for a roster that sets none.
+// The netplay content fingerprint covers the mugencompat settings of the
+// characters and stages select.def names, and is unchanged for a roster that
+// sets none.
 func TestMugenCompatRosterFingerprint(t *testing.T) {
-	savedChars, savedStages := sys.sel.charlist, sys.sel.stagelist
-	t.Cleanup(func() { sys.sel.charlist, sys.sel.stagelist = savedChars, savedStages })
+	savedChars, savedStages, savedSelect := sys.sel.charlist, sys.sel.stagelist, sys.motif.Files.Select
+	t.Cleanup(func() {
+		sys.sel.charlist, sys.sel.stagelist, sys.motif.Files.Select = savedChars, savedStages, savedSelect
+	})
+	selectDef := filepath.Join(t.TempDir(), "select.def")
+	if err := os.WriteFile(selectDef, []byte("[Characters]\r\na, stages/s.def\r\nB\\b.def, order = 2 ; c.def\r\n[ExtraStages]\r\nstages/t.def\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sys.motif.Files.Select = selectDef
 
-	sys.sel.charlist = []SelectChar{{def: "a.def"}, {def: "b.def"}}
-	sys.sel.stagelist = []SelectStage{{def: "s.def"}}
+	sys.sel.charlist = []SelectChar{{addedAs: "a"}, {addedAs: "B/b.def"}}
+	sys.sel.stagelist = []SelectStage{{addedAs: "stages/s.def"}, {addedAs: "stages/t.def"}}
 	if r := sys.mugenCompatRoster(); r != "" {
 		t.Fatalf("no settings: roster %q, want empty", r)
 	}
@@ -430,7 +440,7 @@ func TestMugenCompatRosterFingerprint(t *testing.T) {
 
 	sys.sel.charlist[1].mugenCompat = MugenCompat10
 	sys.sel.stagelist[0].mugenCompat = MugenCompat11
-	if r := sys.mugenCompatRoster(); r != "c1=1.0;s0=1.1;" {
+	if r := sys.mugenCompatRoster(); r != "c:b/b.def=1.0;s:stages/s.def=1.1;" {
 		t.Fatalf("roster %q", r)
 	}
 	withChar := sys.currentContentFingerprint()
@@ -438,11 +448,120 @@ func TestMugenCompatRosterFingerprint(t *testing.T) {
 		t.Fatal("fingerprint ignores mugencompat")
 	}
 	sys.sel.stagelist[0].mugenCompat = MugenCompat10
-	if sys.currentContentFingerprint() == withChar {
+	withStage := sys.currentContentFingerprint()
+	if withStage == withChar {
 		t.Fatal("fingerprint ignores the stage setting")
 	}
+
+	// Local play (arcade paths, storyboards, the training options) appends
+	// entries select.def does not name, here with a setting each, and a
+	// second copy of a named one. The digest must not depend on that history
+	sys.sel.charlist = append(sys.sel.charlist,
+		SelectChar{addedAs: "c.def", mugenCompat: MugenCompatWinMugen}, // only in a comment
+		SelectChar{addedAs: "arcadeboss", mugenCompat: MugenCompat10},
+		SelectChar{addedAs: "b/B.def", mugenCompat: MugenCompat10})
+	sys.sel.stagelist = append(sys.sel.stagelist, SelectStage{addedAs: "stages/story.def", mugenCompat: MugenCompat10})
+	if got := sys.currentContentFingerprint(); got != withStage {
+		t.Fatalf("entries added by local play changed the digest: roster %q", sys.mugenCompatRoster())
+	}
+
+	sys.sel.charlist = sys.sel.charlist[:2]
+	sys.sel.stagelist = sys.sel.stagelist[:2]
 	sys.sel.charlist[1].mugenCompat, sys.sel.stagelist[0].mugenCompat = MugenCompatUnset, MugenCompatUnset
 	if sys.currentContentFingerprint() != plain {
 		t.Fatal("fingerprint of a roster without settings changed")
+	}
+}
+
+// A char in another player's custom state (a throw) follows the state owner's
+// [Info] setting in every phase of the frame: in its states (minus 0, where
+// the MugenCompat trigger runs) and after them (minus 2, where the push and
+// hit detection run).
+func TestMugenCompatCustomStateOwner(t *testing.T) {
+	mcTestWorld(t)
+	sys.cgi[0].mugenCompat = MugenCompat10 // the thrower
+	thrower := mcTestChar(0, 1, -160, 1, MT_A)
+	thrown := mcTestChar(1, 2, -160, 1, MT_H)
+	thrown.ss.sb = newStateBytecode(0) // in P1's custom state
+
+	for _, minus := range []int8{0, -1, 2, 3} {
+		thrown.minus = minus
+		if m, l := thrown.mugenCompatEffective(); m != MugenCompat10 || l != mcLevelChar {
+			t.Errorf("minus %d: thrown char follows %v (level %d), want the owner's 1.0", minus, m, l)
+		}
+	}
+	// Back in its own state it follows its own [Info] again
+	thrown.ss.sb = newStateBytecode(1)
+	thrown.minus = 2
+	if m := thrown.mugenCompatMode(); m != MugenCompatIkemen {
+		t.Errorf("own state: %v, want ikemen", m)
+	}
+	// The push at minus 2 follows the owner too: P1 asks for IKEMEN rules,
+	// and the thrown P2's own 1.0 does not count while it is in P1's state
+	thrown.ss.sb = newStateBytecode(0)
+	thrower.ss.moveType = MT_I
+	sys.cgi[0].mugenCompat = MugenCompatIkemen
+	sys.cgi[1].mugenCompat = MugenCompat10
+	thrown.minus, thrower.minus = 2, 2
+	if m := mugenCompatPair(thrower, thrown); m != MugenCompatIkemen {
+		t.Errorf("pair at minus 2: %v, want ikemen (both follow P1's ikemen setting)", m)
+	}
+}
+
+// mcCornerPushSetup is an IKEMEN attacker whose hit gave cornerpush and its
+// target at the left wall, after the stage's clamp put the target there.
+func mcCornerPushSetup(t *testing.T, stage MugenCompat, xmin float32, st StateType) (a, b *Char) {
+	mcTestWorld(t)
+	sys.stage.mugenCompat = stage
+	sys.xmin, sys.xmax = xmin, xmin+320
+	a = mcTestChar(0, 1, xmin+40, -1, MT_A)
+	b = mcTestChar(1, 2, xmin-5, 1, MT_H)
+	b.ss.stateType = st
+	b.ghv.playerid = a.id
+	b.ghv.projid = -1
+	a.mhv.cornerpush_veloff = -4
+	a.mhv.cornerpush_velmul = 1
+	sys.charList.runOrder = []*Char{a, b}
+	b.xScreenBound() // the target rests where the stage stops it
+	return
+}
+
+// The stage layer must not take an IKEMEN move's cornerpush away: on a stage in
+// a MUGEN mode the target rests a little inside sys.xmin, and the cornered
+// test follows the bound the stage really uses.
+func TestMugenCompatStageKeepsIkemenCornerPush(t *testing.T) {
+	cases := []struct {
+		name  string
+		stage MugenCompat
+		xmin  float32
+		st    StateType
+	}{
+		{"IKEMEN stage", MugenCompatUnset, -160.3, ST_S},
+		{"1.0 stage, fractional xmin", MugenCompat10, -160.3, ST_S},
+		{"1.0 stage, fractional xmin, airborne", MugenCompat10, -160.45, ST_A},
+		{"1.1 stage", MugenCompat11, -160.3, ST_S},
+		{"WinMUGEN stage, airborne target", MugenCompatWinMugen, -160, ST_A},
+		{"WinMUGEN stage, lying target", MugenCompatWinMugen, -160.7, ST_L},
+	}
+	for _, c := range cases {
+		a, b := mcCornerPushSetup(t, c.stage, c.xmin, c.st)
+		if c.stage.isMugen() && c.stage != MugenCompat11 && !(b.pos[0] > sys.xmin) {
+			t.Fatalf("%s: setup: the target rests at %v, not inside xmin %v", c.name, b.pos[0], sys.xmin)
+		}
+		// At rest against the wall, and sliding into it slowly (the wall stops
+		// it, so the attacker gets the whole cornerpush)
+		for _, vel := range []float32{0, 0.1} {
+			b.vel[0] = -vel // facing right, moving back toward the left wall
+			if dist, _ := a.checkCornerPush(); dist != -4 {
+				t.Errorf("%s, target at %v (xmin %v), vel %v: cornerpush %v, want -4",
+					c.name, b.pos[0], sys.xmin, vel, dist)
+			}
+		}
+		// Away from the wall: no cornerpush, as on an IKEMEN stage
+		b.setPosX(b.pos[0]+3, true)
+		b.vel[0] = 0
+		if dist, _ := a.checkCornerPush(); dist != 0 {
+			t.Errorf("%s: target 3 px off the wall gets cornerpush %v", c.name, dist)
+		}
 	}
 }

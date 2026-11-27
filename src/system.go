@@ -5280,6 +5280,7 @@ type SelectChar struct {
 	preloadAnim   string
 	preloadSprite string
 	mugenCompat   MugenCompat // [Info] mugencompat, for the netplay content check
+	addedAs       string      // the path AddChar was given, for the netplay content check
 }
 
 func newSelectChar() *SelectChar {
@@ -5305,6 +5306,7 @@ type SelectStage struct {
 	ssp             *SelectStageParams
 	preloadSprite   string
 	mugenCompat     MugenCompat // [Bound] mugencompat, for the netplay content check
+	addedAs         string      // the path AddStage was given, for the netplay content check
 }
 
 func newSelectStage() *SelectStage {
@@ -5870,6 +5872,7 @@ func (s *Select) AddChar(def string) *SelectChar {
 	parts := strings.Split(def, ",")
 	defPathFromSelect := strings.TrimSpace(parts[0])
 	defPathFromSelect = filepath.ToSlash(defPathFromSelect)
+	sc.addedAs = defPathFromSelect
 
 	// Early exits for known keywords
 	if strings.ToLower(defPathFromSelect) == "randomselect" {
@@ -6212,6 +6215,7 @@ func (s *Select) AddStage(def string) (*SelectStage, error) {
 	s.stagelist = append(s.stagelist, *newSelectStage())
 	ss := &s.stagelist[len(s.stagelist)-1]
 	ss.def = finalDefPath
+	ss.addedAs = defPathFromSelect
 
 	for lnidx < len(lines) {
 		isec, name, _ := ReadIniSection(lines, &lnidx)
