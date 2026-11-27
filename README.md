@@ -82,6 +82,60 @@ It covers Windows, Linux, macOS, Android, and iOS.
 ### Debugging
 In order to run the compiled Ikemen GO executable, you will need to download the [engine dependencies](https://github.com/ikemen-engine/Ikemen-GO-Screenpack) and unpack them into the Ikemen-GO source directory. After that, you can use [Goland](https://www.jetbrains.com/go/) or [Visual Studio Code](https://code.visualstudio.com/) to debug.
 
+### Simulating bad connections
+The game has a network simulator built in, in the spirit of [Clumsy](https://jagt.github.io/clumsy/) or Linux's netem, for testing netplay, rollback and watching on a bad connection. It needs no administrator rights and works the same on Windows, Linux, macOS and Android. It is off unless one of these gives it a profile (the first one set wins):
+
+- the `-netsim "<profile>"` command-line option,
+- the `IKEMEN_NETSIM` environment variable,
+- `NetSim` in the `[Debug]` section of `save/config.ini`.
+
+The log shows the profile at start (`netsim: ON ...`, one line per shaped path and direction, and the seed), and every 30 seconds what each path did (packets, losses, duplicates, retransmissions).
+
+A profile is a list of `key=value` items. Every value is **one way**, applied to each direction, so `lat=40` adds 80 ms to the round trip.
+
+| Key | Meaning |
+| --- | --- |
+| `lat=<ms>` | Fixed latency (`80`, `80ms` or `0.08s`). |
+| `jitter=<ms>` | Each packet's delay is `lat` ± up to this. On UDP packets then overtake each other, unless `reorder=0`. |
+| `reorder=0` | Jitter keeps the packets in order. |
+| `loss=<%>` | Random loss. |
+| `burst=<n>` | Losses come in bursts of about `n` packets (Gilbert-Elliott), with the same average `loss`. |
+| `dup=<%>` | Packets delivered twice. |
+| `bw=<rate>` | Bandwidth cap: kbit/s (`256`, `256k`), Mbit/s (`2m`) or bytes (`32kB`). |
+| `queue=<ms>` | How long a UDP packet may wait for the bandwidth cap before it is dropped (500 ms by default). |
+| `outage=<ms>/<ms>` | Periodic outages: everything is dropped for the first duration, at the end of every period of the second. `outage=500/10000` is half a second without anything every 10 seconds. |
+| `seed=<n>` | Repeats a run's random choices exactly (the log gives the seed of each run). |
+| `off` | Clears what came before it. |
+
+Presets can stand for a list, and keys after them change them: `lan`, `wifi`, `4g` (`lte`), `3g`, `transatlantic`, `transpacific`, `congested`, `bad` (70 ms ± 40, 5% loss in bursts, 1% duplicates, a 300 ms outage every 15 s) and `outage`. `src/netsim.go` lists their values.
+
+Sections separated by `;` apply to one kind of traffic and/or one direction; later and more specific ones win, key by key:
+
+- `udp:` every UDP datagram between the players: the P2P handshake and its paths (direct, IPv6, the server's UDP relay), and what the P2P connection carries (GGPO, the netplay stream, pings), as well as legacy `-ip` rollback's GGPO socket.
+- `ws:` the Nakama websocket: matchmaking, lobbies, chat, signals, the websocket relay and the watch stream the server relays.
+- `watch:` the watch stream only, on a watch link's own P2P connection or on the websocket. Without a `watch:` section, it takes the profile of what carries it.
+- `tcp:` legacy `-ip` netplay's TCP session.
+- `in:` / `out:` (or `down:` / `up:`) what this game receives / sends; combined as `udp.out:`, `ws.in:` and so on.
+
+UDP traffic gets datagram behaviour. The websocket and TCP are streams, as the real ones are: nothing is lost, duplicated or reordered there; a loss costs a retransmission delay (at least 200 ms) that holds back everything after it, and an outage stalls the stream until it ends. Not simulated: Nakama's HTTP calls (sign-in, RPCs), STUN, the UDP relay's join and keepalive messages, and websocket ping/pong frames.
+
+Examples:
+
+```sh
+# A bad Wi-Fi link for everything
+./Ikemen_GO -netsim wifi
+# 80 ms ± 20 each way, 2% loss, 0.5% duplicates, 256 kbit/s, a 0.5 s outage every 10 s
+./Ikemen_GO -netsim "lat=80,jitter=20,loss=2,dup=0.5,bw=256k,outage=500/10000"
+# Only the player link is bad; the server is fine
+./Ikemen_GO -netsim "udp:4g,loss=3"
+# Watch smoothness: the watch stream jitters a lot, nothing else is touched
+./Ikemen_GO -netsim "watch:lat=100,jitter=80"
+# A slow uplink, losses only on the way in, repeatable
+IKEMEN_NETSIM="out:bw=128k;udp.in:loss=5,burst=3;seed=42" ./Ikemen_GO
+```
+
+Only one of the two games needs a profile: with `lat=40` on one side, the round trip between them grows by 80 ms. To test watching, give the profile to the watcher's game (`in:`) or to the publishing player's (`out:`).
+
 ## Troubleshooting
 If you run into any issues with Ikemen Go, you can report it on our [issue tracker](https://github.com/ikemen-engine/Ikemen-GO/issues). It is recommend to read [this page](https://github.com/ikemen-engine/Ikemen-GO/blob/develop/CONTRIBUTING.md) before submitting a bug report.
 

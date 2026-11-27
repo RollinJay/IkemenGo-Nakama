@@ -1527,6 +1527,23 @@ func (n *NakamaClient) writeLoop(conn net.Conn, closed <-chan struct{}, queue <-
 			if payload == nil {
 				continue
 			}
+			if pr := netsimWSPair(payload); pr != nil && pr.out != nil {
+				// The simulated network sends it later, in order (netsim.go).
+				pr.out.submit(payload, func(b []byte) {
+					select {
+					case <-closed:
+						return
+					default:
+					}
+					n.writeMu.Lock()
+					err := writeWebSocketFrame(conn, 0x1, b)
+					n.writeMu.Unlock()
+					if err != nil && n.isCurrentConn(conn) {
+						log.Printf("Nakama websocket write (netsim): %v", err)
+					}
+				})
+				continue
+			}
 			n.writeMu.Lock()
 			err := writeWebSocketFrame(conn, 0x1, payload)
 			n.writeMu.Unlock()
@@ -1563,9 +1580,19 @@ func (n *NakamaClient) readLoop(conn net.Conn, reader *bufio.Reader, closed <-ch
 		}
 		switch opcode {
 		case 0x1:
-			if len(frame) > 0 {
-				n.handleJSON(frame)
+			if len(frame) == 0 {
+				break
 			}
+			if pr := netsimWSPair(frame); pr != nil && pr.in != nil {
+				// The simulated network delivers it later, in order (netsim.go).
+				pr.in.submit(frame, func(b []byte) {
+					if n.isCurrentConn(conn) {
+						n.handleJSON(b)
+					}
+				})
+				break
+			}
+			n.handleJSON(frame)
 		case 0x8:
 			n.connectionLost(conn)
 			return

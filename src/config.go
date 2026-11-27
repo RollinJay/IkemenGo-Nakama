@@ -154,6 +154,7 @@ type Config struct {
 		RetryLoadOnError    bool    `ini:"RetryLoadOnError"`
 		MacOSUseCommandKey  bool    `ini:"MacOSUseCommandKey"`
 		SpeedTest           int     `ini:"SpeedTest"`
+		NetSim              string  `ini:"NetSim"`
 	} `ini:"Debug"`
 	Video struct {
 		RenderMode string `ini:"RenderMode"`

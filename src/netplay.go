@@ -452,7 +452,7 @@ func (nc *NetConnection) Accept(port int) error {
 			tempConn.Close()
 			return
 		}
-		nc.publishConn(tempConn)
+		nc.publishConn(netsimWrapConn(tempConn))
 	})
 
 	return nil
@@ -508,7 +508,7 @@ func (nc *NetConnection) Connect(server string, port int) {
 				tcpConn.Close()
 				return
 			}
-			nc.publishConn(tcpConn)
+			nc.publishConn(netsimWrapConn(tcpConn))
 			return
 		}
 	})
