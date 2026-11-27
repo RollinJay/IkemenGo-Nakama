@@ -2206,6 +2206,7 @@ else
 end
 
 local function enterSyncedNetplayMenu()
+	main.f_menuPathEnd()
 	main.f_clearShuffleTables()
 	main.f_menuSnap(motif[main.group])
 	main.f_menuItemBgAnimReset(motif[main.group])
@@ -2593,6 +2594,7 @@ main.t_itemname = {
 	--REPLAY
 	['replay'] = function(t, item)
 		hook.run("main.t_itemname", t, item)
+		main.f_menuPathEnd()
 		return main.f_replay
 	end,
 	--SERVER CONNECT
@@ -2601,6 +2603,7 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverconnect or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
+		main.f_menuPathEnd()
 		if main.f_connect(gameOption('Netplay.IP.' .. t[item].itemname:gsub('^ip_', '')), t[item].displayname) then
 			if synchronize() then
 				enterSyncedNetplayMenu()
@@ -2618,6 +2621,7 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverhost or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
+		main.f_menuPathEnd()
 		if main.f_connect("", gameOption('Netplay.ListenPort')) then
 			if synchronize() then
 				enterSyncedNetplayMenu()
@@ -2631,14 +2635,17 @@ main.t_itemname = {
 	end,
 	--ONLINE QUICK MATCH (Nakama matchmaking, then the netplay menu)
 	['onlinematch'] = function(t, item)
+		main.f_menuPathEnd()
 		return online.f_menuMatch('unranked', t, item, enterSyncedNetplayMenu, showSessionWarning)
 	end,
 	--ONLINE RANKED MATCH
 	['onlineranked'] = function(t, item)
+		main.f_menuPathEnd()
 		return online.f_menuMatch('ranked', t, item, enterSyncedNetplayMenu, showSessionWarning)
 	end,
 	--ONLINE LOBBIES (lobby search, lobby settings and lobby rooms)
 	['onlinelobby'] = function(t, item)
+		main.f_menuPathEnd()
 		return lobby.f_menu(t, item)
 	end,
 	--STORY MODE ARC
@@ -3028,7 +3035,7 @@ function main.f_menuPathItem(tbl, t)
 	end
 	local name = main.menuPath[1]
 	for i, v in ipairs(t) do
-		if v.itemname == name then
+		if v.itemname == name and not name:match('^spacer%d*$') then
 			return i
 		end
 	end
@@ -3075,6 +3082,16 @@ end
 function main.f_menuPathNext()
 	table.remove(main.menuPath, 1)
 	if #main.menuPath == 0 then
+		main.menuPath = nil
+	end
+end
+
+-- -menu: ends the path before a netplay or replay session. Its menus run in
+-- input lockstep with the other game (or the recording), so a selection made
+-- here alone, with no input behind it, would put the two out of step.
+function main.f_menuPathEnd()
+	if main.menuPath ~= nil then
+		print('-menu: ' .. table.concat(main.menuPath, '.') .. ' not reached, as netplay and replay menus take no -menu path')
 		main.menuPath = nil
 	end
 end
@@ -3909,6 +3926,10 @@ function main.f_attractMode()
 	setCredits(0)
 	-- -menu: straight to the menu, as after a press of start with a credit
 	if main.menuPath ~= nil then
+		clearColor(motif.attractbgdef.bgclearcolor[1], motif.attractbgdef.bgclearcolor[2], motif.attractbgdef.bgclearcolor[3])
+		bgReset(motif.attractbgdef.BGDef)
+		fadeInInit(motif.attract_mode.fadein.FadeData)
+		playBgm({source = "motif.title", interrupt = true})
 		main.menu.loop()
 	end
 	while true do --outer loop
