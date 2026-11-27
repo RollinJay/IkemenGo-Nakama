@@ -1356,16 +1356,16 @@ func (s *System) update() bool {
 	}
 
 	if s.replayFile != nil {
-		// Holding a button fast-forwards a replay file; a late spectator
-		// catches up the same way. Not in the lobby's watch window (its
-		// buttons are the lobby's menus and chat), nor while watching a live
-		// stream, which would only run into the newest frame received and
-		// freeze. A live stream otherwise keeps its cushion (livePaceFPS).
-		live := s.replayFile.isLiveStream()
-		if (!s.watchWindow.active && !live && s.anyHardButton()) || s.replayFile.liveCatchingUp() {
+		// Holding a button fast-forwards a replay file. Not in the lobby's
+		// watch window (its buttons are the lobby's menus and chat). A live
+		// stream fast-forwards only full screen and only down to its cushion
+		// (liveSpeedFPS: further would run into the newest frame received
+		// and freeze), catches up when late and otherwise keeps its cushion
+		// (livePaceFPS).
+		if s.replayFile.isLiveStream() {
+			s.await(s.replayFile.liveSpeedFPS(s.liveFastForwardHeld()))
+		} else if !s.watchWindow.active && s.anyHardButton() {
 			s.await(s.gameRenderSpeed() * 4)
-		} else if live {
-			s.await(s.replayFile.livePaceFPS())
 		} else {
 			s.await(s.gameRenderSpeed())
 		}
@@ -4654,6 +4654,9 @@ func (s *System) runMatch() (reload bool) {
 		}
 		s.saveStateFlag = false
 		s.loadStateFlag = false
+		// A live stream watched full screen saves states here and rewinds
+		// to them (replay_live_seek.go).
+		s.liveSeekStep()
 
 		// A replay reads its frames of inputs, and a recorded local match
 		// keeps them, from the passes that run the match; a paused pass of a

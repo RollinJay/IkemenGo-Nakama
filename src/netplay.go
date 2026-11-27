@@ -1329,6 +1329,14 @@ type ReplayFile struct {
 	frameUsed bool
 	// local: the current session was played offline (ReplayStreamHeader.Local).
 	local bool
+
+	// The viewer rewound a live stream (replay_live_seek.go) and has not
+	// played back up to its cushion yet: it does not catch up by itself.
+	liveRewound bool
+	// The viewer is fast-forwarding a live stream (liveSpeedFPS), and the
+	// cushion target last logged (liveTarget): for the log.
+	liveFastForward  bool
+	liveLoggedTarget int32
 	// Why the replay stopped before its end, which the fight's end clears
 	// from sys.esc: failure, when it could not play on (liveFail), or
 	// viewerLeft, when the viewer left it (Esc). See replayStopped.

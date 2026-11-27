@@ -1,0 +1,407 @@
+package main
+
+// Unit tests of a live spectator's adaptive cushion (liveCushion), its
+// fast-forward cap (liveSpeedFPS), the focus gating of its controls and
+// rewinding (replay_live_seek.go).
+
+import (
+	"testing"
+	"time"
+)
+
+// fakeClock is a buffer clock the test moves.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time      { return c.t }
+func (c *fakeClock) add(d time.Duration) { c.t = c.t.Add(d) }
+func newFakeClock(b *NakamaReplayBuffer) *fakeClock {
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	b.now = c.now
+	return c
+}
+
+// feedEvery delivers count chunks, one each gap, from *next on.
+func feedEvery(b *NakamaReplayBuffer, c *fakeClock, next *int32, count int, gap time.Duration) {
+	for i := 0; i < count; i++ {
+		c.add(gap)
+		_ = b.ApplyChunk(testChunk("s", *next, 30))
+		*next += 30
+	}
+}
+
+func TestLiveCushionAdapts(t *testing.T) {
+	b := NewNakamaReplayBuffer()
+	b.ApplyHeader(ReplayStreamHeader{Stream: "s", DelayFrames: 180, InputCount: REPLAY_NUM_INPUTS, InputBytes: REPLAY_INPUT_BYTES})
+	c := newFakeClock(b)
+	next := int32(0)
+
+	// The first frames come the delay after the header: not a wait.
+	feedEvery(b, c, &next, 1, 3*time.Second)
+	if got := b.CushionTarget(); got != liveCushionFloor {
+		t.Fatalf("after the first chunk: %d", got)
+	}
+	// Chunks on time, with jitter, keep the floor.
+	for i := 0; i < 20; i++ {
+		feedEvery(b, c, &next, 1, 400*time.Millisecond)
+		feedEvery(b, c, &next, 1, 600*time.Millisecond)
+	}
+	if got := b.CushionTarget(); got != liveCushionFloor {
+		t.Fatalf("on time: %d, want the floor %d", got, liveCushionFloor)
+	}
+	if got := liveCushionRebuffer(b.CushionTarget()); got != liveReplayRebufferFrames {
+		t.Fatalf("rebuffer at the floor: %d", got)
+	}
+	// A 2.5 s stall (then a burst) raises it to cover 150 frames plus two
+	// chunks, and the rebuffer with it.
+	feedEvery(b, c, &next, 1, 2500*time.Millisecond)
+	feedEvery(b, c, &next, 4, time.Millisecond)
+	if got := b.CushionTarget(); got != 210 {
+		t.Fatalf("after a 2.5 s stall: %d, want 210", got)
+	}
+	if got := b.CushionWorstGap(); got != 2500*time.Millisecond {
+		t.Fatalf("worst gap %v", got)
+	}
+	if got := liveCushionRebuffer(b.CushionTarget()); got != 180 {
+		t.Fatalf("rebuffer after the stall: %d, want 180", got)
+	}
+	// A shorter wait does not lower it; it decays a frame a second.
+	feedEvery(b, c, &next, 1, 1500*time.Millisecond)
+	feedEvery(b, c, &next, 57, 500*time.Millisecond) // 30 s since the stall
+	if got := b.CushionTarget(); got < 178 || got > 181 {
+		t.Fatalf("30 s after the stall: %d, want about 180", got)
+	}
+	feedEvery(b, c, &next, 120, 500*time.Millisecond) // 90 s since the stall
+	if got := b.CushionTarget(); got != liveCushionFloor {
+		t.Fatalf("90 s after the stall: %d, want the floor", got)
+	}
+	if got := b.CushionWorstGap(); got != 0 {
+		t.Fatalf("worst gap at the floor: %v", got)
+	}
+	// A very long stall is capped: it rebuffers once instead.
+	feedEvery(b, c, &next, 1, 10*time.Second)
+	if got := b.CushionTarget(); got != liveCushionCap {
+		t.Fatalf("after a 10 s stall: %d, want the cap %d", got, liveCushionCap)
+	}
+
+	// A Turns match's next stream starts with what this one learnt; its
+	// header's delay is not a wait.
+	n := NewNakamaReplayBuffer()
+	n.now = c.now
+	n.ApplyHeader(ReplayStreamHeader{Stream: "s", DelayFrames: 180, InputCount: REPLAY_NUM_INPUTS, InputBytes: REPLAY_INPUT_BYTES})
+	n.InheritCushion(b)
+	if got := n.CushionTarget(); got != liveCushionCap {
+		t.Fatalf("next stream: %d, want %d", got, liveCushionCap)
+	}
+	c.add(5 * time.Second)
+	_ = n.ApplyChunk(testChunk("s", 0, 30))
+	if got := n.CushionTarget(); got > liveCushionCap || got < liveCushionCap-10 {
+		t.Fatalf("next stream after its first chunk: %d", got)
+	}
+}
+
+// The spectator's pacing and rebuffer follow the raised target.
+func TestLivePaceFollowsCushion(t *testing.T) {
+	b, rf := liveTestStream(t, 600)
+	c := newFakeClock(b)
+	next := int32(600)
+	feedEvery(b, c, &next, 1, time.Second)
+	feedEvery(b, c, &next, 1, 2500*time.Millisecond) // target 210
+	rf.liveStarted = true
+	edge := b.BufferedThrough()
+	for _, tc := range []struct {
+		behind int32
+		fps    int
+	}{{300, 63}, {270, 60}, {210, 60}, {209, 57}, {150, 57}} {
+		rf.liveFrame = edge - tc.behind
+		if got := rf.livePaceFPS(); got != tc.fps {
+			t.Errorf("%d behind (target 210): %d fps, want %d", tc.behind, got, tc.fps)
+		}
+	}
+	rf.liveFrame = 100
+	if got := rf.liveRebufferNeed(); got != 100+180 {
+		t.Fatalf("rebuffer need %d, want %d", got, 100+180)
+	}
+	// Catching up stops 60 frames past the target, not at 180.
+	rf.liveFrame = edge - 700
+	if !rf.liveCatchingUp() {
+		t.Fatal("700 behind and not catching up")
+	}
+	rf.liveFrame = edge - 275
+	if !rf.liveCatchingUp() {
+		t.Fatal("stopped catching up inside target+60")
+	}
+	rf.liveFrame = edge - 265
+	if rf.liveCatchingUp() {
+		t.Fatal("still catching up at 265 behind (target 210)")
+	}
+}
+
+// Fast-forward runs at 4x down to the cushion target, never into it.
+func TestLiveFastForwardStopsAtCushion(t *testing.T) {
+	b, rf := liveTestStream(t, 600)
+	rf.liveStarted = true
+	edge := b.BufferedThrough()
+	rf.liveFrame = edge - 300
+	if got := rf.liveSpeedFPS(true); got != 240 {
+		t.Fatalf("300 behind holding fast-forward: %d", got)
+	}
+	steps := 0
+	for rf.liveSpeedFPS(true) == 240 {
+		rf.liveFrame++
+		steps++
+		if steps > 1000 {
+			t.Fatal("never stopped")
+		}
+	}
+	if behind := edge - rf.liveFrame; behind != liveCushionFloor {
+		t.Fatalf("stopped %d behind, want the target %d", behind, liveCushionFloor)
+	}
+	// At the target it plays at the pace, held or not, and never faster.
+	for i := 0; i < 30; i++ {
+		if got := rf.liveSpeedFPS(true); got > 60 {
+			t.Fatalf("%d behind: %d fps", edge-rf.liveFrame, got)
+		}
+		rf.liveFrame++
+	}
+	// Without the button it does not fast-forward a spectator that is a
+	// little behind.
+	rf.liveFrame = edge - 300
+	if got := rf.liveSpeedFPS(false); got != 63 {
+		t.Fatalf("300 behind, not held: %d", got)
+	}
+	// With a raised target it stops earlier.
+	c := newFakeClock(b)
+	next := edge
+	feedEvery(b, c, &next, 1, time.Second)
+	feedEvery(b, c, &next, 1, 3*time.Second) // target 240
+	edge = b.BufferedThrough()
+	rf.liveFrame = edge - 241
+	if got := rf.liveSpeedFPS(true); got != 240 {
+		t.Fatalf("241 behind (target 240): %d", got)
+	}
+	rf.liveFrame = edge - 240
+	if got := rf.liveSpeedFPS(true); got == 240 {
+		t.Fatal("fast-forwarding at the raised target")
+	}
+}
+
+// withLiveSystem sets the parts of sys the live controls read, and the keys.
+func withLiveSystem(t *testing.T, rf *ReplayFile, window bool, back, forward *bool) {
+	t.Helper()
+	oldRF, oldWindow, oldRunning, oldPaused, oldMenu := sys.replayFile, sys.watchWindow.active, sys.gameRunning, sys.paused, sys.motif.me.active
+	oldKeys := liveSeekKeys
+	sys.replayFile, sys.watchWindow.active, sys.gameRunning, sys.paused, sys.motif.me.active = rf, window, true, false, false
+	liveSeekKeys = func(*System) (bool, bool) { return *back, *forward }
+	t.Cleanup(func() {
+		sys.replayFile, sys.watchWindow.active, sys.gameRunning, sys.paused, sys.motif.me.active = oldRF, oldWindow, oldRunning, oldPaused, oldMenu
+		liveSeekKeys = oldKeys
+	})
+}
+
+func TestLiveControlsOnlyFullScreen(t *testing.T) {
+	_, rf := liveTestStream(t, 600)
+	rf.liveStarted = true
+	back, forward := false, true
+	withLiveSystem(t, rf, true, &back, &forward)
+	if sys.liveControlsFocused() || sys.liveFastForwardHeld() {
+		t.Fatal("the watch window fast-forwards")
+	}
+	sys.watchWindow.active = false
+	if !sys.liveControlsFocused() || !sys.liveFastForwardHeld() {
+		t.Fatal("full screen does not fast-forward")
+	}
+	back = true
+	if sys.liveFastForwardHeld() {
+		t.Fatal("back and forward together fast-forward")
+	}
+	back = false
+	sys.motif.me.active = true
+	if sys.liveFastForwardHeld() {
+		t.Fatal("fast-forwards with the pause menu open")
+	}
+	sys.motif.me.active = false
+	// A replay file is not a live stream: its own button fast-forward
+	// (update) applies, not this one.
+	rf.fromFile = true
+	if sys.liveControlsFocused() {
+		t.Fatal("a replay file counts as a live stream")
+	}
+}
+
+// fakeSeek is a liveSeekState whose save states are counted, not taken.
+type fakeSeek struct {
+	saved, freed, loaded int
+	loadedState          *GameState
+}
+
+func newFakeSeek(t *testing.T) (*liveSeekState, *fakeSeek) {
+	t.Helper()
+	f := &fakeSeek{}
+	ls := &liveSeekState{nextID: 1 << 24}
+	ls.save = func(int) *GameState { f.saved++; return &GameState{} }
+	ls.load = func(gs *GameState, _ int) { f.loaded++; f.loadedState = gs }
+	ls.freeSave = func(int) { f.freed++ }
+	ls.freeLoad = func(int) {}
+	oldPaused := sys.paused
+	t.Cleanup(func() { sys.paused = oldPaused; pausedState = nil })
+	sys.paused = false
+	return ls, f
+}
+
+// play runs frames passes of a full-screen fight that runs: step, then the
+// tick reads the next frame.
+func play(ls *liveSeekState, rf *ReplayFile, frames int, in liveSeekInput) {
+	for i := 0; i < frames; i++ {
+		in.running = !sys.paused
+		ls.step(rf, in)
+		if !sys.paused {
+			rf.liveFrame++
+		}
+		in.now = in.now.Add(time.Second / 60)
+	}
+}
+
+func TestLiveRewindBounds(t *testing.T) {
+	b, rf := liveTestStream(t, 6000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+
+	// A state every liveRewindInterval frames.
+	play(ls, rf, 100, full)
+	if len(ls.history) != 5 || f.saved != 5 {
+		t.Fatalf("saved %d states (%d held) in 100 frames, want 5", f.saved, len(ls.history))
+	}
+	if ls.history[0].frame != 1 || ls.history[4].frame != 81 {
+		t.Fatalf("saved at frames %d..%d", ls.history[0].frame, ls.history[4].frame)
+	}
+
+	// One press goes back at least liveRewindStep frames, to a saved state.
+	press := full
+	press.back = true
+	ls.step(rf, press)
+	if rf.liveFrame != 1 || !rf.liveRewound || !sys.paused || f.loaded != 1 {
+		t.Fatalf("after a press at 101: frame %d rewound %v paused %v loads %d", rf.liveFrame, rf.liveRewound, sys.paused, f.loaded)
+	}
+	if len(ls.history) != 1 {
+		t.Fatalf("states of the abandoned future kept: %d", len(ls.history))
+	}
+	// Holding it never goes before the first saved state.
+	play(ls, rf, 120, press)
+	if rf.liveFrame != 1 || f.loaded != 1 {
+		t.Fatalf("held: frame %d loads %d", rf.liveFrame, f.loaded)
+	}
+	// Letting go plays forward again from there, saving as it goes.
+	play(ls, rf, 400, full)
+	if sys.paused || rf.liveFrame != 401 {
+		t.Fatalf("after letting go: paused %v frame %d", sys.paused, rf.liveFrame)
+	}
+	// A viewer that rewound does not catch up by itself, but can
+	// fast-forward back up to its cushion, and is live again there.
+	edge := b.BufferedThrough()
+	if rf.liveCatchingUp() {
+		t.Fatal("catching up after a rewind")
+	}
+	if got := rf.liveSpeedFPS(false); got != 63 {
+		t.Fatalf("rewound, not held: %d fps", got)
+	}
+	if got := rf.liveSpeedFPS(true); got != 240 {
+		t.Fatalf("rewound, fast-forward held: %d fps", got)
+	}
+	rf.liveFrame = edge - liveCushionFloor
+	rf.liveSpeedFPS(true)
+	if rf.liveRewound {
+		t.Fatal("still rewound at the cushion")
+	}
+
+	// The history holds at most liveRewindHistory states (30 s).
+	rf.liveFrame = 1000
+	ls.clearHistory()
+	play(ls, rf, 3000, full)
+	if len(ls.history) != liveRewindHistory {
+		t.Fatalf("history %d states, want %d", len(ls.history), liveRewindHistory)
+	}
+	oldest := ls.history[0].frame
+	if rf.liveFrame-oldest > liveRewindHistory*liveRewindInterval {
+		t.Fatalf("reaches %d frames back", rf.liveFrame-oldest)
+	}
+	press.now = time.Unix(3000, 0)
+	play(ls, rf, 600, press) // ten seconds held
+	if rf.liveFrame != oldest {
+		t.Fatalf("held long: frame %d, want the oldest state %d", rf.liveFrame, oldest)
+	}
+	play(ls, rf, 1, full)
+
+	// A new round drops what was saved in the last one.
+	play(ls, rf, 100, full)
+	next := full
+	next.round = 2
+	at := rf.liveFrame
+	press.round = 2
+	ls.step(rf, press)
+	if rf.liveFrame != at {
+		t.Fatalf("rewound into the previous round: frame %d -> %d", at, rf.liveFrame)
+	}
+	play(ls, rf, 1, next)
+	if len(ls.history) != 1 || ls.history[0].round != 2 {
+		t.Fatalf("history after the round change: %d states", len(ls.history))
+	}
+}
+
+// The lobby's watch window has no rewind: back is ignored and nothing is
+// saved.
+func TestLiveRewindNotInWindow(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	window := liveSeekInput{fullScreen: false, focused: false, back: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	play(ls, rf, 300, window)
+	if f.saved != 0 || f.loaded != 0 || sys.paused || rf.liveFrame != 301 || rf.liveRewound {
+		t.Fatalf("window: saved %d loaded %d paused %v frame %d", f.saved, f.loaded, sys.paused, rf.liveFrame)
+	}
+	// Leaving full screen drops the history and lets go of a hold.
+	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2100, 0)}
+	play(ls, rf, 200, full)
+	press := full
+	press.back = true
+	ls.step(rf, press)
+	if !sys.paused {
+		t.Fatal("not held")
+	}
+	ls.step(rf, window)
+	if sys.paused || len(ls.history) != 0 {
+		t.Fatalf("after leaving full screen: paused %v history %d", sys.paused, len(ls.history))
+	}
+	// A pause menu or a round's end (not focused, still full screen) lets
+	// go of the hold but keeps the history.
+	play(ls, rf, 100, full)
+	kept := len(ls.history)
+	ls.step(rf, press)
+	menu := full
+	menu.focused = false
+	ls.step(rf, menu)
+	if sys.paused || len(ls.history) == 0 || len(ls.history) > kept {
+		t.Fatalf("menu: paused %v history %d (had %d)", sys.paused, len(ls.history), kept)
+	}
+}
+
+// Another stream (a Turns match's next) or another match starts a new
+// history.
+func TestLiveRewindForgetsOtherStreams(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	full := liveSeekInput{fullScreen: true, focused: true, running: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	play(ls, rf, 200, full)
+	_, other := liveTestStream(t, 3000)
+	rf.liveBuffer = other.liveBuffer
+	rf.liveFrame = 1
+	ls.step(rf, full)
+	if len(ls.history) != 1 || ls.history[0].frame != 1 || f.freed != 10 {
+		t.Fatalf("next stream: history %d freed %d", len(ls.history), f.freed)
+	}
+	ls.step(nil, full)
+	if ls.file != nil || len(ls.history) != 0 {
+		t.Fatal("kept a history after the replay closed")
+	}
+}

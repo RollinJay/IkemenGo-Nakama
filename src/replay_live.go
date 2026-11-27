@@ -29,20 +29,29 @@ import (
 //     (liveReplayRebufferFrames) before it plays on: otherwise it would play
 //     each chunk as it arrives and freeze until the next one.
 //   - The spectator plays slightly faster or slower than 60 Hz to keep near
-//     liveReplayTargetFrames behind the newest frame received (livePaceFPS),
-//     and one far behind plays at 4x speed until it has caught up.
+//     its cushion target behind the newest frame received (livePaceFPS),
+//     and one far behind plays at 4x speed until it has caught up. The
+//     target adapts to how the frames have been arriving (liveCushion,
+//     replay_live_cushion.go), from liveReplayTargetFrames up to a few
+//     seconds, and the rebuffer waits for a little less than it.
+//   - Watching full screen (not the lobby's watch window), the viewer can
+//     hold a button to fast-forward, never closer to the newest frame than
+//     the target (liveSpeedFPS), and rewind over what it has played
+//     (replay_live_seek.go).
 
 const (
 	// A spectator starts once this many frames are buffered (or the stream
 	// has ended): a second of cushion against network jitter.
 	liveReplayStartFrames = 60
 	// A spectator that runs out of frames, and every stream's first frame
-	// (Synchronize), waits until this many frames past the current one are
-	// buffered (or the stream has ended) before it plays on.
+	// (Synchronize), waits until at least this many frames past the current
+	// one are buffered (or the stream has ended) before it plays on
+	// (liveCushionRebuffer: more while the target is raised).
 	liveReplayRebufferFrames = 90
-	// livePaceFPS steers the spectator towards this many frames behind the
-	// newest frame received: the players' netTime does not run at exactly
-	// 60 Hz (time sync, round starts), the spectator's does.
+	// livePaceFPS steers the spectator towards at least this many frames
+	// behind the newest frame received (the cushion target's floor): the
+	// players' netTime does not run at exactly 60 Hz (time sync, round
+	// starts), the spectator's does.
 	liveReplayTargetFrames = 120
 	// Late frames (the players' connection stalled) and a Turns match's next
 	// stream are waited for this long, plus the stream's delay, before
@@ -50,9 +59,13 @@ const (
 	liveReplayStallLimit = 20 * time.Second
 	// A spectator further behind the newest frame received than
 	// liveReplayCatchUpStart plays at 4x until liveReplayCatchUpStop frames
-	// are left, so that watching late ends close to the match.
+	// (or 60 more than its target) are left, so that watching late ends
+	// close to the match.
 	liveReplayCatchUpStart = 600
 	liveReplayCatchUpStop  = 180
+	// Holding a button while watching full screen plays this many times as
+	// fast (liveSpeedFPS), as it does a replay file.
+	liveFastForwardRate = 4
 )
 
 // liveWaitFrameHook replaces liveWaitFrame in tests, which have no window.
@@ -122,23 +135,84 @@ func (rf *ReplayFile) liveBehind() (behind int32, ok bool) {
 	return edge - rf.liveFrame, true
 }
 
+// liveTarget is the cushion a live replay keeps behind the newest frame
+// received (NakamaReplayBuffer.CushionTarget), logged when it moves.
+func (rf *ReplayFile) liveTarget() int32 {
+	if rf == nil || rf.liveBuffer == nil {
+		return liveCushionFloor
+	}
+	target := rf.liveBuffer.CushionTarget()
+	if rf.isLiveStream() {
+		if rf.liveLoggedTarget == 0 {
+			rf.liveLoggedTarget = liveCushionFloor
+		}
+		if d := target - rf.liveLoggedTarget; d >= 10 || d <= -10 || (target == liveCushionFloor && d != 0) {
+			log.Printf("Live replay cushion target %d frames (was %d; longest recent wait %v)",
+				target, rf.liveLoggedTarget, rf.liveBuffer.CushionWorstGap().Round(time.Millisecond))
+			rf.liveLoggedTarget = target
+		}
+	}
+	return target
+}
+
 // liveCatchingUp reports whether a live replay plays fast to catch up. A
-// match replay file has nothing to catch up with.
+// match replay file has nothing to catch up with, nor has a viewer that
+// rewound (it fast-forwards itself if it wants to).
 func (rf *ReplayFile) liveCatchingUp() bool {
 	behind, ok := rf.liveBehind()
-	if !ok {
+	if !ok || rf.liveRewound {
+		rf.liveCatchUp = false
 		return false
 	}
 	if rf.liveCatchUp {
-		rf.liveCatchUp = behind > liveReplayCatchUpStop
+		stop := rf.liveTarget() + 60
+		if stop < liveReplayCatchUpStop {
+			stop = liveReplayCatchUpStop
+		}
+		rf.liveCatchUp = behind > stop
 	} else {
 		rf.liveCatchUp = behind > liveReplayCatchUpStart
 	}
 	return rf.liveCatchUp
 }
 
+// liveSpeedFPS is the speed a playing live replay runs at this frame.
+// fastForward: the viewer, watching full screen, holds a fast-forward
+// button (System.liveFastForwardHeld). It plays liveFastForwardRate times
+// as fast for as long as it is further behind the newest frame received
+// than its cushion target, and stops there: the target is what keeps the
+// frames still on their way from running out. Otherwise it catches up or
+// keeps its cushion as it does by itself (liveCatchingUp, livePaceFPS).
+func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
+	behind, ok := rf.liveBehind()
+	target := rf.liveTarget()
+	if ok && rf.liveRewound && behind <= target+60 {
+		// Back at the cushion: the viewer is watching live again.
+		rf.liveRewound = false
+	}
+	ff := fastForward && ok && behind > target
+	if ff != rf.liveFastForward {
+		if ff {
+			log.Printf("Live replay fast-forward: %d frames behind, cushion target %d", behind, target)
+		} else if fastForward && ok {
+			log.Printf("Live replay fast-forward stopped at the cushion: %d frames behind, target %d", behind, target)
+		} else {
+			log.Printf("Live replay fast-forward released: %d frames behind, target %d", behind, target)
+		}
+		rf.liveFastForward = ff
+	}
+	if ff {
+		rf.liveCatchUp = false
+		return replayStreamFPS * liveFastForwardRate
+	}
+	if rf.liveCatchingUp() {
+		return replayStreamFPS * 4
+	}
+	return rf.livePaceFPS()
+}
+
 // livePaceFPS is the speed a live replay plays at: a little slower whenever
-// it is closer to the newest frame received than liveReplayTargetFrames, a
+// it is closer to the newest frame received than its target (liveTarget), a
 // little faster when it is well behind, so that it neither drifts into the
 // live edge (and rebuffers) nor falls further behind. The players' netTime
 // runs a little below 60 Hz, so a flat 60 at the target would drain the
@@ -147,12 +221,14 @@ func (rf *ReplayFile) liveCatchingUp() bool {
 // stream has nothing left to wait for and does not slow down.
 func (rf *ReplayFile) livePaceFPS() int {
 	behind, ok := rf.liveBehind()
-	switch {
-	case !ok:
+	if !ok {
 		return 60
-	case behind > liveReplayTargetFrames+60:
+	}
+	target := rf.liveTarget()
+	switch {
+	case behind > target+60:
 		return 63
-	case behind < liveReplayTargetFrames:
+	case behind < target:
 		if _, ended := rf.liveBuffer.FinalFrame(); ended {
 			return 60
 		}
@@ -195,10 +271,16 @@ func (rf *ReplayFile) liveSynchronize() {
 			rf.liveFail("Live replay: the match's next stream did not arrive")
 			return
 		}
+		// The next stream comes over the same connection.
+		if !rf.fromFile {
+			next.InheritCushion(rf.liveBuffer)
+		}
 		rf.liveBuffer = next
 		rf.liveFrame = 0
 		rf.liveEnded = false
 		rf.liveCatchUp = false
+		rf.liveRewound = false
+		rf.liveFastForward = false
 	}
 	// The stream's first frame waits for a cushion, however long the fight
 	// took to load (liveUpdate).
@@ -346,10 +428,11 @@ func (rf *ReplayFile) liveUpdate() bool {
 }
 
 // liveRebufferNeed is the contiguous frame count (BufferedThrough) a
-// rebuffering live replay waits for: liveReplayRebufferFrames past the
-// current frame, or the end of a stream that has ended.
+// rebuffering live replay waits for: a little less than its cushion target
+// past the current frame (liveCushionRebuffer, at least
+// liveReplayRebufferFrames), or the end of a stream that has ended.
 func (rf *ReplayFile) liveRebufferNeed() int32 {
-	need := rf.liveFrame + liveReplayRebufferFrames
+	need := rf.liveFrame + liveCushionRebuffer(rf.liveTarget())
 	if finalFrame, ended := rf.liveBuffer.FinalFrame(); ended && need > finalFrame {
 		need = finalFrame
 	}
