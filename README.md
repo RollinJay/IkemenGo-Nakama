@@ -105,19 +105,19 @@ A profile is a list of `key=value` items. Every value is **one way**, applied to
 | `queue=<ms>` | How long a UDP packet may wait for the bandwidth cap before it is dropped (500 ms by default). |
 | `outage=<ms>/<ms>` | Periodic outages: everything is dropped for the first duration, at the end of every period of the second. `outage=500/10000` is half a second without anything every 10 seconds. |
 | `seed=<n>` | Repeats a run's random choices exactly (the log gives the seed of each run). |
-| `off` | Clears what came before it. |
+| `off` | Clears what came before it, for the paths and directions of its section. |
 
-Presets can stand for a list, and keys after them change them: `lan`, `wifi`, `4g` (`lte`), `3g`, `transatlantic`, `transpacific`, `congested`, `bad` (70 ms ± 40, 5% loss in bursts, 1% duplicates, a 300 ms outage every 15 s) and `outage`. `src/netsim.go` lists their values.
+A preset stands for a list of keys and starts from nothing: like `off`, it first clears what came before it for its section, so `bad;udp:transatlantic` gives UDP the transatlantic profile alone. Keys after a preset change it. The presets: `lan`, `wifi`, `4g` (`lte`), `3g`, `transatlantic`, `transpacific`, `congested`, `bad` (70 ms ± 40, 5% loss in bursts, 1% duplicates, a 300 ms outage every 15 s) and `outage`. `src/netsim.go` lists their values.
 
-Sections separated by `;` apply to one kind of traffic and/or one direction; later and more specific ones win, key by key:
+Sections separated by `;` apply to one kind of traffic and/or one direction. Where they set the same key, the more specific section wins, whatever their order: all paths, then a direction (`in:`), then a path (`udp:`), then a path and direction (`udp.in:`), so `udp:lat=50;lat=10` still gives UDP 50 ms. Within a section, later items win.
 
 - `udp:` every UDP datagram between the players: the P2P handshake and its paths (direct, IPv6, the server's UDP relay), and what the P2P connection carries (GGPO, the netplay stream, pings), as well as legacy `-ip` rollback's GGPO socket.
 - `ws:` the Nakama websocket: matchmaking, lobbies, chat, signals, the websocket relay and the watch stream the server relays.
-- `watch:` the watch stream only, on a watch link's own P2P connection or on the websocket. Without a `watch:` section, it takes the profile of what carries it.
+- `watch:` the watch stream only, on a watch link's own P2P connection or on the websocket. Each direction a `watch:` (or `watch.in:` / `watch.out:`) section names takes the watch profile, built from the sections for all paths and the watch ones (not from `udp:` or `ws:`); a direction none names keeps the profile of what carries it. `watch:off` leaves the watch stream unshaped while everything else is impaired (`bad;watch:off`). On the websocket the watch messages stay in its one ordered stream: their profile sets their delay, but they never overtake the messages sent before them, nor are overtaken by later ones.
 - `tcp:` legacy `-ip` netplay's TCP session.
 - `in:` / `out:` (or `down:` / `up:`) what this game receives / sends; combined as `udp.out:`, `ws.in:` and so on.
 
-UDP traffic gets datagram behaviour. The websocket and TCP are streams, as the real ones are: nothing is lost, duplicated or reordered there; a loss costs a retransmission delay (at least 200 ms) that holds back everything after it, and an outage stalls the stream until it ends. Not simulated: Nakama's HTTP calls (sign-in, RPCs), STUN, the UDP relay's join and keepalive messages, and websocket ping/pong frames.
+UDP traffic gets datagram behaviour. The websocket and TCP are streams, as the real ones are: nothing is lost, duplicated or reordered there; a loss costs a retransmission delay (at least 200 ms) that holds back everything after it, and an outage stalls the stream until it ends. Closing a shaped socket first waits (at most 2 seconds) until what was sent on it is delivered, as a real network still delivers what it took: the goodbyes a P2P session sends as it ends, the last websocket messages, the last TCP writes. Not simulated: Nakama's HTTP calls (sign-in, RPCs), STUN, the UDP relay's join and keepalive messages, and websocket ping/pong frames.
 
 Examples:
 

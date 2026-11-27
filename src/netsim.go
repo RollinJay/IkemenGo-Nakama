@@ -35,8 +35,11 @@ import (
 //	       the websocket relay and the server-relayed watch stream)
 //	watch  the watch stream only: a watch link's own P2P session, and the
 //	       stream's messages on the websocket (replay header, chunk, end and
-//	       reset op codes). Without a watch section, that traffic takes the
-//	       profile of the path that carries it (udp or ws).
+//	       reset op codes). A direction no watch section names takes the
+//	       profile of the path that carries it (udp or ws); a direction one
+//	       names takes the watch profile, and "watch:off" leaves the stream
+//	       unshaped. On the websocket the watch profile only sets each watch
+//	       message's delay: the stream stays one TCP stream, in order.
 //	tcp    legacy -ip netplay's TCP session stream
 //
 // UDP gets datagram behaviour (loss, duplicates and, with jitter, reordering);
@@ -56,16 +59,19 @@ const (
 	netsimWS
 	netsimTCP
 	netsimWatchUDP // a watch link's P2P session
-	netsimWatchWS  // the watch stream's messages on the websocket
 	netsimKinds
 )
 
+// The watch stream's messages on the websocket have no pair of their own:
+// the ws links shape them with a second shaper (netsimLink.alt), so that
+// the websocket stays one ordered stream.
+
 func (k netsimKind) String() string {
-	return [...]string{"udp", "ws", "tcp", "watch/udp", "watch/ws"}[k]
+	return [...]string{"udp", "ws", "tcp", "watch/udp"}[k]
 }
 
 // stream reports whether the kind is carried by TCP.
-func (k netsimKind) stream() bool { return k == netsimWS || k == netsimTCP || k == netsimWatchWS }
+func (k netsimKind) stream() bool { return k == netsimWS || k == netsimTCP }
 
 // section is the spec selector whose sections apply to the kind.
 func (k netsimKind) section() string {
@@ -74,7 +80,7 @@ func (k netsimKind) section() string {
 		return "ws"
 	case netsimTCP:
 		return "tcp"
-	case netsimWatchUDP, netsimWatchWS:
+	case netsimWatchUDP:
 		return "watch"
 	}
 	return "udp"
@@ -178,6 +184,8 @@ var netsimSections = map[string]bool{"": true, "udp": true, "ws": true, "watch":
 //	item     = key "=" value | preset | "off"
 //
 // For example "lat=80,jitter=20,loss=2;watch:jitter=60;udp.out:bw=256k".
+// A preset starts from nothing: it clears what came before it for the
+// paths and directions its section covers, as "off" does.
 func parseNetsimSpec(text string) (*netsimSpec, error) {
 	spec := &netsimSpec{sections: map[string][]netsimAssign{}}
 	text = strings.TrimSpace(text)
@@ -214,6 +222,7 @@ func parseNetsimSpec(text string) (*netsimSpec, error) {
 				if !ok {
 					return nil, fmt.Errorf("netsim: unknown preset %q (presets: %s)", key, netsimPresetNames())
 				}
+				spec.sections[sel] = append(spec.sections[sel], netsimAssign{"off", ""})
 				for _, p := range strings.Split(preset, ",") {
 					k, v, _ := strings.Cut(p, "=")
 					spec.sections[sel] = append(spec.sections[sel], netsimAssign{k, v})
@@ -279,6 +288,8 @@ func netsimSelector(s string) (string, error) {
 // profile returns the effective profile of one direction of a section:
 // the assignments for all kinds, then all kinds in that direction, then the
 // section's, then the section's in that direction, later ones overriding.
+// So the more specific selector wins whatever the order of the sections:
+// "udp:lat=50;lat=10" gives udp 50 ms.
 func (s *netsimSpec) profile(section string, dir int) (netsimProfile, error) {
 	d := ".in"
 	if dir == netsimDirOut {
@@ -301,7 +312,16 @@ func (s *netsimSpec) profile(section string, dir int) (netsimProfile, error) {
 
 // has reports whether any section names path.
 func (s *netsimSpec) has(path string) bool {
-	return len(s.sections[path]) > 0 || len(s.sections[path+".in"]) > 0 || len(s.sections[path+".out"]) > 0
+	return s.names(path, netsimDirIn) || s.names(path, netsimDirOut)
+}
+
+// names reports whether a section names one direction of path.
+func (s *netsimSpec) names(path string, dir int) bool {
+	d := ".in"
+	if dir == netsimDirOut {
+		d = ".out"
+	}
+	return len(s.sections[path]) > 0 || len(s.sections[path+d]) > 0
 }
 
 // set applies one key=value to p.
@@ -560,6 +580,9 @@ func (s *netsimShaper) plan(now time.Time, size int) (at [2]time.Time, n int) {
 // describe is the link's profile as it applies: a stream has no duplicates
 // and no reordering, and its losses are retransmission delays.
 func (s *netsimShaper) describe() string {
+	if !s.p.active() {
+		return "none"
+	}
 	if !s.stream {
 		return s.p.String()
 	}
@@ -617,9 +640,18 @@ type netsimLink struct {
 	name string
 	mu   sync.Mutex
 	sh   *netsimShaper
+	// alt, on a websocket link, decides the fate of the watch stream's
+	// messages (submitFrame) when a watch section names the link's
+	// direction; nil: sh decides for them too. The two shapers share the
+	// link's one ordered stream (last), as a TCP connection has one.
+	alt  *netsimShaper
+	last time.Time
 	q    netsimQueue
 	seq  uint64
 	held int // bytes queued
+	// batch is the lowest submission number of the packets the goroutine
+	// is delivering, 0 when it delivers none (drain).
+	batch uint64
 
 	wake  chan struct{}
 	start sync.Once
@@ -632,10 +664,33 @@ func newNetsimLink(name string, sh *netsimShaper) *netsimLink {
 
 // submit takes ownership of pkt.
 func (l *netsimLink) submit(pkt []byte, deliver func([]byte)) {
+	l.submitAs(pkt, false, deliver)
+}
+
+// submitFrame submits a websocket text frame: alt decides a watch message's
+// fate when the link has one.
+func (l *netsimLink) submitFrame(frame []byte, deliver func([]byte)) {
+	l.submitAs(frame, l.alt != nil && netsimIsWatchFrame(frame), deliver)
+}
+
+func (l *netsimLink) submitAs(pkt []byte, watch bool, deliver func([]byte)) {
 	l.start.Do(func() { go l.run() })
 	now := time.Now()
 	l.mu.Lock()
-	at, n := l.sh.plan(now, len(pkt))
+	sh := l.sh
+	if watch && l.alt != nil {
+		sh = l.alt
+	}
+	at, n := sh.plan(now, len(pkt))
+	if l.alt != nil {
+		// One stream: nothing overtakes what was sent before it.
+		for i := 0; i < n; i++ {
+			if at[i].Before(l.last) {
+				at[i] = l.last
+			}
+			l.last = at[i]
+		}
+	}
 	if n > 0 && l.held+len(pkt)*n > netsimMaxQueued {
 		n = 0
 		if !l.full.Swap(true) {
@@ -665,8 +720,12 @@ func (l *netsimLink) run() {
 	for {
 		l.mu.Lock()
 		due := l.q.popDue(time.Now())
+		l.batch = 0
 		for _, it := range due {
 			l.held -= len(it.pkt)
+			if l.batch == 0 || it.seq < l.batch {
+				l.batch = it.seq
+			}
 		}
 		var next time.Time
 		if len(due) == 0 && l.q.Len() > 0 {
@@ -703,6 +762,64 @@ func (l *netsimLink) snapshot() netsimStats {
 	return l.sh.stats
 }
 
+func (l *netsimLink) altSnapshot() netsimStats {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.alt.stats
+}
+
+// netsimDrainMax bounds how long closing a shaped socket waits for what was
+// sent on it (drain).
+const netsimDrainMax = 2 * time.Second
+
+// drain waits until the link has delivered everything submitted to it so
+// far, or dropped it, for at most the latest such packet's delivery time
+// (and netsimDrainMax). Closing a shaped socket calls it first: data a real
+// network has taken is still delivered after the sender closes its socket
+// (the farewells a session sends as it ends, a websocket's last messages).
+// It must not be called from the link's own deliveries. nil: nothing.
+func (l *netsimLink) drain() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	last := l.seq
+	var latest time.Time
+	for _, it := range l.q {
+		if it.seq <= last && it.at.After(latest) {
+			latest = it.at
+		}
+	}
+	busy := l.batch != 0 && l.batch <= last
+	l.mu.Unlock()
+	if latest.IsZero() && !busy {
+		return
+	}
+	limit := time.Now().Add(netsimDrainMax)
+	if t := latest.Add(50 * time.Millisecond); !latest.IsZero() && t.Before(limit) {
+		limit = t
+	}
+	for l.pending(last) && time.Now().Before(limit) {
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// pending reports whether a packet submitted up to number last is still
+// queued or being delivered.
+func (l *netsimLink) pending(last uint64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.batch != 0 && l.batch <= last {
+		return true
+	}
+	for _, it := range l.q {
+		if it.seq <= last {
+			return true
+		}
+	}
+	return false
+}
+
 // netsimPair is the two directions of one kind; either may be nil.
 type netsimPair struct {
 	in, out *netsimLink
@@ -718,8 +835,10 @@ type netsimState struct {
 }
 
 // netsimPairFor returns the links of kind k, nil when nothing shapes it.
-// The watch kinds are nil without a watch section: the caller then uses the
-// carrier's (udp or ws).
+// The watch kind is nil without a watch section: the caller then uses the
+// carrier's (udp). With one, it is always there, each direction resolved:
+// the watch link, the udp link for a direction no watch section names, or
+// nil for an unshaped direction.
 func netsimPairFor(k netsimKind) *netsimPair {
 	s := netsim
 	if s == nil {
@@ -753,8 +872,17 @@ func netsimSetup(flag, env, cfg string) error {
 			continue
 		}
 		for d, l := range []*netsimLink{pr.in, pr.out} {
-			if l != nil {
-				log.Printf("netsim: %-9s %-3s %s", k, []string{"in", "out"}[d], l.sh.describe())
+			dir := []string{"in", "out"}[d]
+			switch {
+			case k == netsimWatchUDP && l != nil && l == st.pairs[netsimUDP].link(d):
+				log.Printf("netsim: %-9s %-3s as udp", k, dir)
+			case k == netsimWatchUDP && l == nil:
+				log.Printf("netsim: %-9s %-3s none", k, dir)
+			case l != nil:
+				log.Printf("netsim: %-9s %-3s %s", k, dir, l.sh.describe())
+				if l.alt != nil {
+					log.Printf("netsim: %-9s %-3s %s", "watch/ws", dir, l.alt.describe())
+				}
 			}
 		}
 	}
@@ -775,8 +903,8 @@ func newNetsimState(text string, epoch time.Time) (*netsimState, error) {
 	active := false
 	for k := netsimKind(0); k < netsimKinds; k++ {
 		sec := k.section()
-		if sec == "watch" && !spec.has("watch") {
-			continue // the carrier's links shape the watch stream
+		if sec == "watch" {
+			continue // below, once the carriers' links exist
 		}
 		pr := &netsimPair{}
 		for d := 0; d < 2; d++ {
@@ -800,45 +928,108 @@ func newNetsimState(text string, epoch time.Time) (*netsimState, error) {
 			active = true
 		}
 	}
+	if spec.has("watch") {
+		// Each direction of the watch stream on its own: the watch profile
+		// where a watch section names the direction (nothing when that
+		// profile is inactive, as after "watch:off"), else the carrier's.
+		wp := &netsimPair{}
+		for d := 0; d < 2; d++ {
+			dir := []string{"in", "out"}[d]
+			if !spec.names("watch", d) {
+				wp.setLink(d, st.pairs[netsimUDP].link(d))
+				continue
+			}
+			p, err := spec.profile("watch", d)
+			if err != nil {
+				return nil, err
+			}
+			if p.active() {
+				sh := newNetsimShaper(p, false, st.seed, uint64(netsimWatchUDP)*2+uint64(d)+1, epoch)
+				wp.setLink(d, newNetsimLink("watch/udp "+dir, sh))
+				active = true
+			}
+			// The websocket's watch messages: a second shaper on the ws
+			// link of that direction (an unshaped one when the watch profile
+			// is inactive), which then takes every frame so that the stream
+			// stays in order.
+			alt := newNetsimShaper(p, true, st.seed, uint64(netsimKinds)*2+uint64(d)+1, epoch)
+			ws := st.pairs[netsimWS].link(d)
+			if ws == nil {
+				if !p.active() {
+					continue // nothing shapes this direction of the websocket
+				}
+				ws = newNetsimLink("ws "+dir, newNetsimShaper(netsimProfile{Queue: netsimDefaultQueue}, true, st.seed, uint64(netsimWS)*2+uint64(d)+1, epoch))
+				if st.pairs[netsimWS] == nil {
+					st.pairs[netsimWS] = &netsimPair{}
+				}
+				st.pairs[netsimWS].setLink(d, ws)
+				active = true
+			}
+			ws.alt = alt
+		}
+		st.pairs[netsimWatchUDP] = wp
+	}
 	if !active {
 		return nil, nil
 	}
 	return st, nil
 }
 
+// link returns the pair's link of direction d; nil for a nil pair.
+func (pr *netsimPair) link(d int) *netsimLink {
+	if pr == nil {
+		return nil
+	}
+	if d == netsimDirIn {
+		return pr.in
+	}
+	return pr.out
+}
+
+func (pr *netsimPair) setLink(d int, l *netsimLink) {
+	if d == netsimDirIn {
+		pr.in = l
+	} else {
+		pr.out = l
+	}
+}
+
 // report logs what each link did, every 30 s while traffic flows.
 func (st *netsimState) report() {
 	last := map[string]netsimStats{}
 	for range time.Tick(30 * time.Second) {
+		logStats := func(name string, s netsimStats) {
+			if s.Packets == last[name].Packets {
+				return
+			}
+			last[name] = s
+			log.Printf("netsim %s: %d packets (%d B), lost %d, outage %d, queue drops %d, dup %d, retransmits %d",
+				name, s.Packets, s.Bytes, s.Lost, s.Outage, s.QueueDrop, s.Dup, s.Retrans)
+		}
 		for k := netsimKind(0); k < netsimKinds; k++ {
 			pr := st.pairs[k]
 			if pr == nil {
 				continue
 			}
-			for _, l := range []*netsimLink{pr.in, pr.out} {
-				if l == nil {
-					continue
+			for d, l := range []*netsimLink{pr.in, pr.out} {
+				if l == nil || (k == netsimWatchUDP && l == st.pairs[netsimUDP].link(d)) {
+					continue // the udp link's own line covers it
 				}
-				s := l.snapshot()
-				if s.Packets == last[l.name].Packets {
-					continue
+				logStats(l.name, l.snapshot())
+				if l.alt != nil {
+					logStats(l.name+" watch messages", l.altSnapshot())
 				}
-				last[l.name] = s
-				log.Printf("netsim %s: %d packets (%d B), lost %d, outage %d, queue drops %d, dup %d, retransmits %d",
-					l.name, s.Packets, s.Bytes, s.Lost, s.Outage, s.QueueDrop, s.Dup, s.Retrans)
 			}
 		}
 	}
 }
 
-// netsimWSPair picks the links for a websocket text frame: the watch links
-// for the watch stream's messages when a watch section exists, else the
-// websocket's.
-func netsimWSPair(frame []byte) *netsimPair {
-	if w := netsimPairFor(netsimWatchWS); w != nil && netsimIsWatchFrame(frame) {
-		return w
-	}
-	return netsimPairFor(netsimWS)
+// netsimWSLink returns the link that shapes direction d of the websocket's
+// text frames, nil when nothing does. Every frame of that direction goes
+// through it (submitFrame), the watch stream's messages too, so they stay
+// in the order the websocket carried them and are handled on one goroutine.
+func netsimWSLink(d int) *netsimLink {
+	return netsimPairFor(netsimWS).link(d)
 }
 
 // netsimIsWatchFrame reports whether a realtime message carries the watch
@@ -980,10 +1171,13 @@ func (c *netsimPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	return len(b), nil
 }
 
+// Close stops reads at once, and closes the socket once what was written
+// to it is out (netsimLink.drain).
 func (c *netsimPacketConn) Close() error {
 	var err error
 	c.once.Do(func() {
 		close(c.done)
+		c.out.drain()
 		err = c.PacketConn.Close()
 	})
 	return err
@@ -1137,11 +1331,15 @@ func (c *netsimConn) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// Close stops reads at once, and closes the connection once what was
+// written to it is out (netsimLink.drain), as a graceful TCP close
+// delivers what was sent before it.
 func (c *netsimConn) Close() error {
 	c.mu.Lock()
 	c.closed = true
 	c.mu.Unlock()
 	c.signal()
+	c.out.drain()
 	return c.Conn.Close()
 }
 

@@ -669,6 +669,9 @@ func (n *NakamaClient) disconnect(keepSession bool) {
 		n.closeOne.Do(func() { close(closed) })
 	}
 	if conn != nil {
+		// What the simulated network still holds of this connection goes
+		// out before the close frame (netsim.go).
+		netsimWSLink(netsimDirOut).drain()
 		n.writeMu.Lock()
 		_ = writeWebSocketFrame(conn, 0x8, nil)
 		n.writeMu.Unlock()
@@ -1527,14 +1530,10 @@ func (n *NakamaClient) writeLoop(conn net.Conn, closed <-chan struct{}, queue <-
 			if payload == nil {
 				continue
 			}
-			if pr := netsimWSPair(payload); pr != nil && pr.out != nil {
-				// The simulated network sends it later, in order (netsim.go).
-				pr.out.submit(payload, func(b []byte) {
-					select {
-					case <-closed:
-						return
-					default:
-					}
+			if l := netsimWSLink(netsimDirOut); l != nil {
+				// The simulated network sends it later, in order (netsim.go);
+				// disconnect waits for it before it closes the connection.
+				l.submitFrame(payload, func(b []byte) {
 					n.writeMu.Lock()
 					err := writeWebSocketFrame(conn, 0x1, b)
 					n.writeMu.Unlock()
@@ -1583,9 +1582,10 @@ func (n *NakamaClient) readLoop(conn net.Conn, reader *bufio.Reader, closed <-ch
 			if len(frame) == 0 {
 				break
 			}
-			if pr := netsimWSPair(frame); pr != nil && pr.in != nil {
-				// The simulated network delivers it later, in order (netsim.go).
-				pr.in.submit(frame, func(b []byte) {
+			if l := netsimWSLink(netsimDirIn); l != nil {
+				// The simulated network delivers it later, in order and on
+				// the link's goroutine, as it does every frame (netsim.go).
+				l.submitFrame(frame, func(b []byte) {
 					if n.isCurrentConn(conn) {
 						n.handleJSON(b)
 					}

@@ -388,6 +388,7 @@ Debug Options:
                         Presets: lan wifi 4g 3g transatlantic transpacific
                         congested bad outage. Sections apply to a path and/or
                         direction: udp: ws: watch: tcp: in: out: udp.out: ...
+                        (the more specific wins; watch:off exempts watching)
                         eg. -netsim "4g;watch:jitter=60;udp.out:loss=5"`
 					//ShowInfoDialog(text, "I.K.E.M.E.N Command line options")
 					fmt.Printf("I.K.E.M.E.N Command line options\n\n" + text + "\nPress ENTER to exit")

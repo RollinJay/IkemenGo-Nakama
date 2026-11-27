@@ -310,6 +310,8 @@ func (p *NakamaP2P) SetPurpose(purpose string) {
 	p.mu.Lock()
 	p.purpose = purpose
 	p.mu.Unlock()
+	// With a watch section, the watch pair resolves each direction on its
+	// own (netsimPairFor), a nil link there meaning unshaped.
 	if purpose == p2pPurposeWatch {
 		if pr := netsimPairFor(netsimWatchUDP); pr != nil {
 			p.sim.Store(pr)
@@ -1931,6 +1933,9 @@ func (p *NakamaP2P) State() string {
 func (p *NakamaP2P) Close() {
 	p.closeOnce.Do(func() {
 		close(p.closed)
+		// What the simulated network still holds of what the session sent
+		// (its farewells) goes out before the sockets close (netsim.go).
+		netsimOut(&p.sim).drain()
 		p.mu.Lock()
 		conn, conn6, relay, udpRelay, portMap := p.conn, p.conn6, p.relay, p.udpRelay, p.portMap
 		p.conn, p.conn6, p.relay, p.udpRelay, p.portMap = nil, nil, nil, nil, nil
