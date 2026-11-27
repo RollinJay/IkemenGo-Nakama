@@ -532,8 +532,8 @@ func TestLivePaceFPS(t *testing.T) {
 		{239, 63}, // 181 behind
 		{240, 60}, // 180 behind
 		{300, 60}, // 120 behind: on target
-		{360, 60}, // 60 behind
-		{361, 57}, // 59 behind
+		{301, 57}, // 119 behind: under the target
+		{360, 57}, // 60 behind
 		{420, 57}, // at the edge
 	} {
 		rf.liveFrame = c.frame
@@ -554,6 +554,91 @@ func TestLivePaceFPS(t *testing.T) {
 	live.liveFrame = 300 // 120 behind the live edge (600 - 180)
 	if got := live.livePaceFPS(); got != 60 {
 		t.Fatalf("after the end: %d", got)
+	}
+	// nor does it slow down for a cushion it no longer needs.
+	live.liveFrame = 400 // 20 behind
+	if got := live.livePaceFPS(); got != 60 {
+		t.Fatalf("after the end, near the edge: %d", got)
+	}
+}
+
+// livePaceFPS keeps a cushion near liveReplayTargetFrames when the players
+// run a little below 60 Hz and send 30-frame chunks: the spectator starts
+// just after a rebuffer, and after it has settled it never runs dry.
+func TestLivePaceSettlesNearTarget(t *testing.T) {
+	for _, playersHz := range []float64{58, 59.5, 60} {
+		b, rf := liveTestStream(t, liveReplayRebufferFrames)
+		rf.liveStarted = true
+		const (
+			stepUs   = 500
+			totalUs  = 240 * 1000000
+			settleUs = 120 * 1000000
+		)
+		sent := int32(liveReplayRebufferFrames)
+		nextView := 0.0
+		var sum, samples float64
+		minBehind, underruns := int32(1<<30), 0
+		for now := 0; now < totalUs; now += stepUs {
+			// The players' netTime: a chunk each time 30 frames are made.
+			for made := liveReplayRebufferFrames + int32(float64(now)*playersHz/1e6); made-sent >= 30; sent += 30 {
+				_ = b.ApplyChunk(testChunk("s", sent, 30))
+			}
+			if float64(now) < nextView {
+				continue
+			}
+			// The spectator's frame, at the speed livePaceFPS gives it.
+			behind := b.BufferedThrough() - rf.liveFrame
+			fps := rf.livePaceFPS()
+			nextView += 1e6 / float64(fps)
+			if now >= settleUs {
+				sum += float64(behind)
+				samples++
+				if behind < minBehind {
+					minBehind = behind
+				}
+			}
+			if rf.liveFrame >= b.BufferedThrough() {
+				if now >= settleUs {
+					underruns++
+				}
+				continue
+			}
+			rf.liveFrame++
+		}
+		mean := sum / samples
+		t.Logf("players at %.1f Hz: cushion mean %.0f min %d", playersHz, mean, minBehind)
+		if underruns > 0 || minBehind < liveReplayTargetFrames/2 ||
+			mean < liveReplayTargetFrames-30 || mean > liveReplayTargetFrames+45 {
+			t.Errorf("players at %.1f Hz: cushion mean %.0f min %d underruns %d, want about %d",
+				playersHz, mean, minBehind, underruns, liveReplayTargetFrames)
+		}
+	}
+}
+
+// The watch window keeps the fight's last frame only while a live replay
+// waits in the middle of the fight.
+func TestLiveHoldsFight(t *testing.T) {
+	b, rf := liveTestStream(t, 120)
+	if rf.liveHoldsFight() {
+		t.Fatal("holds a fight before the stream started")
+	}
+	rf.liveStarted = true
+	if rf.liveHoldsFight() {
+		t.Fatal("holds a fight before its first frame (Synchronize)")
+	}
+	rf.liveFrame = 60
+	if !rf.liveHoldsFight() {
+		t.Fatal("does not hold the fight while it waits mid-match")
+	}
+	b.ApplyEnd(ReplayStreamEnd{Stream: "s", FinalFrame: 120})
+	rf.liveEnded = true
+	if rf.liveHoldsFight() {
+		t.Fatal("holds the fight after the stream ended (a Turns match's next stream)")
+	}
+	rf.liveEnded = false
+	rf.fromFile = true
+	if rf.liveHoldsFight() {
+		t.Fatal("a match replay file held the fight")
 	}
 }
 

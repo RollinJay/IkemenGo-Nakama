@@ -137,10 +137,14 @@ func (rf *ReplayFile) liveCatchingUp() bool {
 	return rf.liveCatchUp
 }
 
-// livePaceFPS is the speed a live replay plays at: a little faster when it
-// is well behind liveReplayTargetFrames, a little slower when its cushion
-// runs low, so that it neither drifts into the live edge (and rebuffers) nor
-// falls further behind. The difference (5%) is not noticeable.
+// livePaceFPS is the speed a live replay plays at: a little slower whenever
+// it is closer to the newest frame received than liveReplayTargetFrames, a
+// little faster when it is well behind, so that it neither drifts into the
+// live edge (and rebuffers) nor falls further behind. The players' netTime
+// runs a little below 60 Hz, so a flat 60 at the target would drain the
+// cushion towards the edge; 57 under the target rebuilds it, and the
+// cushion settles there. The difference (5%) is not noticeable. An ended
+// stream has nothing left to wait for and does not slow down.
 func (rf *ReplayFile) livePaceFPS() int {
 	behind, ok := rf.liveBehind()
 	switch {
@@ -148,7 +152,10 @@ func (rf *ReplayFile) livePaceFPS() int {
 		return 60
 	case behind > liveReplayTargetFrames+60:
 		return 63
-	case behind < liveReplayTargetFrames/2:
+	case behind < liveReplayTargetFrames:
+		if _, ended := rf.liveBuffer.FinalFrame(); ended {
+			return 60
+		}
 		return 57
 	}
 	return 60
@@ -264,12 +271,25 @@ func (rf *ReplayFile) liveWaitFrame(sleep time.Duration) bool {
 		return liveWaitFrameHook(sleep)
 	}
 	if sys.watchWindow.active {
+		if rf.liveHoldsFight() {
+			return sys.watchHeldFrame() && !sys.watchStopRequested()
+		}
 		return sys.watchIdleFrame() && !sys.watchStopRequested()
 	}
 	if sleep > 0 {
 		time.Sleep(sleep)
 	}
 	return sys.eventUpdate() && !sys.esc
+}
+
+// liveHoldsFight reports whether a wait of the live replay is in the middle
+// of a fight that has drawn frames of the current stream: the watch window
+// then keeps the fight's last frame drawn (watchHeldFrame), as full screen
+// keeps it on screen, instead of going empty for a whole rebuffer. Before a
+// stream's first frame (loading, Synchronize, a Turns match's next stream)
+// the fight has nothing of its own to show.
+func (rf *ReplayFile) liveHoldsFight() bool {
+	return rf.isLiveStream() && rf.liveStarted && !rf.liveEnded && rf.liveFrame > 0
 }
 
 func (rf *ReplayFile) liveUpdate() bool {

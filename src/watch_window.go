@@ -43,7 +43,9 @@ import (
 //   - The watched match's music and its character and fight screen sounds
 //     play at the window's volume; the lobby's own sounds (Lua sndPlay) do not.
 //   - Loading and waiting for the stream keep the lobby running and drawn
-//     (watchIdleFrame), so the room never freezes.
+//     (watchIdleFrame), so the room never freezes. A live replay that waits
+//     in the middle of a fight keeps its last frame in the window
+//     (watchHeldFrame).
 type watchWindowState struct {
 	active bool
 	// The window in canvas pixels, and the game viewport the border path
@@ -511,6 +513,28 @@ func (s *System) watchIdleFrame() bool {
 		return s.eventUpdate()
 	}
 	s.watchIdleStep()
+	return s.await(s.gameRenderSpeed())
+}
+
+// watchHeldFrame is watchIdleFrame for a live replay that waits in the
+// middle of a fight (rebuffering, liveHoldsFight): the window keeps the
+// fight's last frame, drawn again from the state and sprites it was drawn
+// from (nothing steps while the replay waits), instead of going empty. It
+// returns false when the engine is closing.
+func (s *System) watchHeldFrame() bool {
+	if s.watchWindow.inHook {
+		return s.eventUpdate()
+	}
+	s.runWatchTick()
+	s.uiFrameCounter++
+	if s.frameSkip || s.window == nil || s.window.renderingPaused {
+		s.luaDiscardDrawQueue()
+	} else {
+		// The fight's own Lua draws were flushed with its frame; draws queued
+		// since are the lobby's tick's, which drawWatchCanvas drops as well.
+		s.luaDiscardDrawQueue()
+		s.renderFrame()
+	}
 	return s.await(s.gameRenderSpeed())
 }
 
