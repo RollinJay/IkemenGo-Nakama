@@ -223,6 +223,9 @@ type LobbyWatchFocusProperties struct {
 	Forward struct {
 		Key []string `ini:"key"`
 	} `ini:"forward"`
+	// Back to the menu bar, from the window and from the selected window;
+	// its buttons do not select the window (of the room menu's done.key,
+	// the others do).
 	Exit struct {
 		Key []string `ini:"key"`
 	} `ini:"exit"`

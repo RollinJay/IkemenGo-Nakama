@@ -516,7 +516,20 @@ func TestLobbyWatchFocusStateMachine(t *testing.T) {
 		check(tick(rs, true, 'D') == true and rs.focus == 'menu', 'down did not leave the window')
 		tick(rs, true, 'U')
 		check(tick(rs, true, 'm') == true and rs.focus == 'menu', 'cancel did not leave the window')
+		-- A kick (exit.key, also in done.key) goes back too, and does not
+		-- select the window.
+		tick(rs, true, 'U')
+		check(tick(rs, true, 'a') == true and rs.focus == 'menu', 'kick did not leave the window')
+		tick(rs, true, 'U')
+		check(tick(rs, true, 'x', 'c') == true and rs.focus == 'menu', 'kick with a punch did not leave')
 		check(count('setWatchFocus') == 0, 'selected without confirming')
+		local ks = I.keysWithout(keys.done.key, {'a', 'b', 'c'})
+		check(table.concat(ks, ',') == 'x,y,z,s', 'confirm keys ' .. table.concat(ks, ','))
+		-- Start confirms as a punch does.
+		tick(rs, true, 'U')
+		check(tick(rs, true, 's') == true and rs.focus == 'control', 'Start did not select')
+		check(tick(rs, true, 'c') == true and rs.focus == 'menu' and not focused, 'kick did not let go')
+		calls = {}
 		-- Confirming selects it, with the rewind and forward keys.
 		tick(rs, true, 'U')
 		check(tick(rs, true, 'x') == true and rs.focus == 'control', 'confirm did not select')

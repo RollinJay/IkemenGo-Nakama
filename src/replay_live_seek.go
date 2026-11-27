@@ -21,14 +21,17 @@ import (
 // window selected), the fight's state is saved every liveRewindInterval
 // frames (liveRewindIntervalFF while fast-forwarding; the engine's rollback
 // save states, as Replay++ does for replay files), up to liveRewindHistory
-// of them, with the stream frame each was saved at. They are dropped when
-// the stream closes or its match ends (liveSeekRelease), and in the window
-// when the viewer lets go of it: an unselected window saves nothing (each
-// save clones the whole fight, which Android and Fire TV pay for), so a
-// rewind in the window goes back at most to when it was selected. A rewind
-// keeps the viewer's own input and flags (liveViewerVars). A rewind loads
-// the newest saved state at least liveRewindStep frames back and moves the
-// stream's cursor (liveFrame) back to its frame; the inputs from there are
+// of them and liveRewindHistory*liveRewindInterval frames, with the stream
+// frame each was saved at. While the match plays in the lobby's watch window
+// unselected, a state is saved every liveRewindIntervalWindow frames (once a
+// second: each save clones the whole fight, which Android and Fire TV pay
+// for; and not while it catches up from further back than a rewind
+// reaches), so a viewer that has just selected the window can go back to
+// what it saw before it did. They are dropped when the stream closes or its
+// match ends (liveSeekRelease); letting go of the window keeps them. A
+// rewind keeps the viewer's own input and flags (liveViewerVars). A rewind
+// loads the newest saved state at least liveRewindStep frames back and
+// moves the stream's cursor (liveFrame) back to its frame; the inputs from there are
 // all still in the stream's buffer. The fight then plays forward from there
 // with the same inputs, which gives the same fight (the players' match is
 // deterministic).
@@ -37,8 +40,9 @@ import (
 // earlier round are dropped when a round starts, as Replay++ does: a round's
 // start reloads more than a save state restores), reaches at most
 // liveRewindHistory*liveRewindInterval frames back (30 s) and never past
-// the first state saved after the viewer started watching full screen (or
-// selected the window).
+// the first state saved in the round after the viewer started watching
+// (in an unselected window states are a second apart, so the first second
+// can be out of reach).
 // While back is held the fight holds still on the frame it went back to; a
 // press with nothing to go back to does not stop it.
 // A viewer that rewound does not catch up by itself (liveRewound): it keeps
@@ -50,7 +54,10 @@ const (
 	// saves a second as at 60 Hz, not four times as many (each clones the
 	// whole fight, stage included).
 	liveRewindIntervalFF = 60
-	liveRewindHistory    = 90
+	// While the match plays in the watch window unselected, a state every
+	// this many frames (once a second).
+	liveRewindIntervalWindow = 60
+	liveRewindHistory        = 90
 	// Frames each rewind step goes back; the first comes when back is
 	// pressed, then one every liveRewindRepeat frames once it has been held
 	// for liveRewindHoldDelay frames (wall clock).
@@ -189,14 +196,14 @@ func (ls *liveSeekState) reset(newMatch bool) {
 	ls.buffer = nil
 }
 
-// record saves the fight's state at rf's frame, every liveRewindInterval
-// frames, in round of match.
-func (ls *liveSeekState) record(rf *ReplayFile, round, match int32) {
+// record saves the fight's state at rf's frame, every interval frames, in
+// round of match.
+func (ls *liveSeekState) record(rf *ReplayFile, round, match, interval int32) {
 	if n := len(ls.history); n > 0 {
 		last := ls.history[n-1]
 		if last.round != round || last.match != match {
 			ls.clearHistory()
-		} else if rf.liveFrame <= last.frame || rf.liveFrame-last.frame < ls.interval(rf) {
+		} else if rf.liveFrame <= last.frame || rf.liveFrame-last.frame < interval {
 			return
 		}
 	}
@@ -210,7 +217,8 @@ func (ls *liveSeekState) record(rf *ReplayFile, round, match int32) {
 	ls.noteSave(time.Since(start))
 	ls.history = append(ls.history, &liveSnapshot{state: gs, id: id, frame: rf.liveFrame,
 		bits: rf.ibit, axes: rf.iaxes, round: round, match: match})
-	for len(ls.history) > liveRewindHistory {
+	for len(ls.history) > liveRewindHistory ||
+		rf.liveFrame-ls.history[0].frame > liveRewindHistory*liveRewindInterval {
 		ls.freeSaveState(ls.history[0].id)
 		ls.history[0].state = nil
 		ls.history = ls.history[1:]
@@ -350,8 +358,12 @@ func (w liveViewerVars) restore() {
 type liveSeekInput struct {
 	// Watching full screen (not in the lobby's watch window).
 	fullScreen bool
+	// Watching in the lobby's watch window, selected or not.
+	window bool
 	// Watching in the lobby's watch window, which the viewer selected.
 	windowFocused bool
+	// The fight is in a state a rewind can go back in (liveSeekValid).
+	valid bool
 	// And in the middle of a fight that can be rewound, with no menu open.
 	focused bool
 	// Back is held (and forward is not).
@@ -383,8 +395,16 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 	}
 	if !in.focused || !rf.liveStarted || rf.liveEnded {
 		ls.releaseHold()
-		if !in.fullScreen && !in.windowFocused {
-			// An unselected watch window has no controls and saves nothing.
+		if in.window && !in.windowFocused {
+			// An unselected watch window has no controls; it saves a
+			// state a second for when it is selected (not while it
+			// catches up from further back than a rewind reaches: those
+			// would be dropped before it got to the live edge).
+			if in.valid && in.running && rf.liveStarted && !rf.liveEnded && !liveSeekFarBehind(rf) {
+				ls.record(rf, in.round, in.match, liveRewindIntervalWindow)
+			}
+		} else if !in.fullScreen && !in.window {
+			// Not watching.
 			ls.clearHistory()
 		}
 		return
@@ -395,7 +415,7 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 			in.running = !sys.paused
 		}
 		if in.running {
-			ls.record(rf, in.round, in.match)
+			ls.record(rf, in.round, in.match, ls.interval(rf))
 		}
 		return
 	}
@@ -409,6 +429,13 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 		ls.rewindAndHold(rf, in) {
 		ls.repeatedAt = in.now
 	}
+}
+
+// liveSeekFarBehind reports whether rf catches up from further behind the
+// newest frame than a rewind reaches back.
+func liveSeekFarBehind(rf *ReplayFile) bool {
+	behind, ok := rf.liveBehind()
+	return ok && rf.liveCatchUp && behind > liveRewindHistory*liveRewindInterval
 }
 
 // rewindAndHold rewinds a step and, when it did, holds the fight still
@@ -484,11 +511,15 @@ func (s *System) liveSeekStep() {
 	}
 	in := liveSeekInput{now: time.Now(), round: s.roundNo, match: s.matchNo}
 	in.fullScreen = !s.watchWindow.active
+	in.window = s.watchWindow.active
 	in.windowFocused = s.watchWindow.active && s.watchFocused()
-	in.focused = s.liveControlsFocused() && s.liveSeekValid()
+	in.valid = s.liveSeekValid()
+	in.focused = s.liveControlsFocused() && in.valid
 	if in.focused {
 		back, forward := liveSeekKeys(s)
 		in.back = back && !forward
+		in.running = !s.paused
+	} else if in.window && in.valid {
 		in.running = !s.paused
 	}
 	liveSeek.step(rf, in)

@@ -2584,14 +2584,17 @@ end
 --
 -- While the match plays in the window, the cursor moves from the menu bar
 -- onto the window (room.watch.focus.enter.key, up by default) and back
--- (leave.key, or cancel). Confirming there (the room menu's done.key)
--- selects the window (setWatchFocus): the engine then rewinds the match
+-- (leave.key, exit.key or cancel). Confirming there (the room menu's
+-- done.key less exit.key's buttons, so that a kick only goes back) selects
+-- the window (setWatchFocus): the engine then rewinds the match
 -- while rewind.key is held and fast-forwards it up to the stream's cushion
 -- while forward.key is held, and the room's menus take no input. exit.key
 -- (the kicks by default), the room menu's cancel.key and Esc (Android's
 -- Back) give the cursor back to the menu bar; the match plays on from
 -- where it is (a rewound match catches up by itself as the engine paces
--- it). The match ending, or the window closing, does the same.
+-- it). The match ending, or the window closing, does the same. The engine
+-- keeps rewind points while the window plays unselected too (one a second),
+-- so a rewind just after selecting it reaches back before the selection.
 
 -- The window's state from the engine: selected, can be selected, and what
 -- its controls do ('rewind', 'forward', 'cushion' or '').
@@ -2601,6 +2604,24 @@ local function watchFocusState()
 	end
 	local focused, available, state = watchFocus()
 	return focused == true, available == true, state or ''
+end
+
+-- keys less the buttons in minus (key lists, as the screenpack gives them).
+local function keysWithout(keys, minus)
+	local out = {}
+	for _, k in ipairs(keys or {}) do
+		local found = false
+		for _, m in ipairs(minus or {}) do
+			if k == m then
+				found = true
+				break
+			end
+		end
+		if not found then
+			table.insert(out, k)
+		end
+	end
+	return out
 end
 
 -- Puts the cursor back on the menu bar when the window it was on stopped
@@ -2635,10 +2656,11 @@ local function watchFocusTick(rs, keys, watching)
 		end
 		return true
 	elseif rs.focus == 'window' then
-		if cancelPressed(keys) or pressed(fk.leave.key) then
+		-- exit.key goes back here too, so its buttons do not also confirm.
+		if cancelPressed(keys) or pressed(fk.leave.key) or pressed(fk.exit.key) then
 			snd(info().cancel.snd)
 			rs.focus = 'menu'
-		elseif pressed(keys.done.key) then
+		elseif pressed(keysWithout(keys.done.key, fk.exit.key)) then
 			if setWatchFocus(true, fk.rewind.key, fk.forward.key) then
 				snd(info().cursor.done.snd)
 				rs.focus = 'control'
@@ -3251,6 +3273,7 @@ lobby.internal = {
 	watchInRoom = watchInRoom,
 	syncWatchFocus = syncWatchFocus,
 	watchFocusTick = watchFocusTick,
+	keysWithout = keysWithout,
 	drawWatchFocus = drawWatchFocus,
 }
 

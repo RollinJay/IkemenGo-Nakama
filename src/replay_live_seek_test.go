@@ -390,18 +390,41 @@ func TestLiveRewindBounds(t *testing.T) {
 	}
 }
 
-// The lobby's watch window has no rewind: back is ignored and nothing is
-// saved.
+// The lobby's watch window, unselected, has no rewind: back is ignored. It
+// saves a state a second, for when it is selected.
 func TestLiveRewindNotInWindow(t *testing.T) {
 	_, rf := liveTestStream(t, 3000)
 	rf.liveStarted, rf.liveFrame = true, 1
 	ls, f := newFakeSeek(t)
-	window := liveSeekInput{fullScreen: false, focused: false, back: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	window := liveSeekInput{window: true, valid: true, back: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	// Nothing while it catches up from further back than a rewind reaches.
+	rf.liveCatchUp = true
+	play(ls, rf, 120, window)
+	if f.saved != 0 {
+		t.Fatalf("saved %d states catching up from far behind", f.saved)
+	}
+	rf.liveCatchUp, rf.liveFrame = false, 1
 	play(ls, rf, 300, window)
-	if f.saved != 0 || f.loaded != 0 || sys.paused || rf.liveFrame != 301 || rf.liveRewound {
+	if f.saved != 5 || f.loaded != 0 || sys.paused || rf.liveFrame != 301 || rf.liveRewound {
 		t.Fatalf("window: saved %d loaded %d paused %v frame %d", f.saved, f.loaded, sys.paused, rf.liveFrame)
 	}
-	// Leaving full screen drops the history and lets go of a hold.
+	// Nothing while the fight cannot be rewound (between rounds,
+	// rebuffering), and what was saved stays.
+	wait := window
+	wait.valid = false
+	play(ls, rf, 120, wait)
+	if f.saved != 5 || len(ls.history) != 5 {
+		t.Fatalf("window not valid: saved %d history %d", f.saved, len(ls.history))
+	}
+	// At most liveRewindHistory*liveRewindInterval frames (30 s) back.
+	play(ls, rf, 3000, window)
+	n := len(ls.history)
+	if span := ls.history[n-1].frame - ls.history[0].frame; n != 31 || span > liveRewindHistory*liveRewindInterval {
+		t.Fatalf("window history %d states over %d frames", n, span)
+	}
+	ls.clearHistory()
+	rf.liveFrame = 1
+	// Not watching drops the history and lets go of a hold.
 	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2100, 0)}
 	play(ls, rf, 200, full)
 	press := full
@@ -410,7 +433,7 @@ func TestLiveRewindNotInWindow(t *testing.T) {
 	if !sys.paused {
 		t.Fatal("not held")
 	}
-	ls.step(rf, window)
+	ls.step(rf, liveSeekInput{round: 1, match: 1, now: time.Unix(2200, 0)})
 	if sys.paused || len(ls.history) != 0 {
 		t.Fatalf("after leaving full screen: paused %v history %d", sys.paused, len(ls.history))
 	}
@@ -718,7 +741,7 @@ func TestLiveRewindInSelectedWindow(t *testing.T) {
 	_, rf := liveTestStream(t, 3000)
 	rf.liveStarted, rf.liveFrame = true, 1
 	ls, f := newFakeSeek(t)
-	sel := liveSeekInput{windowFocused: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	sel := liveSeekInput{window: true, windowFocused: true, valid: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
 	play(ls, rf, 200, sel)
 	if f.saved != 10 {
 		t.Fatalf("selected window saved %d states in 200 frames, want 10", f.saved)
@@ -740,17 +763,44 @@ func TestLiveRewindInSelectedWindow(t *testing.T) {
 	if sys.paused || len(ls.history) == 0 || len(ls.history) > kept {
 		t.Fatalf("rebuffering: paused %v history %d (had %d)", sys.paused, len(ls.history), kept)
 	}
-	// Leaving the window (exit, the match ended): the history goes.
+	// Letting go of the window: the hold goes, the history stays (and
+	// grows a state a second).
 	play(ls, rf, 60, sel)
 	ls.step(rf, press)
-	left := liveSeekInput{round: 1, match: 1, now: time.Unix(2100, 0)}
+	kept = len(ls.history)
+	left := liveSeekInput{window: true, valid: true, round: 1, match: 1, now: time.Unix(2100, 0)}
 	ls.step(rf, left)
-	if sys.paused || len(ls.history) != 0 {
-		t.Fatalf("after leaving the window: paused %v history %d", sys.paused, len(ls.history))
+	if sys.paused || len(ls.history) != kept {
+		t.Fatalf("after leaving the window: paused %v history %d (had %d)", sys.paused, len(ls.history), kept)
 	}
 	// The position it rewound to stays: no jump back to live.
 	if !rf.liveRewound {
 		t.Fatal("leaving the window jumped back to live")
+	}
+}
+
+// A window selected after it played a while unselected rewinds at once, to
+// what was saved before it was selected.
+func TestLiveRewindRightAfterSelecting(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	window := liveSeekInput{window: true, valid: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	play(ls, rf, 600, window)
+	if f.saved != 10 {
+		t.Fatalf("unselected window saved %d states in 600 frames, want 10", f.saved)
+	}
+	press := window
+	press.windowFocused, press.focused, press.back = true, true, true
+	ls.step(rf, press)
+	if !rf.liveRewound || f.loaded != 1 || rf.liveFrame > 601-liveRewindStep || rf.liveFrame < 601-liveRewindStep-liveRewindIntervalWindow {
+		t.Fatalf("first press after selecting: frame %d loads %d", rf.liveFrame, f.loaded)
+	}
+	// Held, it goes back to the oldest state saved unselected.
+	press.now = time.Unix(2100, 0)
+	play(ls, rf, 600, press)
+	if rf.liveFrame != 1 {
+		t.Fatalf("held: frame %d, want 1", rf.liveFrame)
 	}
 }
 
