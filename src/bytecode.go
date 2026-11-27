@@ -646,6 +646,7 @@ const (
 	OC_const_stagevar_scaling_botscale
 	OC_const_stagevar_bound_screenleft
 	OC_const_stagevar_bound_screenright
+	OC_const_stagevar_bound_mugencompat
 	OC_const_stagevar_stageinfo_autoturn
 	OC_const_stagevar_stageinfo_localcoord_x
 	OC_const_stagevar_stageinfo_localcoord_y
@@ -1276,6 +1277,7 @@ const (
 	OC_ex3_animloopcount
 	OC_ex3_animprefix
 	OC_ex3_inrunstate
+	OC_ex3_mugencompat
 )
 
 type StringPool struct {
@@ -3256,6 +3258,8 @@ func (be BytecodeExp) run_const(c *Char, i *int, oc *Char) {
 		sys.bcStack.PushI(int32(float32(sys.stage.screenleft) * sys.stage.localscl / oc.localscl))
 	case OC_const_stagevar_bound_screenright:
 		sys.bcStack.PushI(int32(float32(sys.stage.screenright) * sys.stage.localscl / oc.localscl))
+	case OC_const_stagevar_bound_mugencompat:
+		sys.bcStack.PushF(sys.stage.mugenCompat.triggerValue())
 	case OC_const_stagevar_stageinfo_autoturn:
 		sys.bcStack.PushB(sys.stage.autoturn)
 	case OC_const_stagevar_stageinfo_localcoord_x:
@@ -4947,6 +4951,8 @@ func (be BytecodeExp) run_ex3(c *Char, i *int, oc *Char) {
 		}
 	case OC_ex3_inrunstate:
 		sys.bcStack.PushB(c.inRunState)
+	case OC_ex3_mugencompat:
+		sys.bcStack.PushF(c.mugenCompatMode().triggerValue())
 	default:
 		LogMessage("%v", be[*i-1])
 		c.panic("Invalid bytecode OpCode encountered")
@@ -17082,6 +17088,7 @@ type StateBytecode struct {
 	block        StateBlock
 	ctrlsps      []int32
 	numVars      int32
+	mugenCompat  MugenCompat // StateDef mugencompat: push and corner rules while in this state
 }
 
 // StateDef bytecode creation function

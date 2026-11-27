@@ -9752,6 +9752,10 @@ func triggerFunctions(l *lua.LState) {
 			l.Push(lua.LBool(sys.debugWC.asf(ASF_sizepushonly)))
 		case "nodestroyself":
 			l.Push(lua.LBool(sys.debugWC.asf(ASF_nodestroyself)))
+		case "mugencompat":
+			l.Push(lua.LBool(sys.debugWC.asf(ASF_mugencompat)))
+		case "nomugencompat":
+			l.Push(lua.LBool(sys.debugWC.asf(ASF_nomugencompat)))
 		// GlobalSpecialFlag (Mugen)
 		case "globalnoko":
 			l.Push(lua.LBool(sys.gsf(GSF_globalnoko)))

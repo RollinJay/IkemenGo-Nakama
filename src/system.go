@@ -5279,6 +5279,7 @@ type SelectChar struct {
 	scp           *SelectCharParams
 	preloadAnim   string
 	preloadSprite string
+	mugenCompat   MugenCompat // [Info] mugencompat, for the netplay content check
 }
 
 func newSelectChar() *SelectChar {
@@ -5303,6 +5304,7 @@ type SelectStage struct {
 	music           Music
 	ssp             *SelectStageParams
 	preloadSprite   string
+	mugenCompat     MugenCompat // [Bound] mugencompat, for the netplay content check
 }
 
 func newSelectStage() *SelectStage {
@@ -5987,6 +5989,10 @@ func (s *Select) AddChar(def string) *SelectChar {
 
 		switch baseName {
 		case "info":
+			// The engine reads mugencompat from the first plain [Info] only
+			if !isLan && info {
+				sc.mugenCompat, _ = parseMugenCompat(isec["mugencompat"])
+			}
 			if (isLan && lanInfo) || (!isLan && info) {
 				if isLan {
 					lanInfo = false
@@ -6257,6 +6263,11 @@ func (s *Select) AddStage(def string) (*SelectStage, error) {
 				}
 				bgdef = false
 				spr = isec["spr"]
+			}
+
+		case "bound":
+			if !isLan && ss.mugenCompat == MugenCompatUnset {
+				ss.mugenCompat, _ = parseMugenCompat(isec["mugencompat"])
 			}
 
 		case "stageinfo":

@@ -1975,6 +1975,16 @@ func (s *System) currentContentFingerprint() string {
 	// real match. Hash the roster definition instead.
 	writeFile("select.def", s.motif.Files.Select)
 
+	// mugencompat lives in each character's and stage's own .def, which the
+	// digest does not cover, and it changes how players push and meet the
+	// screen edge, so peers must agree on it. Hash the value of every roster
+	// entry that sets one (by roster position, as select.def fixes the order).
+	// Nothing is added when no entry sets one, so the digest of content that
+	// does not use the feature is unchanged.
+	if roster := s.mugenCompatRoster(); roster != "" {
+		writeField("mugencompat", roster)
+	}
+
 	// Common FightFX affect the match environment even though no character
 	// owns them: those the fight screen loads at startup, and the configured
 	// Common.Fx, which the first match loads and which then stay loaded. The

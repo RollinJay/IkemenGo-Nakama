@@ -109,6 +109,8 @@ const (
 	ASF_runlast
 	ASF_sizepushonly
 	ASF_nodestroyself
+	ASF_mugencompat   // Push and corner rules of a MUGEN version this frame (see mugencompat.go)
+	ASF_nomugencompat // IKEMEN push and corner rules this frame, whatever the state or character asks
 )
 
 type GlobalSpecialFlag uint32
@@ -3475,6 +3477,7 @@ func loadMovelists(def string, is IniSection) map[int]string {
 
 type CharGlobalInfo struct {
 	def                string
+	mugenCompat        MugenCompat // [Info] mugencompat: push and corner rules of a MUGEN version
 	name               string
 	nameLow            string
 	displayname        string
@@ -10045,6 +10048,12 @@ func (c *Char) checkCornerPush() (pushDist float32, pushMul float32) {
 		// In Ikemen, this threshold is obsolete
 		getterNextPos := (getter.pos[0] + getter.vel[0]*getter.facing) * getter.localscl
 		getterCornered := getterNextPos <= sys.xmin || getterNextPos >= sys.xmax
+		// With MUGEN rules (mugencompat) the target also counts as cornered
+		// within that version's few pixels of the screen bound. Whether the
+		// hit gives cornerpush at all was decided when it landed
+		if m := c.mugenCompatMode(); m.isMugen() && !getterCornered {
+			getterCornered = mugenCornered(m, getter)
+		}
 
 		if !getterCornered || !getter.trackableByCamera() || !getter.csf(CSF_screenbound) {
 			continue
@@ -10340,16 +10349,30 @@ func (c *Char) xScreenBound() {
 	x := c.pos[0]
 	before := x
 
+	stageMode := sys.stage.mugenCompat
+
 	if !c.csf(CSF_screenbound) {
+		// A stage in a MUGEN mode keeps players inside its left/right bound
+		// even with ScreenBound off, as that version did
+		if stageMode.isMugen() && c.mugenStageClampAlways(stageMode) {
+			x = Clamp(x, sys.stage.leftbound*sys.stage.localscl/c.localscl, sys.stage.rightbound*sys.stage.localscl/c.localscl)
+			if x != before {
+				c.setPosX(x, true)
+			}
+		}
 		return
 	}
 
 	if c.trackableByCamera() {
-		min, max := c.widthEdge[0], -c.widthEdge[1]
-		if c.facing > 0 {
-			min, max = -max, -min
+		if stageMode.isMugen() {
+			x = c.mugenScreenClamp(stageMode, x)
+		} else {
+			min, max := c.widthEdge[0], -c.widthEdge[1]
+			if c.facing > 0 {
+				min, max = -max, -min
+			}
+			x = Clamp(x, min+sys.xmin/c.localscl, max+sys.xmax/c.localscl)
 		}
-		x = Clamp(x, min+sys.xmin/c.localscl, max+sys.xmax/c.localscl)
 	}
 
 	// Clamp to the stage's left/rightbound limits
@@ -12286,6 +12309,13 @@ func (c *Char) hitResultCheck(getter *Char, proj *Projectile, hitTraded bool) (h
 		case ST_A:
 			c.mhv.cornerpush_veloff = hd.airguard_cornerpush_veloff * c.facing
 			c.mhv.cornerpush_velmul = hd.airguard_cornerpush_velmul
+		}
+	}
+	// With MUGEN rules (mugencompat) cornerpush is only given when the target
+	// is already in the corner as the hit lands
+	if hitResult > 0 && !isProjectile && getter.isPlayerType() {
+		if m := c.mugenCompatMode(); m.isMugen() && !mugenCornered(m, getter) {
+			c.mhv.cornerpush_veloff = 0
 		}
 	}
 	invertXvel(byf)
@@ -14565,7 +14595,10 @@ func (cl *CharList) hitDetectionProjectile(getter *Char) {
 	}
 }
 
-func (cl *CharList) pushDetection(c *Char) {
+// pushDetection pushes c away from the players after it in the list.
+// secondPass is MUGEN's push pass after hit detection: it only handles pairs
+// that use MUGEN rules (see mugencompat.go).
+func (cl *CharList) pushDetection(c *Char, secondPass bool) {
 	// Stop outer loop if char can't push at all
 	if !c.csf(CSF_playerpush) || c.scf(SCF_standby) || c.scf(SCF_disabled) {
 		return
@@ -14594,6 +14627,20 @@ func (cl *CharList) pushDetection(c *Char) {
 			if c.pushAffectTeam < 0 || getter.pushAffectTeam < 0 {
 				continue
 			}
+		}
+
+		// MUGEN version rules (opt-in, mugencompat). They apply only in 2D and
+		// when PlayerPush priority is equal: priority is an IKEMEN feature and
+		// keeps its meaning. The size box gate below is skipped too, because
+		// MUGEN only asks for Clsn2 overlap and a height rule
+		if !sys.zEnabled() && c.pushPriority == getter.pushPriority {
+			if m := mugenCompatPair(c, getter); m.isMugen() {
+				cl.mugenPush(c, getter, m)
+				continue
+			}
+		}
+		if secondPass {
+			continue
 		}
 
 		// Get size boxes
@@ -14971,7 +15018,7 @@ func (cl *CharList) collisionDetection() {
 	// https://github.com/ikemen-engine/Ikemen-GO/issues/1941
 	// It doesn't need to run in "sortedOrder", but it should be harmless
 	for _, idx := range sortedOrder {
-		cl.pushDetection(cl.runOrder[idx])
+		cl.pushDetection(cl.runOrder[idx], false)
 	}
 
 	// Rebind players if necessary
@@ -14990,6 +15037,15 @@ func (cl *CharList) collisionDetection() {
 	// Player hit detection
 	for _, idx := range sortedOrder {
 		cl.hitDetectionPlayer(cl.runOrder[idx])
+	}
+
+	// MUGEN pushes a second time after hit detection. Only pairs that use
+	// MUGEN rules (mugencompat) take part, so IKEMEN pairs are unchanged
+	if cl.anyMugenCompat() {
+		for _, idx := range sortedOrder {
+			cl.pushDetection(cl.runOrder[idx], true)
+		}
+		cl.rebindIfPushed()
 	}
 
 	// Projectile hit detection
