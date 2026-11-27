@@ -28,7 +28,8 @@ const (
 	liveCushionCap    = 300
 	liveCushionMargin = 2 * replayStreamChunkFrames
 	// Frames a second the requirement of a long wait decays by: a 2.5 s
-	// stall (210 frames) is back at the floor after 90 s of good network.
+	// stall (210 frames) is back at the floor after 90 s of good network,
+	// and one of 4 s or longer (the cap) after 180 s.
 	liveCushionDecay = 1.0
 	// A rebuffer waits for this many frames fewer than the target (as the
 	// fixed 90 against 120 did), and never fewer than
@@ -55,7 +56,10 @@ func liveCushionNeed(gap time.Duration) float64 {
 func (c *liveCushion) observe(now time.Time) {
 	if !c.lastAdvance.IsZero() && now.After(c.lastAdvance) {
 		gap := now.Sub(c.lastAdvance)
-		if need := liveCushionNeed(gap); need > c.current(now) {
+		// Capped as it is stored, so a long stall decays from the cap (back
+		// at the floor (liveCushionCap-liveCushionFloor)/liveCushionDecay
+		// seconds later), not from the frames it needed.
+		if need := math.Min(liveCushionNeed(gap), liveCushionCap); need > c.current(now) {
 			c.peak, c.peakAt, c.worstGap = need, now, gap
 		}
 	}

@@ -82,6 +82,33 @@ func TestLiveCushionAdapts(t *testing.T) {
 	if got := b.CushionTarget(); got != liveCushionCap {
 		t.Fatalf("after a 10 s stall: %d, want the cap %d", got, liveCushionCap)
 	}
+	// It decays from the cap, not from the 660 frames the stall needed.
+	feedEvery(b, c, &next, 6, 500*time.Millisecond)
+	if got := b.CushionTarget(); got >= liveCushionCap || got < liveCushionCap-4 {
+		t.Fatalf("3 s after a 10 s stall: %d, want just under the cap", got)
+	}
+	// A second long stall while it decays tops it up to the cap again.
+	feedEvery(b, c, &next, 1, 8*time.Second)
+	if got := b.CushionTarget(); got != liveCushionCap {
+		t.Fatalf("after another stall: %d, want the cap", got)
+	}
+	stalled := c.t
+	feedEvery(b, c, &next, 2*170, 500*time.Millisecond)
+	if got := b.CushionTarget(); got < liveCushionFloor+8 || got > liveCushionFloor+12 {
+		t.Fatalf("%v after the stall: %d, want about %d", c.t.Sub(stalled), got, liveCushionFloor+10)
+	}
+	feedEvery(b, c, &next, 2*10, 500*time.Millisecond)
+	if got := b.CushionTarget(); got != liveCushionFloor {
+		t.Fatalf("%v after the stall: %d, want the floor", c.t.Sub(stalled), got)
+	}
+	// One near the stall limit decays the same way.
+	feedEvery(b, c, &next, 1, 19*time.Second)
+	stalled = c.t
+	feedEvery(b, c, &next, 2*180, 500*time.Millisecond)
+	if got := b.CushionTarget(); got != liveCushionFloor {
+		t.Fatalf("180 s after a 19 s stall: %d, want the floor", got)
+	}
+	feedEvery(b, c, &next, 1, 10*time.Second)
 
 	// A Turns match's next stream starts with what this one learnt; its
 	// header's delay is not a wait.
@@ -418,5 +445,130 @@ func TestLiveRewindForgetsOtherStreams(t *testing.T) {
 	ls.step(nil, full)
 	if ls.file != nil || len(ls.history) != 0 {
 		t.Fatal("kept a history after the replay closed")
+	}
+}
+
+// A press of back with nothing to go back to leaves the fight running.
+func TestLiveRewindPressWithNothingSaved(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	press := full
+	press.back = true
+	// Held from entering full screen: no state saved before this frame.
+	play(ls, rf, 60, press)
+	if sys.paused || f.loaded != 0 || rf.liveFrame != 61 {
+		t.Fatalf("nothing saved: paused %v loads %d frame %d", sys.paused, f.loaded, rf.liveFrame)
+	}
+	// Once there is, a press (held) goes back and holds.
+	play(ls, rf, 100, full)
+	play(ls, rf, 1, press)
+	if !sys.paused || f.loaded != 1 {
+		t.Fatalf("press: paused %v loads %d", sys.paused, f.loaded)
+	}
+	play(ls, rf, 1, full)
+	// At the oldest saved state, a new press does not freeze the fight.
+	for len(ls.history) > 1 {
+		ls.history = ls.history[1:]
+	}
+	rf.liveFrame = ls.history[0].frame
+	play(ls, rf, 30, press)
+	if sys.paused || f.loaded != 1 {
+		t.Fatalf("at the oldest: paused %v loads %d", sys.paused, f.loaded)
+	}
+}
+
+// A rewind keeps the viewer's side of the system (keys, UI input, pause,
+// Esc, quit) as it is, not as it was when the state was saved.
+func TestLiveRewindKeepsViewerState(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, _ := newFakeSeek(t)
+	old := sys.SystemStateVars
+	t.Cleanup(func() { sys.SystemStateVars = old })
+	// The load copies the saved SystemStateVars, as GameState.LoadState does.
+	ls.load = func(gs *GameState, _ int) {
+		sys.keyInput, sys.keyString, sys.keyInputFresh = KeyEnter, "a", true
+		sys.uiLastInputToken, sys.uiConsumeInputFrame, sys.uiFrameCounter = "a", 7, 7
+		sys.gameEnd, sys.frameStepFlag, sys.esc = false, true, false
+		sys.roundNo = 9
+	}
+	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	play(ls, rf, 200, full)
+	sys.keyInput, sys.keyString, sys.keyInputFresh = KeyUnknown, "", false
+	sys.uiLastInputToken, sys.uiConsumeInputFrame, sys.uiFrameCounter = "", 0, 500
+	sys.gameEnd, sys.frameStepFlag, sys.esc = true, false, true
+	if !ls.rewind(rf, liveRewindStep, 1, 1) {
+		t.Fatal("no rewind")
+	}
+	if sys.keyInput != KeyUnknown || sys.keyString != "" || sys.keyInputFresh ||
+		sys.uiLastInputToken != "" || sys.uiConsumeInputFrame != 0 || sys.uiFrameCounter != 500 ||
+		!sys.gameEnd || sys.frameStepFlag || !sys.esc {
+		t.Fatalf("viewer state rolled back: %+v", saveLiveViewerVars())
+	}
+	if sys.roundNo != 9 {
+		t.Fatal("the fight's state was not loaded")
+	}
+}
+
+// Fast-forwarding saves a state every liveRewindIntervalFF frames.
+func TestLiveRewindSavesLessWhileFastForwarding(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	rf.liveFastForward = true
+	play(ls, rf, 240, full)
+	if f.saved != 4 {
+		t.Fatalf("fast-forwarding: %d saves in 240 frames, want 4", f.saved)
+	}
+	rf.liveFastForward = false
+	play(ls, rf, 240, full)
+	if f.saved != 4+12 {
+		t.Fatalf("at 60 Hz: %d saves in all, want 16", f.saved)
+	}
+}
+
+// The saved states go when the live replay closes or its match ends, not
+// at the next match.
+func TestLiveRewindReleasedWhenWatchingEnds(t *testing.T) {
+	_, rf := liveTestStream(t, 3000)
+	rf.liveStarted, rf.liveFrame = true, 1
+	ls, f := newFakeSeek(t)
+	oldSeek := liveSeek
+	t.Cleanup(func() { liveSeek = oldSeek })
+	full := liveSeekInput{fullScreen: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+
+	// Closing another replay leaves the history alone.
+	liveSeek = *ls
+	play(&liveSeek, rf, 200, full)
+	_, other := liveTestStream(t, 300)
+	other.Close()
+	if len(liveSeek.history) == 0 {
+		t.Fatal("history dropped when another replay closed")
+	}
+	// Closing the watched one drops it, and lets go of a hold.
+	press := full
+	press.back = true
+	liveSeek.step(rf, press)
+	if !sys.paused {
+		t.Fatal("not held")
+	}
+	saved := f.saved
+	rf.Close()
+	if len(liveSeek.history) != 0 || liveSeek.file != nil || liveSeek.buffer != nil || sys.paused || liveSeek.paused {
+		t.Fatalf("after close: history %d file %v paused %v", len(liveSeek.history), liveSeek.file != nil, sys.paused)
+	}
+	if f.freed != saved {
+		t.Fatalf("freed %d of %d saved states", f.freed, saved)
+	}
+	// The end of a match (runMatch) drops it too.
+	_, rf2 := liveTestStream(t, 3000)
+	rf2.liveStarted, rf2.liveFrame = true, 1
+	play(&liveSeek, rf2, 200, full)
+	liveSeekRelease(nil)
+	if len(liveSeek.history) != 0 || liveSeek.file != nil {
+		t.Fatal("history kept after the match")
 	}
 }

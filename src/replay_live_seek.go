@@ -14,9 +14,12 @@ import (
 //
 // A live stream only carries inputs: the game state at an earlier frame is
 // not in it. So, while the viewer watches full screen, the fight's state is
-// saved every liveRewindInterval frames (the engine's rollback save states,
-// as Replay++ does for replay files), up to liveRewindHistory of them, with
-// the stream frame each was saved at. A rewind loads the newest saved state
+// saved every liveRewindInterval frames (liveRewindIntervalFF while
+// fast-forwarding; the engine's rollback save states, as Replay++ does for
+// replay files), up to liveRewindHistory of them, with the stream frame each
+// was saved at. They are dropped when the stream closes or its match ends
+// (liveSeekRelease). A rewind keeps the viewer's own input and flags
+// (liveViewerVars). A rewind loads the newest saved state
 // at least liveRewindStep frames back and moves the stream's cursor
 // (liveFrame) back to its frame; the inputs from there are all still in the
 // stream's buffer. The fight then plays forward from there with the same
@@ -27,13 +30,18 @@ import (
 // start reloads more than a save state restores), reaches at most
 // liveRewindHistory*liveRewindInterval frames back (30 s) and never past
 // the first state saved after the viewer started watching full screen.
-// While back is held the fight holds still on the frame it went back to.
+// While back is held the fight holds still on the frame it went back to; a
+// press with nothing to go back to does not stop it.
 // A viewer that rewound does not catch up by itself (liveRewound): it keeps
 // its place, plays a little faster than 60 Hz as any spectator well behind
 // does (livePaceFPS), and can fast-forward back up to the cushion.
 const (
 	liveRewindInterval = 20
-	liveRewindHistory  = 90
+	// While fast-forwarding, a state every this many frames: the same
+	// saves a second as at 60 Hz, not four times as many (each clones the
+	// whole fight, stage included).
+	liveRewindIntervalFF = 60
+	liveRewindHistory    = 90
 	// Frames each rewind step goes back; the first comes when back is
 	// pressed, then one every liveRewindRepeat frames once it has been held
 	// for liveRewindHoldDelay frames (wall clock).
@@ -68,6 +76,14 @@ type liveSeekState struct {
 	repeatedAt time.Time
 	// The rewind hold paused the fight (sys.paused), and lets it go.
 	paused bool
+	// The press found nothing to go back to: the rest of the hold does
+	// nothing (the fight runs on).
+	missed bool
+	// What the saves cost, logged every liveRewindHistory saves (to measure
+	// on slow devices).
+	saves    int
+	saveTime time.Duration
+	saveMax  time.Duration
 
 	// The engine's save states; tests replace them.
 	save     func(id int) *GameState
@@ -143,6 +159,7 @@ func (ls *liveSeekState) releaseHold() {
 		ls.paused = false
 	}
 	ls.held = 0
+	ls.missed = false
 	ls.pressedAt, ls.repeatedAt = time.Time{}, time.Time{}
 }
 
@@ -170,22 +187,47 @@ func (ls *liveSeekState) record(rf *ReplayFile, round, match int32) {
 		last := ls.history[n-1]
 		if last.round != round || last.match != match {
 			ls.clearHistory()
-		} else if rf.liveFrame <= last.frame || rf.liveFrame-last.frame < liveRewindInterval {
+		} else if rf.liveFrame <= last.frame || rf.liveFrame-last.frame < ls.interval(rf) {
 			return
 		}
 	}
 	ls.nextID++
 	id := ls.nextID
+	start := time.Now()
 	gs := ls.saveState(id)
 	if gs == nil {
 		return
 	}
+	ls.noteSave(time.Since(start))
 	ls.history = append(ls.history, &liveSnapshot{state: gs, id: id, frame: rf.liveFrame,
 		bits: rf.ibit, axes: rf.iaxes, round: round, match: match})
 	for len(ls.history) > liveRewindHistory {
 		ls.freeSaveState(ls.history[0].id)
 		ls.history[0].state = nil
 		ls.history = ls.history[1:]
+	}
+}
+
+// interval is how many frames apart record saves states.
+func (ls *liveSeekState) interval(rf *ReplayFile) int32 {
+	if rf.liveFastForward {
+		return liveRewindIntervalFF
+	}
+	return liveRewindInterval
+}
+
+// noteSave adds a save that took d to the cost logged every
+// liveRewindHistory saves.
+func (ls *liveSeekState) noteSave(d time.Duration) {
+	ls.saves++
+	ls.saveTime += d
+	if d > ls.saveMax {
+		ls.saveMax = d
+	}
+	if ls.saves >= liveRewindHistory {
+		log.Printf("Live replay rewind: %d states saved, %.2f ms each on average, %.2f ms at most",
+			ls.saves, float64(ls.saveTime.Microseconds())/1000/float64(ls.saves), float64(ls.saveMax.Microseconds())/1000)
+		ls.saves, ls.saveTime, ls.saveMax = 0, 0, 0
 	}
 }
 
@@ -224,11 +266,12 @@ func (ls *liveSeekState) rewind(rf *ReplayFile, step int32, round, match int32) 
 	}
 	ls.nextID++
 	loadID := ls.nextID
-	// A save state carries the pause and Esc flags of when it was saved:
-	// the viewer's are the ones that hold.
-	paused, esc := sys.paused, sys.esc
+	// A save state carries the viewer's side of the system too (the pause
+	// and Esc flags, the keys and UI input of when it was saved): the
+	// viewer's own are the ones that hold.
+	viewer := saveLiveViewerVars()
 	ls.loadState(snap.state, loadID)
-	sys.paused, sys.esc = paused, esc
+	viewer.restore()
 	if ls.lastLoadID != 0 && ls.lastLoadID != loadID {
 		ls.freeLoadState(ls.lastLoadID)
 	}
@@ -249,6 +292,49 @@ func (ls *liveSeekState) rewind(rf *ReplayFile, step int32, round, match int32) 
 	}
 	log.Printf("Live replay rewound from frame %d to %d (%d saved states left)", from, rf.liveFrame, len(ls.history))
 	return true
+}
+
+// liveViewerVars are the parts of SystemStateVars that are the viewer's,
+// not the fight's: a rewind (GameState.LoadState copies them all) keeps
+// them as they are, so a key pressed seconds ago is not pressed again for
+// the Lua overlay, nor an exit or quit undone.
+type liveViewerVars struct {
+	paused, esc, gameEnd, frameStepFlag bool
+	keyInput                            Key
+	keyString                           string
+	keyInputFresh, keyInputReleased     bool
+	textEntry                           textEntry
+	lastInputController                 int
+	uiLastInputToken                    string
+	uiConsumeInputFrame                 int32
+	uiRepeatToken                       string
+	uiRepeatController                  int
+	uiRepeatFrame                       int32
+	uiFrameCounter                      int32
+}
+
+func saveLiveViewerVars() liveViewerVars {
+	v := &sys.SystemStateVars
+	return liveViewerVars{
+		paused: v.paused, esc: v.esc, gameEnd: v.gameEnd, frameStepFlag: v.frameStepFlag,
+		keyInput: v.keyInput, keyString: v.keyString,
+		keyInputFresh: v.keyInputFresh, keyInputReleased: v.keyInputReleased,
+		textEntry: v.textEntry, lastInputController: v.lastInputController,
+		uiLastInputToken: v.uiLastInputToken, uiConsumeInputFrame: v.uiConsumeInputFrame,
+		uiRepeatToken: v.uiRepeatToken, uiRepeatController: v.uiRepeatController,
+		uiRepeatFrame: v.uiRepeatFrame, uiFrameCounter: v.uiFrameCounter,
+	}
+}
+
+func (w liveViewerVars) restore() {
+	v := &sys.SystemStateVars
+	v.paused, v.esc, v.gameEnd, v.frameStepFlag = w.paused, w.esc, w.gameEnd, w.frameStepFlag
+	v.keyInput, v.keyString = w.keyInput, w.keyString
+	v.keyInputFresh, v.keyInputReleased = w.keyInputFresh, w.keyInputReleased
+	v.textEntry, v.lastInputController = w.textEntry, w.lastInputController
+	v.uiLastInputToken, v.uiConsumeInputFrame = w.uiLastInputToken, w.uiConsumeInputFrame
+	v.uiRepeatToken, v.uiRepeatController = w.uiRepeatToken, w.uiRepeatController
+	v.uiRepeatFrame, v.uiFrameCounter = w.uiRepeatFrame, w.uiFrameCounter
 }
 
 // liveSeekInput is the state of the viewer's controls step reads.
@@ -305,17 +391,28 @@ func (ls *liveSeekState) step(rf *ReplayFile, in liveSeekInput) {
 	ls.held++
 	if ls.held == 1 {
 		ls.pressedAt, ls.repeatedAt = in.now, time.Time{}
-		if !sys.paused {
-			sys.paused = true
-			ls.paused = true
-		}
-		ls.rewind(rf, liveRewindStep, in.round, in.match)
+		ls.missed = !ls.rewindAndHold(rf, in)
 		return
 	}
-	if replayHeldRepeat(ls.pressedAt, ls.repeatedAt, in.now, liveRewindHoldDelay, liveRewindRepeat) &&
-		ls.rewind(rf, liveRewindStep, in.round, in.match) {
+	if !ls.missed && replayHeldRepeat(ls.pressedAt, ls.repeatedAt, in.now, liveRewindHoldDelay, liveRewindRepeat) &&
+		ls.rewindAndHold(rf, in) {
 		ls.repeatedAt = in.now
 	}
+}
+
+// rewindAndHold rewinds a step and, when it did, holds the fight still
+// there while back stays held. A press with nothing to go back to (no state
+// saved before this frame yet, or already at the oldest) leaves the fight
+// running, for the whole hold (missed).
+func (ls *liveSeekState) rewindAndHold(rf *ReplayFile, in liveSeekInput) bool {
+	if !ls.rewind(rf, liveRewindStep, in.round, in.match) {
+		return false
+	}
+	if !sys.paused {
+		sys.paused = true
+		ls.paused = true
+	}
+	return true
 }
 
 // liveControlsFocused reports whether the viewer of a live stream can
@@ -368,6 +465,19 @@ func (s *System) liveSeekStep() {
 		in.running = !s.paused
 	}
 	liveSeek.step(rf, in)
+}
+
+// liveSeekRelease drops what a live stream's rewind holds (the saved
+// states, the stream it was for) once the stream closes or its match ends:
+// nothing runs liveSeekStep in the lobby to do it.
+func liveSeekRelease(rf *ReplayFile) {
+	if liveSeek.file == nil && len(liveSeek.history) == 0 && !liveSeek.paused {
+		return
+	}
+	if rf != nil && liveSeek.file != nil && liveSeek.file != rf {
+		return
+	}
+	liveSeek.reset(true)
 }
 
 // liveSeekValid reports whether the fight is in a state a rewind can go

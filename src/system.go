@@ -4529,6 +4529,9 @@ func (s *System) runMatch() (reload bool) {
 
 	// Defer resetting variables on return
 	defer func() {
+		// A watched live stream's rewind history is the match's: none is
+		// kept in the lobby until the next match.
+		liveSeekRelease(nil)
 		s.oldNextAddTime = 1
 		s.nomusic = false
 		s.allPalFX.clear()

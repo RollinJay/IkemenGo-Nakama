@@ -1397,6 +1397,8 @@ func OpenReplayFile(filename string) *ReplayFile {
 }
 
 func (rf *ReplayFile) Close() {
+	// A live stream's rewind lets go of its saved states with it.
+	liveSeekRelease(rf)
 	rf.liveBuffer = nil
 	if rf.file != nil {
 		rf.file.Close()
