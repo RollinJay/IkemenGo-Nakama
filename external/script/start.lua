@@ -3426,6 +3426,29 @@ function start.f_selectPopupRun(readInput)
 	return nil
 end
 
+-- The keys that cancel a pick on the select screen: cancel.key, plus menu.key
+-- where the pop-up cannot open (netplay, replays), so Start still goes back a
+-- step there instead of doing nothing or leaving the screen for both players.
+function start.f_selectCancelKeys(popupEnabled)
+	local t = {}
+	local function add(keys)
+		if type(keys) == 'table' then
+			for _, k in ipairs(keys) do
+				if k ~= '' then
+					table.insert(t, k)
+				end
+			end
+		elseif keys ~= nil and keys ~= '' then
+			table.insert(t, keys)
+		end
+	end
+	add(motif.select_info.cancel.key)
+	if not popupEnabled and motif.select_info.menu ~= nil then
+		add(motif.select_info.menu.key)
+	end
+	return t
+end
+
 function start.f_selectScreen()
 	if (not main.selectMenu[1] and not main.selectMenu[2]) or selScreenEnd then
 		return true
@@ -3447,8 +3470,9 @@ function start.f_selectScreen()
 	timerSelect = 0
 	start.escFlag = false
 	local popupEnabled = start.f_selectPopupEnabled()
-	-- Where the pop-up cannot open (netplay, replays), menu.key leaves the select screen as Esc does.
-	local menuKeyExits = not popupEnabled and motif.select_info.menu ~= nil and f_keyListSet(motif.select_info.menu.key)
+	-- Where the pop-up cannot open (netplay, replays), menu.key works as cancel.key:
+	-- it goes back one step for the player who pressed it, as cancel.key always has.
+	local cancelKey = start.f_selectCancelKeys(popupEnabled)
 	start.selectPopup.active = false
 	start.selectPopup.mute = 0
 	local t_teamMenu = {{}, {}}
@@ -3571,7 +3595,7 @@ function start.f_selectScreen()
 					local drawUpdateFlag
 					if activeMember then
 						v.selectState, drawUpdateFlag = start.f_selectMenu(side, v.cmd, v.player, member, v.selectState)
-						if not start.p[side].inPalMenu and getInput(v.cmd, motif.select_info.cancel.key) then
+						if not start.p[side].inPalMenu and getInput(v.cmd, cancelKey) then
 							local selected = main.f_tableLength(start.p[side].t_selected)
 							if cancelSelectMember(side, k) then
 								timerSelect = motif.select_info.timer.displaytime
@@ -3687,14 +3711,14 @@ function start.f_selectScreen()
 			end
 		end
 		--Esc exits (it opens the pop-up menu instead when there is one); cancel goes back one step after character selection is complete
-		if not start.escFlag and not popupEnabled and (esc() or (menuKeyExits and getInput(-1, motif.select_info.menu.key))) then
+		if not start.escFlag and not popupEnabled and esc() then
 			exitSelectScreen()
 		elseif not start.escFlag and not fadeOutStarted
 			and not (start.p[1].selEnd and start.p[2].selEnd and start.p[1].teamEnd and start.p[2].teamEnd) then
 			for side = 2, 1, -1 do
 				if start.p[side].selEnd and start.p[side].teamEnd then
 					for k, v in ipairs(start.p[side].t_selCmd) do
-						if getInput(v.cmd, motif.select_info.cancel.key) and cancelSelectMember(side, k) then
+						if getInput(v.cmd, cancelKey) and cancelSelectMember(side, k) then
 							timerSelect = motif.select_info.timer.displaytime
 							sndPlay(motif.Snd, motif.select_info.cancel.snd[1], motif.select_info.cancel.snd[2])
 							break
@@ -3704,7 +3728,7 @@ function start.f_selectScreen()
 			end
 		elseif not start.escFlag and start.p[1].selEnd and start.p[2].selEnd and start.p[1].teamEnd and start.p[2].teamEnd then
 			local cancelHandled = false
-			if main.stageMenu and stageEnd and getInput(-1, motif.select_info.cancel.key) then
+			if main.stageMenu and stageEnd and getInput(-1, cancelKey) then
 				stageEnd = false
 				stageTextData = motif.select_info.stage.active.TextSpriteData
 				timerSelect = motif.select_info.timer.displaytime
@@ -3713,7 +3737,7 @@ function start.f_selectScreen()
 			else
 				for side = 2, 1, -1 do
 					for k, v in ipairs(start.p[side].t_selCmd) do
-						if getInput(v.cmd, motif.select_info.cancel.key) then
+						if getInput(v.cmd, cancelKey) then
 							if cancelSelectMember(side, k) or cancelPreviousSide(side) then
 								timerSelect = motif.select_info.timer.displaytime
 								if main.stageMenu then
@@ -5329,8 +5353,8 @@ function start.f_selectVersus(active, t_orderSelect, loadStartArg)
 				break
 			end
 		end
-		--frame transition (esc.debugkeys = 1: Esc only counts while debug keys are allowed)
-		local escAllowed = not motif.vs_screen.esc.debugkeys or gameOption('Debug.AllowDebugKeys')
+		--frame transition (esc.debugkeys = 1: Esc only counts while debug keys are allowed and debug mode, Ctrl+D, is on)
+		local escAllowed = not motif.vs_screen.esc.debugkeys or (gameOption('Debug.AllowDebugKeys') and debugMode('debugdisplay'))
 		if not escFlag and ((escAllowed and esc()) or getInput(-1, motif.vs_screen.cancel.key)) then
 			esc(false)
 			if bgLoading and loadStarted then

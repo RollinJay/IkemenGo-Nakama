@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	lua "github.com/yuin/gopher-lua"
 	"gopkg.in/ini.v1"
 )
 
@@ -186,10 +187,63 @@ func TestSelectMenuScriptHooks(t *testing.T) {
 		"start.f_selectInputMute(false)",
 		"options.menu.submenu[name]",
 		"motif.vs_screen.esc.debugkeys",
+		"debugMode('debugdisplay')",
 		"netPlay() or main.replayActive",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("start.lua lacks %q", want)
 		}
+	}
+}
+
+// luaFunctionSource returns the source of a top-level Lua function in start.lua.
+func luaFunctionSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("../external/script/start.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := NormalizeNewlines(string(b))
+	i := strings.Index(src, "function "+name+"(")
+	if i < 0 {
+		t.Fatalf("start.lua lacks %s", name)
+	}
+	j := strings.Index(src[i:], "\nend\n")
+	if j < 0 {
+		t.Fatalf("no end for %s", name)
+	}
+	return src[i : i+j+len("\nend\n")]
+}
+
+// Where the pop-up cannot open (netplay, replays), menu.key joins cancel.key
+// so Start goes back one step instead of leaving the select screen for both
+// players; with the pop-up on, only cancel.key cancels.
+func TestSelectCancelKeys(t *testing.T) {
+	fn := luaFunctionSource(t, "start.f_selectCancelKeys")
+	for _, tc := range []struct {
+		cancel, menu string
+		popup        bool
+		want         string
+	}{
+		{"{'m'}", "{''}", false, "m"},
+		{"{''}", "{'m'}", true, ""},
+		{"{''}", "{'m'}", false, "m"},
+		{"{'s'}", "{'m'}", false, "s,m"},
+		{"{'s'}", "nil", false, "s"},
+	} {
+		l := lua.NewState()
+		menu := "menu = {key = " + tc.menu + "},"
+		if tc.menu == "nil" {
+			menu = ""
+		}
+		code := "start = {}\nmotif = {select_info = {cancel = {key = " + tc.cancel + "}, " + menu + "}}\n" + fn +
+			"\nresult = table.concat(start.f_selectCancelKeys(" + map[bool]string{true: "true", false: "false"}[tc.popup] + "), ',')"
+		if err := l.DoString(code); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.GetGlobal("result").String(); got != tc.want {
+			t.Errorf("cancel %s, menu %s, popup %v: keys %q, want %q", tc.cancel, tc.menu, tc.popup, got, tc.want)
+		}
+		l.Close()
 	}
 }

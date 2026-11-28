@@ -875,7 +875,7 @@ type VsScreenProperties struct {
 		Key []string `ini:"key"`
 	} `ini:"cancel"`
 	// Esc.DebugKeys: Esc leaves the versus screen only while debug keys
-	// are allowed (Debug.AllowDebugKeys).
+	// are allowed (Debug.AllowDebugKeys) and debug mode (Ctrl+D) is on.
 	Esc struct {
 		DebugKeys bool `ini:"debugkeys"`
 	} `ini:"esc"`
