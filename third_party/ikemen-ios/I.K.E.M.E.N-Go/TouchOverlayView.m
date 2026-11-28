@@ -266,16 +266,19 @@ static SDL_JoystickID virtualJoystickID = -1;
             [self resetHideTimer];
         }
 
-        // The right stick first, as on Android (ControllerOverlay
+        UIView *hitView = [super hitTest:point withEvent:event];
+
+        // The right stick before the buttons, as on Android (ControllerOverlay
         // onTouchEvent), wherever the layout moved it: outside
         // vewlixButtonView, which holds it, that view's hit test would not
-        // reach it.
+        // reach it. Not over the layout editor or the app's own buttons.
         AnalogJoystickView *stick = self.rightJoystickView;
-        if (stick && [self isShown:stick] && CGRectContainsPoint([self convertRect:stick.bounds fromView:stick], point)) {
+        if (!self.editing && stick && [self isShown:stick]
+            && CGRectContainsPoint([self convertRect:stick.bounds fromView:stick], point)
+            && (hitView == nil || hitView == self || hitView == self.superview || hitView == self.vewlixButtonView
+                || hitView == self.contentView || [hitView isDescendantOfView:stick])) {
             return stick;
         }
-
-        UIView *hitView = [super hitTest:point withEvent:event];
 
         if (hitView && hitView != self && hitView != self.superview && hitView != self.vewlixButtonView && hitView != self.contentView) {
             return hitView;
