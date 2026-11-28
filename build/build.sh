@@ -108,6 +108,15 @@ IOS_IPA_OUT="${IOS_IPA_OUT:-$REPO_ROOT/bin/ikemen-go.ipa}"
 # CFBundleShortVersionString / CFBundleVersion of the app. Apple requires up to three
 # dot-separated integers, so vX.Y.Z tags map to X.Y.Z; other builds keep the wrapper's value.
 IOS_APP_VERSION="${IOS_APP_VERSION:-}"
+
+# GAME_FOLDER_CONFIG: a JSON file naming the game folder the Android and iOS apps
+# use by default, e.g. {"id": "hdbz", "build": "HDBZNakama2", "folders": ["HDBZNakama2"]}.
+# The apps find a game folder by the ikemen-game.json at its root; this narrows
+# that down to one game (id), prefers one release (build), and names folders to
+# accept without a marker (folders). Android gets it as assets/game-folder.json,
+# iOS as the IKEMENGameFolder dictionary in Info.plist. Unset, the apps use the
+# one marked folder they find. See third_party/ikemen-droid/VENDOR.md.
+GAME_FOLDER_CONFIG="${GAME_FOLDER_CONFIG:-}"
 IOS_BUILD_NUMBER="${IOS_BUILD_NUMBER:-}"
 MOLTENVK_REV="${MOLTENVK_REV:-v1.4.2}"
 # The iOSSimulator target (variOSSimulator) builds the same app for the iOS Simulator
@@ -1337,6 +1346,81 @@ function android_apk_unlisted_scripts() {
 		}'
 }
 
+# Prints GAME_FOLDER_CONFIG's known fields as compact JSON, or fails if it
+# isn't a JSON object of them: id and build strings, folders a list of plain
+# folder names.
+function game_folder_config_json() {
+	python3 - "$GAME_FOLDER_CONFIG" <<'PY'
+import json, re, sys
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8-sig") as f:
+        cfg = json.load(f)
+except (OSError, ValueError) as e:
+    sys.exit("ERROR: GAME_FOLDER_CONFIG %s: %s" % (path, e))
+if not isinstance(cfg, dict):
+    sys.exit("ERROR: GAME_FOLDER_CONFIG %s must hold a JSON object" % path)
+out = {}
+if "id" in cfg:
+    if not isinstance(cfg["id"], str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", cfg["id"]):
+        sys.exit("ERROR: GAME_FOLDER_CONFIG id must be letters, digits, '.', '_' or '-'")
+    out["id"] = cfg["id"]
+if "build" in cfg:
+    if not isinstance(cfg["build"], str):
+        sys.exit("ERROR: GAME_FOLDER_CONFIG build must be a string")
+    out["build"] = cfg["build"]
+if "folders" in cfg:
+    folders = cfg["folders"]
+    if not isinstance(folders, list) or not all(
+            isinstance(n, str) and n and "/" not in n and "\\" not in n and n not in (".", "..")
+            for n in folders):
+        sys.exit("ERROR: GAME_FOLDER_CONFIG folders must be a list of folder names")
+    out["folders"] = folders
+print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+PY
+}
+
+# The Android app's default game folder: assets/game-folder.json (see
+# GAME_FOLDER_CONFIG). The app reads it from the APK; it isn't extracted.
+function stage_android_game_folder_config() {
+	local assets_dir="$1"
+	rm -f "$assets_dir/game-folder.json"
+	[[ -z "$GAME_FOLDER_CONFIG" ]] && return 0
+	local json
+	json="$(game_folder_config_json)" || exit 1
+	printf '%s\n' "$json" > "$assets_dir/game-folder.json"
+	echo "==> Default game folder (assets/game-folder.json): $json"
+}
+
+# The iOS app's default game folder: the IKEMENGameFolder dictionary in its
+# Info.plist (see GAME_FOLDER_CONFIG). Without GAME_FOLDER_CONFIG, any such key
+# is removed; the file is rewritten only when it changes.
+function stage_ios_game_folder_config() {
+	local plist="$IOS_WRAPPER_DIR/I.K.E.M.E.N-Go/Info.plist"
+	local json=""
+	if [[ -n "$GAME_FOLDER_CONFIG" ]]; then
+		json="$(game_folder_config_json)" || exit 1
+		echo "==> Default game folder (Info.plist IKEMENGameFolder): $json"
+	fi
+	python3 - "$plist" "$json" <<'PY'
+import json, plistlib, sys
+path, cfg = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f:
+    pl = plistlib.load(f)
+if cfg:
+    cfg = json.loads(cfg)
+    if pl.get("IKEMENGameFolder") == cfg:
+        sys.exit(0)
+    pl["IKEMENGameFolder"] = cfg
+elif "IKEMENGameFolder" in pl:
+    del pl["IKEMENGameFolder"]
+else:
+    sys.exit(0)
+with open(path, "wb") as f:
+    plistlib.dump(pl, f)
+PY
+}
+
 function stage_android_apk_assets() {
 	local app_dir="$ANDROID_APK_DIR/app"
 	local assets_dir="$app_dir/src/main/assets"
@@ -1363,6 +1447,7 @@ function stage_android_apk_assets() {
 	# cannot be staged are left out of the rewritten manifest.
 	stage_manifest_assets "$manifest" "$assets_dir" "$manifest.tmp"
 	mv "$manifest.tmp" "$manifest"
+	stage_android_game_folder_config "$assets_dir"
 	echo "==> manifest.txt lists $(wc -l < "$manifest" | tr -d ' ') entries"
 
 	# The engine's own files must all be staged; stop here, before the long Gradle
@@ -1816,6 +1901,7 @@ function stage_ios_default_assets() {
 	check_ios_default_assets "$assets_dir"
 	rm -f "$IOS_WRAPPER_DIR/DefaultAssets.zip"
 	( cd "$assets_dir" && zip -qr -X "$IOS_WRAPPER_DIR/DefaultAssets.zip" . )
+	stage_ios_game_folder_config
 }
 
 # Package the wrapper into an unsigned IPA. Users sign it themselves when
