@@ -3781,6 +3781,22 @@ func (s *System) holdPostMatchForDialogue() bool {
 	return false
 }
 
+// Put the fighters back on their starting positions, with no velocity, when the intros end
+// (sys.intro reaching round.ctrl_time). Normally the round call runs first and characters whose
+// intros end in the air land during it. When the round and fight calls are skipped, the
+// selfState(0) at sys.intro == 0 follows at once, and this reset is all that brings them down:
+// e.g. GokuZ2's Shenron intro ends in a jump from 155 pixels up, and state 0 has no gravity, so
+// without it he keeps rising at the jump's speed for the rest of the round.
+func (s *System) introPosReset() {
+	for _, p := range s.chars {
+		if len(p) > 0 {
+			if p[0].activelyFighting() && !p[0].asf(ASF_nointroreset) {
+				p[0].posReset()
+			}
+		}
+	}
+}
+
 // Step sys.intro timer and execute related tasks
 func (s *System) stepRoundState() {
 	// Freeze round state if round animations cannot advance
@@ -3796,13 +3812,7 @@ func (s *System) stepRoundState() {
 		}
 	} else if s.intro > 0 {
 		if s.intro == s.fightScreen.round.ctrl_time {
-			for _, p := range s.chars {
-				if len(p) > 0 {
-					if p[0].activelyFighting() && !p[0].asf(ASF_nointroreset) {
-						p[0].posReset() // Technically we don't really need this step
-					}
-				}
-			}
+			s.introPosReset()
 		}
 		s.intro--
 		if s.intro == 0 {
