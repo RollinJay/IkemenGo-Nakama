@@ -1,6 +1,6 @@
 # Checks every pull request (dependabot's included) and every push to the
 # main branches: module files, formatting, the CBR and portmap packages'
-# tests, and a Linux build with the engine's tests. Release packages for
+# tests, the Android app's game folder tests, and a Linux build with the engine's tests. Release packages for
 # every platform come from releases.yml.
 on:
   push:
@@ -58,6 +58,10 @@ jobs:
         run: |
           go vet ./src/portmap/...
           go test -race ./src/portmap/...
+
+      # The Android app's game folder search (plain Java; the runner's JDK).
+      - name: Android app's game folder tests
+        run: sh third_party/ikemen-droid/tests/run-tests.sh
 
   linux:
     name: Linux build and engine tests

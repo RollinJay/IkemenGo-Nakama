@@ -6,6 +6,7 @@ import android.app.Dialog;
 import android.app.ProgressDialog;
 import android.app.UiModeManager;
 import android.content.ClipboardManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -63,7 +64,11 @@ import android.widget.Toast;
 import org.ikemen_engine.ikemen_go.R;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Hashtable;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -340,6 +345,21 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         return new SDLSurface(context);
     }
     private static final int FOLDER_PICKER_CODE = 42;
+    // Android 11 and later: the "All files access" settings screen.
+    private static final int ALL_FILES_ACCESS_CODE = 43;
+    // Android 6 to 10: the storage permission dialog.
+    private static final int STORAGE_PERMISSION_CODE = 0x7E01;
+    private static final String STATE_PICKING = "ikemen.folder.picking";
+    private static final String STATE_ASKING = "ikemen.folder.asking";
+    private static final String STATE_PICK_AFTER = "ikemen.folder.pickAfterAccess";
+    // Where resolveGameFolder is up to. Only one picker or permission screen
+    // is ever open: these keep it from opening twice.
+    private boolean mPicking;         // the folder picker is open
+    private boolean mAskingAccess;    // the storage permission screen is open
+    private boolean mPickAfterAccess; // the player asked to pick a folder
+    private boolean mScanning;        // looking for a marked game folder
+    private boolean mContentStarted;  // setupContent ran: a game folder is in use
+    private AlertDialog mAccessDialog;
     private SharedPreferences mSharedPrefs;
     private static String mBasePath;
     private Button mSDButton;
@@ -565,17 +585,32 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         }
 
-        if (USE_FOLDER_SELECT) {
-            mBasePath = mSharedPrefs.getString(getString(R.string.game_folder_key), "");
-        } else {
+        if (!USE_FOLDER_SELECT) {
             mBasePath = getExternalFilesDir(null).getAbsolutePath();
+            setupContent();
+            return;
         }
 
-        if (mBasePath.isEmpty()) {
-            checkAndPickFolder();
+        mBasePath = mSharedPrefs.getString(getString(R.string.game_folder_key), "");
+        if (savedInstanceState != null && (savedInstanceState.getBoolean(STATE_PICKING)
+                || savedInstanceState.getBoolean(STATE_ASKING))) {
+            // Android stopped the app while the picker or the permission
+            // screen was open. Its answer still comes, to onActivityResult or
+            // onRequestPermissionsResult: wait for it rather than ask again.
+            mPicking = savedInstanceState.getBoolean(STATE_PICKING);
+            mAskingAccess = savedInstanceState.getBoolean(STATE_ASKING);
+            mPickAfterAccess = savedInstanceState.getBoolean(STATE_PICK_AFTER);
         } else {
-            setupContent();
+            resolveGameFolder(false);
         }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_PICKING, mPicking);
+        outState.putBoolean(STATE_ASKING, mAskingAccess);
+        outState.putBoolean(STATE_PICK_AFTER, mPickAfterAccess);
     }
 
     @Override
@@ -610,26 +645,214 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         mUIHandler.postDelayed(hideRunnable, 5000);
     }
 
+    // The Select Game Folder button: the player picks a folder by hand.
     public void checkAndPickFolder() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                // Send user to Settings to grant "All Files Access"
-                try {
-                    Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-                    intent.addCategory("android.intent.category.DEFAULT");
-                    intent.setData(Uri.parse(String.format("package:%s", getPackageName())));
-                    startActivity(intent);
-                } catch (Exception e) {
-                    Intent intent = new Intent();
-                    intent.setAction(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-                    startActivity(intent);
-                }
+        resolveGameFolder(true);
+    }
+
+    // The one way to a game folder, at start (byHand false) and from the
+    // Select Game Folder button (byHand true):
+    //  1. The app's own folder, if that's what the player used last, needs no
+    //     permission. Unless it's itself a marked game folder, it's only the
+    //     fallback (the picker was cancelled, or access refused): with storage
+    //     access, a marked folder copied over since is found and used instead.
+    //  2. Storage access: Android 11 and later's "All files access" screen, or
+    //     Android 6 to 10's storage permission, asked once (askStorageAccess).
+    //  3. By hand: the folder picker.
+    //  4. The folder used last, if it's still there.
+    //  5. A game folder found by its marker, ikemen-game.json (GameFolder), in
+    //     the storage's root, Download or Documents, up to three folders
+    //     down: no picker at all.
+    //  6. The folder picker, when none or several were found.
+    // While a picker, permission screen or search is under way, it does nothing,
+    // so the player is never asked twice.
+    private void resolveGameFolder(boolean byHand) {
+        if (mPicking || mAskingAccess || mScanning) return;
+        String saved = mSharedPrefs.getString(getString(R.string.game_folder_key), "");
+        if (!byHand && !saved.isEmpty() && isAppFolder(saved)) {
+            if (!hasStorageAccess() || GameFolder.readMarker(new File(saved)) != null) {
+                useGameFolder(saved);
             } else {
-                openDirectoryPicker();
+                searchGameFolder(saved);
+            }
+            return;
+        }
+        if (!hasStorageAccess()) {
+            askStorageAccess(byHand);
+            return;
+        }
+        if (byHand) {
+            openDirectoryPicker();
+            return;
+        }
+        if (!saved.isEmpty() && new File(saved).isDirectory()) {
+            useGameFolder(saved);
+            return;
+        }
+        searchGameFolder(null);
+    }
+
+    // Looks for a marked game folder off the main thread and plays from the
+    // one found; none, or several: fallback, or the picker when that's null.
+    private void searchGameFolder(String fallback) {
+        mScanning = true;
+        new Thread(() -> {
+            GameFolder.Result found = findGameFolder();
+            runOnUiThread(() -> {
+                mScanning = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (found.dir != null) {
+                    useGameFolder(found.dir.getAbsolutePath());
+                } else if (fallback != null) {
+                    useGameFolder(fallback);
+                } else {
+                    openDirectoryPicker();
+                }
+            });
+        }, "GameFolderSearch").start();
+    }
+
+    // Looks for the game folder (see GameFolder). The app may carry a default,
+    // assets/game-folder.json, saying which game and folder names to look for.
+    private GameFolder.Result findGameFolder() {
+        GameFolder.Config cfg = GameFolder.Config.NONE;
+        try (InputStream in = getAssets().open(GameFolder.CONFIG_ASSET)) {
+            cfg = GameFolder.Config.parse(GameFolder.readAll(in));
+        } catch (IOException e) {
+            // No default in this build: any marked folder will do.
+        }
+        List<File> places = new ArrayList<>();
+        List<Boolean> self = new ArrayList<>();
+        File storage = Environment.getExternalStorageDirectory();
+        addPlace(places, self, storage, false);
+        addPlace(places, self, new File(storage, Environment.DIRECTORY_DOWNLOADS), false);
+        addPlace(places, self, new File(storage, Environment.DIRECTORY_DOCUMENTS), false);
+        // SD cards and other storage: their roots and Download folders.
+        File[] appDirs = getExternalFilesDirs(null);
+        for (int i = 1; appDirs != null && i < appDirs.length; i++) {
+            if (appDirs[i] == null) continue;
+            String p = appDirs[i].getAbsolutePath();
+            int a = p.indexOf("/Android/");
+            if (a <= 0) continue;
+            File root = new File(p.substring(0, a));
+            addPlace(places, self, root, false);
+            addPlace(places, self, new File(root, Environment.DIRECTORY_DOWNLOADS), false);
+        }
+        // The app's own folder, which needs no permission, and folders in it.
+        addPlace(places, self, getExternalFilesDir(null), true);
+
+        GameFolder.Result result = GameFolder.find(places, self, cfg,
+                dir -> !filesNeedUpdate(dir, UPDATE_FILE_CHECK_DIRS));
+        Log.i(TAG, "Game folders found: " + GameFolder.describe(result.found)
+                + "; using: " + (result.dir == null ? "none, asking the player" : result.dir));
+        return result;
+    }
+
+    private static void addPlace(List<File> places, List<Boolean> self, File place, boolean alsoItself) {
+        if (place == null) return;
+        places.add(place);
+        self.add(alsoItself);
+    }
+
+    // The app's own folder on the storage, which it can use without permission.
+    private String appFolder() {
+        File dir = getExternalFilesDir(null);
+        return (dir != null ? dir : getFilesDir()).getAbsolutePath();
+    }
+
+    private boolean isAppFolder(String path) {
+        String app = appFolder();
+        return path.equals(app) || path.startsWith(app + "/");
+    }
+
+    private boolean hasStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        if (Build.VERSION.SDK_INT >= 23 /* Android 6.0 (M) */) {
+            return checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    // Opens the permission screen; its answer goes to onStorageAccessAnswer.
+    private void askStorageAccess(boolean pickAfter) {
+        mAskingAccess = true;
+        mPickAfterAccess = pickAfter;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.addCategory("android.intent.category.DEFAULT");
+                intent.setData(Uri.parse(String.format("package:%s", getPackageName())));
+                startActivityForResult(intent, ALL_FILES_ACCESS_CODE);
+            } catch (Exception e) {
+                try {
+                    startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                            ALL_FILES_ACCESS_CODE);
+                } catch (Exception e2) {
+                    Log.e(TAG, "No All files access screen on this device", e2);
+                    mAskingAccess = false;
+                    onStorageAccessDenied();
+                }
             }
         } else {
-            // Legacy permissions (Read/Write External) for older Android
-            openDirectoryPicker();
+            requestPermissions(new String[] {
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, STORAGE_PERMISSION_CODE);
+        }
+    }
+
+    private void onStorageAccessAnswer() {
+        mAskingAccess = false;
+        if (hasStorageAccess()) {
+            resolveGameFolder(mPickAfterAccess);
+        } else {
+            onStorageAccessDenied();
+        }
+    }
+
+    // Without storage access the game can still run from the app's own folder.
+    // A player changing folders mid-game just keeps playing.
+    private void onStorageAccessDenied() {
+        if (mContentStarted) return;
+        if (mAccessDialog != null && mAccessDialog.isShowing()) return;
+        mAccessDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.storage_access_title)
+                .setMessage(R.string.storage_access_msg)
+                .setCancelable(false)
+                .setPositiveButton(R.string.storage_access_allow, (d, w) -> {
+                    mAccessDialog = null;
+                    if (hasStorageAccess()) {
+                        resolveGameFolder(mPickAfterAccess);
+                    } else {
+                        askStorageAccess(mPickAfterAccess);
+                    }
+                })
+                .setNegativeButton(R.string.storage_access_app_folder, (d, w) -> {
+                    mAccessDialog = null;
+                    useGameFolder(appFolder());
+                })
+                .show();
+    }
+
+    // Plays from this folder from now on: starts the game, or restarts the app
+    // if a game already runs from another folder.
+    private void useGameFolder(String path) {
+        String before = mBasePath;
+        mBasePath = path;
+        mSharedPrefs.edit().putString(getString(R.string.game_folder_key), path).commit();
+        if (!mContentStarted) {
+            setupContent();
+        } else if (!path.equals(before)) {
+            Intent intent = getBaseContext().getPackageManager()
+                    .getLaunchIntentForPackage(getBaseContext().getPackageName());
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            // Give some time for the process to DIE
+            android.os.Process.killProcess(android.os.Process.myPid());
+            Runtime.getRuntime().exit(0);
         }
     }
 
@@ -661,45 +884,47 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == FOLDER_PICKER_CODE) {
-            boolean isFreshRun = (mBasePath == null);
-            if (resultCode == RESULT_OK) {
-                if (data != null) {
-                    Uri treeUri = data.getData();
+        if (requestCode == ALL_FILES_ACCESS_CODE) {
+            onStorageAccessAnswer();
+        } else if (requestCode == FOLDER_PICKER_CODE) {
+            mPicking = false;
+            String picked = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri treeUri = data.getData();
+                try {
                     // Take persistent permission so it can be accessed again after reboot
                     getContentResolver().takePersistableUriPermission(treeUri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                    String selectedPath = getFullPathFromTreeUri(treeUri); // convert Uri to File path
-                    if (selectedPath != null && !selectedPath.isEmpty()) {
-                        mBasePath = selectedPath;
-                    } else {
-                        mBasePath = getExternalFilesDir(null).getAbsolutePath();
-                    }
-                } else if (isFreshRun) {
-                    mBasePath = getExternalFilesDir(null).getAbsolutePath();
+                } catch (SecurityException e) {
+                    Log.w(TAG, "No persistable permission for " + treeUri, e);
                 }
-            } else if (isFreshRun) {
-                mBasePath = getExternalFilesDir(null).getAbsolutePath();
+                try {
+                    picked = getFullPathFromTreeUri(treeUri); // convert Uri to File path
+                } catch (IllegalArgumentException e) {
+                    Log.w(TAG, "Not a folder: " + treeUri, e);
+                }
             }
-            mSharedPrefs.edit().putString(getString(R.string.game_folder_key), mBasePath).commit();
-
-            if (isFreshRun) {
-                setupContent();
-            } else {
-                Intent intent = getBaseContext().getPackageManager()
-                        .getLaunchIntentForPackage(getBaseContext().getPackageName());
-                intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-                // Give some time for the process to DIE
-                android.os.Process.killProcess(android.os.Process.myPid());
-                Runtime.getRuntime().exit(0);
+            if (picked != null && !picked.isEmpty()) {
+                useGameFolder(picked);
+            } else if (!mContentStarted) {
+                // No folder at first start: the app's own, as before.
+                useGameFolder(appFolder());
             }
+            // Otherwise the player backed out of changing folders: play on.
         }
     }
 
     public void openDirectoryPicker() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        startActivityForResult(intent, FOLDER_PICKER_CODE);
+        if (mPicking) return;
+        mPicking = true;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER_PICKER_CODE);
+        } catch (ActivityNotFoundException e) {
+            // Some TVs have no folder picker: the marker is the only way there.
+            Log.e(TAG, "No folder picker on this device", e);
+            mPicking = false;
+            if (!mContentStarted) useGameFolder(appFolder());
+        }
     }
 
     private boolean filesNeedUpdate(File baseDir, String[] dirsToCheck) {
@@ -733,6 +958,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     }
 
     private void setupContent() {
+        mContentStarted = true;
         File baseDir = new File(mBasePath);
 
         // Run the comparison in the background
@@ -833,15 +1059,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         super.onResume();
         applyImmersive();
 
-        // If we were waiting for the "All Files Access" permission...
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Permission is now granted?
-            if (Environment.isExternalStorageManager()) {
-                // If mBasePath is still empty, let's open the picker now.
-                if (mBasePath == null || mBasePath.isEmpty()) {
-                    openDirectoryPicker();
-                }
-            }
+        // Back from the settings with access given, while the dialog asking
+        // for it shows (some Android versions answer onActivityResult as soon
+        // as the settings open): carry on.
+        if (mAccessDialog != null && mAccessDialog.isShowing() && hasStorageAccess()) {
+            mAccessDialog.dismiss();
+            mAccessDialog = null;
+            resolveGameFolder(mPickAfterAccess);
         }
 
         if (mHIDDeviceManager != null) {
@@ -2273,6 +2497,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == STORAGE_PERMISSION_CODE) {
+            onStorageAccessAnswer();
+            return;
+        }
         boolean result = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
         nativePermissionResult(requestCode, result);
     }

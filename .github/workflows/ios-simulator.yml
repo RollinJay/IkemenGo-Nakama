@@ -111,10 +111,14 @@ jobs:
           build/ios-simulator-test/run.sh bin/ios-simulator/I.K.E.M.E.N-Go.app \
             build/ios-sim-app/ikemen-ios/DefaultAssets iPhone ios-simulator-results/iphone
 
+      # The iPad finds its game folder by the folder's ikemen-game.json, as a
+      # device does, instead of the test hook naming it.
       - name: Test on an iPad
         id: ipad
         continue-on-error: true
         shell: bash
+        env:
+          GAME_FOLDER_MODE: auto
         run: |
           build/ios-simulator-test/run.sh bin/ios-simulator/I.K.E.M.E.N-Go.app \
             build/ios-sim-app/ikemen-ios/DefaultAssets iPad ios-simulator-results/ipad

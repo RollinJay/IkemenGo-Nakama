@@ -22,6 +22,11 @@
 # The app installs the engine's default assets (DefaultAssets.zip) around them on
 # its first run, as it does on a device, keeping the test's files.
 #
+# GAME_FOLDER_MODE=auto leaves IKEMEN_TEST_GAME_FOLDER out: the folder gets an
+# ikemen-game.json marker instead, and the app must find it in its Documents on
+# its own (the device builds' way), with no folder picker. The default, hook,
+# names the folder through the test hook.
+#
 # Exit status: 0 when the title screen came up and the app did not crash; 1
 # otherwise. Missing later steps are reported as warnings. STRICT=1 fails on
 # them too.
@@ -36,6 +41,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 title_timeout="${TITLE_TIMEOUT:-420}" # s: first run unzips the assets, then a 5 s controller wait
 step_timeout="${STEP_TIMEOUT:-120}"   # s, for each later step
 settle="${SETTLE:-3}"                 # s to let the screen settle before a screenshot
+folder_mode="${GAME_FOLDER_MODE:-hook}" # hook or auto (see above)
 
 mkdir -p "$out/screenshots" "$out/logs"
 out="$(cd "$out" && pwd)"
@@ -116,6 +122,8 @@ EOF
 # FirstRun = 0: on a first run main.lua shows the engine's welcome infobox, which
 # waits for a key before the title menu, so the test would never reach it.
 printf '[Config]\nMotif = data/ikemen1/system_ci.def\nFirstRun = 0\n' > "$game/save/config.ini"
+# The marker the app finds the game folder by; only GAME_FOLDER_MODE=auto relies on it.
+printf '{"id": "ios-ci", "name": "iOS Simulator test"}\n' > "$game/ikemen-game.json"
 
 # --- Launch ---
 # The app's unified log (NSLog) for the whole run.
@@ -126,7 +134,12 @@ started="$(date +%s)"
 touch "$out/logs/.started" # crash reports newer than this are this run's
 sleep 2
 
-launch="$(SIMCTL_CHILD_IKEMEN_TEST_GAME_FOLDER="$game" \
+folder_env=(SIMCTL_CHILD_IKEMEN_TEST_GAME_FOLDER="$game")
+if [[ "$folder_mode" == auto ]]; then
+	folder_env=()
+	note "game folder: found by its marker (GAME_FOLDER_MODE=auto)"
+fi
+launch="$(env ${folder_env[@]+"${folder_env[@]}"} \
 	SIMCTL_CHILD_IKEMEN_TEST_KEEP_TOUCH_CONTROLS=1 \
 	xcrun simctl launch --terminate-running-process \
 		--stdout="$out/logs/game-stdout.txt" --stderr="$out/logs/game-stderr.txt" \
@@ -178,6 +191,14 @@ case $? in
 	1) gh_error "no title screen within $title_timeout s"; shot 01-no-title; failed=1 ;;
 	2) gh_error "the app exited before the title screen"; crashed=1; failed=1 ;;
 esac
+if [[ "$folder_mode" == auto ]]; then
+	if grep -q '\[GameFolder\] Using .*ci-game' "$out/logs/device-log.txt"; then
+		note "game folder found by its marker"
+	else
+		gh_error "the app did not find the game folder by its marker"
+		failed=1
+	fi
+fi
 
 # Text box with the on-screen keyboard, then Options > Input Settings >
 # On-screen Buttons, each On-screen Layout (the screenpack's vewlix first),
