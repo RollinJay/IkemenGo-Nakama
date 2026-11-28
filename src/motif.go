@@ -702,6 +702,24 @@ type TitleInfoProperties struct {
 		Overlay OverlayProperties `ini:"overlay"`
 	} `ini:"connecting"`
 	TextInput TextInputProperties `ini:"textinput"`
+	// The question main.lua asks before the main menu quits the game
+	// (exitconfirm.lua): exit.confirm.* keys.
+	Exit struct {
+		Confirm struct {
+			TextProperties
+			Enabled bool `ini:"enabled" default:"true"`
+			Yes     struct {
+				Text string `ini:"text"`
+			} `ini:"yes"`
+			No struct {
+				Text string `ini:"text"`
+			} `ini:"no"`
+			Items struct {
+				Offset [2]float32 `ini:"offset"`
+			} `ini:"items"`
+			Overlay OverlayProperties `ini:"overlay"`
+		} `ini:"confirm"`
+	} `ini:"exit"`
 }
 
 type SelectInfoProperties struct {
@@ -2951,6 +2969,11 @@ func (m *Motif) applyPostParsePosAdjustments() {
 		&m.LobbyInfo.Room.PlayerMenu,
 	} {
 		shiftMenu(me)
+	}
+	// The exit question's own font, when it has one, is placed from the
+	// main menu's first row like the menu's items.
+	if ts := m.TitleInfo.Exit.Confirm.TextSpriteData; ts != nil {
+		offsetTexts(m.TitleInfo.Menu.Pos[0], m.TitleInfo.Menu.Pos[1], ts)
 	}
 	if m.PauseMenu != nil {
 		for _, pm := range m.PauseMenu {
