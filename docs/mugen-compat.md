@@ -206,6 +206,33 @@ Reproduced the same way, Gohan above SSJ Goku at the left wall, positions after 
 
 This is scripted, and no MUGEN or IKEMEN footage of the Gohan move has been compared yet. The SSJ Vegeta report shows that a matching outcome in a scripted setup is not proof, so the tie-break on these states is a candidate until it is checked against a clip. The StateDef keys are safe in older HDBZ builds, which ignore unknown StateDef keys. An `AssertSpecial flag = mugencompat.tiebreak` limited to the turned versions (`prevstateno = [1450,1470]`) would be narrower, but older builds reject an unknown AssertSpecial flag.
 
+### Gotenks: the air fireball loop (push and boxes)
+
+The report: in Gotenks's loop of jump Medium Kick (state 640) into the air Miracle Blast (1031, then the follow-up 1032), IKEMEN's Gotenks "gains more height" after the fireball hits, crosses over the opponent and switches sides again and again, where MUGEN 1.0 keeps him on one side and carries the opponent to the corner.
+
+The lift itself is not tied to the fireball hitting. The fireball is a helper (1033) with its own HitDef; on a hit it only adds to Gotenks's damage dampener and to the fireball counter that makes the third hit knock down (`ParentVarAdd fvar(13)`, `fvar(19)`). Gotenks's own height comes from 1031/1032: `VelAdd y = cond(Vel Y >= 0, -5, 0)` on their first two ticks when entered from a jump normal, and `VelAdd y = cond(Vel Y >= 0, -2, 0)` around the frame the fireball appears. No `ProjHit`, `ProjContact` or `MoveHit` trigger feeds his velocity. In every scripted run (Gotenks against held or free SSJ Goku and Satan, mid-screen and at the wall, jMK into 1031 and 1032, landing and jumping again) Gotenks's vertical velocity is the same in both engines on every frame until the two engines' x positions part.
+
+What parts first is the push between Gotenks and an airborne opponent. Gotenks's `height` is 50, while his air sprites' Clsn2 reach about 88 px up. IKEMEN only pushes while the size boxes overlap on both axes, so when Gotenks jumps from under an airborne opponent, or falls past one, the boxes stop overlapping long before the sprites do and Gotenks passes straight through to the other side. MUGEN pushes on Clsn2 overlap (the height rule only covers a standing player), snaps the two 10 px apart and shares the push, so Gotenks stays on his side. Example from the logs, Satan held at 80 px, Gotenks jumping 10 px to his left: on Gotenks's second tick in the air MUGEN puts him at -265 and Satan at -234.5; IKEMEN does not push, Gotenks is 24 px on Satan's far side two ticks later, and the rest of the combo goes the other way.
+
+| Setting (IKEMEN) | Against MUGEN 1.0, same script |
+|---|---|
+| none | parts on Gotenks's first air tick near the opponent; side switch |
+| `[Info] mugencompat = 1.0` on Gotenks | same on every frame (600 to 900 frames, several scripts) |
+| Gotenks `mugencompat.parts = push, boxes` | same on every frame |
+| Gotenks `boxes` alone | parts later |
+| Gotenks `push` alone | parts at the same frame as no setting |
+
+So this report needs no new rule, only the existing `push` and `boxes` parts on Gotenks (`chars/GotenksZ2/GotenksZ2.def`):
+
+```ini
+[Info]
+mugenversion = 1.0
+mugencompat = 1.0
+mugencompat.parts = push, boxes
+```
+
+The scripted loops are shorter than the players' ones (the scripted Gotenks drops the juggle after one or two cycles), and the stand-in opponents were SSJ Goku and Satan, not Vegeta. Older HDBZ builds ignore the two `[Info]` keys.
+
 ## Not emulated
 
 - MUGEN refreshes each player's screen bounds right after that player's own update; IKEMEN computes them once a frame from the camera. This only matters while the camera is moving, away from the stage edges.

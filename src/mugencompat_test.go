@@ -863,3 +863,32 @@ func TestMugenCompatLandingGroundLevel(t *testing.T) {
 		t.Errorf("localcoord 640: %v, want 20", got)
 	}
 }
+
+// HDBZ report (set 2): Gotenks jumps from just under an airborne opponent in
+// his air fireball loop. The numbers are from a scripted run (Gotenks 3.5 px
+// left of Satan on his first tick in the air): MUGEN 1.0 pushes
+// them 30.5 px apart (Gotenks -265, Satan -234.5, as logged from MUGEN's
+// memory), while IKEMEN's size boxes (Gotenks height 50) no longer overlap
+// Satan's on the y axis, so IKEMEN does not push and Gotenks rises through
+// Satan and comes out on the other side.
+func TestMugenPushGotenksRiseUnderAirborne(t *testing.T) {
+	gotenks := mcBody{x: -251.5, y: -19.49, facing: 1, front: 12, back: 12, height: 50, airborne: true}
+	satan := mcBody{x: -248, y: -80, facing: -1, front: 12, back: 12, height: 60, airborne: true, hit: true}
+	for _, parts := range []MugenParts{MugenPartsAll, MugenPartPush | MugenPartBoxes} {
+		r := mugenPushResolveParts(MugenCompat10, parts, gotenks, satan, 1, 0)
+		if !r.ok || r.ax != -265 || r.bx != -234.5 {
+			t.Errorf("parts %v: got ok=%v Gotenks %v Satan %v, want -265 and -234.5 (MUGEN 1.0)", parts, r.ok, r.ax, r.bx)
+		}
+	}
+	// IKEMEN's gate: the air size boxes (top at -height) do not overlap
+	gbox := []ClsnFinal{{rect: [4]float32{-12, -50, 12, 0}}}
+	sbox := []ClsnFinal{{rect: [4]float32{-12, -60, 12, 0}}}
+	if ok, _, _ := sys.clsnOverlap(gbox, [2]float32{gotenks.x, gotenks.y}, 1, sbox, [2]float32{satan.x, satan.y}, -1); ok {
+		t.Error("size boxes overlap; IKEMEN would push here too")
+	}
+	// Both airborne: MUGEN's height rule (standing players only) does not
+	// stop this push
+	if !mcHeightOK(&gotenks, &satan) {
+		t.Error("height rule applied to two airborne players")
+	}
+}
