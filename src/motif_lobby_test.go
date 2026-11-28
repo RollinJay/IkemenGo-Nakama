@@ -195,7 +195,8 @@ end
 modifyGameOption = rec('modifyGameOption')
 jsonDecode = function() error('no prefs') end
 jsonEncode = function() end
-start = {f_game = function() return 1 end, f_selectReset = function() end, f_getOrderChars = function() return {} end}
+start = {f_game = function() return 1 end, f_selectReset = function() end, f_getOrderChars = function() return {} end, f_getStageRef = function(def) return def == 'stages/a.def' and 1 or nil end}
+getStageInfo = function() return {def = 'stages/a.def'} end
 main = {f_tableCopy = function(t) return t end, f_saveBaseRemapInput = function() end, f_default = function() end}
 `
 
@@ -416,6 +417,46 @@ func TestLobbyWatchInRoomEngineLoading(t *testing.T) {
 		check(gameOption('Config.Other') == 0, 'other options changed')
 		check(rs.watching == false and count('clearWatchWindow') == 1, 'not cleaned up')
 		check(count('stopWatchLink') == 1, 'link left open')
+	`)
+}
+
+// The watch window's fight is launched on the players' stage: the reference
+// of the file the stream header names, forced past the stage menu.
+func TestLobbyWatchInRoomForcesPlayersStage(t *testing.T) {
+	runLobbyLua(t, `
+		local rs = newRoom()
+		setState(playing(4, true))
+		lobby.f_poll()
+		stream = readyStream(4)
+		lobby.f_setupMatch = function() end
+		local got = nil
+		launchFight = function(t)
+			got = t
+			return true
+		end
+		I.watchInRoom(rs, 4)
+		check(got ~= nil, 'no fight')
+		check(got.stage == 'stages/a.def' and got.stageNo == 1 and got.forceStage == true,
+			'stage ' .. tostring(got.stage) .. ' ref ' .. tostring(got.stageNo) .. ' forced ' .. tostring(got.forceStage))
+	`)
+}
+
+// A stage this game cannot find ends the watch instead of playing the
+// match on another stage.
+func TestLobbyWatchInRoomUnknownStage(t *testing.T) {
+	runLobbyLua(t, `
+		local rs = newRoom()
+		setState(playing(4, true))
+		lobby.f_poll()
+		stream = readyStream(4)
+		stream.stage = 'stages/missing.def'
+		lobby.f_setupMatch = function() end
+		launchFight = rec('launchFight')
+		I.watchInRoom(rs, 4)
+		check(count('launchFight') == 0, 'fight launched on another stage')
+		check(rs.watching == false and count('clearWatchWindow') == 1, 'not cleaned up')
+		check(count('exitReplay') == 1, 'replay left running')
+		check(L.chat[#L.chat] ~= nil and L.chat[#L.chat].kind == 'error', 'no error in the chat')
 	`)
 }
 

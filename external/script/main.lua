@@ -622,6 +622,39 @@ replay = require('external.script.replay')
 loadDebugFont(gameOption('Debug.Font'), gameOption('Debug.FontScale'))
 
 main.t_stageDef = {['random'] = 0}
+
+-- The key main.t_stageDef files a stage under. select.def may write
+-- stages\HDBZ_chamber.def where the engine reports the file it loaded as
+-- stages/hdbz_chamber.def (an online match's stream header, a replay), so
+-- case, backslashes, a leading './', doubled slashes and a missing '.def'
+-- (addStage adds it) must not make one stage two keys.
+function main.f_stageKey(def)
+	local key = tostring(def or ''):gsub('\\', '/'):lower()
+	key = key:match('^%s*(.-)%s*$')
+	key = key:gsub('/+', '/')
+	while key:sub(1, 2) == './' do
+		key = key:sub(3)
+	end
+	if key ~= '' and key ~= 'random' and not key:match('/$') and not key:match('%.def$') and not key:match('%.zip$') then
+		key = key .. '.def'
+	end
+	return key
+end
+
+-- The stage reference already filed for def, or nil. The engine looks for a
+-- stage in the game folder, then data/, then stages/ (Select.AddStage), so a
+-- path without the folder also finds stages/<path>.
+function main.f_findStageRef(def)
+	local key = main.f_stageKey(def)
+	if key == '' then
+		return nil
+	end
+	local ref = main.t_stageDef[key]
+	if ref == nil and not key:match('^stages/') and not key:match('^/') and not key:match('^%a:') then
+		ref = main.t_stageDef['stages/' .. key]
+	end
+	return ref
+end
 main.t_charDef = {}
 main.t_selChars = {}
 main.t_selStages = {}
@@ -1511,6 +1544,13 @@ function main.f_addStage(file, hidden, line)
 		localcoord = t_info.localcoord
 	})
 	main.t_stageDef[file:lower()] = stageNo
+	main.t_stageDef[main.f_stageKey(file)] = stageNo
+	-- Also under the file the engine resolved (what sys.stage.def reports
+	-- once the stage is loaded); the first entry for a file keeps it.
+	local resolved = main.f_stageKey(t_info.def)
+	if resolved ~= '' and main.t_stageDef[resolved] == nil then
+		main.t_stageDef[resolved] = stageNo
+	end
 	--attachedchar
 	if t_info.attachedchardef ~= '' then
 		local attachedList = t_info.attachedchardef

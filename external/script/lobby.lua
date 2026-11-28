@@ -2141,6 +2141,26 @@ local function needsBackfill(seq)
 	return st == nil or tonumber(st.hole_seq) == seq
 end
 
+-- The stage reference of the stage the players are on, or nil when this game
+-- has no such stage. The stream header names the file the players' engine
+-- loaded (sys.stage.def), which may be written differently from select.def
+-- (start.f_getStageRef matches it however it is written). The fight is
+-- launched with this reference and forceStage, so neither the stage menu
+-- nor a random stage replaces it.
+function lobby.f_watchStageRef(def)
+	def = tostring(def or '')
+	if def == '' then
+		return nil
+	end
+	local ok, ref = pcall(start.f_getStageRef, def)
+	if not ok or type(ref) ~= 'number' or ref < 1 then
+		print('Lobby watch: stage ' .. def .. ' not found')
+		return nil
+	end
+	print('Lobby watch: stage ' .. def .. ' (' .. tostring(getStageInfo(ref).def) .. ', ref ' .. ref .. ')')
+	return ref
+end
+
 -- Watches the current match: waits until its stream can play (asking the
 -- lobby for it from the start when this client missed its beginning),
 -- loads the same fight and plays it from the players' inputs. Esc stops
@@ -2230,6 +2250,14 @@ function lobby.f_watchMatch()
 	local settings = copy(L.state and L.state.settings or {})
 	lobby.f_setupMatch(settings)
 	start.f_selectReset(true)
+	local stageRef = lobby.f_watchStageRef(stream.stage)
+	if stageRef == nil then
+		online.f_clearMatchNames()
+		exitReplay()
+		main.f_default()
+		stop('watchcontent')
+		return
+	end
 	main.t_availableChars = main.f_tableCopy(start.f_getOrderChars())
 	start.t_roster = {}
 	-- Replay inputs are read per side: controller 1 is player 1.
@@ -2249,6 +2277,7 @@ function lobby.f_watchMatch()
 		p1numchars = #selection.p1,
 		p2numchars = #selection.p2,
 		stage = stream.stage,
+		stageNo = stageRef,
 		forceStage = true,
 		vsscreen = false,
 		p1orderselect = false,
@@ -3172,6 +3201,7 @@ local function watchInRoom(rs, seq)
 		return
 	end
 	local winner = nil
+	local stageRef = nil
 	local game = start.f_game
 	-- Undoes everything from here on, also when the setup below fails
 	-- halfway.
@@ -3216,6 +3246,10 @@ local function watchInRoom(rs, seq)
 		end
 		lobby.f_setupMatch(copy(L.state and L.state.settings or {}))
 		start.f_selectReset(true)
+		stageRef = lobby.f_watchStageRef(stream.stage)
+		if stageRef == nil then
+			error('stage not found: ' .. tostring(stream.stage))
+		end
 		main.t_availableChars = main.f_tableCopy(start.f_getOrderChars())
 		start.t_roster = {}
 		-- Replay inputs are read per side: controller 1 is player 1.
@@ -3271,6 +3305,7 @@ local function watchInRoom(rs, seq)
 		p1numchars = #selection.p1,
 		p2numchars = #selection.p2,
 		stage = stream.stage,
+		stageNo = stageRef,
 		forceStage = true,
 		vsscreen = false,
 		p1orderselect = false,
