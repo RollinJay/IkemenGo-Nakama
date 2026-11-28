@@ -17,7 +17,12 @@
 #   - external/mods/zz_ios_ci.lua, which walks the menus and logs each step;
 #   - data/ikemen1/system_ci.def, the default screenpack with HDBZ-like
 #     [Touch Controls] (the vewlix panel with the punches and D over the
-#     kicks and W, no D and W buttons, Start in D's place);
+#     kicks and W, no D and W buttons, Start in D's place, and HDBZ's glyph
+#     token lists: ^TSTART, ^TAUNT, ^TTAG, ^TAST, ^TLP...), those tokens in
+#     [Glyphs] (drawn with the default glyphs.sff's Start, Menu, W, D and
+#     attack sprites, as HDBZ's own glyphs.sff is not in this repository),
+#     and the select screen's Start pop-up on Menu ([Select Info]
+#     menu.key = m, as HDBZ);
 #   - save/config.ini choosing that screenpack.
 # The app installs the engine's default assets (DefaultAssets.zip) around them on
 # its first run, as it does on a device, keeping the test's files.
@@ -96,20 +101,42 @@ python3 - "$assets/data/ikemen1/system.def" "$game/data/ikemen1/system_ci.def" <
 import re, sys
 src, dst = sys.argv[1], sys.argv[2]
 text = open(src, encoding="utf-8", errors="surrogateescape").read()
+# Sections replaced whole.
 ours = {
     "touch controls": "[Touch Controls]\nlayout = vewlix\nbuttons = a, b, c, x, y, z, s, m\nstart.slot = d\n"
-        "panel.top = x, y, z, d\npanel.bottom = a, b, c, w\n",
+        "panel.top = x, y, z, d\npanel.bottom = a, b, c, w\n"
+        "glyph.x = ^TLP, ^LP, ^X\nglyph.y = ^TMP, ^MP, ^Y\nglyph.z = ^THP, ^HP, ^Z\n"
+        "glyph.a = ^TLK, ^LK, ^A\nglyph.b = ^TMK, ^MK, ^B\nglyph.c = ^THK, ^HK, ^C\n"
+        "glyph.s = ^TAUNT, ^S\nglyph.m = ^TSTART, ^MENU, ^M\n"
+        "glyph.w = ^TTAG, ^TAG, ^W\nglyph.d = ^TAST, ^AST, ^D\n",
     "demo mode": "[Demo Mode]\nenabled = 0\n",
 }
-lines, skip = [], False
+# Keys added at the top of a section (keys the screenpack does not set),
+# or as a section of their own where the screenpack has none: HDBZ's glyph
+# tokens, on the default glyphs.sff's sprites (Start, Menu, W, D and the
+# attacks), and HDBZ's Start (m) opening the select screen's pop-up.
+extra = {
+    "glyphs": "^TAUNT = 51, 0\n^TSTART = 52, 0\n^TTAG = 23, 0\n^TAST = 4, 0\n"
+        "^TLP = 57, 0\n^TMP = 58, 0\n^THP = 59, 0\n^TLK = 60, 0\n^TMK = 61, 0\n^THK = 62, 0\n",
+    "select info": "menu.key = m\n",
+}
+lines, skip, added = [], False, set()
 for line in text.splitlines(keepends=True):
     m = re.match(r"\s*\[([^\]]+)\]", line)
     if m:
-        skip = m.group(1).strip().lower() in ours
+        name = m.group(1).strip().lower()
+        skip = name in ours
+        if not skip and name in extra and name not in added:
+            lines.append(line.rstrip("\r\n") + "\n" + extra[name])
+            added.add(name)
+            continue
     if not skip:
         lines.append(line)
 body = "".join(lines).rstrip("\r\n") + "\n\n; iOS Simulator test (build/ios-simulator-test/run.sh)\n"
 body += "\n".join(ours.values())
+for name, keys in extra.items():
+    if name not in added:
+        body += "\n[" + name.title() + "]\n" + keys
 open(dst, "w", encoding="utf-8", errors="surrogateescape").write(body)
 EOF
 [[ -s "$game/data/ikemen1/system_ci.def" ]] || { gh_error "could not write the test screenpack"; exit 1; }
@@ -146,11 +173,13 @@ shot() {
 # The simulator's apps are processes of this Mac, so kill -0 sees them.
 alive() { [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; }
 
-# Waits for "STEP <name>" from the mod. 0: reached; 1: timed out; 2: the app is gone.
+# Waits for "STEP <name>" from the mod. 0: reached; 1: timed out; 2: the app is gone;
+# 3: the mod skipped it ("SKIP <name>": this engine lacks the feature).
 wait_step() {
 	local step="$1" limit="$2" t=0
 	while (( t < limit )); do
 		grep -qx "STEP $step" "$game/ci/steps.log" 2>/dev/null && return 0
+		grep -qx "SKIP $step" "$game/ci/steps.log" 2>/dev/null && return 3
 		alive || return 2
 		sleep 1
 		t=$((t + 1))
@@ -179,12 +208,14 @@ case $? in
 	2) gh_error "the app exited before the title screen"; crashed=1; failed=1 ;;
 esac
 
-# Text box with the on-screen keyboard, then Options > Input Settings >
+# Text box with the on-screen keyboard, the select screen's Start pop-up
+# (where the engine has it), then Options > Input Settings >
 # On-screen Buttons, each On-screen Layout (the screenpack's vewlix first),
 # and Edit On-screen Buttons' layout editor.
 shot_name() {
 	case "$1" in
 		textbox) echo 03-textbox-keyboard ;;
+		selectpopup) echo 03b-select-start-popup ;;
 		touchbuttons) echo 04-options-onscreen-buttons ;;
 		layout-default) echo 05-layout-default-vewlix ;;
 		layout-straight) echo 06-layout-straight ;;
@@ -198,7 +229,7 @@ shot_name() {
 	esac
 }
 if (( ! failed )); then
-	for step in textbox touchbuttons layout-default layout-straight layout-vewlix layout-arch \
+	for step in textbox selectpopup touchbuttons layout-default layout-straight layout-vewlix layout-arch \
 		layout-staggered layout-grid layout-classic editor; do
 		wait_step "$step" "$step_timeout"
 		case $? in
@@ -211,6 +242,7 @@ if (( ! failed )); then
 				;;
 			1) gh_warning "step $step not reached within $step_timeout s"; shot "missing-$step"; [[ "${STRICT:-0}" == 1 ]] && failed=1; break ;;
 			2) gh_error "the app exited at step $step"; crashed=1; failed=1; break ;;
+			3) note "step $step skipped by the mod (not in this engine)" ;;
 		esac
 	done
 	if ! grep -qx DONE "$game/ci/steps.log" 2>/dev/null; then

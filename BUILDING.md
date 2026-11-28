@@ -289,9 +289,14 @@ The **iOS Simulator test** workflow (`.github/workflows/ios-simulator.yml`) buil
 Each run gives the app a test game folder (the simulator-only `IKEMEN_TEST_GAME_FOLDER` hook
 replaces the folder picker), with a test mod and the default screenpack set up like HDBZ
 (`[Touch Controls] layout = vewlix`, `panel.top = x, y, z, d`, `panel.bottom = a, b, c, w`,
-no D and W buttons, `start.slot = d`). The mod presses the screenpack's menu keys to reach
-each screen and waits for the screenshot. In Options > Input Settings it steps On-screen
-Layout through every value, then opens Edit On-screen Buttons' layout editor.
+no D and W buttons, `start.slot = d`, HDBZ's glyph token lists such as
+`glyph.m = ^TSTART, ^MENU, ^M`, those tokens in `[Glyphs]` on the default glyphs' sprites,
+and `[Select Info] menu.key = m`). The mod presses the screenpack's menu keys to reach
+each screen and waits for the screenshot. Where the engine has the select screen's Start
+pop-up, it opens it over Arcade's select screen (answering No to the CBR AI's questions) and
+leaves by Back to Main Menu; elsewhere it logs `SKIP selectpopup`. In Options > Input
+Settings it steps On-screen Layout through every value, then opens Edit On-screen Buttons'
+layout editor.
 
 * Start it from the Actions tab or with `gh workflow run ios-simulator.yml --ref <branch>`
   (dispatching needs the workflow on the default branch; until then a push of a branch
@@ -301,7 +306,7 @@ Layout through every value, then opens Edit On-screen Buttons' layout editor.
 * The run's summary lists each device's result. The `ios-simulator-<run number>` artifact
   holds, for `iphone/` and `ipad/`:
   * `screenshots/`: `01-title`, `02-touch-controls`, `03-textbox-keyboard`,
-    `04-options-onscreen-buttons`, `05-layout-default-vewlix` (the screenpack's), `06-layout-straight`,
+    `03b-select-start-popup` (with the pop-up only), `04-options-onscreen-buttons`, `05-layout-default-vewlix` (the screenpack's), `06-layout-straight`,
     `07-layout-vewlix`, `08-layout-arch`, `09-layout-staggered`, `10-layout-grid`,
     `11-layout-classic`, `12-layout-editor` and `99-last` (`missing-<step>` where a step
     never came);
