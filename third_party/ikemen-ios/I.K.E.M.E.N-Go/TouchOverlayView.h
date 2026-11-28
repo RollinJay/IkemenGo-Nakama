@@ -65,7 +65,8 @@
 // changes; NO while it has none.
 - (BOOL)layoutPlace:(int)i centre:(CGPoint *)centre size:(CGFloat *)size;
 // Shows on each button the glyph image the game wrote for it in dir
-// (<name>.png), or its letter where it wrote none.
+// (<name>.png), or its letter where it wrote none, and on the d-pad the
+// direction glyphs (up, down, left and right.png).
 - (void)loadGlyphsFromDirectory:(NSString *)dir;
 
 @end

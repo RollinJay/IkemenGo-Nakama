@@ -11,6 +11,10 @@
 
 @property (nonatomic, assign) DPadDirection currentDirection;
 @property (nonatomic, assign) CGPoint discOffset;
+@property (nonatomic, strong) UIImage *glyphUp;
+@property (nonatomic, strong) UIImage *glyphDown;
+@property (nonatomic, strong) UIImage *glyphLeft;
+@property (nonatomic, strong) UIImage *glyphRight;
 
 @end
 
@@ -137,6 +141,38 @@ IB_DESIGNABLE
     CGContextSetLineWidth(ctx, 1.0);
     CGContextFillEllipseInRect(ctx, nubRect);
     CGContextStrokeEllipseInRect(ctx, nubRect);
+
+    // The game's direction glyphs, fixed while the disc rolls.
+    CGFloat cell = MIN(width, height) / 3.0;
+    [self drawGlyph:self.glyphUp centre:CGPointMake(center.x, center.y - cell) cell:cell context:ctx];
+    [self drawGlyph:self.glyphDown centre:CGPointMake(center.x, center.y + cell) cell:cell context:ctx];
+    [self drawGlyph:self.glyphLeft centre:CGPointMake(center.x - cell, center.y) cell:cell context:ctx];
+    [self drawGlyph:self.glyphRight centre:CGPointMake(center.x + cell, center.y) cell:cell context:ctx];
+}
+
+- (void)setGlyphUp:(UIImage *)up down:(UIImage *)down left:(UIImage *)left right:(UIImage *)right {
+    self.glyphUp = up;
+    self.glyphDown = down;
+    self.glyphLeft = left;
+    self.glyphRight = right;
+    [self setNeedsDisplay];
+}
+
+// image fitted inside a cell across, a fifth of the way in, centred on c, its
+// pixels kept sharp as the game draws them (the Android app's GlyphDrawable),
+// at half opacity as Android's arrow buttons draw theirs (alpha 0.5 in its
+// virtual_controller.xml).
+- (void)drawGlyph:(UIImage *)image centre:(CGPoint)c cell:(CGFloat)cell context:(CGContextRef)ctx {
+    if (!image || image.size.width <= 0 || image.size.height <= 0) {
+        return;
+    }
+    CGFloat box = cell * 0.6;
+    CGFloat scale = MIN(box / image.size.width, box / image.size.height);
+    CGFloat w = image.size.width * scale, h = image.size.height * scale;
+    CGContextSaveGState(ctx);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    [image drawInRect:CGRectMake(c.x - w / 2.0, c.y - h / 2.0, w, h) blendMode:kCGBlendModeNormal alpha:0.5];
+    CGContextRestoreGState(ctx);
 }
 
 #pragma mark - Touch Behavior

@@ -501,8 +501,10 @@ function menu.f_start()
 				lastNum = j
 			end
 		end
-		-- Runtime platform filtering
-		if getRuntimeOS() == 'android' then
+		-- Runtime platform filtering: no keyboard key config on Android and
+		-- iOS, as in options.lua's menus
+		local runtimeOS = getRuntimeOS()
+		if runtimeOS == 'android' or runtimeOS == 'ios' then
 			local excluded = {keyboard = true}
 			main.f_pruneMenu(menu[v.id], excluded)
 			main.f_prunePointers(menu.t_vardisplayPointers, excluded)

@@ -6,6 +6,11 @@
 --   title       the title menu is on screen
 --   textbox     a text box is open (main.f_drawInput, as JOIN's name box),
 --               which opens the on-screen keyboard
+--   selectpopup the character select screen's Start pop-up ([Select Info]
+--               menu.key, HDBZ's Start on the on-screen Menu button) is open
+--               over Arcade's select screen; its Back to Main Menu then
+--               returns to the title. An engine without the pop-up logs
+--               "SKIP selectpopup" instead and stays at the title.
 --   touchbuttons  Options > Input Settings > On-screen Buttons is selected
 --   layout-<name> On-screen Layout set to each value in turn (R, the menu's
 --               add key): default (the screenpack's), straight, vewlix,
@@ -29,6 +34,7 @@ local ci = {
 	moves = 0,       -- cursor moves in the current menu, to give up on loops
 	textbox = false, -- inside the test's text box
 	layout = 0,      -- index in layouts of the On-screen Layout value shown (0: Default)
+	selectFrame = nil, -- frame the select screen was first drawn
 	done = false,
 }
 -- Seconds to wait for an ack, as run.sh waits for each step (STEP_TIMEOUT).
@@ -107,6 +113,10 @@ local function stepReached(name)
 	return false
 end
 
+local function skip(name)
+	log('SKIP ' .. name)
+end
+
 local function nextStep(name)
 	ci.step = name
 	ci.stepFrame = nil
@@ -156,6 +166,23 @@ local function goToItem(t, item, sec, name, confirm)
 		pressKey(firstKey(m.done.key))
 	end
 	return true
+end
+
+-- Whether menu t has an item called name (or ending in ".name").
+local function hasItem(t, name)
+	for _, v in ipairs(t) do
+		local n = v.itemname or ''
+		if n == name or n:sub(-(#name + 1)) == '.' .. name then
+			return true
+		end
+	end
+	return false
+end
+
+-- Whether this engine has the select screen's Start pop-up, and the test
+-- screenpack turns it on ([Select Info] menu.key).
+local function selectPopupAvailable()
+	return start ~= nil and type(start.f_selectPopupEnabled) == 'function' and start.f_selectPopupEnabled()
 end
 
 -- The menus ask for keys through getInput; a pressed token counts as any
@@ -226,8 +253,51 @@ local function drive(t, item, sec)
 		if not ok then
 			log('FAIL text box: ' .. tostring(err))
 		end
-		nextStep('options')
+		nextStep('selectmode')
 		ci.nextAction = ci.frame + 60
+	elseif ci.step == 'selectmode' and sec == motif.title_info and ci.frame >= ci.nextAction and not fadeActive() then
+		-- Arcade's select screen, from the title menu (or its Arcade submenu).
+		if not selectPopupAvailable() then
+			skip('selectpopup')
+			nextStep('options')
+		elseif hasItem(t, 'arcade') then
+			if goToItem(t, item, sec, 'arcade', true) then
+				nextStep('selectscreen')
+			end
+		elseif hasItem(t, 'menuarcade') then
+			if goToItem(t, item, sec, 'menuarcade', true) then
+				nextStep('selectmode')
+			end
+		else
+			log('FAIL no Arcade in the title menu')
+			skip('selectpopup')
+			nextStep('options')
+		end
+	elseif ci.step == 'selectscreen' and hasItem(t, 'yes') and hasItem(t, 'no') then
+		-- A Yes/No question before the mode (external/mods/cbr.lua's "Fight
+		-- the CBR AI?" and "Train the CBR AI?"): No.
+		if goToItem(t, item, sec, 'no', true) then
+			ci.moves = 0
+			ci.nextAction = ci.frame + 20
+		end
+	elseif ci.step == 'selectpopup' and sec == motif.select_menu then
+		if ci.frame >= ci.nextAction and stepReached('selectpopup') then
+			nextStep('selectleave')
+		end
+	elseif ci.step == 'selectleave' and sec == motif.select_menu then
+		-- Back to Main Menu, which leaves the select screen.
+		if goToItem(t, item, sec, 'mainmenu', true) then
+			nextStep('options')
+			ci.nextAction = ci.frame + 60
+		end
+	elseif ci.step == 'options' and sec == motif.title_info and not hasItem(t, 'options') then
+		-- Back from Arcade's submenu to the title menu, by its Back item (the
+		-- title menus read their cancel keys with getInputTime, which the
+		-- test does not press).
+		if goToItem(t, item, sec, 'back', true) then
+			ci.moves = 0
+			ci.nextAction = ci.frame + 20
+		end
 	elseif ci.step == 'options' and sec == motif.title_info then
 		if goToItem(t, item, sec, 'options', true) then
 			nextStep('menuinput')
@@ -278,6 +348,27 @@ local function drive(t, item, sec)
 			ci.done = true
 		end
 	end
+end
+
+-- The select screen draws no menu until the pop-up opens: this hook runs on
+-- each of its frames, and presses the pop-up's key (menu.key) once the screen
+-- has faded in. The press is read at the top of the next frame.
+if hook ~= nil and hook.add ~= nil then
+	hook.add('start.f_selectScreen', 'ios_ci', function()
+		if ci.done or ci.step ~= 'selectscreen' then
+			return
+		end
+		if ci.selectFrame == nil then
+			ci.selectFrame = ci.frame
+			ci.nextAction = ci.frame + 90
+		end
+		if ci.frame >= ci.nextAction and not fadeActive() then
+			pressKey(firstKey(motif.select_info.menu.key))
+			nextStep('selectpopup')
+			-- The pop-up's own fade and cursor, before the screenshot.
+			ci.nextAction = ci.frame + 30
+		end
+	end)
 end
 
 local realDraw = main.f_menuCommonDraw

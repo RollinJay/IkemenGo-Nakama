@@ -188,6 +188,16 @@ static NSString *Str(NSString *key, NSString *english) {
     [edit.heightAnchor constraintEqualToConstant:44].active = YES;
     [panel addArrangedSubview:edit];
     self.editButton = edit;
+    // Then Back, the Android app's Back button: Escape to the game.
+    UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
+    back.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    back.titleLabel.font = [UIFont systemFontOfSize:17];
+    [back setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    back.backgroundColor = [UIColor colorWithWhite:0.2 alpha:0.9];
+    [back setTitle:[@"       " stringByAppendingString:Str(@"touchBackStr", @"Back (Esc)")] forState:UIControlStateNormal];
+    [back addTarget:self action:@selector(backTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [back.heightAnchor constraintEqualToConstant:44].active = YES;
+    [panel addArrangedSubview:back];
     [self.overlay addSubview:panel];
     [NSLayoutConstraint activateConstraints:@[
         [panel.topAnchor constraintEqualToAnchor:self.settingsButton.bottomAnchor constant:6],
@@ -212,6 +222,27 @@ static NSString *Str(NSString *key, NSString *english) {
 - (void)editTapped:(id)sender {
     self.settingsPanel.hidden = YES;
     [self openEditor];
+}
+
+// Back: iOS has no Back button, which on Android works as Escape in the game
+// (src/system_sdl.go): a text box cancels, a menu goes back, the select screen
+// opens its menu or leaves, a match pauses at once. As on Android, Escape on
+// the title menu quits the game (main.lua), which ends the app (handleExit's
+// os.Exit in src/main.go). The press and the release go in one poll, which
+// keeps the press for that frame (OnKeyReleased in src/input.go).
+- (void)backTapped:(id)sender {
+    self.settingsPanel.hidden = YES;
+    [self.overlay resetHideTimer];
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_KEYDOWN;
+    e.key.state = SDL_PRESSED;
+    e.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+    e.key.keysym.sym = SDLK_ESCAPE;
+    SDL_PushEvent(&e);
+    e.type = SDL_KEYUP;
+    e.key.state = SDL_RELEASED;
+    SDL_PushEvent(&e);
 }
 
 - (BOOL)editing {
