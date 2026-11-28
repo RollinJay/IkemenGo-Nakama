@@ -4,8 +4,8 @@
 //
 //  Decides whether the on-screen buttons show, from the player's setting
 //  (automatic, always shown or always hidden) and the controllers connected,
-//  and keeps the settings and keyboard buttons that go with them, as the
-//  Android app's TouchControls does. The game tells it when a text box opens
+//  and keeps the settings and keyboard buttons that go with them, and the
+//  Select Game Folder button, as the Android app's TouchControls does. The game tells it when a text box opens
 //  or closes, when it wrote the buttons' glyph images, which buttons to show
 //  and in which layout, where they sit on an arcade panel, how many real
 //  controllers it has, and when to open the layout editor, through

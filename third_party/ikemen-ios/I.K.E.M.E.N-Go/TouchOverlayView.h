@@ -19,7 +19,14 @@
 @interface TouchOverlayView : UIView <AnalogJoystickDelegate, DPadDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, weak) id<GameFolderButtonDelegate> delegate;
+// The Select Game Folder button (TouchControls puts its own, beside the
+// settings button, in the xib's one's place). It shows only where it covers
+// none of the controls (rectOverlapsControls:) nor gameFolderKeepClear, and
+// goes for good at retireGameFolderButton.
 @property (nonatomic, strong) IBOutlet UIButton *gameFolderButton;
+// Other views the Select Game Folder button keeps clear of: the settings
+// and keyboard buttons.
+@property (nonatomic, copy) NSArray<UIView *> *gameFolderKeepClear;
 @property (nonatomic, strong) IBOutlet UIView *vewlixButtonView;
 @property (nonatomic, strong) IBOutlet DPadView *dPadView;
 @property (nonatomic, strong) IBOutlet AnalogJoystickView *leftJoystickView;
@@ -64,6 +71,14 @@
 // Element i's centre and size (diameter) in the layout, before the player's
 // changes; NO while it has none.
 - (BOOL)layoutPlace:(int)i centre:(CGPoint *)centre size:(CGFloat *)size;
+// Whether rect, in this view's coordinates, overlaps a control shown: the
+// d-pad, a button, Start, Menu or an analog stick.
+- (BOOL)rectOverlapsControls:(CGRect)rect;
+// Shows the Select Game Folder button, or hides it while it would cover a
+// control or a gameFolderKeepClear view; layoutSubviews does this too.
+- (void)placeGameFolderButton;
+// The Select Game Folder button goes for good (the settings keep it).
+- (void)retireGameFolderButton;
 // Shows on each button the glyph image the game wrote for it in dir
 // (<name>.png), or its letter where it wrote none.
 - (void)loadGlyphsFromDirectory:(NSString *)dir;
