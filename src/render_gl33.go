@@ -61,6 +61,33 @@ func (r *Renderer_GL33) newShaderProgram(vert, frag, geo, name string, crashWhen
 	return s, nil
 }
 
+// Builds a post-processing shader from external/shaders. Unlike newShaderProgram it never shows
+// a dialog or panics: a file that fails to compile or link only returns the error, so the caller
+// can leave that shader out and the game still starts.
+func (r *Renderer_GL33) newPostShaderProgram(vert, frag, name string) (*ShaderProgram_GL33, error) {
+	vertObj, err := r.compileShader(gl.VERTEX_SHADER, vert)
+	if err != nil {
+		return nil, err
+	}
+	fragObj, err := r.compileShader(gl.FRAGMENT_SHADER, frag)
+	if err != nil {
+		gl.DeleteShader(vertObj)
+		return nil, err
+	}
+	prog, err := r.linkProgram(vertObj, fragObj)
+	if err != nil {
+		return nil, err
+	}
+	s := &ShaderProgram_GL33{program: prog, name: name}
+	s.attributes = make(map[string]int32)
+	s.uniforms = make(map[string]int32)
+	s.textures = make(map[string]int)
+	if r.debugMode {
+		LogMessage("[GL Debug] Linked shader '%s' as Program ID: %d", name, prog)
+	}
+	return s, nil
+}
+
 func (r *ShaderProgram_GL33) glStr(s string) *uint8 {
 	return gl.Str(s + "\x00")
 }
@@ -754,25 +781,32 @@ func (r *Renderer_GL33) Init() {
 	// Compile post-processing shaders
 	// Because we only have one VAO, the attributes will only be set in EndFrame()
 
-	// Pre-allocate the shader slice to accommodate all external shaders plus the identity shader
-	r.postShaderSelect = make([]*ShaderProgram_GL33, len(sys.cfg.Video.ExternalShaders)+1)
+	// Room for every loaded external shader plus the identity shader. A shader that fails to
+	// compile or link is left out of the chain, so the rest still run.
+	numExternal := externalShaderCount(sys.externalShaders)
+	r.postShaderSelect = make([]*ShaderProgram_GL33, 0, numExternal+1)
 
 	// Configure postVAO
 	r.bindVertexArray(r.postVAO)
 	r.bindBuffer(gl.ARRAY_BUFFER, r.postVertBuffer)
 
 	// External Shaders
-	for i := 0; i < len(sys.cfg.Video.ExternalShaders); i++ {
-		r.postShaderSelect[i], _ = r.newShaderProgram(string(sys.externalShaders[0][i])+"\x00", string(sys.externalShaders[1][i])+"\x00",
-			"", fmt.Sprintf("Postprocess Shader #%v", i), true)
-		r.postShaderSelect[i].RegisterAttributes("VertCoord") // "TexCoord" was registered but never used
-		r.postShaderSelect[i].RegisterUniforms("Texture_GL33", "TextureSize", "CurrentTime")
+	for i := 0; i < numExternal; i++ {
+		name := fmt.Sprintf("Postprocess Shader #%v", i)
+		shader, err := r.newPostShaderProgram(string(sys.externalShaders[0][i])+"\x00", string(sys.externalShaders[1][i])+"\x00", name)
+		if err != nil || shader == nil {
+			logShaderWarning(fmt.Sprintf("Warning: skipping external shader %v on %v: %v", externalShaderName(i), r.GetName(), err))
+			continue
+		}
+		shader.RegisterAttributes("VertCoord") // "TexCoord" was registered but never used
+		shader.RegisterUniforms("Texture_GL33", "TextureSize", "CurrentTime")
 
 		// Configure postVAO for this specific shader's attribute location
-		if loc, ok := r.postShaderSelect[i].attributes["VertCoord"]; ok && loc >= 0 {
+		if loc, ok := shader.attributes["VertCoord"]; ok && loc >= 0 {
 			gl.EnableVertexAttribArray(uint32(loc))
 			gl.VertexAttribPointer(uint32(loc), 2, gl.FLOAT, false, 0, nil)
 		}
+		r.postShaderSelect = append(r.postShaderSelect, shader)
 	}
 
 	// Identity shader (no post-processing)
@@ -787,7 +821,7 @@ func (r *Renderer_GL33) Init() {
 	}
 
 	// It should be the last one in modern OpenGL
-	r.postShaderSelect[len(r.postShaderSelect)-1] = identShader
+	r.postShaderSelect = append(r.postShaderSelect, identShader)
 
 	// Unbind for safety
 	r.bindVertexArray(0)

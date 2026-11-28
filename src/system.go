@@ -341,6 +341,7 @@ type System struct {
 
 	msaa                int32
 	externalShaders     [][][]byte
+	externalShaderNames []string // path of each loaded external shader, for messages
 	windowMainIcon      []image.Image
 	frameCounter        int32
 	captureNum          int
@@ -473,41 +474,7 @@ func (s *System) init(w, h int32) *lua.LState {
 	// Loading of external shader data.
 	// We need to do this before the render initialization at "gfx.Init()"
 	if len(s.cfg.Video.ExternalShaders) > 0 {
-		// First we initialize arrays.
-		s.externalShaders = make([][][]byte, 2)
-		s.externalShaders[0] = make([][]byte, len(s.cfg.Video.ExternalShaders))
-		s.externalShaders[1] = make([][]byte, len(s.cfg.Video.ExternalShaders))
-
-		// Then we load.
-		for i, shaderLocation := range s.cfg.Video.ExternalShaders {
-			// Create names.
-			shaderLocation = strings.Replace(shaderLocation, "\\", "/", -1)
-
-			if strings.HasPrefix(renderName, "OpenGL") {
-				// Load vert shaders.
-				s.externalShaders[0][i], err = os.ReadFile(shaderLocation + ".vert")
-				if err != nil {
-					chk(err)
-				}
-
-				// Load frag shaders.
-				s.externalShaders[1][i], err = os.ReadFile(shaderLocation + ".frag")
-				if err != nil {
-					chk(err)
-				}
-			} else if strings.HasPrefix(renderName, "Vulkan") {
-				// Load spv shaders
-				s.externalShaders[0][i], err = os.ReadFile(shaderLocation + ".vert.spv")
-				if err != nil {
-					chk(err)
-				}
-
-				s.externalShaders[1][i], err = os.ReadFile(shaderLocation + ".frag.spv")
-				if err != nil {
-					chk(err)
-				}
-			}
-		}
+		s.externalShaders, s.externalShaderNames = loadExternalShaders(renderName, s.cfg.Video.ExternalShaders, logShaderWarning)
 	}
 	// PS: The "\x00" is what is know as Null Terminator.
 
