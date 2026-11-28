@@ -77,8 +77,9 @@ Needs Android 14 or newer, on a 64-bit (arm64) phone or tablet.
 4. In the folder picker, open the {build} folder, tap "Use this folder",
    then "Allow". The game starts from that folder.
 
-To pick another folder later, tap "Select Game Folder" at the top right in
-the first 5 seconds after the app starts.
+To pick another folder later, tap the gear at the top left, then
+"Select Game Folder" (or the "Select Game Folder" button beside the gear,
+shown for the first 5 seconds after the app starts).
 """
 
 

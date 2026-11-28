@@ -17,6 +17,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.RelativeLayout;
@@ -30,7 +31,8 @@ import java.util.List;
 /**
  * Decides whether the on-screen buttons show, from the player's setting
  * (automatic, always shown or always hidden) and the controllers connected,
- * and keeps the settings and keyboard buttons that go with them. The game
+ * and keeps the settings and keyboard buttons that go with them, and the
+ * Select Game Folder button's place and time on the screen. The game
  * tells it when a text box opens or closes, and when it wrote the buttons'
  * glyph images.
  *
@@ -60,6 +62,14 @@ class TouchControls implements InputManager.InputDeviceListener {
     private final FocusRing ring;
     private final Runnable showControls;
     private final ViewGroup layout;
+    // Opens the game folder picker (SDLActivity.checkAndPickFolder), from the
+    // settings; null where the app has no folder to pick.
+    private final Runnable pickFolder;
+    // The activity's Select Game Folder button, for its first seconds on the
+    // screen (setFolderButton); null once it went for good.
+    private View folderButton;
+    private final ViewTreeObserver.OnGlobalLayoutListener folderPlacer = this::placeFolderButton;
+    private final Runnable retireFolder = this::retireFolderButton;
     // The player's editor of the buttons' layout, while it is open.
     private TouchLayoutEditor editor;
     private final InputManager inputManager;
@@ -78,14 +88,17 @@ class TouchControls implements InputManager.InputDeviceListener {
 
     /**
      * showControls shows the faded controls again and restarts their fading,
-     * as a touch does.
+     * as a touch does. pickFolder, if not null, opens the game folder picker:
+     * the settings offer it.
      */
-    TouchControls(Activity activity, SharedPreferences prefs, ControllerOverlay overlay, ViewGroup layout, Runnable showControls) {
+    TouchControls(Activity activity, SharedPreferences prefs, ControllerOverlay overlay, ViewGroup layout, Runnable showControls,
+                  Runnable pickFolder) {
         this.activity = activity;
         this.prefs = prefs;
         this.overlay = overlay;
         this.showControls = showControls;
         this.layout = layout;
+        this.pickFolder = pickFolder;
 
         settingsButton = addButton(layout, R.drawable.ic_touch_settings, R.string.touch_settings_button, 40,
                 RelativeLayout.ALIGN_PARENT_LEFT, 0.5f);
@@ -138,6 +151,68 @@ class TouchControls implements InputManager.InputDeviceListener {
     void addRemoteButton(View button) {
         button.setFocusable(false);
         otherButtons.add(button);
+    }
+
+    /**
+     * The activity's Select Game Folder button (at the top, beside the
+     * settings button): the remote can click it, it shows only where it
+     * covers none of the on-screen buttons, the settings and keyboard
+     * buttons included, whatever the layout and the player's changes to it,
+     * and it goes for good after showMs or as the layout editor opens. The
+     * settings keep Select Game Folder.
+     */
+    void setFolderButton(View button, long showMs) {
+        addRemoteButton(button);
+        folderButton = button;
+        layout.getViewTreeObserver().addOnGlobalLayoutListener(folderPlacer);
+        handler.postDelayed(retireFolder, showMs);
+        placeFolderButton();
+    }
+
+    // Shows the Select Game Folder button, or hides it (keeping its place)
+    // while it would cover a button.
+    private void placeFolderButton() {
+        View b = folderButton;
+        if (b == null || b.getWidth() == 0) {
+            return;
+        }
+        Rect r = screenRect(b);
+        int slop = dp(4);
+        r.inset(-slop, -slop);
+        boolean covers = Rect.intersects(r, screenRect(settingsButton))
+                || (keyboardButton.getVisibility() == View.VISIBLE && Rect.intersects(r, screenRect(keyboardButton)));
+        if (!covers) {
+            int[] o = new int[2];
+            overlay.getLocationOnScreen(o);
+            covers = overlay.overlapsControls(new RectF(r.left - o[0], r.top - o[1], r.right - o[0], r.bottom - o[1]));
+        }
+        int visibility = covers ? View.INVISIBLE : View.VISIBLE;
+        if (b.getVisibility() != visibility) {
+            b.setVisibility(visibility);
+            if (selected == b && covers) {
+                select(defaultTarget());
+            }
+            ring.invalidate();
+        }
+    }
+
+    // The Select Game Folder button goes for good; the settings keep it.
+    private void retireFolderButton() {
+        View b = folderButton;
+        if (b == null) {
+            return;
+        }
+        folderButton = null;
+        handler.removeCallbacks(retireFolder);
+        ViewTreeObserver vto = layout.getViewTreeObserver();
+        if (vto.isAlive()) {
+            vto.removeOnGlobalLayoutListener(folderPlacer);
+        }
+        b.setVisibility(View.GONE);
+        if (selected == b) {
+            select(defaultTarget());
+        }
+        ring.invalidate();
     }
 
     int mode() {
@@ -226,6 +301,8 @@ class TouchControls implements InputManager.InputDeviceListener {
         if (editor != null) {
             return;
         }
+        // The buttons move: the Select Game Folder button goes now.
+        retireFolderButton();
         onTouch();
         releaseAll();
         overlay.setEditing(true);
@@ -497,15 +574,19 @@ class TouchControls implements InputManager.InputDeviceListener {
                 activity.getString(R.string.touch_controls_show),
                 activity.getString(R.string.touch_controls_hide),
         };
-        new AlertDialog.Builder(activity)
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle(R.string.touch_controls_title)
                 .setSingleChoiceItems(modes, mode(), (dialog, which) -> {
                     prefs.edit().putInt(PREF_MODE, which).apply();
                     update();
                     dialog.dismiss();
                 })
-                .setNeutralButton(R.string.touch_edit_button, (dialog, which) -> openEditor())
-                .show();
+                .setNeutralButton(R.string.touch_edit_button, (dialog, which) -> openEditor());
+        if (pickFolder != null) {
+            // Where Select Game Folder stays, once its own button went.
+            builder.setPositiveButton(R.string.game_folder_str, (dialog, which) -> pickFolder.run());
+        }
+        builder.show();
     }
 
     void close() {
@@ -513,6 +594,7 @@ class TouchControls implements InputManager.InputDeviceListener {
             layout.removeView(editor);
             editor = null;
         }
+        retireFolderButton();
         inputManager.unregisterInputDeviceListener(this);
         handler.removeCallbacksAndMessages(null);
     }

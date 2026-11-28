@@ -110,6 +110,8 @@ static const CGFloat CornerMargin = 16;
 // Each button's glyph, over its background, and the title it has without one.
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIImageView *> *glyphViews;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *plainTitles;
+// The Select Game Folder button went for good (retireGameFolderButton).
+@property (nonatomic, assign) BOOL gameFolderRetired;
 @end
 
 @implementation TouchOverlayView {
@@ -155,6 +157,7 @@ static SDL_JoystickID virtualJoystickID = -1;
 
     [self applyVisibility];
     [self arrangeButtons];
+    [self placeGameFolderButton];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)coder {
@@ -253,6 +256,34 @@ static SDL_JoystickID virtualJoystickID = -1;
 #pragma mark - Game Folder button
 - (IBAction)gameFolderButtonTapped:(id)sender {
     [self.delegate touchOverlayDidTapGameFolder:self];
+}
+
+- (void)placeGameFolderButton {
+    UIButton *folder = self.gameFolderButton;
+    if (!folder || !folder.superview) {
+        return;
+    }
+    if (self.gameFolderRetired) {
+        folder.hidden = YES;
+        return;
+    }
+    if (CGRectIsEmpty(folder.bounds)) {
+        return;
+    }
+    CGRect r = CGRectInset([self convertRect:folder.bounds fromView:folder], -4, -4);
+    BOOL covers = [self rectOverlapsControls:r];
+    for (UIView *v in self.gameFolderKeepClear) {
+        if (!covers && v != folder && [self isShown:v] && v.superview
+            && CGRectIntersectsRect(r, [self convertRect:v.bounds fromView:v])) {
+            covers = YES;
+        }
+    }
+    folder.hidden = covers;
+}
+
+- (void)retireGameFolderButton {
+    self.gameFolderRetired = YES;
+    self.gameFolderButton.hidden = YES;
 }
 
 #pragma mark - Multi-touch Behavior
@@ -756,16 +787,10 @@ static SDL_JoystickID virtualJoystickID = -1;
             startPlaced = YES;
         }
     }
+    // The Select Game Folder button keeps clear of them
+    // (placeGameFolderButton), as on Android.
     CGFloat x = CGRectGetMaxX(area) - CornerMargin - CornerButtonSize / 2.0;
     CGFloat y = CGRectGetMinY(area) + CornerMargin + CornerButtonSize / 2.0;
-    // Below the game folder button, which shares that corner.
-    UIButton *folder = self.gameFolderButton;
-    if (folder && !folder.hidden && folder.superview) {
-        CGRect f = [self convertRect:folder.bounds fromView:folder];
-        if (CGRectGetMinX(f) < x + CornerButtonSize / 2.0) {
-            y = MAX(y, CGRectGetMaxY(f) + CornerGap + CornerButtonSize / 2.0);
-        }
-    }
     if (!startPlaced) {
         [self setPlace:1 + StartIndex centre:CGPointMake(x, y) size:CornerButtonSize];
         x -= CornerButtonSize + CornerGap;
@@ -970,6 +995,22 @@ static SDL_JoystickID virtualJoystickID = -1;
         }
     }
     return v != nil;
+}
+
+- (BOOL)rectOverlapsControls:(CGRect)rect {
+    for (int i = 0; i < TOUCH_EDIT_ELEMENTS; i++) {
+        CGRect e = [self elementRect:i];
+        if (!CGRectIsNull(e) && CGRectIntersectsRect(e, rect)) {
+            return YES;
+        }
+    }
+    UIView *sticks[2] = {self.leftJoystickView, self.rightJoystickView};
+    for (int i = 0; i < 2; i++) {
+        if ([self isShown:sticks[i]] && CGRectIntersectsRect(rect, [self convertRect:sticks[i].bounds fromView:sticks[i]])) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (CGRect)elementRect:(int)i {

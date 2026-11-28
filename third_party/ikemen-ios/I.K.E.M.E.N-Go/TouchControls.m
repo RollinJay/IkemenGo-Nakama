@@ -39,6 +39,7 @@ static NSString *Str(NSString *key, NSString *english) {
 @property (nonatomic, strong) UIView *settingsPanel;
 @property (nonatomic, strong) NSArray<UIButton *> *modeButtons;
 @property (nonatomic, strong) UIButton *editButton;
+@property (nonatomic, strong) UIButton *folderButton;
 // The player's editor of the buttons' layout, while it is open.
 @property (nonatomic, strong) TouchLayoutEditor *editor;
 @property (nonatomic, strong) NSTimer *timer;
@@ -89,6 +90,7 @@ static NSString *Str(NSString *key, NSString *english) {
     self.editor = nil;
     [self.timer invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self.overlay retireGameFolderButton];
     self.overlay = overlay;
 
     self.settingsButton = [self roundButton:@"gearshape.fill" label:Str(@"touchSettingsStr", @"Touch controls") size:40 alpha:0.5];
@@ -103,6 +105,7 @@ static NSString *Str(NSString *key, NSString *english) {
         [self.keyboardButton.topAnchor constraintEqualToAnchor:overlay.safeAreaLayoutGuide.topAnchor constant:8],
         [self.keyboardButton.centerXAnchor constraintEqualToAnchor:overlay.centerXAnchor],
     ]];
+    [self buildFolderButton];
     [self buildSettingsPanel];
 
     NSNumber *panel = [[NSUserDefaults standardUserDefaults] objectForKey:PanelKey];
@@ -144,6 +147,43 @@ static NSString *Str(NSString *key, NSString *english) {
         [button.heightAnchor constraintEqualToConstant:size],
     ]];
     return button;
+}
+
+// The Select Game Folder button: a small one beside the settings button, in
+// place of the xib's at the top right, where an arcade panel's Start and
+// Menu sit. It shows for the first seconds only, and only where it covers
+// no control nor the settings or keyboard button (TouchOverlayView
+// placeGameFolderButton); the settings panel keeps Select Game Folder.
+- (void)buildFolderButton {
+    TouchOverlayView *overlay = self.overlay;
+    [overlay.gameFolderButton removeFromSuperview];
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    NSString *title = NSLocalizedString(@"gameFolderStr", @"Game folder selection button");
+    [b setTitle:[NSString stringWithFormat:@"   %@   ", title] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:13];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.backgroundColor = [UIColor colorWithWhite:0.15 alpha:0.8];
+    b.layer.cornerRadius = 20;
+    b.clipsToBounds = YES;
+    b.alpha = 0.5;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b addTarget:self action:@selector(folderTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [overlay addSubview:b];
+    [NSLayoutConstraint activateConstraints:@[
+        [b.heightAnchor constraintEqualToConstant:40],
+        [b.topAnchor constraintEqualToAnchor:self.settingsButton.topAnchor],
+        [b.leadingAnchor constraintEqualToAnchor:self.settingsButton.trailingAnchor constant:8],
+    ]];
+    self.folderButton = b;
+    overlay.gameFolderButton = b;
+    overlay.gameFolderKeepClear = @[self.settingsButton, self.keyboardButton];
+    [overlay performSelector:@selector(retireGameFolderButton) withObject:nil afterDelay:5.0];
+}
+
+- (void)folderTapped:(id)sender {
+    self.settingsPanel.hidden = YES;
+    TouchOverlayView *overlay = self.overlay;
+    [overlay.delegate touchOverlayDidTapGameFolder:overlay];
 }
 
 // Automatic, Always show and Always hide, under the settings button. A
@@ -188,6 +228,16 @@ static NSString *Str(NSString *key, NSString *english) {
     [edit.heightAnchor constraintEqualToConstant:44].active = YES;
     [panel addArrangedSubview:edit];
     self.editButton = edit;
+    // Then the game folder picker, where it stays once its own button went.
+    UIButton *folder = [UIButton buttonWithType:UIButtonTypeSystem];
+    folder.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    folder.titleLabel.font = [UIFont systemFontOfSize:17];
+    [folder setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    folder.backgroundColor = [UIColor colorWithWhite:0.2 alpha:0.9];
+    [folder setTitle:[@"       " stringByAppendingString:NSLocalizedString(@"gameFolderStr", @"Game folder selection button")] forState:UIControlStateNormal];
+    [folder addTarget:self action:@selector(folderTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [folder.heightAnchor constraintEqualToConstant:44].active = YES;
+    [panel addArrangedSubview:folder];
     // Then Back, the Android app's Back button: Escape to the game.
     UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
     back.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
@@ -255,6 +305,8 @@ static NSString *Str(NSString *key, NSString *english) {
         return;
     }
     self.settingsPanel.hidden = YES;
+    // The buttons move: the Select Game Folder button goes now.
+    [overlay retireGameFolderButton];
     overlay.editing = YES;
     __weak TouchControls *weakSelf = self;
     self.editor = [[TouchLayoutEditor alloc] initWithOverlay:overlay onClose:^{
@@ -387,6 +439,7 @@ static NSString *Str(NSString *key, NSString *english) {
         [overlay resetHideTimer];
     }
     self.keyboardClosed = closed;
+    [overlay placeGameFolderButton];
     if (!self.settingsPanel.hidden) {
         [self refreshModeButtons];
     }

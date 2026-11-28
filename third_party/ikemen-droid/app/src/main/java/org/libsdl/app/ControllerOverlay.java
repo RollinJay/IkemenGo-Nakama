@@ -913,6 +913,29 @@ public class ControllerOverlay extends RelativeLayout {
     }
 
     /**
+     * Whether r, in this view's coordinates, overlaps a control drawn: the
+     * d-pad, a button, Start, Menu or an analog stick. Nothing does while the
+     * controls are hidden.
+     */
+    boolean overlapsControls(RectF r) {
+        if (getVisibility() != View.VISIBLE) return false;
+        for (int id : EDIT_VIEWS) {
+            if (drawnOver(findViewById(id), r)) return true;
+        }
+        return drawnOver(findViewById(R.id.left_analog), r) || drawnOver(findViewById(R.id.right_analog), r);
+    }
+
+    // Whether v is drawn (it and the views it is in, up to this one, are
+    // visible) and overlaps r.
+    private boolean drawnOver(View v, RectF r) {
+        if (v == null || v.getWidth() == 0 || v.getHeight() == 0) return false;
+        for (View p = v; p != this; p = (View) p.getParent()) {
+            if (p.getVisibility() != View.VISIBLE || !(p.getParent() instanceof View)) return false;
+        }
+        return RectF.intersects(drawnRect(v), r);
+    }
+
+    /**
      * While the player edits the layout, the buttons play nothing: every
      * button a finger or the remote holds is let go.
      */

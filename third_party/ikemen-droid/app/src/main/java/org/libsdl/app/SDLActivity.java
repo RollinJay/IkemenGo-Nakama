@@ -35,6 +35,7 @@ import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.SparseArray;
+import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -507,17 +508,29 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
 //        mLayout.addView(mSurface);
 
-        // Add the "Select folder" button.
+        // The Select Game Folder button: a small one at the top left, beside
+        // the touch controls' settings button (TouchControls), for the first
+        // seconds only (TouchControls.setFolderButton). The settings button
+        // keeps Select Game Folder for later.
         mSDButton = new Button(this);
         mSDButton.setText(R.string.game_folder_str);
         mSDButton.setAlpha(0.5f);
+        mSDButton.setAllCaps(false);
+        mSDButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        mSDButton.setMinHeight(0);
+        mSDButton.setMinimumHeight(0);
+        mSDButton.setMinWidth(0);
+        mSDButton.setMinimumWidth(0);
+        int dp8 = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 8, getResources().getDisplayMetrics()));
+        mSDButton.setPadding(dp8 * 3 / 2, 0, dp8 * 3 / 2, 0);
 
+        // As high as the settings button (40dp, 8dp from the top), just
+        // right of it.
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp8 * 5);
         params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
-        params.addRule(RelativeLayout.ALIGN_PARENT_RIGHT);
+        params.addRule(RelativeLayout.ALIGN_PARENT_LEFT);
+        params.setMargins(dp8 * 7, dp8, dp8, dp8);
 
         if (USE_FOLDER_SELECT) {
             mLayout.addView(mSDButton, params);
@@ -544,9 +557,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         mControllerOverlay = new ControllerOverlay(this);
         RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         mLayout.addView(mControllerOverlay, lp);
-        mTouchControls = new TouchControls(this, mSharedPrefs, mControllerOverlay, mLayout, this::showControls);
+        mTouchControls = new TouchControls(this, mSharedPrefs, mControllerOverlay, mLayout, this::showControls,
+                USE_FOLDER_SELECT ? this::checkAndPickFolder : null);
         if (USE_FOLDER_SELECT) {
-            mTouchControls.addRemoteButton(mSDButton);
+            mTouchControls.setFolderButton(mSDButton, 5000);
         }
 
 //        setContentView(mLayout); // WHAT IT WAS
