@@ -15,7 +15,8 @@ import (
 // touchButtons are the Android and iOS apps' on-screen buttons (Android's
 // virtual_controller.xml, iOS's TouchOverlayView.xib), named as their glyph
 // images are, with the pad input each one plays. iOS's directional pad is a
-// single disc, which shows no glyphs.
+// single disc, which draws the four direction glyphs where Android's arrow
+// buttons are.
 var touchButtons = []struct{ name, pad string }{
 	{"a", "A"}, {"b", "B"}, {"c", "RT"},
 	{"x", "X"}, {"y", "Y"}, {"z", "RB"},
