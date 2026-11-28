@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -839,6 +840,11 @@ type SelectInfoProperties struct {
 	Timer         TimerProperties `ini:"timer"`
 	PaletteSelect int32           `ini:"paletteselect"`
 	CoopQueue     bool            `ini:"coopqueue" default:"false"`
+	// Menu.Key opens the [Select Menu] pop-up over the select screen
+	// (start.lua); empty keeps the pop-up off.
+	Menu struct {
+		Key []string `ini:"key"`
+	} `ini:"menu"`
 }
 
 type VsScreenProperties struct {
@@ -868,6 +874,11 @@ type VsScreenProperties struct {
 	Cancel struct {
 		Key []string `ini:"key"`
 	} `ini:"cancel"`
+	// Esc.DebugKeys: Esc leaves the versus screen only while debug keys
+	// are allowed (Debug.AllowDebugKeys) and debug mode (Ctrl+D) is on.
+	Esc struct {
+		DebugKeys bool `ini:"debugkeys"`
+	} `ini:"esc"`
 	Stage struct {
 		Pos [2]float32 `ini:"pos"`
 		TextProperties
@@ -1429,6 +1440,7 @@ type Motif struct {
 	ReplayBgDef     BgDefProperties                     `ini:"replaybgdef"`
 	PauseMenu       map[string]*MenuInfoProperties      `ini:"map:^(?i).*pause.*menu$" lua:"pause_menu"`
 	PauseBgDef      map[string]*BgDefProperties         `ini:"map:^(?i).*pausebgdef$" lua:"pausebgdef"`
+	SelectMenu      MenuInfoProperties                  `ini:"select_menu"`
 	AttractMode     AttractModeProperties               `ini:"attract_mode"`
 	AttractBgDef    BgDefProperties                     `ini:"attractbgdef"`
 	ChallengerInfo  ChallengerInfoProperties            `ini:"challenger_info"`
@@ -1796,6 +1808,7 @@ func loadMotif(def string) (*Motif, error) {
 			}
 		}
 		seedPauseMenuDefaults(userIniFile, defaultOnlyIni, iniFile)
+		seedSelectMenuDefaults(defaultOnlyIni, iniFile)
 		overlayUserFirstWins(iniFile, userIniFile)
 
 		return nil
@@ -2106,6 +2119,43 @@ type InheritSpec struct {
 	SrcPrefix string
 	DstSec    string
 	DstPrefix string
+	// Skip lists suffixes (lower case) the destination never inherits.
+	Skip []string
+}
+
+// selectMenuOwnKeys are the [Select Menu] keys never taken from [Pause Menu]
+// (item and value names are never inherited anyway).
+var selectMenuOwnKeys = []string{"title.text"}
+
+// seedSelectMenuDefaults tops up the default and merged [Select Menu] with the
+// default [Pause Menu] keys it lacks, as derived pause menus are seeded.
+func seedSelectMenuDefaults(defaults, merged *ini.File) {
+	if defaults == nil {
+		return
+	}
+	base, err := defaults.GetSection("Pause Menu")
+	if err != nil || base == nil {
+		return
+	}
+	for _, f := range []*ini.File{defaults, merged} {
+		if f == nil {
+			continue
+		}
+		sec, err := f.GetSection("Select Menu")
+		if err != nil || sec == nil {
+			if sec, err = f.NewSection("Select Menu"); err != nil || sec == nil {
+				continue
+			}
+		}
+		for _, k := range base.Keys() {
+			lk := strings.ToLower(k.Name())
+			if sec.HasKey(k.Name()) || slices.Contains(selectMenuOwnKeys, lk) ||
+				strings.Contains(lk, ".itemname.") || strings.Contains(lk, ".valuename.") {
+				continue
+			}
+			_, _ = sec.NewKey(k.Name(), k.Value())
+		}
+	}
 }
 
 // mergeWithInheritance applies "user overrides default" with intra-file inheritance.
@@ -2223,7 +2273,7 @@ func (m *Motif) mergeWithInheritance(specs []InheritSpec) {
 				continue
 			}
 			lowerFull := strings.ToLower(dstKey)
-			if shouldSkip(lowerFull) {
+			if shouldSkip(lowerFull) || slices.Contains(sp.Skip, strings.ToLower(suf)) {
 				continue
 			}
 
@@ -2422,6 +2472,9 @@ func (m *Motif) overrideParams() {
 	for _, sec := range m.customPauseMenuSections() {
 		specs = append(specs, InheritSpec{SrcSec: "Pause Menu", SrcPrefix: "", DstSec: sec, DstPrefix: ""})
 	}
+	// The select screen pop-up looks like the pause menu unless [Select Menu]
+	// says otherwise; its title is its own.
+	specs = append(specs, InheritSpec{SrcSec: "Pause Menu", SrcPrefix: "", DstSec: "Select Menu", DstPrefix: "", Skip: selectMenuOwnKeys})
 	// Apply p1/p2 -> p3..p8 inheritance to every [* Results Screen]
 	for _, sec := range m.customResultsScreenSections() {
 		specs = append(specs,
@@ -2906,6 +2959,7 @@ func (m *Motif) applyPostParsePosAdjustments() {
 			}
 		}
 	}
+	shiftMenu(&m.SelectMenu.Menu)
 
 	// KeyMenu
 	{

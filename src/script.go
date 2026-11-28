@@ -5009,6 +5009,7 @@ func systemScriptInit(l *lua.LState) {
 			{"Option Info", []string{"option_info", "menu"}},
 			{"Replay Info", []string{"replay_info", "menu"}},
 			{"Pause Menu", []string{"pause_menu", "pause_menu", "menu"}},
+			{"Select Menu", []string{"select_menu", "menu"}},
 		}
 		for _, s := range mi {
 			populateItemName(s.sec, s.path, "menu.itemname.", "flat", lTable)
