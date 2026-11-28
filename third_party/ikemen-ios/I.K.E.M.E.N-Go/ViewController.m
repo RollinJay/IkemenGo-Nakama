@@ -794,17 +794,37 @@ static NSUInteger IkemenFolderRank(NSArray<NSString *> *folders, NSString *name)
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *folderURL = urls.firstObject;
     if (![self saveBookmarkForURL:folderURL]) {
-        [self useFallbackAssetsFolder];
+        if (folderURL && [self isInAppDocuments:folderURL]) {
+            // A folder in the app's own Documents needs no security scope.
+            self.assetsFolderURL = folderURL;
+            self.securityScopeActive = NO;
+        } else if (![self useDetectedAssetsFolder]) {
+            [self useFallbackAssetsFolder];
+        }
     }
     
     [self prepareAssetsAndRun];
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    if (!self.assetsFolderURL) {
+    // Cancelled: the folder in use before (a bookmark restored), else the one
+    // found by its marker, else the app's fallback folder.
+    if (!self.assetsFolderURL && ![self useDetectedAssetsFolder]) {
         [self useFallbackAssetsFolder];
     }
     [self prepareAssetsAndRun];
+}
+
+// Whether url is the app's Documents folder or inside it.
+- (BOOL)isInAppDocuments:(NSURL *)url {
+    NSURL *documents = [[NSFileManager defaultManager] URLForDirectory:NSDocumentDirectory inDomain:NSUserDomainMask
+                                                     appropriateForURL:nil create:NO error:nil];
+    if (!documents) {
+        return NO;
+    }
+    NSString *base = documents.URLByResolvingSymlinksInPath.path.stringByStandardizingPath;
+    NSString *path = url.URLByResolvingSymlinksInPath.path.stringByStandardizingPath;
+    return [path isEqualToString:base] || [path hasPrefix:[base stringByAppendingString:@"/"]];
 }
 
 - (BOOL)crc32ForFileURL:(NSURL *)fileURL crc:(uint32_t *)outCRC size:(unsigned long long *)outSize error:(NSError **)error {

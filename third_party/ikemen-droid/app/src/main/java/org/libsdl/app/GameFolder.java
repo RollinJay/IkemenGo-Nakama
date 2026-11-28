@@ -170,8 +170,10 @@ final class GameFolder {
     }
 
     // How far below each place a game folder may be: Download/<zip's folder>/
-    // <unzipper's folder>/HDBZNakama2 is three down. And how many folders one
-    // search looks at, at most.
+    // <unzipper's folder>/HDBZNakama2 is three down. And how many folders the
+    // search looks at in each place, at most: each place has its own, so a
+    // storage root full of folders (music albums, photos) can't use it up
+    // before Download and the app's folder are searched.
     static final int MAX_DEPTH = 3;
     static final int MAX_FOLDERS = 4000;
 
@@ -184,12 +186,11 @@ final class GameFolder {
     static List<Candidate> scan(List<File> places, List<Boolean> self, Config cfg) {
         List<Candidate> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        int[] budget = {MAX_FOLDERS};
         for (int i = 0; i < places.size(); i++) {
             File place = places.get(i);
             if (place == null || !place.isDirectory()) continue;
             if (i < self.size() && self.get(i) && consider(place, cfg, seen, out)) continue;
-            walk(place, 1, cfg, seen, out, budget);
+            walk(place, 1, cfg, seen, out, new int[] {MAX_FOLDERS});
         }
         return out;
     }
@@ -302,7 +303,7 @@ final class GameFolder {
         @SuppressWarnings("unchecked")
         static Map<String, Object> object(String text) {
             if (text == null) return null;
-            if (text.startsWith("﻿")) text = text.substring(1);
+            if (text.startsWith("\uFEFF")) text = text.substring(1);
             Json p = new Json(text);
             try {
                 p.space();

@@ -653,7 +653,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     // The one way to a game folder, at start (byHand false) and from the
     // Select Game Folder button (byHand true):
     //  1. The app's own folder, if that's what the player used last, needs no
-    //     permission.
+    //     permission. Unless it's itself a marked game folder, it's only the
+    //     fallback (the picker was cancelled, or access refused): with storage
+    //     access, a marked folder copied over since is found and used instead.
     //  2. Storage access: Android 11 and later's "All files access" screen, or
     //     Android 6 to 10's storage permission, asked once (askStorageAccess).
     //  3. By hand: the folder picker.
@@ -668,7 +670,11 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         if (mPicking || mAskingAccess || mScanning) return;
         String saved = mSharedPrefs.getString(getString(R.string.game_folder_key), "");
         if (!byHand && !saved.isEmpty() && isAppFolder(saved)) {
-            useGameFolder(saved);
+            if (!hasStorageAccess() || GameFolder.readMarker(new File(saved)) != null) {
+                useGameFolder(saved);
+            } else {
+                searchGameFolder(saved);
+            }
             return;
         }
         if (!hasStorageAccess()) {
@@ -683,13 +689,22 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             useGameFolder(saved);
             return;
         }
+        searchGameFolder(null);
+    }
+
+    // Looks for a marked game folder off the main thread and plays from the
+    // one found; none, or several: fallback, or the picker when that's null.
+    private void searchGameFolder(String fallback) {
         mScanning = true;
         new Thread(() -> {
             GameFolder.Result found = findGameFolder();
             runOnUiThread(() -> {
                 mScanning = false;
+                if (isFinishing() || isDestroyed()) return;
                 if (found.dir != null) {
                     useGameFolder(found.dir.getAbsolutePath());
+                } else if (fallback != null) {
+                    useGameFolder(fallback);
                 } else {
                     openDirectoryPicker();
                 }

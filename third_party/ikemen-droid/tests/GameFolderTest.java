@@ -200,6 +200,19 @@ public class GameFolderTest {
             Set<String> desc = new HashSet<>(Arrays.asList(GameFolder.describe(found).split("; ")));
             check(desc.size() == 3, "describe lists each");
             check(GameFolder.describe(new ArrayList<GameFolder.Candidate>()).equals("none"), "describe none");
+            delete(a);
+            delete(b);
+            delete(d);
+
+            // A storage root with more folders than one place's budget (a big
+            // music collection) still leaves Download's search its own.
+            File music = new File(storage, "Music");
+            for (int i = 0; i < GameFolder.MAX_FOLDERS + 50; i++) mkdir(music, "album" + i);
+            File deep = mkdir(download, "HDBZNakama2-Android/unzipped/HDBZNakama2");
+            write(new File(deep, GameFolder.MARKER), "{\"id\":\"hdbz\"}");
+            r = GameFolder.find(places, self, GameFolder.Config.NONE, null);
+            check(deep.equals(r.dir), "a full storage root doesn't use up Download's search");
+            check(GameFolder.Marker.parse("﻿{\"id\":\"bom\"}") != null, "a marker saved with a BOM reads");
         } finally {
             delete(root);
         }
