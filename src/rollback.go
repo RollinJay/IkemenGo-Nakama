@@ -186,6 +186,16 @@ func (rs *RollbackSystem) preMatchSetup() error {
 			if (remoteIP.IsLoopback() || remoteIP.Equal(localIP)) && localPort == remotePort {
 				return fmt.Errorf("Cannot use UDP port %d for both rollback players on the same machine.\nUse 127.0.0.1 for automatic guest port selection, or configure different Rollback.Port values.", localPort)
 			}
+			// The simulated network (netsim.go) shapes GGPO's socket, which
+			// is then bound here rather than by GGPO.
+			if pr := netsimPairFor(netsimUDP); pr != nil {
+				conn, err := net.ListenPacket("udp4", net.JoinHostPort("0.0.0.0", fmt.Sprint(localPort)))
+				if err != nil {
+					return fmt.Errorf("Cannot start rollback on UDP port %d: %w", localPort, err)
+				}
+				gameplayConn = netsimWrapPacketConn(conn, pr)
+				transportName += "+netsim"
+			}
 		}
 
 		rs.session.remoteIp = remoteIP.String()

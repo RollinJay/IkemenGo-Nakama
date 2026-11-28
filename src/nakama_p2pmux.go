@@ -171,6 +171,9 @@ type p2pMuxHooks struct {
 	unverified func(from p2pRoute)
 	switched   func(from, to p2pRoute)
 	lost       func()
+	// sim, when it holds links, delays or drops what the socket reads before
+	// it is opened (netsim.go).
+	sim *atomic.Pointer[netsimPair]
 }
 
 func newP2PMux(conn *net.UDPConn, udp *p2pUDPPath, remote *net.UDPAddr, route p2pRoute, hooks p2pMuxHooks) *p2pMux {
@@ -551,14 +554,26 @@ func (m *p2pMux) run(readMu *sync.Mutex) {
 			return
 		}
 		data := buf[:n]
-		if m.hooks.open != nil {
-			var ok bool
-			if data, ok = m.hooks.open(data); !ok {
+		if m.hooks.sim != nil {
+			if pr := m.hooks.sim.Load(); pr != nil && pr.in != nil {
+				route := p2pRoute{path: m.udp, addr: from}
+				pr.in.submit(append([]byte(nil), data...), func(b []byte) { m.receive(b, route) })
 				continue
 			}
 		}
-		m.dispatch(data, p2pRoute{path: m.udp, addr: from})
+		m.receive(data, p2pRoute{path: m.udp, addr: from})
 	}
+}
+
+// receive opens a datagram the socket read and dispatches it.
+func (m *p2pMux) receive(data []byte, from p2pRoute) {
+	if m.hooks.open != nil {
+		var ok bool
+		if data, ok = m.hooks.open(data); !ok {
+			return
+		}
+	}
+	m.dispatch(data, from)
 }
 
 // dispatch handles one datagram from the peer, opened, read on any of the

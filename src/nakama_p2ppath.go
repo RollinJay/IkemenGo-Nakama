@@ -166,6 +166,21 @@ type p2pUDPPath struct {
 	// sendHook, when set, takes each sealed datagram instead of the socket:
 	// tests put a simulated network (NATs) behind it.
 	sendHook func(sealed []byte, to *net.UDPAddr) error
+	// sim, when it holds links, shapes what the path sends (netsim.go):
+	// the session's (NakamaP2P.sim).
+	sim *atomic.Pointer[netsimPair]
+}
+
+// netsimOut returns the link that shapes what a path of a session with
+// links sim sends, or nil.
+func netsimOut(sim *atomic.Pointer[netsimPair]) *netsimLink {
+	if sim == nil {
+		return nil
+	}
+	if pr := sim.Load(); pr != nil {
+		return pr.out
+	}
+	return nil
 }
 
 func (p *p2pUDPPath) name() string { return p.label }
@@ -178,6 +193,17 @@ func (p *p2pUDPPath) write(b []byte, to net.Addr) error {
 	sealed, err := sealFor(p.crypt, b)
 	if err != nil {
 		return err
+	}
+	if l := netsimOut(p.sim); l != nil {
+		hook, conn := p.sendHook, p.conn
+		l.submit(sealed, func(b []byte) {
+			if hook != nil {
+				_ = hook(b, addr)
+			} else {
+				_, _ = conn.WriteToUDP(b, addr)
+			}
+		})
+		return nil
 	}
 	if p.sendHook != nil {
 		return p.sendHook(sealed, addr)

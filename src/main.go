@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -233,6 +234,13 @@ func realMain() {
 	sys.cfg = *cfg
 	// Logcat("LOG: Config Loaded. System Script: " + sys.cfg.Config.System)
 
+	// The network simulator, before anything opens a connection.
+	if err := netsimSetup(sys.cmdFlags["-netsim"], os.Getenv("IKEMEN_NETSIM"), sys.cfg.Debug.NetSim); err != nil {
+		log.Printf("%v", err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
 	if sys.cfg.Debug.DumpLuaTables {
 		os.MkdirAll(filepath.Join(sys.baseDir, "debug"), permission)
 	}
@@ -374,7 +382,18 @@ Debug Options:
 -framerate              Changes game framerate setting to <framerate>
 -stresstest <frameskip> Stability test (AI matches at speed increased by <frameskip>)
 -speedtest              Speed test (match speed x100)
--profile <folder>       Writes CPU, memory, trace and per-frame time profiles into <folder>`
+-profile <folder>       Writes CPU, memory, trace and per-frame time profiles into <folder>
+-netsim <profile>       Simulates a bad connection for netplay testing (also the
+                        IKEMEN_NETSIM environment variable or [Debug] NetSim).
+                        Keys, per direction (one way): lat=<ms> jitter=<ms>
+                        reorder=0|1 loss=<%> burst=<packets> dup=<%>
+                        bw=<kbit/s, or 256k, 2m, 32kB> queue=<ms>
+                        outage=<ms>/<every ms> seed=<n>
+                        Presets: lan wifi 4g 3g transatlantic transpacific
+                        congested bad outage. Sections apply to a path and/or
+                        direction: udp: ws: watch: tcp: in: out: udp.out: ...
+                        (the more specific wins; watch:off exempts watching)
+                        eg. -netsim "4g;watch:jitter=60;udp.out:loss=5"`
 					//ShowInfoDialog(text, "I.K.E.M.E.N Command line options")
 					fmt.Printf("I.K.E.M.E.N Command line options\n\n" + text + "\nPress ENTER to exit")
 					var s string

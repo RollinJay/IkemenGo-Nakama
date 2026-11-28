@@ -151,6 +151,7 @@ type p2pUDPRelayPath struct {
 	conn     *net.UDPConn
 	ticket   udpRelayTicket
 	crypt    atomic.Pointer[atomic.Pointer[p2pCrypt]]
+	sim      atomic.Pointer[atomic.Pointer[netsimPair]] // the session's links (netsim.go)
 	onPacket func([]byte)
 	join     []byte
 	paired   atomic.Bool
@@ -229,6 +230,11 @@ func dialUDPRelayPath(t udpRelayTicket, onPacket func([]byte)) (*p2pUDPRelayPath
 // setCrypt gives the path the session's keys (NakamaP2P.crypt).
 func (p *p2pUDPRelayPath) setCrypt(c *atomic.Pointer[p2pCrypt]) { p.crypt.Store(c) }
 
+// setSim gives the path the session's simulated-network links
+// (NakamaP2P.sim): they shape the data the path sends, not its joins and
+// keepalives.
+func (p *p2pUDPRelayPath) setSim(s *atomic.Pointer[netsimPair]) { p.sim.Store(s) }
+
 func (p *p2pUDPRelayPath) name() string { return "relay-udp" }
 
 // routeAddr is the peer's address on this path, for a p2pRoute.
@@ -274,6 +280,11 @@ func (p *p2pUDPRelayPath) write(b []byte, _ net.Addr) error {
 		return errors.New("udp relay: datagram too large")
 	}
 	p.sent.Store(time.Now().UnixNano())
+	if l := netsimOut(p.sim.Load()); l != nil {
+		conn := p.conn
+		l.submit(out, func(b []byte) { _, _ = conn.Write(b) })
+		return nil
+	}
 	_, err = p.conn.Write(out)
 	return err
 }
