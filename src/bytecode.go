@@ -3085,7 +3085,7 @@ func (be BytecodeExp) run_const(c *Char, i *int, oc *Char) {
 	case OC_const_movement_crouch_friction_threshold:
 		sys.bcStack.PushF(c.gi().movement.crouch.friction_threshold * (c.baselocalscl / oc.localscl))
 	case OC_const_movement_air_gethit_groundlevel:
-		sys.bcStack.PushF(c.gi().movement.air.gethit.groundlevel * (c.baselocalscl / oc.localscl))
+		sys.bcStack.PushF(c.airGethitGroundLevel() * (c.baselocalscl / oc.localscl))
 	case OC_const_movement_air_gethit_groundrecover_ground_threshold:
 		sys.bcStack.PushF(
 			c.gi().movement.air.gethit.groundrecover.ground.threshold * (c.baselocalscl / oc.localscl))

@@ -27,12 +27,13 @@ For a character the order is: AssertSpecial, then the StateDef, then `[Info]`, t
 | When players push | Size boxes overlap (both axes), then Clsn2 overlap | Clsn2 overlap only, and a standing player is not pushed by someone more than its height above it | Same |
 | Widths | Floats | Rounded to whole game pixels (GameWidth 640: half a 320 pixel) | Whole 320 pixels |
 | Cornerpush | Given on every hit; applied once the target reaches the corner | Given only when the target is within 5 game pixels (2.5 pixels at 320) of the screen edge as the hit lands | Within 4 pixels |
+| Where a falling player lands (`air.gethit.groundlevel` when the constants leave it out) | 25 (KFM's value) | 10 | No such constant (IKEMEN's 25 is kept) |
 
 Distances are in 320-wide screen pixels. MUGEN 1.0 and 1.1 keep positions in game resolution pixels; the emulation assumes MUGEN's default (and HDBZ's) GameWidth of 640.
 
 ### Parts
 
-The character and move layers can ask for some of these rules only, with `mugencompat.parts`: a list of part names separated by commas (or spaces or `+`). Naming only the version asks for all four parts; `all` does too.
+The character and move layers can ask for some of these rules only, with `mugencompat.parts`: a list of part names separated by commas (or spaces or `+`). Naming only the version asks for all five parts; `all` does too.
 
 | Part | Rules it switches to the version's | Rows of the table above |
 |---|---|---|
@@ -40,10 +41,11 @@ The character and move layers can ask for some of these rules only, with `mugenc
 | `push` | How the push is shared and run: half each with no cornered compensation, the second pass after hit detection, the 10 px snap and the width rounding | Sharing the push, push passes, players closer than 10 px, widths |
 | `boxes` | Which boxes gate and shape the push: Clsn2 overlap and the height rule instead of the size boxes' overlap, and widths from size plus Width player (the hitbox/hurtbox/pushbox part) | When players push |
 | `cornerpush` | When a hit gives cornerpush | Cornerpush |
+| `landing` | The default of `air.gethit.groundlevel`, the height at which the common states (5035, 5050) put a falling player into state 5100. It only applies when the character's constants do not set the value | Where a falling player lands |
 
 A part that is not named keeps IKEMEN's rule. With `tiebreak` or `boxes` but not `push`, the pair is pushed IKEMEN's way (by weight and pushfactor, the free player taking the whole push when the other is cornered, one pass) with MUGEN's tie rule or MUGEN's gate and widths. With `push` but not `boxes`, MUGEN's split uses the size boxes' overlap, after IKEMEN's size box gate. With `push` but not `tiebreak`, the push uses IKEMEN's tie rule.
 
-`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the four (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
+`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the five (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`, `.landing`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
 
 When two players ask for different settings, the rules below pick one player's, and the pair uses that player's version with that player's parts.
 
@@ -176,6 +178,16 @@ Reproduced with HDBZ's own files, Vegeta above SSJ Goku facing the wall and drif
 | 645, each part alone | same as IKEMEN | same as IKEMEN |
 
 With Goku at the wall the two never tie: HDBZ's "Prevent Crossup" `Width` block (edge 4 in front when the two face different ways) stops Vegeta 4 px from the wall, in front of Goku, so the tie-break never applies. So no `mugencompat` setting fixes this report, and the HDBZ files need no change for it. A scripted stand-in for that knockdown (a 645 from Vegeta, his back to the wall, driving the airborne Goku down at the wall; which move the videos use there is not certain) followed by the getup, with 1.0 on both characters and on the stage, still leaves Goku at the wall, so these rules do not reproduce the 22 px either. Why MUGEN puts Goku further out during that knockdown is not known yet.
+
+#### Checked against MUGEN 1.0 itself
+
+The same scripted combos were then run in MUGEN 1.0 (2011.01.18) under Wine and in IKEMEN, with the same CNS in both: a frame clock in each character's `[Statedef -2]` forces the start positions at the left wall and drives SSJ Vegeta through his moves with ChangeState, and both engines log each frame's positions and states (MUGEN by reading its memory, IKEMEN with a Lua hook). The characters are HDBZ's own; only Goku's three IKEMEN-only `MapSet` controllers (his dive move) were taken out so that MUGEN loads him.
+
+- Launcher (420) into 645, Goku at the wall: the engines agree until the two meet in the air. With `mugencompat = 1.0` on both characters and on the stage, IKEMEN now matches MUGEN on every frame of the combo, through the knockdown and the getup.
+- Royal Buster High Ender (1421), super jump (10230) and 645: with 1.0 everywhere, Goku matches on every frame; Vegeta is 1 to 2 px off after his super jump starts, which does not change the outcome.
+- A knockdown stand-in (Vegeta's 645 hitting a juggled Goku): without the setting, Goku lands one frame later in IKEMEN and ends 6 px further along. This is the `landing` part. HDBZ's constants leave `air.gethit.groundlevel` out; MUGEN 1.0 and 1.1 then use 10 and IKEMEN uses 25, so IKEMEN's common states land a falling player later, while it is still moving sideways. With `[Info] mugencompat = 1.0`, or only `mugencompat.parts = landing`, IKEMEN matches MUGEN on every frame of the stand-in.
+
+None of these scripts reproduces the videos' 22 to 25 px gap. In every version, Goku ends at the wall in both engines. The videos' combo has not been rebuilt exactly. Its spike is 645 (the sprites match) and hits Goku behind Vegeta, yet Goku comes down at the wall. In both engines a 645 hit sends the target away from the wall. So the gap remains unexplained, and the `landing` part is a real MUGEN 1.0 difference that has not been shown to be this report's cause.
 
 ### Gohan: the tie it sets up
 

@@ -596,7 +596,9 @@ func TestParseMugenParts(t *testing.T) {
 		{"tiebreak", MugenPartTieBreak, true},
 		{" TieBreak , boxes ", MugenPartTieBreak | MugenPartBoxes, true},
 		{"push+cornerpush", MugenPartPush | MugenPartCornerPush, true},
-		{"tiebreak push boxes cornerpush", MugenPartsAll, true},
+		{"tiebreak push boxes cornerpush", MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush, true},
+		{"tiebreak push boxes cornerpush landing", MugenPartsAll, true},
+		{"landing", MugenPartLanding, true},
 		{"all", MugenPartsAll, true},
 		{"\"tiebreak\" ; comment", MugenPartTieBreak, true},
 		{"tiebreak, hitboxes", 0, false},
@@ -803,5 +805,61 @@ func TestMugenCompatRosterParts(t *testing.T) {
 		{addedAs: "b", mugenCompat: MugenCompat10, mugenParts: MugenPartTieBreak | MugenPartBoxes}}
 	if r := mugenCompatRosterFrom(sel, chars, nil); r != "c:a=1.0;c:b=1.0/tiebreak,boxes;" {
 		t.Errorf("roster %q", r)
+	}
+}
+
+// Part landing: MUGEN 1.0 and 1.1 default air.gethit.groundlevel to 10 where
+// IKEMEN uses 25, for characters whose constants do not set it (HDBZ's).
+func TestMugenCompatLandingGroundLevel(t *testing.T) {
+	mcTestWorld(t)
+	c := mcTestChar(0, 1, 0, 1, MT_H)
+	gi := c.gi()
+	gi.movement.init() // IKEMEN's default, 25
+	reset := func() {
+		sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompatUnset, 0
+		gi.airGethitGroundLevelSet = false
+		gi.movement.air.gethit.groundlevel = ikemenAirGethitGroundLevel
+		c.ss.sb = newStateBytecode(0)
+	}
+	cases := []struct {
+		name  string
+		setup func()
+		want  float32
+	}{
+		{"no setting", func() {}, 25},
+		{"[Info] 1.0", func() { sys.cgi[0].mugenCompat = MugenCompat10 }, 10},
+		{"[Info] 1.1", func() { sys.cgi[0].mugenCompat = MugenCompat11 }, 10},
+		{"[Info] winmugen (no such constant there)", func() { sys.cgi[0].mugenCompat = MugenCompatWinMugen }, 25},
+		{"[Info] ikemen", func() { sys.cgi[0].mugenCompat = MugenCompatIkemen }, 25},
+		{"[Info] 1.0, parts without landing", func() {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartTieBreak|MugenPartPush
+		}, 25},
+		{"[Info] 1.0, part landing", func() {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartLanding
+		}, 10},
+		{"constants set it", func() {
+			sys.cgi[0].mugenCompat = MugenCompat10
+			gi.airGethitGroundLevelSet = true
+			gi.movement.air.gethit.groundlevel = 18
+		}, 18},
+		{"StateDef 1.0 on an IKEMEN char", func() { c.ss.sb.mugenCompat = MugenCompat10 }, 10},
+		{"StateDef ikemen on a 1.0 char", func() {
+			sys.cgi[0].mugenCompat = MugenCompat10
+			c.ss.sb.mugenCompat = MugenCompatIkemen
+		}, 25},
+	}
+	for _, tc := range cases {
+		reset()
+		tc.setup()
+		if got := c.airGethitGroundLevel(); got != tc.want {
+			t.Errorf("%s: groundlevel %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// The default follows the character's localcoord, as IKEMEN's does
+	reset()
+	sys.cgi[0].mugenCompat = MugenCompat10
+	gi.movement.air.gethit.groundlevel = ikemenAirGethitGroundLevel * 2 // a 640-wide character
+	if got := c.airGethitGroundLevel(); got != 20 {
+		t.Errorf("localcoord 640: %v, want 20", got)
 	}
 }
