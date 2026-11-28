@@ -3257,6 +3257,175 @@ local function applyRankedCarrySelection()
 	start.rankedCarry = nil
 end
 
+--;===========================================================
+--; SELECT SCREEN POP-UP MENU ([Select Info] menu.key, [Select Menu])
+--;===========================================================
+-- While the pop-up is open (and for a few frames after it closes, so the
+-- button that closed it is not read again), the select screen runs with
+-- muted input: getInput, getInputTime, commandGetState and esc read nothing.
+start.selectPopup = {active = false, mute = 0, item = 1, cursorPosY = 1, moveTxt = 0, items = {}}
+local selectPopupMuteFrames = 10
+local t_unmutedInput = nil
+
+function start.f_selectInputMute(on)
+	if on then
+		if t_unmutedInput ~= nil then
+			return
+		end
+		t_unmutedInput = {getInput = getInput, getInputTime = getInputTime, commandGetState = commandGetState, esc = esc}
+		getInput = function() return false end
+		getInputTime = function() return 0 end
+		commandGetState = function() return false end
+		esc = function(v)
+			if v ~= nil then
+				t_unmutedInput.esc(v)
+			end
+			return false
+		end
+	elseif t_unmutedInput ~= nil then
+		getInput = t_unmutedInput.getInput
+		getInputTime = t_unmutedInput.getInputTime
+		commandGetState = t_unmutedInput.commandGetState
+		esc = t_unmutedInput.esc
+		t_unmutedInput = nil
+	end
+end
+
+local function f_keyListSet(t)
+	if type(t) ~= 'table' then
+		return t ~= nil and t ~= ''
+	end
+	for _, k in pairs(t) do
+		if k ~= '' then
+			return true
+		end
+	end
+	return false
+end
+
+-- The Options submenu ([Option Info] menuinput / menugame) a pop-up item opens.
+local function f_selectPopupSubmenu(name)
+	if (name ~= 'menuinput' and name ~= 'menugame') or options == nil or options.menu == nil then
+		return nil
+	end
+	local sub = options.menu.submenu[name]
+	if sub == nil or sub.loop == nil then
+		return nil
+	end
+	return sub
+end
+
+-- Items of the pop-up, in [Select Menu] order; an empty name hides one, and
+-- an Options screen the screenpack has no submenu for is left out.
+function start.f_selectPopupItems()
+	local t = {}
+	local sec = motif.select_menu
+	if sec == nil or sec.menu == nil or sec.menu.itemname == nil then
+		return t
+	end
+	for _, name in ipairs(sec.menu.itemname_order or {}) do
+		local displayname = sec.menu.itemname[name]
+		if displayname ~= nil and displayname ~= '' and (name == 'mainmenu' or name == 'back' or f_selectPopupSubmenu(name) ~= nil) then
+			table.insert(t, {itemname = name, displayname = displayname, paramname = name})
+		end
+	end
+	return t
+end
+
+-- The pop-up is on when the screenpack gives it a key and items, outside
+-- netplay and replays (it would change a synced or recorded select screen).
+function start.f_selectPopupEnabled()
+	if motif.select_info.menu == nil or not f_keyListSet(motif.select_info.menu.key) then
+		return false
+	end
+	if netPlay() or main.replayActive then
+		return false
+	end
+	return #start.f_selectPopupItems() > 0
+end
+
+local selectPopupWindowSet = false
+function start.f_selectPopupOpen()
+	local sec = motif.select_menu
+	local p = start.selectPopup
+	p.items = start.f_selectPopupItems()
+	if #p.items == 0 then
+		return false
+	end
+	if not selectPopupWindowSet then
+		local w = main.f_menuWindow(sec.menu)
+		for _, spr in ipairs({sec.menu.item.TextSpriteData, sec.menu.item.active.TextSpriteData,
+			sec.menu.item.selected.TextSpriteData, sec.menu.item.selected.active.TextSpriteData}) do
+			textImgSetWindow(spr, w[1], w[2], w[3], w[4])
+		end
+		selectPopupWindowSet = true
+	end
+	p.active = true
+	p.item, p.cursorPosY, p.moveTxt = 1, 1, 0
+	textImgReset(sec.title.TextSpriteData)
+	textImgSetText(sec.title.TextSpriteData, main.f_itemnameUpper(sec.title.text, sec.menu.title.uppercase))
+	main.f_menuSnap(sec)
+	main.f_menuItemBgAnimReset(sec)
+	sndPlay(motif.Snd, sec.enter.snd[1], sec.enter.snd[2])
+	return true
+end
+
+local function f_selectPopupClose()
+	start.selectPopup.active = false
+	start.selectPopup.mute = selectPopupMuteFrames
+end
+
+-- Runs an Options submenu over the select screen, then saves what changed:
+-- the pop-up has no "Save and Return" of its own.
+function start.f_selectPopupOptions(name)
+	local sub = f_selectPopupSubmenu(name)
+	if sub == nil then
+		return
+	end
+	main.f_menuSnap(motif.option_info)
+	sub.loop()
+	if options.modified then
+		options.f_saveCfg(false)
+		options.modified = false
+	end
+	if options.needReload then
+		main.f_warning(motif.warning_info.text.text.noreload, motif.option_info, motif.optionbgdef)
+		options.needReload = false
+	end
+end
+
+-- Draws the open pop-up and, unless it opened this frame, reads its input.
+-- Returns 'mainmenu' when the player chose to leave the select screen.
+function start.f_selectPopupRun(readInput)
+	local p = start.selectPopup
+	local sec = motif.select_menu
+	rectDraw(sec.overlay.RectData)
+	main.f_menuCommonDraw(p.items, p.item, p.cursorPosY, p.moveTxt, sec, motif.selectbgdef, true, {skipBG0 = true, skipBG1 = true})
+	if not readInput or fadeActive() then
+		return nil
+	end
+	p.cursorPosY, p.moveTxt, p.item = main.f_menuCommonCalc(p.items, p.item, p.cursorPosY, p.moveTxt, sec, sec.cursor)
+	if esc() or getInput(-1, sec.menu.cancel.key) then
+		esc(false)
+		sndPlay(motif.Snd, sec.cancel.snd[1], sec.cancel.snd[2])
+		f_selectPopupClose()
+	elseif getInput(-1, sec.menu.done.key) then
+		local name = p.items[p.item].itemname
+		if name == 'mainmenu' then
+			f_selectPopupClose()
+			return 'mainmenu'
+		elseif name == 'back' then
+			sndPlay(motif.Snd, sec.exit.snd[1], sec.exit.snd[2])
+			f_selectPopupClose()
+		else
+			sndPlay(motif.Snd, sec.cursor.done.snd[1], sec.cursor.done.snd[2])
+			start.f_selectPopupOptions(name)
+			f_selectPopupClose()
+		end
+	end
+	return nil
+end
+
 function start.f_selectScreen()
 	if (not main.selectMenu[1] and not main.selectMenu[2]) or selScreenEnd then
 		return true
@@ -3277,6 +3446,11 @@ function start.f_selectScreen()
 	local stageActiveState = false
 	timerSelect = 0
 	start.escFlag = false
+	local popupEnabled = start.f_selectPopupEnabled()
+	-- Where the pop-up cannot open (netplay, replays), menu.key leaves the select screen as Esc does.
+	local menuKeyExits = not popupEnabled and motif.select_info.menu ~= nil and f_keyListSet(motif.select_info.menu.key)
+	start.selectPopup.active = false
+	start.selectPopup.mute = 0
 	local t_teamMenu = {{}, {}}
 	local blinkCount = 0
 	local counter = 0 - motif.select_info.fadein.time
@@ -3338,6 +3512,17 @@ function start.f_selectScreen()
 
 	while not selScreenEnd do
 		main.f_preloadTick(4)
+		--pop-up menu: menu.key (or Esc) opens it; the select screen ignores input while it is open
+		local popupOpenedNow = false
+		if popupEnabled and not start.selectPopup.active and not start.escFlag and not fadeOutStarted
+			and (esc() or getInput(-1, motif.select_info.menu.key)) then
+			esc(false)
+			popupOpenedNow = start.f_selectPopupOpen()
+		end
+		local inputMuted = start.selectPopup.active or start.selectPopup.mute > 0
+		if inputMuted then
+			start.f_selectInputMute(true)
+		end
 		refreshActiveFacePortraits()
 		counter = counter + 1
 		--draw clearcolor
@@ -3501,8 +3686,8 @@ function start.f_selectScreen()
 				end
 			end
 		end
-		--Esc always exits; cancel goes back one step after character selection is complete
-		if not start.escFlag and esc() then
+		--Esc exits (it opens the pop-up menu instead when there is one); cancel goes back one step after character selection is complete
+		if not start.escFlag and not popupEnabled and (esc() or (menuKeyExits and getInput(-1, motif.select_info.menu.key))) then
 			exitSelectScreen()
 		elseif not start.escFlag and not fadeOutStarted
 			and not (start.p[1].selEnd and start.p[2].selEnd and start.p[1].teamEnd and start.p[2].teamEnd) then
@@ -3671,14 +3856,28 @@ function start.f_selectScreen()
 			--draw record text
 			textImgDraw(motif.select_info.record.TextSpriteData)
 		end
-		--draw timer
+		--draw timer (it stands still while the pop-up is open)
 		if motif.select_info.timer.count ~= -1 and (not start.p[1].teamEnd or not start.p[2].teamEnd or not start.p[1].selEnd or not start.p[2].selEnd or (main.stageMenu and not stageEnd)) and counter >= 0 then
-			timerSelect = main.f_drawTimer(timerSelect, motif.select_info.timer)
+			local timerNext = main.f_drawTimer(timerSelect, motif.select_info.timer)
+			if not start.selectPopup.active then
+				timerSelect = timerNext
+			end
 		end
 		-- hook
 		hook.run("start.f_selectScreen")
 		--draw layerno = 1 backgrounds
 		bgDraw(motif.selectbgdef.BGDef, 1)
+		--pop-up menu, drawn over the select screen
+		if inputMuted then
+			start.f_selectInputMute(false)
+		end
+		if start.selectPopup.active then
+			if start.f_selectPopupRun(not popupOpenedNow) == 'mainmenu' then
+				exitSelectScreen()
+			end
+		elseif start.selectPopup.mute > 0 then
+			start.selectPopup.mute = start.selectPopup.mute - 1
+		end
 		--frame transition
 		if not fadeActive() and (fadeOutStarted or start.escFlag) then
 			selScreenEnd = true
@@ -5130,8 +5329,9 @@ function start.f_selectVersus(active, t_orderSelect, loadStartArg)
 				break
 			end
 		end
-		--frame transition
-		if not escFlag and (esc() or getInput(-1, motif.vs_screen.cancel.key)) then
+		--frame transition (esc.debugkeys = 1: Esc only counts while debug keys are allowed)
+		local escAllowed = not motif.vs_screen.esc.debugkeys or gameOption('Debug.AllowDebugKeys')
+		if not escFlag and ((escAllowed and esc()) or getInput(-1, motif.vs_screen.cancel.key)) then
 			esc(false)
 			if bgLoading and loadStarted then
 				loadCancel()
