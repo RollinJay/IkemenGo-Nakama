@@ -623,6 +623,12 @@ func TestParseMugenParts(t *testing.T) {
 	if m, p, warn = mugenCompatSetting("", "push"); m != MugenCompatUnset || p != MugenPartPush || warn != "" {
 		t.Errorf("parts only: %v %v %q", m, p, warn)
 	}
+	// A typo in parts drops the whole setting, never turning on all parts
+	for _, ver := range []string{"1.0", "winmugen", ""} {
+		if m, p, warn = mugenCompatSetting(ver, "tiebrake"); m != MugenCompatUnset || p != 0 || warn == "" {
+			t.Errorf("bad parts with %q: %v %v %q", ver, m, p, warn)
+		}
+	}
 }
 
 // Which rules a char asks for when the layers name parts.

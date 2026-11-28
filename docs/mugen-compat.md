@@ -43,7 +43,7 @@ The character and move layers can ask for some of these rules only, with `mugenc
 
 A part that is not named keeps IKEMEN's rule. With `tiebreak` or `boxes` but not `push`, the pair is pushed IKEMEN's way (by weight and pushfactor, the free player taking the whole push when the other is cornered, one pass) with MUGEN's tie rule or MUGEN's gate and widths. With `push` but not `boxes`, MUGEN's split uses the size boxes' overlap, after IKEMEN's size box gate. With `push` but not `tiebreak`, the push uses IKEMEN's tie rule.
 
-`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
+`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the four (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
 
 When two players ask for different settings, the rules below pick one player's, and the pair uses that player's version with that player's parts.
 
@@ -109,13 +109,13 @@ physics = S
 mugencompat = 1.0
 ```
 
-The same move with only the corner tie-break (enough for SSJ Vegeta's air reverse kick, state 645, see below):
+The same move with only the corner tie-break:
 
 ```ini
-[Statedef 645]
-type = A
+[Statedef 1234]
+type = S
 movetype = A
-physics = A
+physics = S
 mugencompat.parts = tiebreak
 ```
 
@@ -159,21 +159,40 @@ mugencompat = 1.0
 
 Two community reports showed a corner steal that works in MUGEN 1.0 and fails in IKEMEN: SSJ Vegeta's air reverse kick (back + medium kick in the air, state 645) and Gohan's back air kicks (back, down-back or up-back + strong kick in the air: states 1460, 1450 and 1470, which turn him round and go on to 1420, 1430 and 1410).
 
-Both moves come down on a cornered opponent with the attacker's back to the wall. HDBZ's `Width` "Prevent Crossup" block only adds a front edge when the two face each other, so the attacker, facing the same way as the defender, reaches exactly the defender's x at the wall. HDBZ's "Variable Height" `PlayerPush` block keeps the push off while the attacker is above the defender, so they share that x until the attacker comes down below the defender's height. That is a tie at the wall: MUGEN 1.0 puts the attacker (airborne, attacking, same facing) behind, in the corner; IKEMEN keeps the defender in the corner and pushes the attacker out.
+### SSJ Vegeta: not a push or corner rule
 
-Reproduced with HDBZ's own files, P2 SSJ Goku standing at the left wall facing right, the attacker above him facing right and drifting left into the wall (positions in pixels from the wall after landing; "Goku" means Goku keeps the corner):
+In both videos the move is the same: a combo knocks SSJ Goku down in the left corner, Goku gets up, Vegeta super jumps and comes down with 645 facing the wall. 645 shows the 650 sprites flipped and hits behind Vegeta (Clsn1 at x -79 to -50), so a hit needs Goku behind him, between Vegeta and the open side. In MUGEN the kick hits and Vegeta lands in the corner; in IKEMEN the same kick misses and Goku keeps the corner.
 
-| Setting | SSJ Vegeta, 645 | Gohan, 1450/1460/1470 |
+The difference is where Goku stands, not who wins a tie. Measured from the stills (both videos show the same camera position at the stage edge): before the combo Goku is at the wall in both. After the knockdown he lies facing the wall in both, but about 22 px further from the wall in MUGEN, and he gets up about 22 to 25 px from the wall in MUGEN and at the wall in IKEMEN. The gap first shows when Goku lands from the spike earlier in the combo (MUGEN frames 308 to 318 against IKEMEN 387 to 397).
+
+Reproduced with HDBZ's own files, Vegeta above SSJ Goku facing the wall and drifting into it, then 645 (Vegeta lands in the corner when he takes it):
+
+| Setting | Goku at the wall | Goku 22 or 25 px from the wall |
 |---|---|---|
-| none (IKEMEN) | Goku (Vegeta 69, Goku 19) | Goku (Gohan 55, Goku 0) |
-| stage `[Bound] mugencompat = 1.0` only | Goku, unchanged | Goku, unchanged |
-| `[Info] mugencompat = 1.0` | attacker (0, Goku 50) | attacker (0, Goku 50) |
-| `[Statedef] mugencompat = 1.0` on the move | attacker | attacker |
-| move, `mugencompat.parts = tiebreak` | attacker | attacker |
-| move, `push`, `boxes` or `cornerpush` alone | Goku, unchanged | Goku, unchanged |
-| `AssertSpecial flag = mugencompat.tiebreak` in the move | attacker | not run |
+| none (IKEMEN) | kick misses, Goku keeps the corner | kick hits, Vegeta takes the corner |
+| stage `[Bound] mugencompat = 1.0` | same as IKEMEN | same as IKEMEN |
+| `[Info] mugencompat = 1.0` | same as IKEMEN | same as IKEMEN |
+| `[Statedef 645] mugencompat = 1.0` | same as IKEMEN | same as IKEMEN |
+| 645, each part alone | same as IKEMEN | same as IKEMEN |
 
-The stage setting does not fix it, because the stage layer never changes who keeps the corner. The tie-break alone, on the move, does. Defender standing, or in a movetype H state, gives the same results. A plain jump onto a cornered opponent (Vegeta's state 50, no attack) is the same tie and stays as IKEMEN has it unless the character layer asks for the tie-break; MUGEN 1.0 gives the corner to any airborne player there.
+With Goku at the wall the two never tie: HDBZ's "Prevent Crossup" `Width` block (edge 4 in front when the two face different ways) stops Vegeta 4 px from the wall, in front of Goku, so the tie-break never applies. So no `mugencompat` setting fixes this report, and the HDBZ files need no change for it. A scripted stand-in for that knockdown (a 645 from Vegeta, his back to the wall, driving the airborne Goku down at the wall; which move the videos use there is not certain) followed by the getup, with 1.0 on both characters and on the stage, still leaves Goku at the wall, so these rules do not reproduce the 22 px either. Why MUGEN puts Goku further out during that knockdown is not known yet.
+
+### Gohan: the tie it sets up
+
+1450, 1460 and 1470 turn Gohan round on their first frame, so he comes down with his back to the wall, facing the same way as a cornered defender. The "Prevent Crossup" block then adds no front edge, Gohan reaches exactly the defender's x at the wall, and HDBZ's "Variable Height" `PlayerPush` block keeps the push off while he is above the defender. That is a tie at the wall: MUGEN 1.0 puts the attacker (airborne, attacking, same facing) behind, in the corner; IKEMEN keeps the defender in the corner and pushes the attacker out.
+
+Reproduced the same way, Gohan above SSJ Goku at the left wall, positions after landing:
+
+| Setting | Gohan, 1450/1460/1470 |
+|---|---|
+| none (IKEMEN) | Goku keeps the corner (Gohan 55, Goku 0) |
+| stage `[Bound] mugencompat = 1.0` only | Goku, unchanged |
+| `[Info] mugencompat = 1.0` | Gohan takes the corner (0, Goku 50) |
+| `[Statedef] mugencompat = 1.0` on 1410/1420/1430 | Gohan |
+| same states, `mugencompat.parts = tiebreak` | Gohan |
+| same states, `push`, `boxes` or `cornerpush` alone | Goku, unchanged |
+
+This is scripted, and no MUGEN or IKEMEN footage of the Gohan move has been compared yet. The SSJ Vegeta report shows that a matching outcome in a scripted setup is not proof, so the tie-break on these states is a candidate until it is checked against a clip. The StateDef keys are safe in older HDBZ builds, which ignore unknown StateDef keys. An `AssertSpecial flag = mugencompat.tiebreak` limited to the turned versions (`prevstateno = [1450,1470]`) would be narrower, but older builds reject an unknown AssertSpecial flag.
 
 ## Not emulated
 

@@ -209,7 +209,9 @@ func (r mcRules) has(p MugenParts) bool {
 // mugenCompatSetting combines a layer's mugencompat and mugencompat.parts
 // values. Parts named without a version ask for MUGEN 1.0 (ver is unset; the
 // StateDef layer then takes the character's MUGEN version, if any). Parts are
-// dropped with mugencompat = ikemen; warn says so.
+// dropped with mugencompat = ikemen; warn says so. Parts that do not parse (a
+// typo meant to narrow the setting) drop the whole setting, version included,
+// so a typo never turns on every MUGEN rule; a StateDef rejects them instead.
 func mugenCompatSetting(ver, parts string) (m MugenCompat, p MugenParts, warn string) {
 	m, ok := parseMugenCompat(ver)
 	if !ok {
@@ -217,7 +219,7 @@ func mugenCompatSetting(ver, parts string) (m MugenCompat, p MugenParts, warn st
 	}
 	p, ok = parseMugenParts(parts)
 	if !ok {
-		return m, 0, "invalid mugencompat.parts = " + parts
+		return MugenCompatUnset, 0, "invalid mugencompat.parts = " + strings.TrimSpace(parts) + " (with the whole mugencompat setting)"
 	}
 	if m == MugenCompatIkemen && p != 0 {
 		return m, 0, "mugencompat.parts ignored with mugencompat = ikemen"
