@@ -598,6 +598,20 @@ function start.f_setStage(num, assigned, forceStage)
 	return num
 end
 
+-- Sets launchFight's stage. A forced stage (online rematches, lobby
+-- spectators, replays) is selected here, not through start.f_setStage: a mod
+-- that wraps start.f_setStage may pass on only its first two arguments
+-- (HDBZ's dojo does), and the stage menu or a random stage would then
+-- replace the given stage.
+function start.f_fightStage(num, assigned, forceStage)
+	if forceStage and num ~= nil then
+		selectStage(num)
+		main.f_preloadBoostStage(num)
+		return num
+	end
+	return start.f_setStage(num, assigned, forceStage)
+end
+
 -- generate table with palette entries already used by this char ref
 function start.f_setAssignedPal(ref, t_assignedPals)
 	for side = 1, 2 do
@@ -1413,10 +1427,14 @@ function start.f_getStageRef(def)
 	if def == '' then
 		return getStageNo()
 	end
-	if main.t_stageDef[def:lower()] == nil then
-		 main.f_addStage(def)
+	-- The same file however it is written (main.f_stageKey): an online
+	-- stream names the file the players' engine loaded, which select.def may
+	-- have listed with backslashes or other case.
+	local ref = main.f_findStageRef(def)
+	if ref == nil then
+		ref = main.f_addStage(def)
 	end
-	return main.t_stageDef[def:lower()]
+	return ref
 end
 
 --returns char ref out of def filename
@@ -2855,7 +2873,7 @@ function launchFight(data)
 		setTeamMode(2, start.p[2].teamMode, start.p[2].numChars)
 		start.f_remapAI(t.ai)
 		start.f_setRounds(t.roundtime, {t.p1rounds, t.p2rounds})
-		t.stageNo = start.f_setStage(t.stageNo, t.stageAssigned or continued() or loopCount > 0, t.forceStage)
+		t.stageNo = start.f_fightStage(t.stageNo, t.stageAssigned or continued() or loopCount > 0, t.forceStage)
 		local challengerResume = nil
 		if not t.challenger then
 			-- Snapshot before game() runs. If a challenger interrupts the fight, this is the last clean arcade state.
