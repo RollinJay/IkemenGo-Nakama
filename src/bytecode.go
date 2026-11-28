@@ -5616,6 +5616,7 @@ const (
 	assertSpecial_noko
 	assertSpecial_enabled
 	assertSpecial_redirectid
+	assertSpecial_mugenparts
 )
 
 func (sc assertSpecial) Run(c *Char, _ []int32) bool {
@@ -5635,6 +5636,16 @@ func (sc assertSpecial) Run(c *Char, _ []int32) bool {
 		case assertSpecial_flag_g:
 			flag := GlobalSpecialFlag(exp[0].evalI64(c))
 			sys.setGSF(flag, enable)
+		case assertSpecial_mugenparts:
+			// flag = mugencompat.<part>: MUGEN rules this frame, that part only
+			// (with any other parts named this frame)
+			parts := MugenParts(exp[0].evalI(c))
+			crun.setASF(ASF_mugencompat, enable)
+			if enable {
+				crun.mcAssertParts |= parts
+			} else {
+				crun.mcAssertParts &^= parts
+			}
 		case assertSpecial_noko:
 			// NoKO affects all characters in Mugen, so legacy chars do so as well
 			if c.stWgi().ikemenver[0] == 0 && c.stWgi().ikemenver[1] == 0 {
@@ -17089,6 +17100,7 @@ type StateBytecode struct {
 	ctrlsps      []int32
 	numVars      int32
 	mugenCompat  MugenCompat // StateDef mugencompat: push and corner rules while in this state
+	mugenParts   MugenParts  // StateDef mugencompat.parts: which of those rules (0: all)
 }
 
 // StateDef bytecode creation function

@@ -3478,6 +3478,7 @@ func loadMovelists(def string, is IniSection) map[int]string {
 type CharGlobalInfo struct {
 	def                string
 	mugenCompat        MugenCompat // [Info] mugencompat: push and corner rules of a MUGEN version
+	mugenParts         MugenParts  // [Info] mugencompat.parts: which of those rules (0: all)
 	name               string
 	nameLow            string
 	displayname        string
@@ -3619,6 +3620,7 @@ const (
 type CharSystemVar struct {
 	airJumpCount          int32
 	assertFlag            AssertSpecialFlag
+	mcAssertParts         MugenParts // parts AssertSpecial flag = mugencompat.<part> named this frame (mugencompat.go)
 	hitCount              int32
 	guardCount            int32
 	uniqHitCount          int32
@@ -10054,7 +10056,7 @@ func (c *Char) checkCornerPush() (pushDist float32, pushMul float32) {
 		// With MUGEN rules (mugencompat) the target also counts as cornered
 		// within that version's few pixels of the screen bound. Whether the
 		// hit gives cornerpush at all was decided when it landed
-		if m := c.mugenCompatMode(); m.isMugen() && !getterCornered {
+		if m, ok := c.mugenCompatPart(MugenPartCornerPush); ok && !getterCornered {
 			getterCornered = mugenCornered(m, getter)
 		}
 
@@ -12317,7 +12319,7 @@ func (c *Char) hitResultCheck(getter *Char, proj *Projectile, hitTraded bool) (h
 	// With MUGEN rules (mugencompat) cornerpush is only given when the target
 	// is already in the corner as the hit lands
 	if hitResult > 0 && !isProjectile && getter.isPlayerType() {
-		if m := c.mugenCompatMode(); m.isMugen() && !mugenCornered(m, getter) {
+		if m, ok := c.mugenCompatPart(MugenPartCornerPush); ok && !mugenCornered(m, getter) {
 			c.mhv.cornerpush_veloff = 0
 		}
 	}
@@ -12481,6 +12483,7 @@ func (c *Char) actionPrepare() {
 			// All this does right now is make IsAsserted more accurate, but that's already inaccurate in other places
 			keptflags := ASF_runfirst | ASF_runlast
 			c.assertFlag &= keptflags
+			c.mcAssertParts = 0
 		}
 		cbrPrepareAILevel(c)
 
@@ -14634,11 +14637,18 @@ func (cl *CharList) pushDetection(c *Char, secondPass bool) {
 
 		// MUGEN version rules (opt-in, mugencompat). They apply only in 2D and
 		// when PlayerPush priority is equal: priority is an IKEMEN feature and
-		// keeps its meaning. The size box gate below is skipped too, because
-		// MUGEN only asks for Clsn2 overlap and a height rule
+		// keeps its meaning. With MUGEN's push (the push part) the pair is
+		// pushed as MUGEN did; with only the tiebreak or boxes part, IKEMEN's
+		// push with MUGEN's tie rule or gate. Either way the code below is
+		// skipped
 		if !sys.zEnabled() && c.pushPriority == getter.pushPriority {
-			if m := mugenCompatPair(c, getter); m.isMugen() {
-				cl.mugenPush(c, getter, m)
+			if mc := mugenCompatPair(c, getter); mc.has(MugenPartPush) {
+				cl.mugenPush(c, getter, mc)
+				continue
+			} else if mc.has(MugenPartTieBreak | MugenPartBoxes) {
+				if !secondPass {
+					cl.mugenPartsPush(c, getter, mc)
+				}
 				continue
 			}
 		}

@@ -210,9 +210,29 @@ func TestResolveMugenCompatPair(t *testing.T) {
 		{"two moves, attacker decides", m10, M, false, ik, M, true, ik},
 	}
 	for _, c := range cases {
-		if got := resolveMugenCompatPair(c.ma, c.la, c.attA, c.mb, c.lb, c.attB); got != c.want {
-			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		ra, rb := mcRules{mode: c.ma}, mcRules{mode: c.mb}
+		if c.ma.isMugen() {
+			ra.parts = MugenPartsAll
 		}
+		if c.mb.isMugen() {
+			rb.parts = MugenPartsAll
+		}
+		if got := resolveMugenCompatPair(ra, c.la, c.attA, rb, c.lb, c.attB); got.mode != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got.mode, c.want)
+		}
+	}
+	// The winner's parts come with its version, and two settings of the same
+	// version with different parts are decided by the same rules
+	tie := mcRules{MugenCompat10, MugenPartTieBreak}
+	all := mcRules{MugenCompat10, MugenPartsAll}
+	if got := resolveMugenCompatPair(tie, M, true, all, C, false); got != tie {
+		t.Errorf("move parts vs char all: got %v", got)
+	}
+	if got := resolveMugenCompatPair(all, C, false, tie, C, true); got != tie {
+		t.Errorf("attacker's parts: got %v", got)
+	}
+	if got := resolveMugenCompatPair(tie, C, false, all, C, false); got != tie {
+		t.Errorf("earlier player's parts: got %v", got)
 	}
 }
 
@@ -486,7 +506,7 @@ func TestMugenCompatCustomStateOwner(t *testing.T) {
 
 	for _, minus := range []int8{0, -1, 2, 3} {
 		thrown.minus = minus
-		if m, l := thrown.mugenCompatEffective(); m != MugenCompat10 || l != mcLevelChar {
+		if m, l := thrown.mugenCompatEffective(); m.mode != MugenCompat10 || l != mcLevelChar {
 			t.Errorf("minus %d: thrown char follows %v (level %d), want the owner's 1.0", minus, m, l)
 		}
 	}
@@ -503,7 +523,7 @@ func TestMugenCompatCustomStateOwner(t *testing.T) {
 	sys.cgi[0].mugenCompat = MugenCompatIkemen
 	sys.cgi[1].mugenCompat = MugenCompat10
 	thrown.minus, thrower.minus = 2, 2
-	if m := mugenCompatPair(thrower, thrown); m != MugenCompatIkemen {
+	if m := mugenCompatPair(thrower, thrown); m.mode != MugenCompatIkemen {
 		t.Errorf("pair at minus 2: %v, want ikemen (both follow P1's ikemen setting)", m)
 	}
 }
@@ -563,5 +583,219 @@ func TestMugenCompatStageKeepsIkemenCornerPush(t *testing.T) {
 		if dist, _ := a.checkCornerPush(); dist != 0 {
 			t.Errorf("%s: target 3 px off the wall gets cornerpush %v", c.name, dist)
 		}
+	}
+}
+
+func TestParseMugenParts(t *testing.T) {
+	cases := []struct {
+		in   string
+		want MugenParts
+		ok   bool
+	}{
+		{"", 0, true},
+		{"tiebreak", MugenPartTieBreak, true},
+		{" TieBreak , boxes ", MugenPartTieBreak | MugenPartBoxes, true},
+		{"push+cornerpush", MugenPartPush | MugenPartCornerPush, true},
+		{"tiebreak push boxes cornerpush", MugenPartsAll, true},
+		{"all", MugenPartsAll, true},
+		{"\"tiebreak\" ; comment", MugenPartTieBreak, true},
+		{"tiebreak, hitboxes", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := parseMugenParts(c.in)
+		if got != c.want || ok != c.ok {
+			t.Errorf("parseMugenParts(%q) = %v,%v, want %v,%v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+	if s := (MugenPartTieBreak | MugenPartBoxes).String(); s != "tiebreak,boxes" {
+		t.Errorf("String: %q", s)
+	}
+	if s := MugenParts(0).String(); s != "all" {
+		t.Errorf("String of unset: %q", s)
+	}
+	m, p, warn := mugenCompatSetting("1.0", "tiebreak")
+	if m != MugenCompat10 || p != MugenPartTieBreak || warn != "" {
+		t.Errorf("setting 1.0 tiebreak: %v %v %q", m, p, warn)
+	}
+	if m, p, warn = mugenCompatSetting("ikemen", "tiebreak"); m != MugenCompatIkemen || p != 0 || warn == "" {
+		t.Errorf("ikemen with parts: %v %v %q", m, p, warn)
+	}
+	if m, p, warn = mugenCompatSetting("", "push"); m != MugenCompatUnset || p != MugenPartPush || warn != "" {
+		t.Errorf("parts only: %v %v %q", m, p, warn)
+	}
+}
+
+// Which rules a char asks for when the layers name parts.
+func TestMugenCompatEffectiveParts(t *testing.T) {
+	mcTestWorld(t)
+	c := mcTestChar(0, 1, 0, 1, MT_A)
+	get := func() mcRules { r, _ := c.mugenCompatEffective(); return r }
+	reset := func() {
+		sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompatUnset, 0
+		c.ss.sb.mugenCompat, c.ss.sb.mugenParts = MugenCompatUnset, 0
+		c.setASF(ASF_mugencompat|ASF_nomugencompat, false)
+		c.mcAssertParts = 0
+	}
+	cases := []struct {
+		name  string
+		setup func()
+		want  mcRules
+	}{
+		{"nothing", func() {}, mcRules{mode: MugenCompatIkemen}},
+		{"char version only: all parts", func() { sys.cgi[0].mugenCompat = MugenCompat10 },
+			mcRules{MugenCompat10, MugenPartsAll}},
+		{"char parts", func() { sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat11, MugenPartBoxes },
+			mcRules{MugenCompat11, MugenPartBoxes}},
+		{"state parts only: 1.0", func() { c.ss.sb.mugenParts = MugenPartTieBreak },
+			mcRules{MugenCompat10, MugenPartTieBreak}},
+		{"state parts only: the char's version", func() {
+			sys.cgi[0].mugenCompat = MugenCompatWinMugen
+			c.ss.sb.mugenParts = MugenPartTieBreak
+		}, mcRules{MugenCompatWinMugen, MugenPartTieBreak}},
+		{"state version and parts beat char", func() {
+			sys.cgi[0].mugenCompat = MugenCompat10
+			c.ss.sb.mugenCompat, c.ss.sb.mugenParts = MugenCompat11, MugenPartPush
+		}, mcRules{MugenCompat11, MugenPartPush}},
+		{"state ikemen beats char parts", func() {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartTieBreak
+			c.ss.sb.mugenCompat = MugenCompatIkemen
+		}, mcRules{mode: MugenCompatIkemen}},
+		{"assert plain flag: all", func() { c.setASF(ASF_mugencompat, true) },
+			mcRules{MugenCompat10, MugenPartsAll}},
+		{"assert plain flag: the state's parts", func() {
+			c.ss.sb.mugenParts = MugenPartCornerPush
+			c.setASF(ASF_mugencompat, true)
+		}, mcRules{MugenCompat10, MugenPartCornerPush}},
+		{"assert part flags beat the state's parts", func() {
+			c.ss.sb.mugenCompat, c.ss.sb.mugenParts = MugenCompat11, MugenPartCornerPush
+			c.setASF(ASF_mugencompat, true)
+			c.mcAssertParts = MugenPartTieBreak | MugenPartBoxes
+		}, mcRules{MugenCompat11, MugenPartTieBreak | MugenPartBoxes}},
+		{"nomugencompat beats all", func() {
+			sys.cgi[0].mugenCompat = MugenCompat10
+			c.setASF(ASF_mugencompat|ASF_nomugencompat, true)
+			c.mcAssertParts = MugenPartTieBreak
+		}, mcRules{mode: MugenCompatIkemen}},
+	}
+	for _, tc := range cases {
+		reset()
+		tc.setup()
+		if got := get(); got != tc.want {
+			t.Errorf("%s: got %+v want %+v", tc.name, got, tc.want)
+		}
+	}
+	reset()
+	sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartTieBreak
+	if _, ok := c.mugenCompatPart(MugenPartCornerPush); ok {
+		t.Error("cornerpush part reported without being named")
+	}
+	if m, ok := c.mugenCompatPart(MugenPartTieBreak); !ok || m != MugenCompat10 {
+		t.Error("tiebreak part not reported")
+	}
+}
+
+// The HDBZ corner steal with one part at a time, on the move (StateDef).
+func TestMugenCompatPartsCornerSteal(t *testing.T) {
+	run := func(parts MugenParts) (ax, bx float32) {
+		mcTestWorld(t)
+		a := mcTestChar(0, 1, -160, 1, MT_A)
+		b := mcTestChar(1, 2, -160, 1, MT_H)
+		if parts != 0 {
+			a.ss.sb.mugenParts = parts
+		}
+		mcCollide(a, b)
+		return a.pos[0], b.pos[0]
+	}
+	ikA, ikB := run(0)
+	if ikB != -160 || ikA <= -160 {
+		t.Fatalf("IKEMEN default: attacker %v defender %v", ikA, ikB)
+	}
+	full := 2 * mcTestChar(0, 1, 0, 1, MT_A).size.pushfactor * 16 // IKEMEN pushes the whole 32 overlap out
+	cases := []struct {
+		name   string
+		parts  MugenParts
+		ax, bx float32
+	}{
+		// MUGEN's tie rule with IKEMEN's push: the attacker keeps the wall
+		// and the defender takes IKEMEN's whole push at once
+		{"tiebreak only", MugenPartTieBreak, -160, -160 + full},
+		// MUGEN's push with IKEMEN's tie rule: the defender keeps the
+		// corner, the attacker ends where MUGEN's two passes put it
+		{"push only", MugenPartPush, -160 + 26.5, -160},
+		// Gate and widths alone change nothing at a tie
+		{"boxes only", MugenPartBoxes, ikA, ikB},
+		{"cornerpush only", MugenPartCornerPush, ikA, ikB},
+		{"tiebreak and push", MugenPartTieBreak | MugenPartPush, -160, -160 + 26.5},
+		{"all", MugenPartsAll, -160, -160 + 26.5},
+	}
+	for _, tc := range cases {
+		ax, bx := run(tc.parts)
+		if ax != tc.ax || bx != tc.bx {
+			t.Errorf("%s: attacker %v defender %v, want %v %v", tc.name, ax, bx, tc.ax, tc.bx)
+		}
+		t.Logf("%-18s attacker x=%v defender x=%v", tc.name, ax, bx)
+	}
+
+	// The same with AssertSpecial flag = mugencompat.tiebreak only
+	mcTestWorld(t)
+	a := mcTestChar(0, 1, -160, 1, MT_A)
+	b := mcTestChar(1, 2, -160, 1, MT_H)
+	a.setASF(ASF_mugencompat, true)
+	a.mcAssertParts = MugenPartTieBreak
+	mcCollide(a, b)
+	if a.pos[0] != -160 || b.pos[0] != -160+full {
+		t.Errorf("AssertSpecial mugencompat.tiebreak: attacker %v defender %v", a.pos[0], b.pos[0])
+	}
+	// And on the character: [Info] mugencompat.parts = tiebreak
+	mcTestWorld(t)
+	sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartTieBreak
+	a = mcTestChar(0, 1, -160, 1, MT_A)
+	b = mcTestChar(1, 2, -160, 1, MT_H)
+	mcCollide(a, b)
+	if a.pos[0] != -160 || b.pos[0] != -160+full {
+		t.Errorf("[Info] tiebreak: attacker %v defender %v", a.pos[0], b.pos[0])
+	}
+}
+
+// The boxes part: MUGEN's height rule and widths stand in for the size box
+// gate and overlap; without it the caller's size box overlap is used.
+func TestMugenPushBoxesPart(t *testing.T) {
+	a := body16(0, 1)
+	b := body16(10, -1)
+	b.y = -61
+	b.standing, b.airborne = false, true
+	if r := mugenPushResolveParts(MugenCompat10, MugenPartPush|MugenPartBoxes, a, b, 1, 0); r.ok {
+		t.Error("boxes part: height rule not applied")
+	}
+	// Without the boxes part the height rule is IKEMEN's size box gate's job,
+	// and the given box overlap shapes the push (here 4: 2 each, after the snap)
+	r := mugenPushResolveParts(MugenCompat10, MugenPartPush, a, b, 1, 4)
+	if !r.ok || r.ax != -2 || r.bx != 12 {
+		t.Errorf("no boxes part: got %v %v %v, want -2 12", r.ok, r.ax, r.bx)
+	}
+	// MUGEN's widths use the facing sides: 16 + 16 - 10 = 22, 11 each
+	r = mugenPushResolveParts(MugenCompat10, MugenPartPush|MugenPartBoxes, body16(0, 1), body16(10, -1), 1, 0)
+	if r.ax != -11 || r.bx != 21 {
+		t.Errorf("boxes part widths: got %v %v, want -11 21", r.ax, r.bx)
+	}
+	// IKEMEN's tie rule without the tiebreak part: the player being hit
+	// stays, the attacker goes in front
+	att, def := body16(0, 1), body16(0, 1)
+	att.attacking, def.hit = true, true
+	if mcBLeft(MugenCompat10, MugenPartPush, &att, &def) != true {
+		t.Error("IKEMEN tie rule: the defender should stay on the left")
+	}
+	if mcBLeft(MugenCompat10, MugenPartTieBreak, &att, &def) != false {
+		t.Error("MUGEN tie rule: the turned attacker should go behind (left)")
+	}
+}
+
+// The fingerprint covers the parts a character names.
+func TestMugenCompatRosterParts(t *testing.T) {
+	sel := "[Characters]\na\nb\n"
+	chars := []SelectChar{{addedAs: "a", mugenCompat: MugenCompat10, mugenParts: MugenPartsAll},
+		{addedAs: "b", mugenCompat: MugenCompat10, mugenParts: MugenPartTieBreak | MugenPartBoxes}}
+	if r := mugenCompatRosterFrom(sel, chars, nil); r != "c:a=1.0;c:b=1.0/tiebreak,boxes;" {
+		t.Errorf("roster %q", r)
 	}
 }

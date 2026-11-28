@@ -19,6 +19,11 @@ package main
 //     flag = mugencompat / nomugencompat (for one frame). A move wins over the
 //     character setting.
 //
+// The character and move layers can ask for parts of a version's rules only
+// (mugencompat.parts, see MugenParts): the corner tie-break, the push itself,
+// which boxes gate and shape the push, and cornerpush. Naming only the
+// version asks for all of them.
+//
 // Everything here is read at load time or derived from state that rollback
 // already saves (the current state's bytecode pointer and the AssertSpecial
 // flags), so no new rollback state is needed.
@@ -106,6 +111,120 @@ func (m MugenCompat) triggerValue() float32 {
 	return 0
 }
 
+// MugenParts selects parts of a MUGEN version's character rules. Zero means
+// "not named", which a layer that names a version reads as all parts.
+type MugenParts uint8
+
+const (
+	// tiebreak: who goes left when both players are at the same x (who keeps
+	// the corner)
+	MugenPartTieBreak MugenParts = 1 << iota
+	// push: how the push is shared and run (50/50 split with no cornered
+	// compensation, a second pass after hit detection, the 10 pixel snap and
+	// widths rounded to game pixels)
+	MugenPartPush
+	// boxes: which boxes gate and shape the push (Clsn2 overlap and the height
+	// rule instead of the size boxes' overlap; widths from size and Width
+	// player)
+	MugenPartBoxes
+	// cornerpush: cornerpush only when the target is at the screen edge as the
+	// hit lands
+	MugenPartCornerPush
+
+	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush
+)
+
+var mugenPartNames = []struct {
+	name string
+	p    MugenParts
+}{
+	{"tiebreak", MugenPartTieBreak},
+	{"push", MugenPartPush},
+	{"boxes", MugenPartBoxes},
+	{"cornerpush", MugenPartCornerPush},
+}
+
+// parseMugenParts reads a mugencompat.parts value: part names separated by
+// commas, spaces or plus signs (tiebreak, push, boxes, cornerpush, or all).
+// Case is ignored. An empty value is "not named" (zero).
+func parseMugenParts(s string) (MugenParts, bool) {
+	if i := strings.IndexAny(s, ";"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "\""))
+	var p MugenParts
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '+' || r == '\t' }) {
+		if f == "all" {
+			p |= MugenPartsAll
+			continue
+		}
+		found := false
+		for _, n := range mugenPartNames {
+			if f == n.name {
+				p |= n.p
+				found = true
+			}
+		}
+		if !found {
+			return 0, false
+		}
+	}
+	return p, true
+}
+
+// orAll reads "not named" as all parts.
+func (p MugenParts) orAll() MugenParts {
+	if p == 0 {
+		return MugenPartsAll
+	}
+	return p
+}
+
+// String lists the parts as written in .def files, "all" for all of them.
+func (p MugenParts) String() string {
+	if p.orAll() == MugenPartsAll {
+		return "all"
+	}
+	var out []string
+	for _, n := range mugenPartNames {
+		if p&n.p != 0 {
+			out = append(out, n.name)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// mcRules is the rules a player or a pair of players uses: a version and the
+// parts of it. parts is zero for IKEMEN rules.
+type mcRules struct {
+	mode  MugenCompat
+	parts MugenParts
+}
+
+// has reports whether these rules use MUGEN's version of any of the parts p.
+func (r mcRules) has(p MugenParts) bool {
+	return r.mode.isMugen() && r.parts&p != 0
+}
+
+// mugenCompatSetting combines a layer's mugencompat and mugencompat.parts
+// values. Parts named without a version ask for MUGEN 1.0 (ver is unset; the
+// StateDef layer then takes the character's MUGEN version, if any). Parts are
+// dropped with mugencompat = ikemen; warn says so.
+func mugenCompatSetting(ver, parts string) (m MugenCompat, p MugenParts, warn string) {
+	m, ok := parseMugenCompat(ver)
+	if !ok {
+		return MugenCompatUnset, 0, "invalid mugencompat = " + ver
+	}
+	p, ok = parseMugenParts(parts)
+	if !ok {
+		return m, 0, "invalid mugencompat.parts = " + parts
+	}
+	if m == MugenCompatIkemen && p != 0 {
+		return m, 0, "mugencompat.parts ignored with mugencompat = ikemen"
+	}
+	return m, p, ""
+}
+
 // gamePxPer320 is how many MUGEN game pixels make one 320-wide screen pixel.
 // MUGEN 1.0 and 1.1 keep positions in game resolution pixels (GameWidth, 640
 // by default and in HDBZ's mugen.cfg) and round widths and screen bounds
@@ -119,34 +238,58 @@ func (m MugenCompat) gamePxPer320() float32 {
 }
 
 // mugenCompatEffective returns the rules this char asks for right now and the
-// layer the answer came from. Order: AssertSpecial, StateDef, character.
-func (c *Char) mugenCompatEffective() (MugenCompat, int32) {
+// layer the answer came from. Order: AssertSpecial, StateDef, character. A
+// layer that names parts without a version uses the version of the layer
+// below it, or 1.0.
+func (c *Char) mugenCompatEffective() (mcRules, int32) {
 	if c.asf(ASF_nomugencompat) {
-		return MugenCompatIkemen, mcLevelMove
+		return mcRules{mode: MugenCompatIkemen}, mcLevelMove
 	}
-	var stateMode MugenCompat
+	var state mcRules
 	if c.ss.sb != nil {
-		stateMode = c.ss.sb.mugenCompat
+		state = mcRules{c.ss.sb.mugenCompat, c.ss.sb.mugenParts}
 	}
-	charMode := c.mugenCompatCharSetting()
+	char := c.mugenCompatCharSetting()
+	// What the StateDef asks for, if anything: a version, or parts only
+	stateNames := state.mode != MugenCompatUnset || state.parts != 0
+	stateVer := func() MugenCompat {
+		switch {
+		case state.mode.isMugen():
+			return state.mode
+		case char.mode.isMugen():
+			return char.mode
+		}
+		return MugenCompat10
+	}
 	if c.asf(ASF_mugencompat) {
 		// The flag carries no version: use the one the state or the character
-		// names, or MUGEN 1.0
-		switch {
-		case stateMode.isMugen():
-			return stateMode, mcLevelMove
-		case charMode.isMugen():
-			return charMode, mcLevelMove
+		// names, or MUGEN 1.0. The parts are those the flags name (flag =
+		// mugencompat.tiebreak and so on), else those of the state or the
+		// character, else all
+		parts := c.mcAssertParts
+		if parts == 0 {
+			switch {
+			case stateNames && state.mode != MugenCompatIkemen:
+				parts = state.parts
+			case char.mode.isMugen():
+				parts = char.parts
+			}
 		}
-		return MugenCompat10, mcLevelMove
+		return mcRules{stateVer(), parts.orAll()}, mcLevelMove
 	}
-	if stateMode != MugenCompatUnset {
-		return stateMode, mcLevelMove
+	if stateNames {
+		if state.mode == MugenCompatIkemen {
+			return mcRules{mode: MugenCompatIkemen}, mcLevelMove
+		}
+		return mcRules{stateVer(), state.parts.orAll()}, mcLevelMove
 	}
-	if charMode != MugenCompatUnset {
-		return charMode, mcLevelChar
+	switch {
+	case char.mode == MugenCompatIkemen:
+		return mcRules{mode: MugenCompatIkemen}, mcLevelChar
+	case char.mode.isMugen():
+		return mcRules{char.mode, char.parts.orAll()}, mcLevelChar
 	}
-	return MugenCompatIkemen, mcLevelDefault
+	return mcRules{mode: MugenCompatIkemen}, mcLevelDefault
 }
 
 // mugenCompatCharSetting is the character layer's setting for this char: the
@@ -156,21 +299,29 @@ func (c *Char) mugenCompatEffective() (MugenCompat, int32) {
 // frame: stWgi() switches to the char's own info outside the run of its
 // current state, so the push (run after the states) and the MugenCompat
 // trigger (run inside them) would disagree.
-func (c *Char) mugenCompatCharSetting() MugenCompat {
+func (c *Char) mugenCompatCharSetting() mcRules {
 	pn := c.playerNo
 	if c.ss.sb != nil {
 		pn = c.ss.sb.playerNo
 	}
 	if pn < 0 || pn >= len(sys.cgi) {
-		return MugenCompatUnset
+		return mcRules{}
 	}
-	return sys.cgi[pn].mugenCompat
+	return mcRules{sys.cgi[pn].mugenCompat, sys.cgi[pn].mugenParts}
 }
 
-// mugenCompatMode is the rules this char asks for (IKEMEN when nothing is set).
+// mugenCompatMode is the version this char asks for (IKEMEN when nothing is
+// set), whatever parts it asks for.
 func (c *Char) mugenCompatMode() MugenCompat {
-	m, _ := c.mugenCompatEffective()
-	return m
+	r, _ := c.mugenCompatEffective()
+	return r.mode
+}
+
+// mugenCompatPart returns the version this char asks for and whether it asks
+// for MUGEN's version of part p.
+func (c *Char) mugenCompatPart(p MugenParts) (MugenCompat, bool) {
+	r, _ := c.mugenCompatEffective()
+	return r.mode, r.has(p)
 }
 
 // resolveMugenCompatPair decides which rules a push between two players uses
@@ -183,14 +334,17 @@ func (c *Char) mugenCompatMode() MugenCompat {
 //     for IKEMEN keeps working against MUGEN-mode characters and vice versa.
 //  3. A character setting beats no setting.
 //  4. Still undecided: MUGEN rules beat IKEMEN rules, and between two MUGEN
-//     versions the earlier player's wins.
+//     settings the earlier player's wins.
+//
+// The winner's whole setting is used: its version and its parts.
 //
 // Every input is per-frame game state, so both peers decide alike.
-func resolveMugenCompatPair(ma MugenCompat, la int32, attackA bool,
-	mb MugenCompat, lb int32, attackB bool) MugenCompat {
-	if ma == mb {
-		return ma
+func resolveMugenCompatPair(ra mcRules, la int32, attackA bool,
+	rb mcRules, lb int32, attackB bool) mcRules {
+	if ra == rb {
+		return ra
 	}
+	ma, mb := ra, rb // the rules below pick one side's whole setting
 	moveA, moveB := la >= mcLevelMove, lb >= mcLevelMove
 	if moveA != moveB {
 		if moveA {
@@ -210,16 +364,16 @@ func resolveMugenCompatPair(ma MugenCompat, la int32, attackA bool,
 		}
 		return mb
 	}
-	if !ma.isMugen() {
+	if !ma.mode.isMugen() {
 		return mb
 	}
 	return ma
 }
 
-func mugenCompatPair(a, b *Char) MugenCompat {
-	ma, la := a.mugenCompatEffective()
-	mb, lb := b.mugenCompatEffective()
-	return resolveMugenCompatPair(ma, la, a.ss.moveType == MT_A, mb, lb, b.ss.moveType == MT_A)
+func mugenCompatPair(a, b *Char) mcRules {
+	ra, la := a.mugenCompatEffective()
+	rb, lb := b.mugenCompatEffective()
+	return resolveMugenCompatPair(ra, la, a.ss.moveType == MT_A, rb, lb, b.ss.moveType == MT_A)
 }
 
 // mcBody is one player as the MUGEN push routine sees it, in world units.
@@ -232,6 +386,7 @@ type mcBody struct {
 	standing  bool    // statetype S
 	airborne  bool    // statetype A
 	attacking bool    // movetype A
+	hit       bool    // movetype H, for IKEMEN's tie rule
 }
 
 // mcRound rounds a width to whole MUGEN game pixels, as MUGEN stores it.
@@ -262,57 +417,124 @@ func mcTieBLeft(m MugenCompat, a, b *mcBody) bool {
 	return qualifies(a)
 }
 
-// mcPushResult is the outcome of one MUGEN push between two players.
-type mcPushResult struct {
-	ax, bx float32 // new x of a and b
-	ok     bool    // false when the height rule kept them apart
+// ikemenTieBLeft is IKEMEN's tie rule (pushDetection) for two players with
+// the same PlayerPush priority: the player being hit stays put, then the
+// non-attacker, then the lower player. a is the earlier player in the list.
+func ikemenTieBLeft(a, b *mcBody) bool {
+	var dir float32 // > 0: b goes left
+	switch {
+	case a.hit && !b.hit:
+		dir = -a.facing
+	case !a.hit && b.hit:
+		dir = b.facing
+	case a.attacking && !b.attacking:
+		dir = b.facing
+	case !a.attacking && b.attacking:
+		dir = -a.facing
+	case a.y < b.y:
+		dir = b.facing
+	default:
+		dir = -a.facing
+	}
+	return dir > 0
 }
 
-// mugenPushResolve is MUGEN's push routine for one pair, in world units.
-// unit is world units per 320-wide screen pixel (sys.gameWidth/320). a is the
-// earlier player in the list.
-func mugenPushResolve(m MugenCompat, a, b mcBody, unit float32) mcPushResult {
-	res := mcPushResult{ax: a.x, bx: b.x}
-
-	// Height rule: a standing player is not pushed by someone more than its
-	// own height above it. Crouching and airborne players have no such rule,
-	// and MUGEN does not look at the size boxes' vertical overlap at all
-	if a.standing && a.y-b.y > a.height {
-		return res
-	}
-	if b.standing && b.y-a.y > b.height {
-		return res
-	}
-	res.ok = true
-
-	// Who is on the left. MUGEN needs exact equality for a tie; a tiny
-	// tolerance keeps players of different scales clamped to the same wall
-	// from missing it through float error
-	l, r := &a, &b
-	lx, rx := &res.ax, &res.bx
+// mcBLeft reports whether b is to the left of a, with the tie rule the parts
+// ask for: MUGEN's with the tiebreak part, IKEMEN's without.
+func mcBLeft(m MugenCompat, parts MugenParts, a, b *mcBody) bool {
 	d := b.x - a.x
+	// MUGEN needs exact equality for a tie; a tiny tolerance keeps players of
+	// different scales clamped to the same wall from missing it through float
+	// error (IKEMEN's distX uses the same one)
 	if d < 0 && d > -0.0001 || d > 0 && d < 0.0001 {
 		d = 0
 	}
-	if d < 0 || d == 0 && mcTieBLeft(m, &a, &b) {
-		l, r = r, l
-		lx, rx = rx, lx
+	if d != 0 {
+		return d < 0
 	}
+	if parts&MugenPartTieBreak != 0 {
+		return mcTieBLeft(m, a, b)
+	}
+	return ikemenTieBLeft(a, b)
+}
 
-	// Widths on the facing sides, rounded to game pixels
-	px := m.gamePxPer320() / unit
-	wl, wr := l.back, r.back
+// mcHeightOK is MUGEN's height rule: a standing player is not pushed by
+// someone more than its own height above it. Crouching and airborne players
+// have no such rule, and MUGEN does not look at the size boxes' vertical
+// overlap at all.
+func mcHeightOK(a, b *mcBody) bool {
+	if a.standing && a.y-b.y > a.height {
+		return false
+	}
+	if b.standing && b.y-a.y > b.height {
+		return false
+	}
+	return true
+}
+
+// mcWidths returns the widths MUGEN pushes l and r apart by: the size plus
+// Width player of the side each one turns to the other. With round they are
+// rounded to whole game pixels, as MUGEN stores them; px is game pixels per
+// world unit.
+func mcWidths(l, r *mcBody, round bool, px float32) (wl, wr float32) {
+	wl, wr = l.back, r.back
 	if l.facing > 0 {
 		wl = l.front
 	}
 	if r.facing < 0 {
 		wr = r.front
 	}
-	wl, wr = mcRound(wl, px), mcRound(wr, px)
+	if round {
+		wl, wr = mcRound(wl, px), mcRound(wr, px)
+	}
+	return
+}
+
+// mcPushResult is the outcome of one MUGEN push between two players.
+type mcPushResult struct {
+	ax, bx float32 // new x of a and b
+	ok     bool    // false when the height rule kept them apart
+}
+
+// mugenPushResolve is MUGEN's push routine for one pair with all parts, in
+// world units. unit is world units per 320-wide screen pixel
+// (sys.gameWidth/320). a is the earlier player in the list.
+func mugenPushResolve(m MugenCompat, a, b mcBody, unit float32) mcPushResult {
+	return mugenPushResolveParts(m, MugenPartsAll, a, b, unit, 0)
+}
+
+// mugenPushResolveParts is MUGEN's push routine (the push part) for one pair,
+// with or without the tiebreak and boxes parts. Without the boxes part the
+// caller has checked IKEMEN's size box gate, and boxOverlap is the size boxes'
+// x overlap, which then stands in for MUGEN's widths.
+func mugenPushResolveParts(m MugenCompat, parts MugenParts, a, b mcBody, unit, boxOverlap float32) mcPushResult {
+	res := mcPushResult{ax: a.x, bx: b.x}
+
+	boxes := parts&MugenPartBoxes != 0
+	if boxes && !mcHeightOK(&a, &b) {
+		return res
+	}
+	res.ok = true
+
+	// Who is on the left
+	l, r := &a, &b
+	lx, rx := &res.ax, &res.bx
+	if mcBLeft(m, parts, &a, &b) {
+		l, r = r, l
+		lx, rx = rx, lx
+	}
+
+	// How far they overlap: widths on the facing sides, rounded to game
+	// pixels, or the size boxes' overlap without the boxes part
+	dist := *rx - *lx
+	overlap := boxOverlap
+	if boxes {
+		wl, wr := mcWidths(l, r, true, m.gamePxPer320()/unit)
+		overlap = wl + wr - dist
+	}
 
 	// Snap: players closer than 10 screen pixels are set 10 apart around their
 	// midpoint. The push below still uses the distance from before the snap
-	dist := *rx - *lx
 	if dist < 10*unit {
 		// float32() keeps the compiler from fusing these into FMA
 		// instructions on some CPUs, so every platform rounds alike
@@ -326,8 +548,8 @@ func mugenPushResolve(m MugenCompat, a, b mcBody, unit float32) mcPushResult {
 	// cornered player: the wall clamp puts it back, and the other player only
 	// moved half, which is what lets a second push pass and later frames
 	// finish the job
-	if wl+wr > dist {
-		half := (wl + wr - dist) * 0.5
+	if overlap > 0 {
+		half := overlap * 0.5
 		*lx -= half
 		*rx += half
 	}
@@ -351,21 +573,27 @@ func (c *Char) mcBody() mcBody {
 		standing:  c.ss.stateType == ST_S,
 		airborne:  c.ss.stateType == ST_A,
 		attacking: c.ss.moveType == MT_A,
+		hit:       c.ss.moveType == MT_H,
 	}
 }
 
-// mugenPush pushes c and getter apart with MUGEN rules. c has the lower id.
-func (cl *CharList) mugenPush(c, getter *Char, m MugenCompat) {
-	// MUGEN only asks for Clsn2 overlap. With SizePushOnly the size boxes
-	// stand in for Clsn2, as they do in IKEMEN
-	if c.asf(ASF_sizepushonly) {
-		if !mcSizeBoxesOverlap(c, getter) {
+// mugenPush pushes c and getter apart with MUGEN's push (the push part) and
+// whichever other parts mc names. c has the lower id.
+func (cl *CharList) mugenPush(c, getter *Char, mc mcRules) {
+	var boxOverlap float32
+	if mc.parts&MugenPartBoxes != 0 {
+		// MUGEN only asks for Clsn2 overlap
+		if !mcClsn2Gate(c, getter) {
 			return
 		}
-	} else if !getter.clsnCheck(c, 2, 2, false) {
-		return
+	} else {
+		ov, ok := ikemenSizeBoxGate(c, getter)
+		if !ok {
+			return
+		}
+		boxOverlap = ov
 	}
-	res := mugenPushResolve(m, c.mcBody(), getter.mcBody(), sys.gameWidth/320)
+	res := mugenPushResolveParts(mc.mode, mc.parts, c.mcBody(), getter.mcBody(), sys.gameWidth/320, boxOverlap)
 	if !res.ok {
 		return
 	}
@@ -374,6 +602,118 @@ func (cl *CharList) mugenPush(c, getter *Char, m MugenCompat) {
 	getter.setPosX(res.bx/getter.localscl, true)
 	c.xScreenBound()
 	getter.xScreenBound()
+}
+
+// mcClsn2Gate is MUGEN's push gate: the two players' Clsn2 boxes overlap.
+// With SizePushOnly the size boxes stand in for Clsn2, as they do in IKEMEN.
+func mcClsn2Gate(c, getter *Char) bool {
+	if c.asf(ASF_sizepushonly) {
+		return mcSizeBoxesOverlap(c, getter)
+	}
+	return getter.clsnCheck(c, 2, 2, false)
+}
+
+// ikemenSizeBoxGate is IKEMEN's 2D push gate (pushDetection): the size boxes
+// overlap on both axes by more than nothing along x, and the Clsn2 boxes
+// overlap (unless SizePushOnly). It returns the size boxes' x overlap.
+func ikemenSizeBoxGate(c, getter *Char) (float32, bool) {
+	cboxes := c.getClsnWorld(3)
+	gboxes := getter.getClsnWorld(3)
+	if cboxes == nil || gboxes == nil {
+		return 0, false
+	}
+	ok, overlapX, _ := sys.clsnOverlap(cboxes, [2]float32{c.pos[0] * c.localscl, c.pos[1] * c.localscl}, c.facing,
+		gboxes, [2]float32{getter.pos[0] * getter.localscl, getter.pos[1] * getter.localscl}, getter.facing)
+	if !ok || overlapX == 0 {
+		return 0, false
+	}
+	if !c.asf(ASF_sizepushonly) && !getter.clsnCheck(c, 2, 2, false) {
+		return 0, false
+	}
+	return overlapX, true
+}
+
+// mugenPartsPush is IKEMEN's push (2D, equal PlayerPush priority: shared by
+// weight and pushfactor, the free player taking the whole push when the other
+// is cornered) with MUGEN's tie rule (the tiebreak part) and/or MUGEN's gate
+// and widths (the boxes part). It is used when mc names either of those parts
+// but not the push part. c has the lower id.
+func (cl *CharList) mugenPartsPush(c, getter *Char, mc mcRules) {
+	cb, gb := c.mcBody(), getter.mcBody()
+	// Who is on the left, with the tie rule mc asks for
+	gLeft := mcBLeft(mc.mode, mc.parts, &cb, &gb)
+
+	var overlapX float32
+	if mc.parts&MugenPartBoxes != 0 {
+		// MUGEN's gate (Clsn2 and the height rule) and widths (size plus Width
+		// player, unrounded: rounding is part of the push part)
+		if !mcClsn2Gate(c, getter) || !mcHeightOK(&cb, &gb) {
+			return
+		}
+		l, r := &cb, &gb
+		if gLeft {
+			l, r = r, l
+		}
+		wl, wr := mcWidths(l, r, false, 1)
+		overlapX = wl + wr - (r.x - l.x)
+		if overlapX <= 0 {
+			return
+		}
+	} else {
+		ov, ok := ikemenSizeBoxGate(c, getter)
+		if !ok {
+			return
+		}
+		overlapX = ov
+	}
+
+	c.pushed, getter.pushed = true, true
+
+	// As pushDetection: weight decides who is pushed more, the average
+	// pushfactor how fast
+	averageFactor := (c.size.pushfactor + getter.size.pushfactor) / 2
+	totalWeight := float32(c.size.weight + getter.size.weight)
+	cFactor := averageFactor * float32(getter.size.weight) / totalWeight
+	gFactor := averageFactor * float32(c.size.weight) / totalWeight
+
+	cOldPos, gOldPos := c.pos[0], getter.pos[0]
+	cMove, gMove := overlapX*cFactor, overlapX*gFactor
+	if gLeft {
+		getter.pos[0] -= gMove / getter.localscl
+		c.pos[0] += cMove / c.localscl
+	} else {
+		getter.pos[0] += gMove / getter.localscl
+		c.pos[0] -= cMove / c.localscl
+	}
+	c.xScreenBound()
+	getter.xScreenBound()
+
+	// A cornered player's partner takes the whole push by its own pushfactor
+	cActual := Abs(c.pos[0]-cOldPos) * c.localscl
+	gActual := Abs(getter.pos[0]-gOldPos) * getter.localscl
+	const cornerEpsilon = float32(0.0001)
+	corneredC := cActual+cornerEpsilon < cMove
+	corneredGetter := gActual+cornerEpsilon < gMove
+	extraPush := func(p *Char, oldPos, actual float32) {
+		extra := overlapX*p.size.pushfactor - actual
+		if extra <= 0 {
+			return
+		}
+		if dir := p.pos[0] - oldPos; dir > 0 {
+			p.pos[0] += extra / p.localscl
+		} else if dir < 0 {
+			p.pos[0] -= extra / p.localscl
+		}
+		p.xScreenBound()
+	}
+	if corneredC && !corneredGetter {
+		extraPush(getter, gOldPos, gActual)
+	} else if corneredGetter && !corneredC {
+		extraPush(c, cOldPos, cActual)
+	}
+
+	c.setPosX(c.pos[0], true)
+	getter.setPosX(getter.pos[0], true)
 }
 
 // mcSizeBoxesOverlap reports whether the two players' size boxes overlap.
@@ -504,12 +844,12 @@ func mugenCornered(m MugenCompat, t *Char) bool {
 	return Abs(x-left) < limit || Abs(x-right) < limit
 }
 
-// anyMugenCompat reports whether any player asks for MUGEN rules right now.
-// A pair can only use MUGEN rules when one of its players asks for them, so
-// the second push pass is skipped entirely otherwise.
+// anyMugenCompat reports whether any player asks for MUGEN's push (the push
+// part) right now. A pair can only use it when one of its players asks for
+// it, so the second push pass is skipped entirely otherwise.
 func (cl *CharList) anyMugenCompat() bool {
 	for _, c := range cl.runOrder {
-		if c.mugenCompatMode().isMugen() {
+		if _, ok := c.mugenCompatPart(MugenPartPush); ok {
 			return true
 		}
 	}
@@ -538,16 +878,22 @@ func (s *System) mugenCompatRoster() string {
 // the same files get the same text whatever they played before.
 func mugenCompatRosterFrom(selectText string, chars []SelectChar, stages []SelectStage) string {
 	named := mcSelectDefPaths(selectText)
-	collect := func(kind string, n int, get func(int) (string, MugenCompat)) []string {
+	collect := func(kind string, n int, get func(int) (string, MugenCompat, MugenParts)) []string {
 		seen := make(map[string]bool)
 		var out []string
 		for i := 0; i < n; i++ {
-			path, m := get(i)
+			path, m, p := get(i)
 			key := mcNormPath(path)
 			if m == MugenCompatUnset || key == "" || !named[key] {
 				continue
 			}
-			e := kind + ":" + key + "=" + m.String() + ";"
+			v := m.String()
+			if m.isMugen() && p.orAll() != MugenPartsAll {
+				// Only a setting with some parts adds them, so a roster that
+				// names versions only gives the same text as before
+				v += "/" + p.String()
+			}
+			e := kind + ":" + key + "=" + v + ";"
 			if !seen[e] {
 				seen[e] = true
 				out = append(out, e)
@@ -557,13 +903,13 @@ func mugenCompatRosterFrom(selectText string, chars []SelectChar, stages []Selec
 		return out
 	}
 	var b strings.Builder
-	for _, e := range collect("c", len(chars), func(i int) (string, MugenCompat) {
-		return chars[i].addedAs, chars[i].mugenCompat
+	for _, e := range collect("c", len(chars), func(i int) (string, MugenCompat, MugenParts) {
+		return chars[i].addedAs, chars[i].mugenCompat, chars[i].mugenParts
 	}) {
 		b.WriteString(e)
 	}
-	for _, e := range collect("s", len(stages), func(i int) (string, MugenCompat) {
-		return stages[i].addedAs, stages[i].mugenCompat
+	for _, e := range collect("s", len(stages), func(i int) (string, MugenCompat, MugenParts) {
+		return stages[i].addedAs, stages[i].mugenCompat, 0
 	}) {
 		b.WriteString(e)
 	}

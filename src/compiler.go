@@ -7156,6 +7156,21 @@ func (c *CharCompiler) stateDef(is IniSection, sbc *StateBytecode) error {
 		}); err != nil {
 			return err
 		}
+		// Which parts of those rules (all when only the version is named;
+		// parts without a version use the character's MUGEN version, or 1.0)
+		if err := c.stateParam(is, "mugencompat.parts", false, func(data string) error {
+			p, ok := parseMugenParts(data)
+			if !ok {
+				return Error("Invalid mugencompat.parts value: " + data)
+			}
+			sbc.mugenParts = p
+			return nil
+		}); err != nil {
+			return err
+		}
+		if sbc.mugenCompat == MugenCompatIkemen && sbc.mugenParts != 0 {
+			return Error("mugencompat.parts cannot be used with mugencompat = ikemen")
+		}
 		sbc.stateDef = stateDef(*sc)
 		return nil
 	})
@@ -8651,12 +8666,16 @@ func (c *CharCompiler) Compile(p *Char, def string, gi *CharGlobalInfo) (map[int
 				gi.mugenver = ParseMugenVersion(is["mugenversion"])
 				gi.ikemenver = ParseIkemenVersion(is["ikemenversion"])
 				// Push and corner rules of a MUGEN version (see mugencompat.go)
-				if m, ok := parseMugenCompat(is["mugencompat"]); ok {
-					gi.mugenCompat = m
-				} else {
-					gi.mugenCompat = MugenCompatUnset
-					LogMessage(c.charWarn() + "invalid [Info] mugencompat = " + is["mugencompat"] + ", ignored")
+				// mugencompat.parts picks parts of those rules; named
+				// without a version it asks for MUGEN 1.0
+				m, p, warn := mugenCompatSetting(is["mugencompat"], is["mugencompat.parts"])
+				if warn != "" {
+					LogMessage(c.charWarn() + "[Info] " + warn + ", ignored")
 				}
+				if m == MugenCompatUnset && p != 0 {
+					m = MugenCompat10
+				}
+				gi.mugenCompat, gi.mugenParts = m, p
 				// Ikemen characters adopt Mugen 1.1 version as a safeguard
 				if gi.ikemenver[0] != 0 || gi.ikemenver[1] != 0 {
 					gi.mugenver = [2]uint16{1, 1}

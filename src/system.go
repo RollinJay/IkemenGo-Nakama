@@ -5280,6 +5280,7 @@ type SelectChar struct {
 	preloadAnim   string
 	preloadSprite string
 	mugenCompat   MugenCompat // [Info] mugencompat, for the netplay content check
+	mugenParts    MugenParts  // [Info] mugencompat.parts, for the netplay content check
 	addedAs       string      // the path AddChar was given, for the netplay content check
 }
 
@@ -5994,7 +5995,10 @@ func (s *Select) AddChar(def string) *SelectChar {
 		case "info":
 			// The engine reads mugencompat from the first plain [Info] only
 			if !isLan && info {
-				sc.mugenCompat, _ = parseMugenCompat(isec["mugencompat"])
+				sc.mugenCompat, sc.mugenParts, _ = mugenCompatSetting(isec["mugencompat"], isec["mugencompat.parts"])
+				if sc.mugenCompat == MugenCompatUnset && sc.mugenParts != 0 {
+					sc.mugenCompat = MugenCompat10
+				}
 			}
 			if (isLan && lanInfo) || (!isLan && info) {
 				if isLan {
