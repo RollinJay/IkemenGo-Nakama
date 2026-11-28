@@ -881,8 +881,11 @@ func (r *Renderer_GL33) Init() {
 	r.fbo_pp = make([]uint32, 2)
 	r.fbo_pp_texture = make([]uint32, 2)
 
-	// Shaders might use negative values, so
-	// we specify that we want signed pixels
+	// Plain 8-bit RGBA, like Vulkan's post-processing images. These were
+	// RGBA8_SNORM ("shaders might use negative values"), but GLES cannot
+	// allocate RGBA8_SNORM from UNSIGNED_BYTE data or render to it, so every
+	// external shader drew nothing (a black screen) on Android, and on
+	// OpenGL 3.3 SNORM kept only 128 levels per channel for 0..1 (banding).
 	// r.fbo_pp_texture
 	for i := 0; i < 2; i++ {
 		gl.GenTextures(1, &(r.fbo_pp_texture[i]))
@@ -895,7 +898,7 @@ func (r *Renderer_GL33) Init() {
 		gl.TexImage2D(
 			gl.TEXTURE_2D,
 			0,
-			gl.RGBA8_SNORM,
+			gl.RGBA8,
 			sys.scrrect[2],
 			sys.scrrect[3],
 			0,
