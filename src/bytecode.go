@@ -646,6 +646,7 @@ const (
 	OC_const_stagevar_scaling_botscale
 	OC_const_stagevar_bound_screenleft
 	OC_const_stagevar_bound_screenright
+	OC_const_stagevar_bound_mugencompat
 	OC_const_stagevar_stageinfo_autoturn
 	OC_const_stagevar_stageinfo_localcoord_x
 	OC_const_stagevar_stageinfo_localcoord_y
@@ -1276,6 +1277,7 @@ const (
 	OC_ex3_animloopcount
 	OC_ex3_animprefix
 	OC_ex3_inrunstate
+	OC_ex3_mugencompat
 )
 
 type StringPool struct {
@@ -3256,6 +3258,8 @@ func (be BytecodeExp) run_const(c *Char, i *int, oc *Char) {
 		sys.bcStack.PushI(int32(float32(sys.stage.screenleft) * sys.stage.localscl / oc.localscl))
 	case OC_const_stagevar_bound_screenright:
 		sys.bcStack.PushI(int32(float32(sys.stage.screenright) * sys.stage.localscl / oc.localscl))
+	case OC_const_stagevar_bound_mugencompat:
+		sys.bcStack.PushF(sys.stage.mugenCompat.triggerValue())
 	case OC_const_stagevar_stageinfo_autoturn:
 		sys.bcStack.PushB(sys.stage.autoturn)
 	case OC_const_stagevar_stageinfo_localcoord_x:
@@ -4947,6 +4951,8 @@ func (be BytecodeExp) run_ex3(c *Char, i *int, oc *Char) {
 		}
 	case OC_ex3_inrunstate:
 		sys.bcStack.PushB(c.inRunState)
+	case OC_ex3_mugencompat:
+		sys.bcStack.PushF(c.mugenCompatMode().triggerValue())
 	default:
 		LogMessage("%v", be[*i-1])
 		c.panic("Invalid bytecode OpCode encountered")
@@ -5610,6 +5616,7 @@ const (
 	assertSpecial_noko
 	assertSpecial_enabled
 	assertSpecial_redirectid
+	assertSpecial_mugenparts
 )
 
 func (sc assertSpecial) Run(c *Char, _ []int32) bool {
@@ -5629,6 +5636,16 @@ func (sc assertSpecial) Run(c *Char, _ []int32) bool {
 		case assertSpecial_flag_g:
 			flag := GlobalSpecialFlag(exp[0].evalI64(c))
 			sys.setGSF(flag, enable)
+		case assertSpecial_mugenparts:
+			// flag = mugencompat.<part>: MUGEN rules this frame, that part only
+			// (with any other parts named this frame)
+			parts := MugenParts(exp[0].evalI(c))
+			crun.setASF(ASF_mugencompat, enable)
+			if enable {
+				crun.mcAssertParts |= parts
+			} else {
+				crun.mcAssertParts &^= parts
+			}
 		case assertSpecial_noko:
 			// NoKO affects all characters in Mugen, so legacy chars do so as well
 			if c.stWgi().ikemenver[0] == 0 && c.stWgi().ikemenver[1] == 0 {
@@ -17082,6 +17099,8 @@ type StateBytecode struct {
 	block        StateBlock
 	ctrlsps      []int32
 	numVars      int32
+	mugenCompat  MugenCompat // StateDef mugencompat: push and corner rules while in this state
+	mugenParts   MugenParts  // StateDef mugencompat.parts: which of those rules (0: all)
 }
 
 // StateDef bytecode creation function

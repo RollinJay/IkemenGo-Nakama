@@ -5295,6 +5295,9 @@ type SelectChar struct {
 	scp           *SelectCharParams
 	preloadAnim   string
 	preloadSprite string
+	mugenCompat   MugenCompat // [Info] mugencompat, for the netplay content check
+	mugenParts    MugenParts  // [Info] mugencompat.parts, for the netplay content check
+	addedAs       string      // the path AddChar was given, for the netplay content check
 }
 
 func newSelectChar() *SelectChar {
@@ -5319,6 +5322,8 @@ type SelectStage struct {
 	music           Music
 	ssp             *SelectStageParams
 	preloadSprite   string
+	mugenCompat     MugenCompat // [Bound] mugencompat, for the netplay content check
+	addedAs         string      // the path AddStage was given, for the netplay content check
 }
 
 func newSelectStage() *SelectStage {
@@ -5884,6 +5889,7 @@ func (s *Select) AddChar(def string) *SelectChar {
 	parts := strings.Split(def, ",")
 	defPathFromSelect := strings.TrimSpace(parts[0])
 	defPathFromSelect = filepath.ToSlash(defPathFromSelect)
+	sc.addedAs = defPathFromSelect
 
 	// Early exits for known keywords
 	if strings.ToLower(defPathFromSelect) == "randomselect" {
@@ -6003,6 +6009,13 @@ func (s *Select) AddChar(def string) *SelectChar {
 
 		switch baseName {
 		case "info":
+			// The engine reads mugencompat from the first plain [Info] only
+			if !isLan && info {
+				sc.mugenCompat, sc.mugenParts, _ = mugenCompatSetting(isec["mugencompat"], isec["mugencompat.parts"])
+				if sc.mugenCompat == MugenCompatUnset && sc.mugenParts != 0 {
+					sc.mugenCompat = MugenCompat10
+				}
+			}
 			if (isLan && lanInfo) || (!isLan && info) {
 				if isLan {
 					lanInfo = false
@@ -6222,6 +6235,7 @@ func (s *Select) AddStage(def string) (*SelectStage, error) {
 	s.stagelist = append(s.stagelist, *newSelectStage())
 	ss := &s.stagelist[len(s.stagelist)-1]
 	ss.def = finalDefPath
+	ss.addedAs = defPathFromSelect
 
 	for lnidx < len(lines) {
 		isec, name, _ := ReadIniSection(lines, &lnidx)
@@ -6273,6 +6287,11 @@ func (s *Select) AddStage(def string) (*SelectStage, error) {
 				}
 				bgdef = false
 				spr = isec["spr"]
+			}
+
+		case "bound":
+			if !isLan && ss.mugenCompat == MugenCompatUnset {
+				ss.mugenCompat, _ = parseMugenCompat(isec["mugencompat"])
 			}
 
 		case "stageinfo":

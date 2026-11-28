@@ -436,6 +436,7 @@ var triggerMap = map[string]int{
 	"motifvar":           1,
 	"movecountered":      1,
 	"movehitvar":         1,
+	"mugencompat":        1,
 	"mugenversion":       1,
 	"numplayer":          1,
 	"offset":             1,
@@ -4169,6 +4170,8 @@ func (c *CharCompiler) expValue(out *BytecodeExp, in *string,
 			opc = OC_const_stagevar_bound_screenleft
 		case "bound.screenright":
 			opc = OC_const_stagevar_bound_screenright
+		case "bound.mugencompat":
+			opc = OC_const_stagevar_bound_mugencompat
 		case "stageinfo.autoturn":
 			opc = OC_const_stagevar_stageinfo_autoturn
 		case "stageinfo.localcoord.x":
@@ -4971,6 +4974,8 @@ func (c *CharCompiler) expValue(out *BytecodeExp, in *string,
 		out.append(OC_ex_, OC_ex_incustomstate)
 	case "inrunstate":
 		out.append(OC_ex3_, OC_ex3_inrunstate)
+	case "mugencompat":
+		out.append(OC_ex3_, OC_ex3_mugencompat)
 	case "inputtime":
 		c.cbr.cur.rawInput = true
 		if err := c.checkOpeningParenthesisCS(in); err != nil {
@@ -5164,6 +5169,10 @@ func (c *CharCompiler) expValue(out *BytecodeExp, in *string,
 			out.appendI64Op(OC_ex_isassertedchar, int64(ASF_sizepushonly))
 		case "nodestroyself":
 			out.appendI64Op(OC_ex_isassertedchar, int64(ASF_nodestroyself))
+		case "mugencompat":
+			out.appendI64Op(OC_ex_isassertedchar, int64(ASF_mugencompat))
+		case "nomugencompat":
+			out.appendI64Op(OC_ex_isassertedchar, int64(ASF_nomugencompat))
 		// Ikemen global flags
 		case "camerafreeze":
 			out.appendI32Op(OC_ex_isassertedglobal, int32(GSF_camerafreeze))
@@ -7135,6 +7144,33 @@ func (c *CharCompiler) stateDef(is IniSection, sbc *StateBytecode) error {
 			stateDef_poweradd, VT_Int, 1, false); err != nil {
 			return err
 		}
+		// Push and corner rules of a MUGEN version while in this state. A
+		// constant, read at load (see mugencompat.go)
+		if err := c.stateParam(is, "mugencompat", false, func(data string) error {
+			m, ok := parseMugenCompat(data)
+			if !ok {
+				return Error("Invalid mugencompat value: " + data)
+			}
+			sbc.mugenCompat = m
+			return nil
+		}); err != nil {
+			return err
+		}
+		// Which parts of those rules (all when only the version is named;
+		// parts without a version use the character's MUGEN version, or 1.0)
+		if err := c.stateParam(is, "mugencompat.parts", false, func(data string) error {
+			p, ok := parseMugenParts(data)
+			if !ok {
+				return Error("Invalid mugencompat.parts value: " + data)
+			}
+			sbc.mugenParts = p
+			return nil
+		}); err != nil {
+			return err
+		}
+		if sbc.mugenCompat == MugenCompatIkemen && sbc.mugenParts != 0 {
+			return Error("mugencompat.parts cannot be used with mugencompat = ikemen")
+		}
 		sbc.stateDef = stateDef(*sc)
 		return nil
 	})
@@ -8629,6 +8665,17 @@ func (c *CharCompiler) Compile(p *Char, def string, gi *CharGlobalInfo) (map[int
 				// Read MugenVersion and IkemenVersion
 				gi.mugenver = ParseMugenVersion(is["mugenversion"])
 				gi.ikemenver = ParseIkemenVersion(is["ikemenversion"])
+				// Push and corner rules of a MUGEN version (see mugencompat.go)
+				// mugencompat.parts picks parts of those rules; named
+				// without a version it asks for MUGEN 1.0
+				m, p, warn := mugenCompatSetting(is["mugencompat"], is["mugencompat.parts"])
+				if warn != "" {
+					LogMessage(c.charWarn() + "[Info] " + warn + ", ignored")
+				}
+				if m == MugenCompatUnset && p != 0 {
+					m = MugenCompat10
+				}
+				gi.mugenCompat, gi.mugenParts = m, p
 				// Ikemen characters adopt Mugen 1.1 version as a safeguard
 				if gi.ikemenver[0] != 0 || gi.ikemenver[1] != 0 {
 					gi.mugenver = [2]uint16{1, 1}
