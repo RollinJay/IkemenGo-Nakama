@@ -87,6 +87,13 @@ func (r *Renderer_GLES32) newShaderProgram(vert, frag, geo, name string, crashWh
 	return s, nil
 }
 
+// Builds a post-processing shader from external/shaders. A file that fails to compile or link
+// only returns the error (newShaderProgram never shows a dialog for a two-stage program), so the
+// caller can leave that shader out instead of using a nil program.
+func (r *Renderer_GLES32) newPostShaderProgram(vert, frag, name string) (*ShaderProgram_GLES32, error) {
+	return r.newShaderProgram(vert, frag, "", name, false)
+}
+
 func (r *ShaderProgram_GLES32) glStr(s string) *uint8 {
 	return gl.Str(s + "\x00")
 }
@@ -860,25 +867,32 @@ func (r *Renderer_GLES32) Init() {
 	// Compile post-processing shaders
 	// Because we only have one VAO, the attributes will only be set in EndFrame()
 
-	// Pre-allocate the shader slice to accommodate all external shaders plus the identity shader
-	r.postShaderSelect = make([]*ShaderProgram_GLES32, len(sys.cfg.Video.ExternalShaders)+1)
+	// Room for every loaded external shader plus the identity shader. A shader that fails to
+	// compile or link is left out of the chain, so the rest still run.
+	numExternal := externalShaderCount(sys.externalShaders)
+	r.postShaderSelect = make([]*ShaderProgram_GLES32, 0, numExternal+1)
 
 	// Configure postVAO
 	r.bindVertexArray(r.postVAO)
 	r.bindBuffer(gl.ARRAY_BUFFER, r.postVertBuffer)
 
 	// External Shaders
-	for i := 0; i < len(sys.cfg.Video.ExternalShaders); i++ {
-		r.postShaderSelect[i], _ = r.newShaderProgram(string(sys.externalShaders[0][i])+"\x00", string(sys.externalShaders[1][i])+"\x00",
-			"", fmt.Sprintf("Postprocess Shader #%v", i), true)
-		r.postShaderSelect[i].RegisterAttributes("VertCoord") // "TexCoord" was registered but never used
-		r.postShaderSelect[i].RegisterUniforms("Texture_GLES32", "TextureSize", "CurrentTime")
+	for i := 0; i < numExternal; i++ {
+		name := fmt.Sprintf("Postprocess Shader #%v", i)
+		shader, err := r.newPostShaderProgram(string(sys.externalShaders[0][i])+"\x00", string(sys.externalShaders[1][i])+"\x00", name)
+		if err != nil || shader == nil {
+			logShaderWarning(fmt.Sprintf("Warning: skipping external shader %v on %v: %v", externalShaderName(i), r.GetName(), err))
+			continue
+		}
+		shader.RegisterAttributes("VertCoord") // "TexCoord" was registered but never used
+		shader.RegisterUniforms("Texture_GLES32", "TextureSize", "CurrentTime")
 
 		// Configure postVAO for this specific shader's attribute location
-		if loc, ok := r.postShaderSelect[i].attributes["VertCoord"]; ok && loc >= 0 {
+		if loc, ok := shader.attributes["VertCoord"]; ok && loc >= 0 {
 			gl.EnableVertexAttribArray(uint32(loc))
 			gl.VertexAttribPointer(uint32(loc), 2, gl.FLOAT, false, 0, nil)
 		}
+		r.postShaderSelect = append(r.postShaderSelect, shader)
 	}
 
 	// Identity shader (no post-processing). This should be the last one in modern OpenGL
@@ -893,7 +907,7 @@ func (r *Renderer_GLES32) Init() {
 	}
 
 	// It should be the last one in modern OpenGL
-	r.postShaderSelect[len(r.postShaderSelect)-1] = identShader
+	r.postShaderSelect = append(r.postShaderSelect, identShader)
 
 	// Unbind for safety
 	r.bindVertexArray(0)
