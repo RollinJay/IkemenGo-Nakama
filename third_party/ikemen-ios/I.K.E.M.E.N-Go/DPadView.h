@@ -35,7 +35,7 @@ IB_DESIGNABLE
 // The game's glyph for each direction (the engine writes up.png, down.png,
 // left.png and right.png beside the buttons' glyphs), nil for none: drawn
 // where the Android app's d-pad has its arrow buttons, each a third of the
-// d-pad across by its edge, the glyph a fifth of the way in.
+// d-pad across by its edge, the glyph a fifth of the way in, at half opacity.
 - (void)setGlyphUp:(UIImage *)up down:(UIImage *)down left:(UIImage *)left right:(UIImage *)right;
 
 @end

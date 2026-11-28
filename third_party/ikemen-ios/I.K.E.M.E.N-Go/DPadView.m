@@ -159,7 +159,9 @@ IB_DESIGNABLE
 }
 
 // image fitted inside a cell across, a fifth of the way in, centred on c, its
-// pixels kept sharp as the game draws them (the Android app's GlyphDrawable).
+// pixels kept sharp as the game draws them (the Android app's GlyphDrawable),
+// at half opacity as Android's arrow buttons draw theirs (alpha 0.5 in its
+// virtual_controller.xml).
 - (void)drawGlyph:(UIImage *)image centre:(CGPoint)c cell:(CGFloat)cell context:(CGContextRef)ctx {
     if (!image || image.size.width <= 0 || image.size.height <= 0) {
         return;
@@ -169,7 +171,7 @@ IB_DESIGNABLE
     CGFloat w = image.size.width * scale, h = image.size.height * scale;
     CGContextSaveGState(ctx);
     CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
-    [image drawInRect:CGRectMake(c.x - w / 2.0, c.y - h / 2.0, w, h)];
+    [image drawInRect:CGRectMake(c.x - w / 2.0, c.y - h / 2.0, w, h) blendMode:kCGBlendModeNormal alpha:0.5];
     CGContextRestoreGState(ctx);
 }
 
