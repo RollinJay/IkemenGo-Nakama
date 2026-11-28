@@ -1181,7 +1181,8 @@ type MenuInfoProperties struct {
 	Exit struct {
 		Snd [2]int32 `ini:"snd" default:"-1,0"`
 	} `ini:"exit"`
-	Overlay  OverlayProperties `ini:"overlay"`
+	Overlay  OverlayProperties   `ini:"overlay"`
+	Open     PauseOpenProperties `ini:"open"`
 	Movelist struct {
 		Pos   [2]float32 `ini:"pos"`
 		Title struct {
@@ -3292,6 +3293,8 @@ func (m *Motif) draw(layerno int16) {
 	}
 	if m.me.active {
 		m.me.draw(m, layerno)
+	} else if m.me.holdCount > 0 {
+		m.me.drawHoldBar(m, layerno)
 	}
 }
 
@@ -3486,12 +3489,16 @@ type MotifMenu struct {
 	initialized bool
 	state       MenuState
 	reopenLock  bool
+	// holdCount is how many frames of the match the pause menu's open key
+	// has been held without letting go (used when open.hold > 0).
+	holdCount int32
 }
 
 func (me *MotifMenu) reset(m *Motif) {
 	me.active = false
 	me.initialized = false
 	me.state = ME_OpeningOut
+	me.holdCount = 0
 	if err := sys.luaLState.DoString("menuReset()"); err != nil {
 		sys.luaLState.RaiseError("Error executing Lua code: %v\n", err.Error())
 	}
@@ -3503,9 +3510,13 @@ func (me *MotifMenu) menuOpenInputHeld(m *Motif) bool {
 	if sys.keyState != nil && sys.keyState[KeyEscape] {
 		return true
 	}
-	// Also respect configured menu cancel/open bindings
+	// Also respect configured menu open bindings (open.key, or menu.cancel.key)
 	if pm := me.pauseMenu(m); pm != nil && pm.Enabled {
-		return sys.uiRawInput(pm.Menu.Cancel.Key, -1)
+		if pm.Open.Hold > 0 {
+			// A hold opens the menu, so the lock lasts until the button is let go.
+			return sys.uiRawHeldFrames(pm.openKeys(), -1) > 0
+		}
+		return sys.uiRawInput(pm.openKeys(), -1)
 	}
 	return false
 }
@@ -3548,6 +3559,7 @@ func (me *MotifMenu) init(m *Motif) {
 	}
 	// Don't run during challenger / post-match screens.
 	if m.ch.active || sys.postMatchFlg {
+		me.holdCount = 0
 		return
 	}
 
@@ -3559,12 +3571,15 @@ func (me *MotifMenu) init(m *Motif) {
 		me.reopenLock = false
 	}
 	// A match replay's input is its players'; the viewer opens the menu (or
-	// leaves the replay) with Esc only.
-	openPressed := sys.esc || (!sys.playingMatchReplay() && sys.uiRawInput(pm.Menu.Cancel.Key, -1))
-	// In the lobby's watch window no input opens the menu or ends the match
-	// (the lobby takes Esc; stopWatching ends it).
-	if sys.watchWindow.active {
-		openPressed = false
+	// leaves the replay) with Esc only. In the lobby's watch window no input
+	// opens the menu or ends the match (the lobby takes Esc; stopWatching ends
+	// it). Esc (Android's Back) opens the menu at once even with open.hold.
+	openPressed := false
+	if sys.watchWindow.active || sys.playingMatchReplay() {
+		me.holdCount = 0
+		openPressed = sys.esc && !sys.watchWindow.active
+	} else {
+		openPressed = sys.esc || me.openKeyTriggered(pm)
 	}
 
 	if !sys.sel.gameParams.PauseMenu {
@@ -3584,6 +3599,7 @@ func (me *MotifMenu) init(m *Motif) {
 	}
 
 	// Freeze the match first, then fade it to black before initializing the menu.
+	me.holdCount = 0
 	sys.paused = true
 	pm.FadeOut.FadeData.init(m.fadeOut, false)
 	me.active = true
