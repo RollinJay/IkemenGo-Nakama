@@ -3518,6 +3518,10 @@ type CharGlobalInfo struct {
 	canMutateStage     bool // Determines if the stage should be included in save states
 	customShaders      map[string]string
 	//hitPauseToggleFlagCount int32
+
+	// The constants set air.gethit.groundlevel; when they do not, MUGEN rules
+	// (mugencompat part landing) use MUGEN's default, see airGethitGroundLevel
+	airGethitGroundLevelSet bool
 }
 
 func newCharGlobalInfo() CharGlobalInfo {
@@ -4587,7 +4591,7 @@ func (c *Char) load(def string, gi *CharGlobalInfo) error {
 						is.ReadF32("crouch.friction", &gi.movement.crouch.friction)
 						is.ReadF32("crouch.friction.threshold",
 							&gi.movement.crouch.friction_threshold)
-						is.ReadF32("air.gethit.groundlevel",
+						gi.airGethitGroundLevelSet = is.ReadF32("air.gethit.groundlevel",
 							&gi.movement.air.gethit.groundlevel)
 						is.ReadF32("air.gethit.groundrecover.ground.threshold",
 							&gi.movement.air.gethit.groundrecover.ground.threshold)
@@ -8146,6 +8150,7 @@ func (c *Char) initConstants(gi *CharGlobalInfo) {
 	c.size.init()
 	gi.velocity.init()
 	gi.movement.init()
+	gi.airGethitGroundLevelSet = false
 
 	// Scale defaults to the character's own localcoord
 	coordRatio := 1 / gi.rawlocalscl

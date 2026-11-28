@@ -21,8 +21,8 @@ package main
 //
 // The character and move layers can ask for parts of a version's rules only
 // (mugencompat.parts, see MugenParts): the corner tie-break, the push itself,
-// which boxes gate and shape the push, and cornerpush. Naming only the
-// version asks for all of them.
+// which boxes gate and shape the push, cornerpush, and where a falling player
+// lands. Naming only the version asks for all of them.
 //
 // Everything here is read at load time or derived from state that rollback
 // already saves (the current state's bytecode pointer and the AssertSpecial
@@ -130,8 +130,13 @@ const (
 	// cornerpush: cornerpush only when the target is at the screen edge as the
 	// hit lands
 	MugenPartCornerPush
+	// landing: where a falling player lands. MUGEN 1.0 and 1.1 default
+	// air.gethit.groundlevel to 10 (IKEMEN: 25, KFM's value) when the
+	// character's constants do not set it, so the common states land a
+	// falling player earlier, while it still moves sideways
+	MugenPartLanding
 
-	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush
+	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush | MugenPartLanding
 )
 
 var mugenPartNames = []struct {
@@ -142,10 +147,12 @@ var mugenPartNames = []struct {
 	{"push", MugenPartPush},
 	{"boxes", MugenPartBoxes},
 	{"cornerpush", MugenPartCornerPush},
+	{"landing", MugenPartLanding},
 }
 
 // parseMugenParts reads a mugencompat.parts value: part names separated by
-// commas, spaces or plus signs (tiebreak, push, boxes, cornerpush, or all).
+// commas, spaces or plus signs (tiebreak, push, boxes, cornerpush, landing,
+// or all).
 // Case is ignored. An empty value is "not named" (zero).
 func parseMugenParts(s string) (MugenParts, bool) {
 	if i := strings.IndexAny(s, ";"); i >= 0 {
@@ -941,4 +948,32 @@ func mcSelectDefPaths(text string) map[string]bool {
 		}
 	}
 	return set
+}
+
+// MUGEN 1.0 and 1.1 give air.gethit.groundlevel a default of 10 (in 320-wide
+// screen pixels, scaled to the character's localcoord like every default);
+// IKEMEN's default is 25. The common states (5035, 5050) compare the falling
+// player's Pos Y with this constant, so with MUGEN's default the player
+// reaches state 5100 up to 15 pixels higher, a frame or more earlier, and
+// travels that much less sideways before landing.
+const (
+	mugenAirGethitGroundLevel  = 10.0
+	ikemenAirGethitGroundLevel = 25.0
+)
+
+// airGethitGroundLevel is Const(movement.air.gethit.groundlevel) in the
+// character's own localcoord: the value its constants set, or the default of
+// the rules the character asks for right now (part landing, MUGEN 1.0 or 1.1).
+// WinMUGEN has no such constant, so it keeps IKEMEN's default.
+func (c *Char) airGethitGroundLevel() float32 {
+	gi := c.gi()
+	v := gi.movement.air.gethit.groundlevel
+	if gi.airGethitGroundLevelSet {
+		return v
+	}
+	if m, ok := c.mugenCompatPart(MugenPartLanding); ok && (m == MugenCompat10 || m == MugenCompat11) {
+		// v is IKEMEN's default already scaled to the character's localcoord
+		return v * (mugenAirGethitGroundLevel / ikemenAirGethitGroundLevel)
+	}
+	return v
 }

@@ -596,7 +596,9 @@ func TestParseMugenParts(t *testing.T) {
 		{"tiebreak", MugenPartTieBreak, true},
 		{" TieBreak , boxes ", MugenPartTieBreak | MugenPartBoxes, true},
 		{"push+cornerpush", MugenPartPush | MugenPartCornerPush, true},
-		{"tiebreak push boxes cornerpush", MugenPartsAll, true},
+		{"tiebreak push boxes cornerpush", MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush, true},
+		{"tiebreak push boxes cornerpush landing", MugenPartsAll, true},
+		{"landing", MugenPartLanding, true},
 		{"all", MugenPartsAll, true},
 		{"\"tiebreak\" ; comment", MugenPartTieBreak, true},
 		{"tiebreak, hitboxes", 0, false},
@@ -803,5 +805,90 @@ func TestMugenCompatRosterParts(t *testing.T) {
 		{addedAs: "b", mugenCompat: MugenCompat10, mugenParts: MugenPartTieBreak | MugenPartBoxes}}
 	if r := mugenCompatRosterFrom(sel, chars, nil); r != "c:a=1.0;c:b=1.0/tiebreak,boxes;" {
 		t.Errorf("roster %q", r)
+	}
+}
+
+// Part landing: MUGEN 1.0 and 1.1 default air.gethit.groundlevel to 10 where
+// IKEMEN uses 25, for characters whose constants do not set it (HDBZ's).
+func TestMugenCompatLandingGroundLevel(t *testing.T) {
+	mcTestWorld(t)
+	c := mcTestChar(0, 1, 0, 1, MT_H)
+	gi := c.gi()
+	gi.movement.init() // IKEMEN's default, 25
+	reset := func() {
+		sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompatUnset, 0
+		gi.airGethitGroundLevelSet = false
+		gi.movement.air.gethit.groundlevel = ikemenAirGethitGroundLevel
+		c.ss.sb = newStateBytecode(0)
+	}
+	cases := []struct {
+		name  string
+		setup func()
+		want  float32
+	}{
+		{"no setting", func() {}, 25},
+		{"[Info] 1.0", func() { sys.cgi[0].mugenCompat = MugenCompat10 }, 10},
+		{"[Info] 1.1", func() { sys.cgi[0].mugenCompat = MugenCompat11 }, 10},
+		{"[Info] winmugen (no such constant there)", func() { sys.cgi[0].mugenCompat = MugenCompatWinMugen }, 25},
+		{"[Info] ikemen", func() { sys.cgi[0].mugenCompat = MugenCompatIkemen }, 25},
+		{"[Info] 1.0, parts without landing", func() {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartTieBreak|MugenPartPush
+		}, 25},
+		{"[Info] 1.0, part landing", func() {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompat10, MugenPartLanding
+		}, 10},
+		{"constants set it", func() {
+			sys.cgi[0].mugenCompat = MugenCompat10
+			gi.airGethitGroundLevelSet = true
+			gi.movement.air.gethit.groundlevel = 18
+		}, 18},
+		{"StateDef 1.0 on an IKEMEN char", func() { c.ss.sb.mugenCompat = MugenCompat10 }, 10},
+		{"StateDef ikemen on a 1.0 char", func() {
+			sys.cgi[0].mugenCompat = MugenCompat10
+			c.ss.sb.mugenCompat = MugenCompatIkemen
+		}, 25},
+	}
+	for _, tc := range cases {
+		reset()
+		tc.setup()
+		if got := c.airGethitGroundLevel(); got != tc.want {
+			t.Errorf("%s: groundlevel %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// The default follows the character's localcoord, as IKEMEN's does
+	reset()
+	sys.cgi[0].mugenCompat = MugenCompat10
+	gi.movement.air.gethit.groundlevel = ikemenAirGethitGroundLevel * 2 // a 640-wide character
+	if got := c.airGethitGroundLevel(); got != 20 {
+		t.Errorf("localcoord 640: %v, want 20", got)
+	}
+}
+
+// HDBZ report (set 2): Gotenks jumps from just under an airborne opponent in
+// his air fireball loop. The numbers are from a scripted run (Gotenks 3.5 px
+// left of Satan on his first tick in the air): MUGEN 1.0 pushes
+// them 30.5 px apart (Gotenks -265, Satan -234.5, as logged from MUGEN's
+// memory), while IKEMEN's size boxes (Gotenks height 50) no longer overlap
+// Satan's on the y axis, so IKEMEN does not push and Gotenks rises through
+// Satan and comes out on the other side.
+func TestMugenPushGotenksRiseUnderAirborne(t *testing.T) {
+	gotenks := mcBody{x: -251.5, y: -19.49, facing: 1, front: 12, back: 12, height: 50, airborne: true}
+	satan := mcBody{x: -248, y: -80, facing: -1, front: 12, back: 12, height: 60, airborne: true, hit: true}
+	for _, parts := range []MugenParts{MugenPartsAll, MugenPartPush | MugenPartBoxes} {
+		r := mugenPushResolveParts(MugenCompat10, parts, gotenks, satan, 1, 0)
+		if !r.ok || r.ax != -265 || r.bx != -234.5 {
+			t.Errorf("parts %v: got ok=%v Gotenks %v Satan %v, want -265 and -234.5 (MUGEN 1.0)", parts, r.ok, r.ax, r.bx)
+		}
+	}
+	// IKEMEN's gate: the air size boxes (top at -height) do not overlap
+	gbox := []ClsnFinal{{rect: [4]float32{-12, -50, 12, 0}}}
+	sbox := []ClsnFinal{{rect: [4]float32{-12, -60, 12, 0}}}
+	if ok, _, _ := sys.clsnOverlap(gbox, [2]float32{gotenks.x, gotenks.y}, 1, sbox, [2]float32{satan.x, satan.y}, -1); ok {
+		t.Error("size boxes overlap; IKEMEN would push here too")
+	}
+	// Both airborne: MUGEN's height rule (standing players only) does not
+	// stop this push
+	if !mcHeightOK(&gotenks, &satan) {
+		t.Error("height rule applied to two airborne players")
 	}
 }
