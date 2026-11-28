@@ -1244,12 +1244,14 @@ func (s *System) drawNakamaSpectatorLoading() {
 		FillRect(s.scrrect, 0x000000, [2]int32{255, 0}, nil)
 	}
 
-	buffered, delay := int32(0), int32(0)
+	// Progress counts towards the frames the replay starts with
+	// (liveReplayReady), not the stream's whole delay.
+	buffered, need := int32(0), int32(0)
 	if s.nakama != nil {
 		buffer := s.nakama.WatchReplayBuffer()
 		buffered = buffer.BufferedThrough()
 		if header := buffer.Header(); header != nil {
-			delay = header.DelayFrames
+			need = liveReplayStartNeed(header)
 		}
 	}
 
@@ -1278,19 +1280,19 @@ func (s *System) drawNakamaSpectatorLoading() {
 			drawText(s.nakamaSpectatorLoadingText, loadingText)
 		}
 	}
-	if s.motif.NakamaInfo.Enabled && s.nakamaSpectatorLoadingProgress != nil && delay > 0 {
-		percent := int64(buffered) * 100 / int64(delay)
+	if s.motif.NakamaInfo.Enabled && s.nakamaSpectatorLoadingProgress != nil && need > 0 {
+		percent := int64(buffered) * 100 / int64(need)
 		if percent > 100 {
 			percent = 100
 		}
 		drawText(s.nakamaSpectatorLoadingProgress, fmt.Sprintf(loading.Progress.Text, percent))
 	}
-	if s.nakamaSpectatorLoadingDetail != nil && delay > 0 {
-		remaining := delay - buffered
+	if s.nakamaSpectatorLoadingDetail != nil && need > 0 {
+		remaining := need - buffered
 		if remaining < 0 {
 			remaining = 0
 		}
-		seconds := int64(remaining) / int64(replayStreamFPS)
+		seconds := (int64(remaining) + int64(replayStreamFPS) - 1) / int64(replayStreamFPS)
 		drawText(s.nakamaSpectatorLoadingDetail, fmt.Sprintf(loading.Detail.Text, seconds))
 	}
 }
@@ -1354,10 +1356,15 @@ func (s *System) update() bool {
 	}
 
 	if s.replayFile != nil {
-		// Holding a button fast-forwards; a late spectator catches up the same way.
-		// Not in the lobby's watch window: its buttons are the lobby's menus
-		// and chat.
-		if (!s.watchWindow.active && s.anyHardButton()) || s.replayFile.liveCatchingUp() {
+		// Holding a button fast-forwards a replay file. Not in the lobby's
+		// watch window (its buttons are the lobby's menus and chat). A live
+		// stream fast-forwards only full screen and only down to its cushion
+		// (liveSpeedFPS: further would run into the newest frame received
+		// and freeze), catches up when late and otherwise keeps its cushion
+		// (livePaceFPS).
+		if s.replayFile.isLiveStream() {
+			s.await(s.replayFile.liveSpeedFPS(s.liveFastForwardHeld()))
+		} else if !s.watchWindow.active && s.anyHardButton() {
 			s.await(s.gameRenderSpeed() * 4)
 		} else {
 			s.await(s.gameRenderSpeed())
@@ -4522,6 +4529,12 @@ func (s *System) runMatch() (reload bool) {
 
 	// Defer resetting variables on return
 	defer func() {
+		// A watched live stream's rewind history is the match's: none is
+		// kept in the lobby until the next match.
+		liveSeekRelease(nil)
+		// So is the selected watch window: the room's cursor goes back to
+		// its menu (lobby.lua reads watchFocus).
+		s.watchWindow.focused = false
 		s.oldNextAddTime = 1
 		s.nomusic = false
 		s.allPalFX.clear()
@@ -4647,6 +4660,9 @@ func (s *System) runMatch() (reload bool) {
 		}
 		s.saveStateFlag = false
 		s.loadStateFlag = false
+		// A live stream watched full screen saves states here and rewinds
+		// to them (replay_live_seek.go).
+		s.liveSeekStep()
 
 		// A replay reads its frames of inputs, and a recorded local match
 		// keeps them, from the passes that run the match; a paused pass of a

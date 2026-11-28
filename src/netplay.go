@@ -1307,6 +1307,7 @@ type ReplayFile struct {
 	liveStarted        bool
 	liveEnded          bool
 	liveCatchUp        bool
+	liveRebuffering    bool  // waiting for a cushion (liveRebuffer)
 	liveDelay          int32 // the live stream's delay (frames)
 	ibit               [REPLAY_NUM_INPUTS]InputBits
 	iaxes              [REPLAY_NUM_INPUTS][6]int8
@@ -1328,6 +1329,18 @@ type ReplayFile struct {
 	frameUsed bool
 	// local: the current session was played offline (ReplayStreamHeader.Local).
 	local bool
+
+	// The viewer rewound a live stream (replay_live_seek.go) and has not
+	// played back up to its cushion yet: it does not catch up by itself.
+	liveRewound bool
+	// The viewer is fast-forwarding a live stream (liveSpeedFPS), and the
+	// cushion target last logged (liveTarget): for the log.
+	liveFastForward  bool
+	liveLoggedTarget int32
+	// The viewer asked to go back to live (the watch window's live.key:
+	// liveSeekState.goLive): it plays fast (liveSpeedFPS) until it is at its
+	// cushion target, never past it, and stops there.
+	liveJump bool
 	// Why the replay stopped before its end, which the fight's end clears
 	// from sys.esc: failure, when it could not play on (liveFail), or
 	// viewerLeft, when the viewer left it (Esc). See replayStopped.
@@ -1388,6 +1401,8 @@ func OpenReplayFile(filename string) *ReplayFile {
 }
 
 func (rf *ReplayFile) Close() {
+	// A live stream's rewind lets go of its saved states with it.
+	liveSeekRelease(rf)
 	rf.liveBuffer = nil
 	if rf.file != nil {
 		rf.file.Close()

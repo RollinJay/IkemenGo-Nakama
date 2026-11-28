@@ -323,7 +323,7 @@ func TestLiveReplayReady(t *testing.T) {
 func TestLiveReplayCatchUp(t *testing.T) {
 	b := NewNakamaReplayBuffer()
 	b.ApplyHeader(ReplayStreamHeader{Stream: "s", DelayFrames: 60, InputCount: REPLAY_NUM_INPUTS, InputBytes: REPLAY_INPUT_BYTES})
-	for f := int32(0); f < 600; f += 30 {
+	for f := int32(0); f < 900; f += 30 {
 		_ = b.ApplyChunk(testChunk("s", f, 30))
 	}
 	rf, err := NewLiveReplayFile(b)
@@ -335,17 +335,17 @@ func TestLiveReplayCatchUp(t *testing.T) {
 	}
 	rf.liveStarted = true
 	if !rf.liveCatchingUp() {
-		t.Fatal("600 frames behind and not catching up")
+		t.Fatal("900 frames behind and not catching up")
 	}
-	rf.liveFrame = 450 // 150 behind: still catching up (stops at 90)
+	rf.liveFrame = 650 // 250 behind: still catching up (stops at 180)
 	if !rf.liveCatchingUp() {
 		t.Fatal("stopped catching up too early")
 	}
-	rf.liveFrame = 520
+	rf.liveFrame = 730
 	if rf.liveCatchingUp() {
-		t.Fatal("still catching up 80 frames behind")
+		t.Fatal("still catching up 170 frames behind")
 	}
-	rf.liveFrame = 450
+	rf.liveFrame = 650
 	if rf.liveCatchingUp() {
 		t.Fatal("started again below the start threshold")
 	}
@@ -367,9 +367,278 @@ func TestLiveReplayCatchUp(t *testing.T) {
 	if live.liveCatchingUp() {
 		t.Fatal("fast-forwarding through the players' last seconds")
 	}
-	live.liveFrame = 600 // 420 behind the live edge (1200 - 180)
+	live.liveFrame = 300 // 720 behind the live edge (1200 - 180)
 	if !live.liveCatchingUp() {
 		t.Fatal("a late spectator does not catch up after the end")
+	}
+}
+
+// liveTestStream is a live stream with frames [0, frames) buffered.
+func liveTestStream(t *testing.T, frames int32) (*NakamaReplayBuffer, *ReplayFile) {
+	t.Helper()
+	b := NewNakamaReplayBuffer()
+	b.ApplyHeader(ReplayStreamHeader{Stream: "s", DelayFrames: 180, InputCount: REPLAY_NUM_INPUTS, InputBytes: REPLAY_INPUT_BYTES})
+	for f := int32(0); f < frames; f += 30 {
+		_ = b.ApplyChunk(testChunk("s", f, 30))
+	}
+	rf, err := NewLiveReplayFile(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, rf
+}
+
+// setLiveWait replaces liveWaitFrame for the test: wait runs once per frame
+// the replay waits.
+func setLiveWait(t *testing.T, wait func() bool) {
+	t.Helper()
+	liveWaitFrameHook = func(time.Duration) bool { return wait() }
+	t.Cleanup(func() { liveWaitFrameHook = nil })
+}
+
+// feedOnWait delivers the stream's next chunk each frame the replay waits,
+// and counts the waits.
+func feedOnWait(t *testing.T, b *NakamaReplayBuffer, next *int32, waits *int) {
+	setLiveWait(t, func() bool {
+		*waits++
+		_ = b.ApplyChunk(testChunk("s", *next, 30))
+		*next += 30
+		return true
+	})
+}
+
+func noWait(t *testing.T) {
+	setLiveWait(t, func() bool {
+		t.Fatal("the replay waited")
+		return false
+	})
+}
+
+// A spectator that ran out of frames waits for a cushion before it plays
+// on, instead of playing each chunk as it arrives.
+func TestLiveReplayRebufferAfterUnderrun(t *testing.T) {
+	b, rf := liveTestStream(t, 120)
+	rf.liveStarted = true
+	noWait(t)
+	for rf.liveFrame < 120 {
+		rf.liveUpdate()
+	}
+	if rf.liveRebuffering || rf.isClosed() {
+		t.Fatalf("rebuffering %v closed %v with frames buffered", rf.liveRebuffering, rf.isClosed())
+	}
+	next, waits := int32(120), 0
+	feedOnWait(t, b, &next, &waits)
+	rf.liveUpdate()
+	if rf.isClosed() || rf.liveFrame != 121 {
+		t.Fatalf("closed %v frame %d", rf.isClosed(), rf.liveFrame)
+	}
+	if got := b.BufferedThrough(); got < 120+liveReplayRebufferFrames {
+		t.Fatalf("played on with %d frames buffered", got)
+	}
+	if rf.liveRebuffering || waits != 3 {
+		t.Fatalf("rebuffering %v after %d waits", rf.liveRebuffering, waits)
+	}
+	// The cushion then plays without waiting.
+	noWait(t)
+	for rf.liveFrame < 120+liveReplayRebufferFrames {
+		rf.liveUpdate()
+	}
+}
+
+// Every stream's first frame waits for a cushion, however few frames
+// started it.
+func TestLiveReplayRebufferAtSynchronize(t *testing.T) {
+	b, rf := liveTestStream(t, liveReplayStartFrames)
+	next, waits := int32(liveReplayStartFrames), 0
+	feedOnWait(t, b, &next, &waits)
+	rf.liveSynchronize()
+	if rf.isClosed() || !rf.liveStarted || rf.liveFrame != 1 {
+		t.Fatalf("closed %v started %v frame %d", rf.isClosed(), rf.liveStarted, rf.liveFrame)
+	}
+	if got := b.BufferedThrough(); got < liveReplayRebufferFrames || waits == 0 {
+		t.Fatalf("started with %d frames buffered after %d waits", got, waits)
+	}
+
+	// With the cushion buffered already, it starts at once.
+	_, ready := liveTestStream(t, 120)
+	noWait(t)
+	ready.liveSynchronize()
+	if ready.isClosed() || ready.liveFrame != 1 || ready.liveRebuffering {
+		t.Fatalf("closed %v frame %d rebuffering %v", ready.isClosed(), ready.liveFrame, ready.liveRebuffering)
+	}
+}
+
+// An ended stream plays out without waiting for a cushion it cannot have.
+func TestLiveReplayEndedStreamDoesNotWait(t *testing.T) {
+	b, rf := liveTestStream(t, 30)
+	_ = b.ApplyChunk(testChunk("s", 30, 10))
+	b.ApplyEnd(ReplayStreamEnd{Stream: "s", FinalFrame: 40})
+	noWait(t)
+	rf.liveSynchronize()
+	for !rf.liveEnded && rf.liveFrame <= 40 {
+		rf.liveUpdate()
+	}
+	if !rf.liveEnded || rf.liveFrame != 40 || rf.isClosed() {
+		t.Fatalf("ended %v frame %d closed %v", rf.liveEnded, rf.liveFrame, rf.isClosed())
+	}
+
+	// A stream that ends while the spectator rebuffers plays its last
+	// frames at once.
+	b, rf = liveTestStream(t, 30)
+	rf.liveStarted = true
+	noWait(t)
+	for rf.liveFrame < 30 {
+		rf.liveUpdate()
+	}
+	waits := 0
+	setLiveWait(t, func() bool {
+		waits++
+		_ = b.ApplyChunk(testChunk("s", 30, 20))
+		b.ApplyEnd(ReplayStreamEnd{Stream: "s", FinalFrame: 50})
+		return true
+	})
+	rf.liveUpdate()
+	if rf.isClosed() || rf.liveFrame != 31 || waits != 1 {
+		t.Fatalf("closed %v frame %d waits %d", rf.isClosed(), rf.liveFrame, waits)
+	}
+}
+
+// A withdrawn stream ends watching while the spectator rebuffers.
+func TestLiveReplayRebufferWithdrawn(t *testing.T) {
+	b, rf := liveTestStream(t, 30)
+	setLiveWait(t, func() bool {
+		b.Reset("withdrawn")
+		return true
+	})
+	rf.liveSynchronize()
+	if !rf.isClosed() || rf.failure == "" {
+		t.Fatalf("closed %v failure %q", rf.isClosed(), rf.failure)
+	}
+	sys.esc = false
+}
+
+func TestLivePaceFPS(t *testing.T) {
+	const edge = 420
+	_, rf := liveTestStream(t, edge)
+	if got := rf.livePaceFPS(); got != 60 {
+		t.Fatalf("before the match: %d", got)
+	}
+	rf.liveStarted = true
+	for _, c := range []struct {
+		frame int32
+		fps   int
+	}{
+		{0, 63},   // 420 behind
+		{239, 63}, // 181 behind
+		{240, 60}, // 180 behind
+		{300, 60}, // 120 behind: on target
+		{301, 57}, // 119 behind: under the target
+		{360, 57}, // 60 behind
+		{420, 57}, // at the edge
+	} {
+		rf.liveFrame = c.frame
+		if got := rf.livePaceFPS(); got != c.fps {
+			t.Errorf("frame %d (%d behind): %d fps, want %d", c.frame, edge-c.frame, got, c.fps)
+		}
+	}
+	// A match replay file plays at 60.
+	rf.fromFile = true
+	rf.liveFrame = 0
+	if got := rf.livePaceFPS(); got != 60 {
+		t.Fatalf("replay file: %d", got)
+	}
+	// Once the stream ends, its last seconds (the delay) are not a backlog.
+	e, live := liveTestStream(t, 600)
+	e.ApplyEnd(ReplayStreamEnd{Stream: "s", FinalFrame: 600})
+	live.liveStarted, live.liveDelay = true, 180
+	live.liveFrame = 300 // 120 behind the live edge (600 - 180)
+	if got := live.livePaceFPS(); got != 60 {
+		t.Fatalf("after the end: %d", got)
+	}
+	// nor does it slow down for a cushion it no longer needs.
+	live.liveFrame = 400 // 20 behind
+	if got := live.livePaceFPS(); got != 60 {
+		t.Fatalf("after the end, near the edge: %d", got)
+	}
+}
+
+// livePaceFPS keeps a cushion near liveReplayTargetFrames when the players
+// run a little below 60 Hz and send 30-frame chunks: the spectator starts
+// just after a rebuffer, and after it has settled it never runs dry.
+func TestLivePaceSettlesNearTarget(t *testing.T) {
+	for _, playersHz := range []float64{58, 59.5, 60} {
+		b, rf := liveTestStream(t, liveReplayRebufferFrames)
+		rf.liveStarted = true
+		const (
+			stepUs   = 500
+			totalUs  = 240 * 1000000
+			settleUs = 120 * 1000000
+		)
+		sent := int32(liveReplayRebufferFrames)
+		nextView := 0.0
+		var sum, samples float64
+		minBehind, underruns := int32(1<<30), 0
+		for now := 0; now < totalUs; now += stepUs {
+			// The players' netTime: a chunk each time 30 frames are made.
+			for made := liveReplayRebufferFrames + int32(float64(now)*playersHz/1e6); made-sent >= 30; sent += 30 {
+				_ = b.ApplyChunk(testChunk("s", sent, 30))
+			}
+			if float64(now) < nextView {
+				continue
+			}
+			// The spectator's frame, at the speed livePaceFPS gives it.
+			behind := b.BufferedThrough() - rf.liveFrame
+			fps := rf.livePaceFPS()
+			nextView += 1e6 / float64(fps)
+			if now >= settleUs {
+				sum += float64(behind)
+				samples++
+				if behind < minBehind {
+					minBehind = behind
+				}
+			}
+			if rf.liveFrame >= b.BufferedThrough() {
+				if now >= settleUs {
+					underruns++
+				}
+				continue
+			}
+			rf.liveFrame++
+		}
+		mean := sum / samples
+		t.Logf("players at %.1f Hz: cushion mean %.0f min %d", playersHz, mean, minBehind)
+		if underruns > 0 || minBehind < liveReplayTargetFrames/2 ||
+			mean < liveReplayTargetFrames-30 || mean > liveReplayTargetFrames+45 {
+			t.Errorf("players at %.1f Hz: cushion mean %.0f min %d underruns %d, want about %d",
+				playersHz, mean, minBehind, underruns, liveReplayTargetFrames)
+		}
+	}
+}
+
+// The watch window keeps the fight's last frame only while a live replay
+// waits in the middle of the fight.
+func TestLiveHoldsFight(t *testing.T) {
+	b, rf := liveTestStream(t, 120)
+	if rf.liveHoldsFight() {
+		t.Fatal("holds a fight before the stream started")
+	}
+	rf.liveStarted = true
+	if rf.liveHoldsFight() {
+		t.Fatal("holds a fight before its first frame (Synchronize)")
+	}
+	rf.liveFrame = 60
+	if !rf.liveHoldsFight() {
+		t.Fatal("does not hold the fight while it waits mid-match")
+	}
+	b.ApplyEnd(ReplayStreamEnd{Stream: "s", FinalFrame: 120})
+	rf.liveEnded = true
+	if rf.liveHoldsFight() {
+		t.Fatal("holds the fight after the stream ended (a Turns match's next stream)")
+	}
+	rf.liveEnded = false
+	rf.fromFile = true
+	if rf.liveHoldsFight() {
+		t.Fatal("a match replay file held the fight")
 	}
 }
 

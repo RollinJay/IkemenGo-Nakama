@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"time"
 )
 
@@ -39,11 +40,18 @@ import (
 //   - A netplay or rollback session is never watched: the window gives up
 //     Esc and input while one exists, and game() clears a window left set
 //     when one starts (watchSessionBackstop).
-//   - Holding a button does not fast-forward the replay.
+//   - Holding a button does not fast-forward the replay. Once the room
+//     selects the window (setWatchFocus: the viewer's cursor moved onto it
+//     and confirmed), holding its rewind and forward buttons rewinds and
+//     fast-forwards a live stream as full screen does, and its live and
+//     pause buttons go back to live and pause (replay_live_seek.go), until
+//     the room lets go or the match ends (watchFocused).
 //   - The watched match's music and its character and fight screen sounds
 //     play at the window's volume; the lobby's own sounds (Lua sndPlay) do not.
 //   - Loading and waiting for the stream keep the lobby running and drawn
-//     (watchIdleFrame), so the room never freezes.
+//     (watchIdleFrame), so the room never freezes. A live replay that waits
+//     in the middle of a fight keeps its last frame in the window
+//     (watchHeldFrame).
 type watchWindowState struct {
 	active bool
 	// The window in canvas pixels, and the game viewport the border path
@@ -81,6 +89,124 @@ type watchWindowState struct {
 	// The last error each hook logged, so that one failing every frame logs
 	// once.
 	hookErr map[string]string
+	// The viewer selected the window (the room's cursor on it, confirmed:
+	// setWatchFocus): its rewind and fast-forward controls are the
+	// viewer's, as full screen, read from the buttons focusRewind and
+	// focusForward (GetKeyboardState indexes), with live (focusLive) and
+	// pause (focusPause), until the room lets go or the watched match ends
+	// (watchFocused).
+	focused      bool
+	focusRewind  []int
+	focusForward []int
+	focusLive    []int
+	focusPause   []int
+	// Buttons held when the window was selected (the confirm, which can be
+	// one of the controls' buttons): each counts for the controls only
+	// once it has been let go (controlButtons).
+	focusGuard [14]bool
+}
+
+// watchButtonIndex maps a UI button token to its index in GetKeyboardState
+// and GetJoystickState.
+var watchButtonIndex = map[string]int{
+	"U": 0, "D": 1, "L": 2, "R": 3, "a": 4, "b": 5, "c": 6,
+	"x": 7, "y": 8, "z": 9, "s": 10, "d": 11, "w": 12, "m": 13,
+}
+
+// watchButtons maps tokens to button indexes, or def when none is known.
+func watchButtons(tokens []string, def int) []int {
+	var out []int
+	for _, tok := range tokens {
+		if i, ok := watchButtonIndex[strings.TrimSpace(tok)]; ok {
+			out = append(out, i)
+		}
+	}
+	if len(out) == 0 {
+		out = []int{def}
+	}
+	return out
+}
+
+// watchFocusAvailable reports whether the window can be selected: it shows
+// a live stream's match, which runs.
+func (s *System) watchFocusAvailable() bool {
+	rf := s.replayFile
+	return s.watchWindow.active && !s.watchSessionActive() && s.gameRunning &&
+		rf.isLiveStream() && !rf.isClosed()
+}
+
+// setWatchFocus selects the window (on) or lets it go, and reports whether
+// it is selected now: only a window that can be (watchFocusAvailable).
+// rewind, forward, live and pause are the buttons (UI tokens) of the
+// controls; L, R, U and s when none is known. A button held as the window is
+// selected does nothing until it is let go.
+func (s *System) setWatchFocus(on bool, rewind, forward, live, pause []string) bool {
+	w := &s.watchWindow
+	if !on || !s.watchFocusAvailable() {
+		w.focused = false
+		return false
+	}
+	if !w.focused {
+		w.focusGuard = watchHeldButtons(s)
+	}
+	w.focused = true
+	w.focusRewind = watchButtons(rewind, 2)
+	w.focusForward = watchButtons(forward, 3)
+	w.focusLive = watchButtons(live, 0)
+	w.focusPause = watchButtons(pause, 10)
+	return true
+}
+
+// controlButtons is held less the buttons still held since the window was
+// selected (focusGuard); a button let go leaves the guard.
+func (w *watchWindowState) controlButtons(held [14]bool) [14]bool {
+	for i := range held {
+		if w.focusGuard[i] {
+			if held[i] {
+				held[i] = false
+			} else {
+				w.focusGuard[i] = false
+			}
+		}
+	}
+	return held
+}
+
+// watchFocused reports whether the window is selected. A window whose
+// match ended, or that closed, is not any more.
+func (s *System) watchFocused() bool {
+	w := &s.watchWindow
+	if w.focused && !s.watchFocusAvailable() {
+		w.focused = false
+	}
+	return w.focused
+}
+
+// watchSeekState is what the selected window's controls do this frame,
+// for the room's hint: "rewind" while a rewind holds the fight back,
+// "paused" while the viewer paused it, "live" while it goes back to live,
+// "forward" while it fast-forwards, "cushion" while forward is held at the
+// stream's cushion (as close to live as it plays), else "".
+func (s *System) watchSeekState() string {
+	rf := s.replayFile
+	if !s.watchFocused() || rf == nil {
+		return ""
+	}
+	mine := liveSeek.file == rf
+	switch {
+	case mine && liveSeek.held > 0 && !liveSeek.missed:
+		return "rewind"
+	case mine && liveSeek.userPaused:
+		return "paused"
+	case rf.liveJump:
+		return "live"
+	case rf.liveFastForward:
+		return "forward"
+	}
+	if b := liveSeekKeys(s); b.forward && !b.back {
+		return "cushion"
+	}
+	return ""
 }
 
 // watchWindowPixels converts a rectangle in a screenpack's localcoord units
@@ -148,6 +274,7 @@ func (s *System) setWatchWindow(rect [4]float32, volume int32) {
 	w.stop = false
 	w.escLatch, w.esc = false, false
 	w.ticked, w.uiStepped = false, false
+	w.focused = false
 	s.presentation.game = w.pixels
 	s.resetWatchUILists()
 }
@@ -161,6 +288,7 @@ func (s *System) clearWatchWindow() {
 		s.presentation.game = w.savedGame
 	}
 	w.active = false
+	w.focused = false
 	w.stop = false
 	w.escLatch, w.esc = false, false
 	w.uiLists = nil
@@ -479,11 +607,12 @@ const watchTickInterval = time.Second/60 - 2*time.Millisecond
 var watchNow = time.Now
 
 // watchCatchingUp reports frames that run faster than real time: a live
-// replay catching up with its stream. It reads the state update() last set
-// (liveCatchingUp) rather than recomputing it.
+// replay catching up with its stream, or fast-forwarded by the viewer in
+// the selected window. It reads the state update() last set
+// (liveCatchingUp, liveSpeedFPS) rather than recomputing it.
 func (s *System) watchCatchingUp() bool {
 	rf := s.replayFile
-	return rf != nil && rf.liveCatchUp && rf.liveStarted && !rf.liveEnded
+	return rf != nil && (rf.liveCatchUp || rf.liveFastForward) && rf.liveStarted && !rf.liveEnded
 }
 
 // drawWatchCanvas draws the lobby's canvas hooks on a frame without a fight
@@ -511,6 +640,28 @@ func (s *System) watchIdleFrame() bool {
 		return s.eventUpdate()
 	}
 	s.watchIdleStep()
+	return s.await(s.gameRenderSpeed())
+}
+
+// watchHeldFrame is watchIdleFrame for a live replay that waits in the
+// middle of a fight (rebuffering, liveHoldsFight): the window keeps the
+// fight's last frame, drawn again from the state and sprites it was drawn
+// from (nothing steps while the replay waits), instead of going empty. It
+// returns false when the engine is closing.
+func (s *System) watchHeldFrame() bool {
+	if s.watchWindow.inHook {
+		return s.eventUpdate()
+	}
+	s.runWatchTick()
+	s.uiFrameCounter++
+	if s.frameSkip || s.window == nil || s.window.renderingPaused {
+		s.luaDiscardDrawQueue()
+	} else {
+		// The fight's own Lua draws were flushed with its frame; draws queued
+		// since are the lobby's tick's, which drawWatchCanvas drops as well.
+		s.luaDiscardDrawQueue()
+		s.renderFrame()
+	}
 	return s.await(s.gameRenderSpeed())
 }
 

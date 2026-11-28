@@ -320,6 +320,11 @@ type NakamaReplayBuffer struct {
 	ended       bool
 	resetReason string
 	notify      chan struct{}
+	// How the frames have been arriving (liveCushion): the cushion a
+	// spectator keeps (CushionTarget). now is the clock it reads (tests
+	// replace it; nil is time.Now).
+	cushion liveCushion
+	now     func() time.Time
 }
 
 func NewNakamaReplayBuffer() *NakamaReplayBuffer {
@@ -343,6 +348,7 @@ func (b *NakamaReplayBuffer) Reset(reason string) {
 	b.finalFrame = 0
 	b.ended = false
 	b.resetReason = reason
+	b.cushion.lastAdvance = time.Time{}
 	b.notifyLocked()
 	b.mu.Unlock()
 }
@@ -366,6 +372,7 @@ func (b *NakamaReplayBuffer) ApplyReset(reset ReplayStreamReset) {
 	if b.resetReason == "" {
 		b.resetReason = "reset"
 	}
+	b.cushion.lastAdvance = time.Time{}
 	b.notifyLocked()
 }
 
@@ -388,6 +395,8 @@ func (b *NakamaReplayBuffer) ApplyHeader(header ReplayStreamHeader) {
 	b.finalFrame = 0
 	b.ended = false
 	b.resetReason = ""
+	// A new stream's first frames come its delay after its header.
+	b.cushion.lastAdvance = time.Time{}
 	b.notifyLocked()
 	b.mu.Unlock()
 }
@@ -421,9 +430,64 @@ func (b *NakamaReplayBuffer) ApplyChunk(chunk ReplayStreamChunk) error {
 		}
 		b.frames[chunk.StartFrame+int32(frame)] = decoded
 	}
+	before := b.nextFrame
 	b.advanceContiguousLocked()
+	if b.nextFrame > before {
+		b.cushion.observe(b.clockLocked())
+	}
 	b.notifyLocked()
 	return nil
+}
+
+func (b *NakamaReplayBuffer) clockLocked() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
+}
+
+// CushionTarget is how many frames behind the newest frame received a
+// spectator of this stream should keep (liveCushion.target): enough to play
+// through the longest recent wait between frames arriving.
+func (b *NakamaReplayBuffer) CushionTarget() int32 {
+	if b == nil {
+		return liveCushionFloor
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.cushion.target(b.clockLocked())
+}
+
+// CushionWorstGap is the wait between frames arriving that set the current
+// CushionTarget (0 while the target is the floor's), for the log.
+func (b *NakamaReplayBuffer) CushionWorstGap() time.Duration {
+	if b == nil {
+		return 0
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.cushion.target(b.clockLocked()) <= liveCushionFloor {
+		return 0
+	}
+	return b.cushion.worstGap
+}
+
+// InheritCushion carries what prev learnt about the connection over to this
+// stream (a Turns match's next stream comes the same way), without the time
+// prev's last frames arrived.
+func (b *NakamaReplayBuffer) InheritCushion(prev *NakamaReplayBuffer) {
+	if b == nil || prev == nil || b == prev {
+		return
+	}
+	prev.mu.RLock()
+	learnt := prev.cushion
+	prev.mu.RUnlock()
+	learnt.lastAdvance = time.Time{}
+	b.mu.Lock()
+	if b.cushion.peakAt.IsZero() {
+		b.cushion = learnt
+	}
+	b.mu.Unlock()
 }
 
 func (b *NakamaReplayBuffer) ApplyEnd(end ReplayStreamEnd) {
@@ -535,6 +599,36 @@ func (b *NakamaReplayBuffer) WaitForFrame(frame int32, timeout time.Duration) bo
 		if b.ended && frame >= b.finalFrame {
 			b.mu.RUnlock()
 			return false
+		}
+		notify := b.notify
+		b.mu.RUnlock()
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-notify:
+			timer.Stop()
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
+// WaitForBuffered waits until the frames before through have all arrived
+// (BufferedThrough), for up to timeout.
+func (b *NakamaReplayBuffer) WaitForBuffered(through int32, timeout time.Duration) bool {
+	if b == nil {
+		return false
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		b.mu.RLock()
+		if b.nextFrame >= through {
+			b.mu.RUnlock()
+			return true
 		}
 		notify := b.notify
 		b.mu.RUnlock()

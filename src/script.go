@@ -2606,7 +2606,8 @@ func systemScriptInit(l *lua.LState) {
 		cover the whole screen, 'game.watch_tick' runs once per frame (also while
 		loading and waiting for the stream), Esc and the menus' input are the
 		local player's (esc() reports Esc without ending the match) and holding a
-		button does not fast-forward.
+		button does not fast-forward unless the window is selected
+		(setWatchFocus).
 		@function setWatchWindow
 		@tparam float32 x Left edge, in the screenpack's localcoord units.
 		@tparam float32 y Top edge, in the screenpack's localcoord units.
@@ -2636,6 +2637,55 @@ func systemScriptInit(l *lua.LState) {
 		@treturn boolean active*/
 		l.Push(lua.LBool(sys.watchWindow.active))
 		return 1
+	})
+	luaRegister(l, "setWatchFocus", func(l *lua.LState) int {
+		/*Select the watch window (setWatchWindow) or let it go. While it is
+		selected, holding its rewind buttons rewinds the live stream it shows
+		and holding its forward buttons fast-forwards it up to the stream's
+		cushion, as full screen; pressing live plays it fast up to the cushion
+		(nothing when it is there already) and pressing pause pauses and
+		unpauses it (the stream goes on arriving; live and forward unpause
+		too). Buttons held as the window is selected count only once they are
+		let go. Only a window that shows a live stream's running match can be
+		selected; it is let go (and unpaused) when that match ends or the
+		window is cleared.
+		@function setWatchFocus
+		@tparam boolean on Select the window (true) or let it go (false).
+		@tparam[opt] table rewind Button tokens of rewind (default {'L'}).
+		@tparam[opt] table forward Button tokens of fast-forward (default {'R'}).
+		@tparam[opt] table live Button tokens of back to live (default {'U'}).
+		@tparam[opt] table pause Button tokens of pause (default {'s'}).
+		@treturn boolean focused Whether the window is selected now.*/
+		tokens := func(n int) []string {
+			var out []string
+			switch v := l.Get(n).(type) {
+			case *lua.LTable:
+				v.ForEach(func(_, val lua.LValue) {
+					if str, ok := val.(lua.LString); ok {
+						out = append(out, string(str))
+					}
+				})
+			case lua.LString:
+				out = append(out, string(v))
+			}
+			return out
+		}
+		l.Push(lua.LBool(sys.setWatchFocus(boolArg(l, 1), tokens(2), tokens(3), tokens(4), tokens(5))))
+		return 1
+	})
+	luaRegister(l, "watchFocus", func(l *lua.LState) int {
+		/*Check the watch window's selection (setWatchFocus).
+		@function watchFocus
+		@treturn boolean focused The window is selected.
+		@treturn boolean available The window can be selected: it shows a live
+		  stream's running match.
+		@treturn string state What its controls do this frame: 'rewind',
+		  'paused', 'live' (going back to live), 'forward', 'cushion'
+		  (forward held at the stream's cushion) or ''.*/
+		l.Push(lua.LBool(sys.watchFocused()))
+		l.Push(lua.LBool(sys.watchFocusAvailable()))
+		l.Push(lua.LString(sys.watchSeekState()))
+		return 3
 	})
 	luaRegister(l, "stopWatching", func(*lua.LState) int {
 		/*End the watched match at its next frame: the viewer left it
