@@ -921,22 +921,17 @@ func TestLivePauseInSelectedWindow(t *testing.T) {
 	}
 	at := rf.liveFrame
 	saved := f.saved
+	// Longer than catching up waits for (liveReplayCatchUpStart), with the
+	// speed asked every pass as System.update does.
 	next, edge := int32(3000), b.BufferedThrough()
-	for i := 0; i < 120; i++ {
-		play(ls, rf, 1, sel)
-		if i%30 == 0 {
-			_ = b.ApplyChunk(testChunk("s", next, 30))
-			next += 30
-		}
+	if got := playPaced(ls, rf, b, &next, 700, sel); got > 63 {
+		t.Fatalf("a paused viewer catches up by itself: %d fps", got)
 	}
 	if rf.liveFrame != at || !sys.paused || f.saved != saved {
 		t.Fatalf("paused: frame %d (was %d) sys.paused %v saves %d (were %d)", rf.liveFrame, at, sys.paused, f.saved, saved)
 	}
-	if b.BufferedThrough() <= edge {
+	if b.BufferedThrough() < edge+690 {
 		t.Fatal("the stream stopped arriving while paused")
-	}
-	if got := rf.liveSpeedFPS(false); got > 63 {
-		t.Fatalf("a paused viewer catches up by itself: %d fps", got)
 	}
 	// Unpause: on from the same frame.
 	ls.step(rf, pause)
@@ -1000,6 +995,97 @@ func TestLivePauseInSelectedWindow(t *testing.T) {
 	ls.reset(true)
 	if ls.userPaused || sys.paused {
 		t.Fatal("reset kept the pause")
+	}
+}
+
+// playPaced is play as System.update runs it: the speed (liveSpeedFPS) is
+// asked on every pass, paused or not, while the stream goes on arriving (a
+// 30-frame chunk every 30 passes from *next). It returns the fastest speed
+// asked for.
+func playPaced(ls *liveSeekState, rf *ReplayFile, b *NakamaReplayBuffer, next *int32, frames int, in liveSeekInput) int {
+	fastest := 0
+	for i := 0; i < frames; i++ {
+		if fps := rf.liveSpeedFPS(false); fps > fastest {
+			fastest = fps
+		}
+		play(ls, rf, 1, in)
+		in.now = in.now.Add(time.Second / 60)
+		if i%30 == 0 {
+			_ = b.ApplyChunk(testChunk("s", *next, 30))
+			*next += 30
+		}
+	}
+	return fastest
+}
+
+// Paused at the cushion, where a viewer watching live plays, the viewer
+// keeps its place however long the pause, and the stream arrives
+// meanwhile: it neither counts as back at the cushion while held there
+// (which would let it catch up by itself) nor catches up once unpaused.
+// Live then takes it back down to the cushion.
+func TestLivePauseAtCushionKeepsPlace(t *testing.T) {
+	for _, passes := range []int{120, 900} {
+		b, rf := liveTestStream(t, 3000)
+		ls, _ := newFakeSeek(t)
+		target := rf.liveTarget()
+		rf.liveStarted, rf.liveFrame = true, b.BufferedThrough()-target
+		sel := liveSeekInput{window: true, windowFocused: true, valid: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+		next := int32(3000)
+		if fps := playPaced(ls, rf, b, &next, 30, sel); fps > 63 {
+			t.Fatalf("watching live at %d fps", fps)
+		}
+		pause := sel
+		pause.pausePress = true
+		ls.step(rf, pause)
+		at := rf.liveFrame
+		if fps := playPaced(ls, rf, b, &next, passes, sel); fps > replayStreamFPS {
+			t.Errorf("%d passes paused: asked for %d fps", passes, fps)
+		}
+		behind, _ := rf.liveBehind()
+		if rf.liveFrame != at || !rf.liveRewound || rf.liveCatchUp || behind < target+int32(passes)-30 {
+			t.Fatalf("%d passes paused: frame %d (was %d) rewound %v catch-up %v behind %d",
+				passes, rf.liveFrame, at, rf.liveRewound, rf.liveCatchUp, behind)
+		}
+		ls.step(rf, pause)
+		if sys.paused {
+			t.Fatal("not unpaused")
+		}
+		if fps := playPaced(ls, rf, b, &next, 300, sel); fps > 63 {
+			t.Errorf("unpaused after %d passes: plays on at up to %d fps", passes, fps)
+		}
+		if rf.liveCatchUp || !rf.liveRewound {
+			t.Errorf("unpaused after %d passes: catch-up %v rewound %v", passes, rf.liveCatchUp, rf.liveRewound)
+		}
+		// Live: fast down to the cushion.
+		live := sel
+		live.livePress = true
+		ls.step(rf, live)
+		if !rf.liveJump || rf.liveSpeedFPS(false) != replayStreamFPS*liveFastForwardRate {
+			t.Fatalf("live after the pause: jump %v", rf.liveJump)
+		}
+	}
+}
+
+// A rewind held at the cushion (one that found nothing to go back to holds
+// the fight too) does not make the viewer catch up either.
+func TestLiveRewindHoldAtCushionKeepsPlace(t *testing.T) {
+	b, rf := liveTestStream(t, 3000)
+	ls, _ := newFakeSeek(t)
+	target := rf.liveTarget()
+	rf.liveStarted, rf.liveFrame = true, b.BufferedThrough()-target
+	sel := liveSeekInput{window: true, windowFocused: true, valid: true, focused: true, round: 1, match: 1, now: time.Unix(2000, 0)}
+	next := int32(3000)
+	playPaced(ls, rf, b, &next, 120, sel)
+	back := sel
+	back.back = true
+	if fps := playPaced(ls, rf, b, &next, 700, back); fps > replayStreamFPS {
+		t.Errorf("rewind held: asked for %d fps", fps)
+	}
+	if !sys.paused || rf.liveCatchUp || !rf.liveRewound {
+		t.Fatalf("rewind held: paused %v catch-up %v rewound %v", sys.paused, rf.liveCatchUp, rf.liveRewound)
+	}
+	if fps := playPaced(ls, rf, b, &next, 120, sel); fps > 63 {
+		t.Errorf("after the hold: %d fps", fps)
 	}
 }
 

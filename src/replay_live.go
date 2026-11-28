@@ -192,7 +192,16 @@ func (rf *ReplayFile) liveCatchingUp() bool {
 // A jump back to live (liveJump: the watch window's live.key) plays as fast
 // down to exactly the target, without the hold's liveFastForwardResume
 // margin, and ends there.
+//
+// While the fight is held (sys.paused: the viewer's pause, a rewind hold,
+// the pause menu) the viewer does not play: however close to the cushion
+// it was held, it is not back there, and it does not start catching up as
+// the stream goes on arriving. A viewer paused at the cushion so keeps its
+// place (liveRewound) as one that rewound does.
 func (rf *ReplayFile) liveSpeedFPS(fastForward bool) int {
+	if sys.paused && !sys.frameStepFlag {
+		return replayStreamFPS
+	}
 	behind, ok := rf.liveBehind()
 	target := rf.liveTarget()
 	if ok && rf.liveRewound && behind <= target+60 {

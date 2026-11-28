@@ -467,7 +467,7 @@ func TestLobbyWatchFocusDefaults(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []string{"cursor", "focused", "rewind", "paused", "live", "forward", "cushion"} {
+	for _, key := range []string{"cursor", "focused", "rewind", "paused", "live", "forward", "cushion", "ended"} {
 		if fk.Hint.Text[key] == "" {
 			t.Errorf("room.watch.focus.hint.text.%s is empty", key)
 		}
@@ -496,7 +496,7 @@ func TestLobbyWatchFocusStateMachine(t *testing.T) {
 		motif.lobby_info.room.watch.focus = {
 			enter = {key = {'U'}}, leave = {key = {'D'}}, confirm = {key = {}}, rewind = {key = {'L'}},
 			forward = {key = {'R'}}, live = {key = {'U'}}, pause = {key = {'s'}}, exit = {key = {'a', 'b', 'c'}},
-			hint = {text = {cursor = 'C', focused = 'F', rewind = 'RW', paused = 'P'}}, tip = {text = 'T'},
+			hint = {text = {cursor = 'C', focused = 'F', rewind = 'RW', paused = 'P', ended = 'E'}}, tip = {text = 'T'},
 		}
 		local keys = {cancel = {key = {'m'}}, done = {key = {'a', 'b', 'c', 'x', 'y', 'z', 's'}}}
 		held = {}
@@ -575,14 +575,38 @@ func TestLobbyWatchFocusStateMachine(t *testing.T) {
 		escDown = true
 		check(tick(rs, true) == true and rs.focus == 'menu' and not focused, 'Esc did not leave')
 		check(escDown == false, 'Esc left for the menus')
-		-- The match ends (the engine lets go): back to the menu.
+		-- The match ends (the engine lets go): the notice shows over the
+		-- window, and the menus take no input until a button closes it.
 		tick(rs, true, 'U'); tick(rs, true, 'x')
 		focused, available = false, false
-		check(tick(rs, true, 'U') == false and rs.focus == 'menu', 'still selected after the match')
-		-- The menus ignore input a while: a control button pressed as the
-		-- match ended (HDBZ's punches confirm) selects no menu item.
-		check((rs.guard or 0) >= lobby.watchReleaseGuardFrames, 'no guard after the window was let go')
-		rs.guard = 0
+		check(tick(rs, true) == true and rs.focus == 'ended', 'no notice after the match')
+		check(I.drawWatchEnded(rs) == true, 'notice not drawn')
+		-- Directions (L held for a rewind repeats) neither close it nor
+		-- reach the menus.
+		for _, k in ipairs({'L', 'R', 'U', 'D'}) do
+			check(tick(rs, true, k) == true and rs.focus == 'ended', k .. ' closed the notice')
+		end
+		-- However long after, a button only closes it.
+		for _ = 1, 600 do
+			check(tick(rs, true) == true and rs.focus == 'ended', 'notice closed by itself')
+		end
+		check(tick(rs, true, 'x') == true and rs.focus == 'menu', 'a punch did not close the notice')
+		check(I.drawWatchEnded(rs) == false, 'notice drawn after it closed')
+		check(tick(rs, true, 'x') == false, 'the next press was not the menus\'')
+		-- Esc closes it too.
+		available = true
+		tick(rs, true, 'U'); tick(rs, true, 'x')
+		focused, available = false, false
+		tick(rs, true)
+		escDown = true
+		check(tick(rs, true) == true and rs.focus == 'menu' and escDown == false, 'Esc did not close the notice')
+		-- A screenpack without the notice's text: straight back to the menus.
+		motif.lobby_info.room.watch.focus.hint.text.ended = nil
+		available = true
+		tick(rs, true, 'U'); tick(rs, true, 'x')
+		focused, available = false, false
+		check(tick(rs, true) == false and rs.focus == 'menu', 'notice without its text')
+		motif.lobby_info.room.watch.focus.hint.text.ended = 'E'
 		-- The window closes with the cursor on it.
 		available = true
 		tick(rs, true, 'U')
@@ -666,6 +690,20 @@ func TestLobbyWatchFocusHDBZKeys(t *testing.T) {
 		end
 		escDown = true
 		check(tick(rs) == true and rs.focus == 'menu' and not focused, 'Esc did not exit')
+		-- The match ends while SP (live) is the last control pressed: an SP
+		-- a second later, meant for the window, only closes the notice,
+		-- and so does Start (the room's cancel) or a kick; none reaches the
+		-- menus (done.key has the punches and kicks).
+		fk.hint.text.ended = 'MATCH OVER'
+		for _, k in ipairs({'z', 'x', 'm', 'a', 's'}) do
+			tick(rs, 'U'); tick(rs, 'x'); tick(rs, 'z')
+			check(rs.focus == 'control', 'not selected')
+			focused, available = false, false
+			check(tick(rs) == true and rs.focus == 'ended', 'no notice')
+			for _ = 1, 60 do tick(rs) end
+			check(tick(rs, k) == true and rs.focus == 'menu', k .. ' did not close the notice')
+			available = true
+		end
 		-- A screenpack without confirm.key, live.key or pause.key (an
 		-- older one): done.key less the kicks selects, nil for the rest.
 		fk.confirm, fk.live, fk.pause = nil, nil, nil

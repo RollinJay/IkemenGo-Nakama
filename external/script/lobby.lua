@@ -23,9 +23,6 @@ lobby.requestFrames = 60 * 12
 lobby.pingInterval = 60 * 3
 lobby.reportInterval = 60 * 15
 lobby.inputGuardFrames = 12
--- Frames the room's menus ignore after the watch window was let go while
--- selected (syncWatchFocus).
-lobby.watchReleaseGuardFrames = 45
 -- Input ignored after a match: players mashing through the victory screen
 -- would otherwise toggle READY in the room.
 lobby.afterMatchGuardFrames = 60
@@ -1922,7 +1919,8 @@ local function drawRoom(m, focus, cursorIndex, entry, layout)
 	end
 	drawPhase(layout ~= nil and layout.watching)
 	if m ~= nil then
-		local inactive = focus == 'players' or focus == 'chat' or focus == 'window' or focus == 'control'
+		local inactive = focus == 'players' or focus == 'chat' or focus == 'window' or focus == 'control' or
+			focus == 'ended'
 		if layout ~= nil then
 			barDraw(m, inactive)
 		else
@@ -2599,8 +2597,14 @@ end
 -- Back) and the room menu's cancel.key (less the controls' buttons: HDBZ's
 -- Start cancels the menus but pauses here) give the cursor back to the menu
 -- bar; the match plays on from where it is, unpaused (a rewound match
--- catches up by itself as the engine paces it). The match ending, or the
--- window closing, does the same. The engine keeps rewind points while the
+-- catches up by itself as the engine paces it). The window closing with the
+-- cursor on it does the same. The match ending while the window is
+-- selected shows a notice over it instead (room.watch.focus.hint.text.
+-- ended) until a button is pressed: the window's buttons are also the
+-- menus' (HDBZ's punches confirm, Start cancels), and one meant for the
+-- window just after the match ended must not select a menu item, however
+-- long after. That press only closes the notice. The engine keeps rewind
+-- points while the
 -- window plays unselected too (one a second), so a rewind just after
 -- selecting it reaches back before the selection.
 
@@ -2633,11 +2637,25 @@ local function keysWithout(keys, minus)
 	return out
 end
 
+-- The window was let go of while selected (its match ended): the room's
+-- menus take no input until a button has been pressed (watchNoticeKeys:
+-- it closes the notice and does nothing else). A button still held then
+-- counts only once pressed again (getInput reports a press).
+local function watchEnded(rs)
+	local fk = info().room.watch.focus
+	local text = fk and fk.hint and fk.hint.text and fk.hint.text.ended or ''
+	if text == '' then
+		-- No notice: the menus take input at once.
+		rs.focus = 'menu'
+		return
+	end
+	rs.focus = 'ended'
+end
+
 -- Puts the cursor back on the menu bar when the window it was on stopped
 -- playing, or is no longer selected. Let go of while selected (its match
--- ended), the menus take no input for lobby.watchReleaseGuardFrames: the
--- window's control buttons are also the menus' (HDBZ's punches confirm),
--- and one pressed as the match ended must not select a menu item.
+-- ended), the room shows the 'ended' notice (watchEnded) until a button is
+-- pressed.
 local function syncWatchFocus(rs, watching)
 	if rs.focus ~= 'window' and rs.focus ~= 'control' then
 		return
@@ -2648,9 +2666,10 @@ local function syncWatchFocus(rs, watching)
 			setWatchFocus(false)
 		end
 		if rs.focus == 'control' then
-			rs.guard = math.max(rs.guard or 0, lobby.watchReleaseGuardFrames)
+			watchEnded(rs)
+		else
+			rs.focus = 'menu'
 		end
-		rs.focus = 'menu'
 	end
 end
 
@@ -2680,15 +2699,52 @@ local function watchControlKeys(fk)
 	return out
 end
 
+-- Directions (and the sticks' tokens for them) repeat while held.
+local directionTokens = {U = true, D = true, L = true, R = true, B = true, F = true, ['LS_X-'] = true,
+	['LS_X+'] = true, ['LS_Y-'] = true, ['LS_Y+'] = true}
+
+-- The buttons that close the 'ended' notice: the window's (confirm, the
+-- controls, exit) and the room menu's done.key and cancel.key, less the
+-- directions: one held as the match ended (rewinding with the default L)
+-- repeats, and would close the notice at once.
+local function watchNoticeKeys(fk, keys)
+	local out = {}
+	local lists = {watchConfirmKeys(fk, keys), watchControlKeys(fk), focusKeys(fk, 'exit'),
+		keys.done and keys.done.key, keys.cancel and keys.cancel.key}
+	for _, list in ipairs(lists) do
+		for _, k in ipairs(list or {}) do
+			if not directionTokens[k] then
+				table.insert(out, k)
+			end
+		end
+	end
+	return out
+end
+
 -- This frame's input for the window: moving onto it, selecting it, leaving
--- it. Returns true when the input was the window's (the room's menus take
--- none of it).
+-- it, closing the notice of its match's end. Returns true when the input
+-- was the window's (the room's menus take none of it).
 local function watchFocusTick(rs, keys, watching)
 	local fk = info().room.watch.focus
 	if fk == nil then
+		if rs.focus == 'ended' then
+			rs.focus = 'menu'
+		end
 		return false
 	end
-	if rs.focus == 'control' then
+	if rs.focus == 'ended' then
+		-- The menus wait for a press to close the notice; that press is
+		-- only the notice's.
+		local back = esc()
+		if back then
+			esc(false)
+		end
+		if back or pressed(watchNoticeKeys(fk, keys)) then
+			snd(info().cancel.snd)
+			rs.focus = 'menu'
+		end
+		return true
+	elseif rs.focus == 'control' then
 		-- The room menu's cancel.key exits less the controls' buttons.
 		if esc() or pressed(focusKeys(fk, 'exit')) or pressed(keysWithout(keys.cancel.key, watchControlKeys(fk))) then
 			esc(false)
@@ -3004,6 +3060,23 @@ local function drawWatchFocus(rs)
 	return true
 end
 
+-- Over the window, once its match ended while it was selected: the notice
+-- (room.watch.focus.hint.text.ended) until a button is pressed.
+local function drawWatchEnded(rs)
+	local fk = info().room.watch.focus
+	local x, y = watchWindow()
+	if rs.focus ~= 'ended' or fk == nil or x == nil then
+		return false
+	end
+	local text = fk.hint and fk.hint.text and fk.hint.text.ended or ''
+	if text == '' then
+		return false
+	end
+	drawBox(fk.bar, x, y)
+	drawText(fk.hint, text, x, y)
+	return true
+end
+
 -- Draws the room. opts.watching: the match plays in the window. opts.layer:
 -- 'bg' draws what lies behind the window (game.border_bg), 'fg' the rest
 -- (game.border), nil both.
@@ -3029,7 +3102,9 @@ function lobby.roomDraw(rs, opts)
 			cursor = rs.cursorIndex
 		end
 		drawRoom(shown, rs.focus, cursor, rs.entry, layout)
-		if layout ~= nil and layout.watching and not drawWatchFocus(rs) then
+		if drawWatchEnded(rs) then
+			-- (The match it was for ended.)
+		elseif layout ~= nil and layout.watching and not drawWatchFocus(rs) then
 			drawWatchTransport(rs)
 		end
 		drawForeground()
@@ -3110,8 +3185,10 @@ local function watchInRoom(rs, seq)
 		pcall(hook.stop, 'game.border_bg', 'lobbywatch')
 		pcall(hook.stop, 'game.border', 'lobbywatch')
 		rs.watching = false
-		if rs.focus == 'window' or rs.focus == 'control' then
+		if rs.focus == 'control' then
 			-- (clearWatchWindow let the window go.)
+			watchEnded(rs)
+		elseif rs.focus == 'window' then
 			rs.focus = 'menu'
 		end
 		w.seq = nil
@@ -3321,6 +3398,8 @@ lobby.internal = {
 	watchInRoom = watchInRoom,
 	syncWatchFocus = syncWatchFocus,
 	watchFocusTick = watchFocusTick,
+	drawWatchEnded = drawWatchEnded,
+	watchNoticeKeys = watchNoticeKeys,
 	keysWithout = keysWithout,
 	watchConfirmKeys = watchConfirmKeys,
 	watchControlKeys = watchControlKeys,
