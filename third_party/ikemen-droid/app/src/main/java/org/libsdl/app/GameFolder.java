@@ -35,7 +35,7 @@ import java.util.Set;
 // Every field is optional; without the file any marked folder will do.
 //
 // SDLActivity looks in a few places (the storage's root, Download, Documents,
-// the app's own folder), each place's folders one level down. choose() then
+// the app's own folder), up to three folders down. choose() then
 // narrows them down, and the game starts in the folder left when exactly one is
 // left. None, or several it can't tell apart, and the player picks one.
 //
@@ -169,35 +169,50 @@ final class GameFolder {
         return out.toString("UTF-8");
     }
 
-    // The game folders in these places: each place's own folders (one level
-    // down), and the place itself where self is true. A folder counts when its
-    // marker reads, or when the config names it and it has a data folder.
-    // Hidden folders and Android/ are skipped. Each folder appears once, in
-    // the order of places, then by name.
+    // How far below each place a game folder may be: Download/<zip's folder>/
+    // <unzipper's folder>/HDBZNakama2 is three down. And how many folders one
+    // search looks at, at most.
+    static final int MAX_DEPTH = 3;
+    static final int MAX_FOLDERS = 4000;
+
+    // The game folders in these places: the folders below each place, up to
+    // MAX_DEPTH down, and the place itself where self is true. A folder counts
+    // when its marker reads, or when the config names it and it has a data
+    // folder; the folders inside a game folder aren't searched. Hidden folders
+    // and Android/ are skipped. Each folder appears once, in the order of
+    // places, then by name, depth first.
     static List<Candidate> scan(List<File> places, List<Boolean> self, Config cfg) {
         List<Candidate> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        int[] budget = {MAX_FOLDERS};
         for (int i = 0; i < places.size(); i++) {
             File place = places.get(i);
             if (place == null || !place.isDirectory()) continue;
-            if (i < self.size() && self.get(i)) consider(place, cfg, seen, out);
-            File[] children = place.listFiles();
-            if (children == null) continue;
-            java.util.Arrays.sort(children);
-            for (File child : children) {
-                String name = child.getName();
-                if (name.startsWith(".") || name.equals("Android")) continue;
-                if (!child.isDirectory()) continue;
-                consider(child, cfg, seen, out);
-            }
+            if (i < self.size() && self.get(i) && consider(place, cfg, seen, out)) continue;
+            walk(place, 1, cfg, seen, out, budget);
         }
         return out;
     }
 
-    private static void consider(File dir, Config cfg, Set<String> seen, List<Candidate> out) {
+    private static void walk(File dir, int depth, Config cfg, Set<String> seen, List<Candidate> out, int[] budget) {
+        if (depth > MAX_DEPTH) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        java.util.Arrays.sort(children);
+        for (File child : children) {
+            String name = child.getName();
+            if (name.startsWith(".") || name.equals("Android")) continue;
+            if (!child.isDirectory()) continue;
+            if (--budget[0] < 0) return;
+            if (!consider(child, cfg, seen, out)) walk(child, depth + 1, cfg, seen, out, budget);
+        }
+    }
+
+    // Adds dir if it's a game folder not yet found. True if it's a game folder.
+    private static boolean consider(File dir, Config cfg, Set<String> seen, List<Candidate> out) {
         Marker m = readMarker(dir);
         if (m == null && !(named(cfg, dir.getName()) && new File(dir, "data").isDirectory())) {
-            return;
+            return false;
         }
         String key;
         try {
@@ -206,6 +221,7 @@ final class GameFolder {
             key = dir.getAbsolutePath();
         }
         if (seen.add(key)) out.add(new Candidate(dir, m));
+        return true;
     }
 
     private static boolean named(Config cfg, String name) {

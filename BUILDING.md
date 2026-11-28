@@ -255,8 +255,8 @@ The Android and iOS apps find the game folder on their own when the folder has a
 
 `id` is required (letters, digits, `.`, `_`, `-`); `name` and `build` are optional. The desktop engine ignores the file.
 
-* **Android** asks for *All files access* once (Android 6 to 10: the storage permission), then looks in the storage's root, `Download` and `Documents` (and an SD card's root and `Download`), one folder down. It uses the folder it chose last if that's still there.
-* **iOS** looks in the app's Documents folder, which the Files app shows as *On My iPhone > I.K.E.M.E.N-Go*: the folder itself or a folder in it. A folder picked by hand (a saved bookmark) comes first.
+* **Android** asks for *All files access* once (Android 6 to 10: the storage permission), then looks in the storage's root, `Download` and `Documents` (and an SD card's root and `Download`), up to three folders down, so a zip unpacked in `Download` is found too. It uses the folder it chose last if that's still there.
+* **iOS** looks in the app's Documents folder, which the Files app shows as *On My iPhone > I.K.E.M.E.N-Go*: the folder itself or a folder up to three below it. A folder picked by hand (a saved bookmark) comes first.
 * Exactly one game folder found: the game starts in it, with no folder picker. None, or several it can't tell apart: the folder picker opens, as before. *Select Game Folder* still picks one by hand.
 
 A build can carry a default with `GAME_FOLDER_CONFIG=<file.json>`, e.g. `{"id": "hdbz", "build": "HDBZNakama2", "folders": ["HDBZNakama2"]}`: only folders whose marker has that `id`, those with that `build` first, and `folders` names accepted without a marker (when they have a `data` folder). Android gets it as `assets/game-folder.json`, iOS as `IKEMENGameFolder` in `Info.plist`. Without it any one marked folder will do. When several are found, the one whose `external/script` equals the app's wins.

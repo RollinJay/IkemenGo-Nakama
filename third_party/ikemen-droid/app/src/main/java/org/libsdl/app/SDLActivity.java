@@ -659,7 +659,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     //  3. By hand: the folder picker.
     //  4. The folder used last, if it's still there.
     //  5. A game folder found by its marker, ikemen-game.json (GameFolder), in
-    //     the storage's root, Download or Documents: no picker at all.
+    //     the storage's root, Download or Documents, up to three folders
+    //     down: no picker at all.
     //  6. The folder picker, when none or several were found.
     // While a picker, permission screen or search is under way, it does nothing,
     // so the player is never asked twice.

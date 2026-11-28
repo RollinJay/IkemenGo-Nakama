@@ -169,8 +169,26 @@ public class GameFolderTest {
             r = GameFolder.find(twice, twiceSelf, GameFolder.Config.NONE, null);
             check(app.equals(r.dir) && r.found.size() == 1, "app folder itself, counted once");
 
-            // Order of the found list: places in order, then names.
+            // Depth: a zip unpacked in Download (two or three down) is found,
+            // four down isn't, and nothing inside a game folder is.
             new File(app, GameFolder.MARKER).delete();
+            File unzipped = mkdir(download, "HDBZNakama2-Android/HDBZNakama2");
+            write(new File(unzipped, GameFolder.MARKER), "{\"id\":\"hdbz\"}");
+            File inner = mkdir(unzipped, "chars/Goku");
+            write(new File(inner, GameFolder.MARKER), "{\"id\":\"hdbz\"}");
+            File tooDeep = mkdir(documents, "a/b/c/Game");
+            write(new File(tooDeep, GameFolder.MARKER), "{\"id\":\"hdbz\"}");
+            File three = mkdir(documents, "x/y/Game3");
+            write(new File(three, GameFolder.MARKER), "{\"id\":\"other3\"}");
+            r = GameFolder.find(places, self, hdbz, null);
+            check(unzipped.equals(r.dir), "unzipped folder two down is used");
+            List<GameFolder.Candidate> all = GameFolder.scan(places, self, GameFolder.Config.NONE);
+            check(all.size() == 2, "two down and three down found, four down and inner not: " + GameFolder.describe(all));
+            delete(new File(download, "HDBZNakama2-Android"));
+            delete(new File(documents, "a"));
+            delete(new File(documents, "x"));
+
+            // Order of the found list: places in order, then names.
             File b = mkdir(storage, "B");
             File a = mkdir(storage, "A");
             File d = mkdir(download, "D");

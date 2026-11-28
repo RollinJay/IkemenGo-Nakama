@@ -51,6 +51,10 @@ static NSString * const RestartFolderPickKey = @"ShouldDisplayRestartFolderPicke
 static NSString * const GameFolderMarkerName = @"ikemen-game.json";
 static NSString * const GameFolderConfigKey = @"IKEMENGameFolder";
 static const unsigned long long GameFolderMaxJSON = 64 * 1024;
+// How far below Documents a game folder may be (a zip unpacked there can put
+// it two or three down), and how many folders one search looks at, at most.
+static const NSUInteger GameFolderMaxDepth = 3;
+static const NSInteger GameFolderMaxFolders = 4000;
 
 // A trimmed, non-empty string, or nil.
 static NSString *IkemenGameString(id value) {
@@ -478,10 +482,58 @@ static NSUInteger IkemenFolderRank(NSArray<NSString *> *folders, NSString *name)
     return @{ @"id": gameId, @"build": build ?: @"" };
 }
 
+// Adds dir to found (and its marker, or NSNull, to markers) if it's a game
+// folder: its marker reads, or folders names it and it has a data folder.
+- (BOOL)addGameFolder:(NSURL *)dir folders:(NSArray<NSString *> *)folders
+                found:(NSMutableArray<NSURL *> *)found markers:(NSMutableArray *)markers {
+    NSDictionary *marker = [self gameMarkerAtURL:dir];
+    if (!marker) {
+        BOOL isDirectory = NO;
+        NSString *dataPath = [dir URLByAppendingPathComponent:@"data" isDirectory:YES].path;
+        BOOL named = IkemenFolderRank(folders, dir.lastPathComponent) != NSNotFound
+            && [[NSFileManager defaultManager] fileExistsAtPath:dataPath isDirectory:&isDirectory] && isDirectory;
+        if (!named) {
+            return NO;
+        }
+    }
+    [found addObject:dir];
+    [markers addObject:marker ?: (id)[NSNull null]];
+    return YES;
+}
+
+// The game folders below dir, up to GameFolderMaxDepth down, by name, depth
+// first; the folders inside a game folder aren't searched, nor hidden ones.
+- (void)findGameFoldersIn:(NSURL *)dir depth:(NSUInteger)depth folders:(NSArray<NSString *> *)folders
+                    found:(NSMutableArray<NSURL *> *)found markers:(NSMutableArray *)markers
+                   budget:(NSInteger *)budget {
+    if (depth > GameFolderMaxDepth) {
+        return;
+    }
+    NSArray<NSURL *> *children = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:dir
+                                                               includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                                                                                  options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                                    error:nil];
+    children = [children sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        return [a.lastPathComponent compare:b.lastPathComponent];
+    }];
+    for (NSURL *child in children) {
+        NSNumber *isDirectory = nil;
+        if (![child getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil] || !isDirectory.boolValue) {
+            continue;
+        }
+        if (--(*budget) < 0) {
+            return;
+        }
+        if (![self addGameFolder:child folders:folders found:found markers:markers]) {
+            [self findGameFoldersIn:child depth:depth + 1 folders:folders found:found markers:markers budget:budget];
+        }
+    }
+}
+
 // The game folder, found without asking: the app's Documents (which the Files
 // app shows as On My iPhone > I.K.E.M.E.N-Go, UIFileSharingEnabled), or a folder
-// in it, whose marker reads, or a folder in it that the default's folders name
-// and that has a data folder. Then narrowed down, as on Android: the default's
+// up to three below it, whose marker reads, or such a folder that the default's
+// folders name and that has a data folder. Then narrowed down, as on Android: the default's
 // id, its build, the folders whose external/script equals the app's, the
 // default's order of folder names. Each step that would leave none is skipped,
 // except the id. Returns the one folder left, or nil when none or several are.
@@ -511,38 +563,12 @@ static NSUInteger IkemenFolderRank(NSArray<NSString *> *folders, NSString *name)
         }
     }
 
-    // Documents itself, then its folders by name.
-    NSMutableArray<NSURL *> *dirs = [NSMutableArray arrayWithObject:documents];
-    NSArray<NSURL *> *children = [fm contentsOfDirectoryAtURL:documents
-                                   includingPropertiesForKeys:@[NSURLIsDirectoryKey]
-                                                      options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                        error:nil];
-    children = [children sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
-        return [a.lastPathComponent compare:b.lastPathComponent];
-    }];
-    for (NSURL *child in children) {
-        NSNumber *isDirectory = nil;
-        if ([child getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil] && isDirectory.boolValue) {
-            [dirs addObject:child];
-        }
-    }
-
+    // Documents itself, else the folders below it, by name.
     NSMutableArray<NSURL *> *found = [NSMutableArray array];
     NSMutableArray *markers = [NSMutableArray array]; // a marker, or NSNull for a named folder
-    for (NSURL *dir in dirs) {
-        NSDictionary *marker = [self gameMarkerAtURL:dir];
-        if (!marker) {
-            BOOL isDirectory = NO;
-            NSString *dataPath = [dir URLByAppendingPathComponent:@"data" isDirectory:YES].path;
-            BOOL named = dir != documents
-                && IkemenFolderRank(folders, dir.lastPathComponent) != NSNotFound
-                && [fm fileExistsAtPath:dataPath isDirectory:&isDirectory] && isDirectory;
-            if (!named) {
-                continue;
-            }
-        }
-        [found addObject:dir];
-        [markers addObject:marker ?: (id)[NSNull null]];
+    if (![self addGameFolder:documents folders:@[] found:found markers:markers]) {
+        NSInteger budget = GameFolderMaxFolders;
+        [self findGameFoldersIn:documents depth:1 folders:folders found:found markers:markers budget:&budget];
     }
 
     NSMutableArray<NSNumber *> *left = [NSMutableArray array];
