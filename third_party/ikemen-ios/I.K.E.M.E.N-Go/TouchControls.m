@@ -226,9 +226,10 @@ static NSString *Str(NSString *key, NSString *english) {
 
 // Back: iOS has no Back button, which on Android works as Escape in the game
 // (src/system_sdl.go): a text box cancels, a menu goes back, the select screen
-// opens its menu or leaves, a match pauses at once. The press and the release
-// go in one poll, which keeps the press for that frame (OnKeyReleased in
-// src/input.go).
+// opens its menu or leaves, a match pauses at once. As on Android, Escape on
+// the title menu quits the game (main.lua), which ends the app (handleExit's
+// os.Exit in src/main.go). The press and the release go in one poll, which
+// keeps the press for that frame (OnKeyReleased in src/input.go).
 - (void)backTapped:(id)sender {
     self.settingsPanel.hidden = YES;
     [self.overlay resetHideTimer];
