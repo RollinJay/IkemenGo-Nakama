@@ -2183,6 +2183,7 @@ start = require('external.script.start')
 options = require('external.script.options')
 menu = require('external.script.menu')
 lobby = require('external.script.lobby')
+exitconfirm = require('external.script.exitconfirm')
 
 if getCommandLineValue("-storyboard") ~= nil then
 	main.f_storyboard(getCommandLineValue("-storyboard"))
@@ -3110,22 +3111,30 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 				if esc() or cancelInputTime > 0 then
 					-- Only a fresh press (or Esc) backs out or moves to Exit.
 					local fresh = esc() or cancelInputTime == 1
+					local leave = false
 					if fresh then
 						if not bool_main then
 							sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
-						elseif not esc() and t[item].itemname ~= 'exit' then
-							-- menu key moves cursor to exit without exiting the game
-							for i = 1, #t do
-								if t[i].itemname == 'exit' then
-									sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
-									item = i
-									cursorPosY = math.min(item, motif[main.group].menu.window.visibleitems)
-									if cursorPosY >= motif[main.group].menu.window.visibleitems then
-										moveTxt = (item - motif[main.group].menu.window.visibleitems) * motif[main.group].menu.item.spacing[2]
-									end
-									break
-								end
+							leave = true
+						else
+							-- Main menu (exitconfirm.lua): Back (cancel keys, Esc,
+							-- Android/iOS Back) moves the cursor to EXIT; Back on
+							-- EXIT asks before the game quits.
+							esc(false)
+							local action, exitItem = exitconfirm.f_backAction(t, item, motif[main.group].exit.confirm.enabled)
+							if action == 'move' then
+								sndPlay(motif.Snd, motif[main.group].cursor.move.snd[1], motif[main.group].cursor.move.snd[2])
+								item = exitItem
+								cursorPosY = exitconfirm.f_cursorRow(item, motif[main.group].menu.window.visibleitems)
+								-- Scrolls the list to it (forced direction 0: no move, no input read).
+								cursorPosY, moveTxt, item = main.f_menuCommonCalc(t, item, cursorPosY, moveTxt, motif[main.group], motif[main.group].cursor, 0)
+							elseif action == 'ask' then
+								leave = exitconfirm.f_ask(motif[main.group], motif[main.background])
+							else
+								leave = true
 							end
+							demoFrameCounter = 0
+							introWaitCycles = 0
 						end
 					end
 					-- If held for 30 frames or longer, show info text
@@ -3139,7 +3148,7 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 							motif.infobox.text.TextSpriteData
 						)
 					end
-					if fresh and (not bool_main or esc()) then
+					if leave then
 						break
 					end
 				elseif bool_f1 and (getKey(motif.infobox.keycode) or gameOption('Config.FirstRun')) then
@@ -3174,7 +3183,12 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 						sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
 						break
 					elseif f == 'exit' then
-						break
+						-- The main menu asks first (exitconfirm.lua); other menus
+						-- with an EXIT item (attract mode) leave as before.
+						if not bool_main or not motif[main.group].exit.confirm.enabled
+							or exitconfirm.f_ask(motif[main.group], motif[main.background]) then
+							break
+						end
 					elseif main.t_itemname[f] == nil then
 						if t_storyModeList[f] then
 							f = 'storyarc'
