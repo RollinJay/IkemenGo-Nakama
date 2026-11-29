@@ -23,6 +23,17 @@
   "ranked_best_of": 3,
   "ranked_switch_sides": true,
   "winner_keeps_selection": true,
+  "ranked_rules": {
+    "rounds": 2,
+    "time": 99,
+    "life": 100,
+    "game_speed": 0,
+    "max_draw_games": 1,
+    "auto_guard": false,
+    "guard_break": false,
+    "dizzy": false,
+    "red_life": true
+  },
   "lobby_max_games": 3,
   "database_dsn": "",
   "log_file": "save/logs/nakama-server.log"

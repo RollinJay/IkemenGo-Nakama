@@ -128,7 +128,8 @@ type NakamaMatchmakerMatched struct {
 
 // SessionMode is the mode of the session the matchmaker made: the first
 // ticket's mode, except that two ranked tickets that differ in mode, game,
-// build or set length get an unranked session, as the server decides
+// build, set length or ranked generation (ranked_gen, which only a server
+// with ikemen_match_rules.lua sets) get an unranked session, as the server decides
 // (nakama/modules/ikemen_matchmaker.lua, matchmaker_matched). Such a pair
 // can meet when the server checks only one ticket's query against the other
 // (Nakama's matchmaker.rev_precision, false by default).
@@ -156,7 +157,7 @@ func (m *NakamaMatchmakerMatched) SessionMode() string {
 	if len(m.Users) != 2 {
 		return "unranked"
 	}
-	for _, key := range []string{"mode", "game", "build", "ranked_best_of"} {
+	for _, key := range []string{"mode", "game", "build", "ranked_best_of", "ranked_gen"} {
 		if prop(m.Users[0], key) != prop(m.Users[1], key) {
 			return "unranked"
 		}
@@ -1147,6 +1148,10 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 		}
 	}
 	sort.Strings(queryParts)
+	// This game applies the server's ranked match rules (netplay_rules.go).
+	// Not in the query: a server with ikemen_match_rules.lua pairs ranked
+	// tickets by it (ranked_gen), an older one ignores it.
+	stringsProps["ranked_client"] = rankedClientGeneration
 	if err := n.sendEnvelope("matchmaker_add", map[string]any{
 		"query":              strings.Join(queryParts, " "),
 		"min_count":          req.MinCount,

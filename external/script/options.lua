@@ -1888,6 +1888,10 @@ options.t_itemname = {
 		return true
 	end,
 	--Ranked Best Of
+	-- The Netplay.Ranked options, for screenpacks that still list these
+	-- items: they no longer change ranked play, whose rules are the server's
+	-- (IKEMEN_RANKED_RULES; nakama/README.md, Ranked rules). The default
+	-- motif has no such items.
 	['rankedbestof'] = function(t, item, cursorPosY, moveTxt)
 		if getInput(-1, motif.option_info.menu.add.key) then
 			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])

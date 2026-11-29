@@ -16,6 +16,13 @@ The window does with buttons what the files next to it do:
 - ddns/duckdns.env: the DuckDNS token and names;
 - play-on-this-pc.sh with host-profiles/<id>.json: the game on this PC,
   signed in to a server directly;
+- each server's ranked rules (Ranked rules…): the set length and the rules
+  of every ranked match, which only you set, never the players; written to
+  ranked-rules/<id>.yml (Nakama's runtime.env IKEMEN_RANKED_RULES) and given
+  to the server's Nakama with
+  server.sh set <id> --nakama-arg=--config --nakama-arg=<that file>, next to
+  the --nakama-arg values it had; a server takes them at its next start
+  (../README.md, Ranked rules);
 - the logs.
 
     python3 server-control.py
@@ -66,6 +73,8 @@ ADD_SERVER_SH = os.path.join(HERE, "add-server.sh")
 REMOVE_SERVER_SH = os.path.join(HERE, "remove-server.sh")
 UPGRADE_KIT_SH = os.path.join(HERE, "upgrade-kit.sh")
 PLAY_SH = os.path.join(HERE, "play-on-this-pc.sh")
+# Each server's ranked rules: ranked-rules/<id>.yml, a Nakama settings file.
+RANKED_DIR = os.path.join(HERE, "ranked-rules")
 
 # The names set-public-host.sh accepts: lowercase, at least one dot, no IP.
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
@@ -84,6 +93,130 @@ SECRET_PATTERNS = (
     (re.compile(r"(?i)((?:token|password|passwd|secret|http_key|server_key|signing_key"
                 r"|encryption_key)\W{0,3}[=:]\W{0,3})[^\s&\"',}]+"), r"\1•••"),
 )
+
+
+# Ranked rules ---------------------------------------------------------------
+#
+# The rules of a server's ranked sets and their matches, which only the
+# server's runner sets: the modules (ikemen_match_rules.lua) write them into
+# every ranked ticket, and the games play by them, whatever the players'
+# options say. Field, label, kind, lowest, highest, the modules' default.
+RANKED_FIELDS = (
+    ("best_of", "Games in a set (odd)", "int", 1, 99, 3),
+    ("switch_sides", "Players change sides after each match", "bool", None, None, False),
+    ("winner_keeps_selection", "The winner keeps their characters", "bool", None, None, False),
+    ("rounds", "Rounds to win a match", "int", 1, 10, 2),
+    ("time", "Round time (-1: no limit)", "int", -1, 999, 99),
+    ("life", "Life (%)", "int", 10, 300, 100),
+    ("game_speed", "Game speed (0 normal, -9 to 9)", "int", -9, 9, 0),
+    ("max_draw_games", "Draw games a match allows (-1: any)", "int", -1, 10, 1),
+    ("auto_guard", "Auto guard", "bool", None, None, False),
+    ("guard_break", "Guard break", "bool", None, None, False),
+    ("dizzy", "Dizzy", "bool", None, None, False),
+    ("red_life", "Red life", "bool", None, None, True),
+)
+RANKED_ENV = "IKEMEN_RANKED_RULES"
+
+
+def ranked_rules_path(server_id):
+    return os.path.join(RANKED_DIR, f"{server_id}.yml")
+
+
+def clamp_ranked_rules(rules):
+    """Every field, within its range, as the modules clamp it (the default
+    for a field that is missing or not a value of it)."""
+    out = {}
+    for key, _label, kind, low, high, default in RANKED_FIELDS:
+        v = (rules or {}).get(key, default)
+        if kind == "bool":
+            out[key] = v if isinstance(v, bool) else default
+            continue
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            n = default
+        if isinstance(v, bool):
+            n = default
+        if key == "best_of":
+            n = max(1, min(99, n + (1 - n % 2)))
+            n = min(n, 99)
+        elif key == "time":
+            n = -1 if n < 0 else max(10, min(999, n))
+        else:
+            n = max(low, min(high, n))
+        out[key] = n
+    return out
+
+
+def ranked_rules_text(server_id, rules):
+    """ranked-rules/<id>.yml: Nakama's runtime.env with IKEMEN_RANKED_RULES."""
+    value = json.dumps({"default": clamp_ranked_rules(rules)}, separators=(",", ":"))
+    return (f"# The ranked rules of the server {server_id}, written by server-control.py\n"
+            "# (Ranked rules…): change them there. Nakama reads them when it starts.\n"
+            "runtime:\n  env:\n    - " + json.dumps(f"{RANKED_ENV}={value}") + "\n")
+
+
+def read_ranked_rules(server_id):
+    """The rules ranked-rules/<id>.yml holds, or None without one."""
+    try:
+        with open(ranked_rules_path(server_id), encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        m = re.match(r'^\s*-\s*(".*")\s*$', line)
+        if not m:
+            continue
+        try:
+            item = json.loads(m.group(1))
+            if item.startswith(RANKED_ENV + "="):
+                value = json.loads(item[len(RANKED_ENV) + 1:])
+                return clamp_ranked_rules(value.get("default") or {})
+        except (ValueError, AttributeError):
+            pass
+    return None
+
+
+def args_with_config(args, path):
+    """A server's Nakama arguments with "--config path" once, at the end."""
+    out, i = [], 0
+    args = list(args or [])
+    while i < len(args):
+        if args[i] == "--config" and i + 1 < len(args) and args[i + 1] == path:
+            i += 2
+            continue
+        if args[i] == "--config=" + path:
+            i += 1
+            continue
+        out.append(args[i])
+        i += 1
+    return out + ["--config", path]
+
+
+def has_config(args, path):
+    """Whether a server's Nakama arguments give it the file path."""
+    args = list(args or [])
+    return "--config=" + path in args or any(
+        a == "--config" and b == path for a, b in zip(args, args[1:]))
+
+
+def ranked_summary(rules):
+    if rules is None:
+        return "Not set: the built-in rules (best of 3, 2 rounds of 99 s)"
+    time = "no time limit" if rules["time"] < 0 else f"{rules['time']} s"
+    parts = [f"Best of {rules['best_of']}", f"{rules['rounds']} round{'s' if rules['rounds'] != 1 else ''} to win", time,
+             f"life {rules['life']}%"]
+    if rules["game_speed"]:
+        parts.append(f"speed {rules['game_speed']:+d}")
+    for key, label in (("switch_sides", "sides switch"), ("winner_keeps_selection",
+                                                           "winner keeps characters"),
+                       ("auto_guard", "auto guard"), ("guard_break", "guard break"),
+                       ("dizzy", "dizzy")):
+        if rules[key]:
+            parts.append(label)
+    if not rules["red_life"]:
+        parts.append("no red life")
+    return " · ".join(parts)
 
 
 # Files ----------------------------------------------------------------------
@@ -234,6 +367,9 @@ def matchmaker_servers():
         if isinstance(s, dict) and s.get("id"):
             found[s["id"]] = {key: s.get(key) for key in
                               ("port", "console_port", "console_user", "data_dir", "title")}
+            args = s.get("extra_args")
+            found[s["id"]]["extra_args"] = [str(a) for a in args if isinstance(a, str)] \
+                if isinstance(args, list) else []
     return found
 
 
@@ -298,6 +434,7 @@ class Server:
         self.port = mm.get("port") or None
         self.console_port = mm.get("console_port") or None
         self.console_user = mm.get("console_user") or None
+        self.extra_args = mm.get("extra_args") or []
         folder = mm.get("data_dir") or os.path.join("servers", self.id)
         if not os.path.isabs(folder):
             folder = os.path.join(HERE, "config", folder)
@@ -791,6 +928,96 @@ class Window(Dialogs, Adw.ApplicationWindow):
             + ". It runs in the background, also with this window closed.")
         self.name_group.set_title(esc(f"Public name of {s.title}"))
         self.profile_row.set_title(f"This PC's profile (host-profiles/{s.id}.json)")
+        self.show_ranked()
+
+    def show_ranked(self):
+        s = self.server
+        rules = read_ranked_rules(s.id)
+        text = ranked_summary(rules)
+        if rules is not None and not has_config(s.extra_args, ranked_rules_path(s.id)):
+            text += " · not given to its Nakama yet: Edit… and Save"
+        self.ranked_row.set_subtitle(esc(text))
+
+    def ask_ranked_rules(self):
+        """Ranked rules: the set length and the rules of every ranked match of
+        the server shown, which players cannot change."""
+        s = self.server
+        current = read_ranked_rules(s.id) or clamp_ranked_rules({})
+        dialog = Adw.AlertDialog.new(
+            f"Ranked rules of {s.title}",
+            "Only you set these: players' own options never change ranked play. "
+            "Quick matches, lobbies and Host/Join keep their host's rules. Saved to "
+            f"ranked-rules/{s.id}.yml and given to the server's Nakama, which takes them "
+            "at its next start.")
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        rows.add_css_class("boxed-list")
+        widgets = {}
+        for key, label, kind, low, high, _default in RANKED_FIELDS:
+            if kind == "bool":
+                row = Adw.SwitchRow(title=label, active=current[key])
+            else:
+                row = Adw.SpinRow.new_with_range(low, high, 2 if key == "best_of" else 1)
+                row.set_title(label)
+                row.set_value(current[key])
+            widgets[key] = row
+            rows.append(row)
+        dialog.set_extra_child(Gtk.ScrolledWindow(child=rows, min_content_height=320,
+                                                  max_content_height=520,
+                                                  propagate_natural_height=True))
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("defaults", "Built-in rules")
+        dialog.add_response("save", "Save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+        dialog.set_close_response("cancel")
+
+        def response(_dialog, answer):
+            if answer == "defaults":
+                self.save_ranked_rules(s, clamp_ranked_rules({}))
+            elif answer == "save":
+                self.save_ranked_rules(s, clamp_ranked_rules({
+                    key: widgets[key].get_active() if kind == "bool"
+                    else int(widgets[key].get_value())
+                    for key, _label, kind, *_ in RANKED_FIELDS}))
+        dialog.connect("response", response)
+        dialog.present(self)
+        return dialog
+
+    def save_ranked_rules(self, s, rules):
+        """Writes ranked-rules/<id>.yml and, when the server's Nakama does not
+        read it yet, adds it to its arguments (server.sh set); then offers to
+        restart a running server."""
+        path = ranked_rules_path(s.id)
+        args = s.extra_args if has_config(s.extra_args, path) else args_with_config(
+            s.extra_args, path)
+
+        def work():
+            try:
+                os.makedirs(RANKED_DIR, exist_ok=True)
+                write_file(path, ranked_rules_text(s.id, rules), 0o644)
+            except OSError as e:
+                return 1, f"Could not write ranked-rules/{s.id}.yml: {e}"
+            if args != s.extra_args:
+                return run([SERVER_SH, "set", s.id] + [f"--nakama-arg={a}" for a in args], 60)
+            return 0, ""
+
+        def done(result):
+            code, out = result
+            if self.server is s or (self.server and self.server.id == s.id):
+                self.server.load()
+                self.show_ranked()
+            if code != 0:
+                self.report(f"Saving the ranked rules of {s.id} did not fully work", out)
+            elif self.server_row.restart.get_visible() and self.server.id == s.id:
+                self.confirm(
+                    f"Restart {s.title} now?",
+                    "Its Nakama reads the ranked rules when it starts. Restarting disconnects "
+                    "its players online now for a few seconds; Later keeps the old rules until "
+                    "the next start.",
+                    "Restart", lambda: self.service("restart", s.unit, self.server_row))
+            else:
+                self.toast(f"Saved the ranked rules of {s.title}: it takes them when it starts")
+        in_background(work, done)
 
     def rebuild_server_rows(self, servers):
         if list(self.server_rows) == list(servers) and all(
@@ -879,7 +1106,12 @@ class Window(Dialogs, Adw.ApplicationWindow):
         self.server_boot_handler = self.server_boot_row.connect(
             "notify::active", lambda *_: self.set_boot(
                 self.server_boot_row, [self.server.unit], "This server"))
-        for row in (self.server_row, self.https_row, self.server_boot_row):
+        self.ranked_row = Adw.ActionRow(title="Ranked rules", subtitle="…")
+        self.ranked_row.add_suffix(icon_button(
+            "document-edit-symbolic",
+            "The set length and match rules of ranked play, which only you set",
+            self.ask_ranked_rules, "Edit…"))
+        for row in (self.server_row, self.https_row, self.server_boot_row, self.ranked_row):
             self.this_server.add(row)
 
         players = Adw.PreferencesGroup(

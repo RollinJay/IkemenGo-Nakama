@@ -244,9 +244,9 @@ func nakamaScriptInit(l *lua.LState) {
 			l.RaiseError("nakama is not connected")
 		}
 		mode := optionalLuaString(l, 1, "unranked")
-		bestOf := gameOptionInt("Netplay.Ranked.BestOf")
-		switchSides := gameOptionBool("Netplay.Ranked.SwitchSides")
-		winnerKeeps := gameOptionBool("Netplay.Ranked.WinnerKeepsSelection")
+		// The ranked rules are the server's (it writes them into the
+		// ticket); the player's Netplay.Ranked options no longer choose
+		// them. The defaults keep the ticket as an older server expects.
 		req := NakamaMatchmakerRequest{
 			Mode:                       mode,
 			Elo:                        optionalLuaInt(l, 2, 1000),
@@ -256,9 +256,9 @@ func nakamaScriptInit(l *lua.LState) {
 			Region:                     optionalLuaString(l, 6, ""),
 			MinCount:                   2,
 			MaxCount:                   2,
-			RankedBestOf:               bestOf,
-			RankedSwitchSides:          switchSides,
-			RankedWinnerKeepsSelection: winnerKeeps,
+			RankedBestOf:               3,
+			RankedSwitchSides:          false,
+			RankedWinnerKeepsSelection: false,
 		}
 		if err := sys.nakama.Matchmake(req); err != nil {
 			l.RaiseError(err.Error())
@@ -821,6 +821,11 @@ func nakamaScriptInit(l *lua.LState) {
 		state.RawSetString("p2_id", lua.LString(sys.rankedSet.players[1]))
 		state.RawSetString("switch_sides", lua.LBool(sys.rankedSet.Rules().SwitchSides))
 		state.RawSetString("winner_keeps_selection", lua.LBool(sys.rankedSet.Rules().WinnerKeepsSelection))
+		// server_rules: the set is played by the server's match rules,
+		// rules (rounds, time, life, game_speed, max_draw_games,
+		// auto_guard, guard_break, dizzy, red_life: those it sets).
+		state.RawSetString("server_rules", lua.LBool(sys.rankedSet.Rules().FromServer))
+		state.RawSetString("rules", netplayMatchRulesTable(l, sys.rankedSet.Rules().Match))
 		state.RawSetString("winner", lua.LNumber(sys.rankedSet.SetWinner()+1))
 		state.RawSetString("last_winner", lua.LNumber(sys.rankedSet.LastWinner()+1))
 		state.RawSetString("set", lua.LNumber(sys.rankedSet.Number()))
@@ -1523,22 +1528,14 @@ func nakamaDispatchLua(l *lua.LState, callbacks *nakamaLuaHandlers, ev NakamaEve
 			var players [2]string
 			players[0] = ev.Matchmaker.Users[0].Presence.UserID
 			players[1] = ev.Matchmaker.Users[1].Presence.UserID
-			props := ev.Matchmaker.Users[0].Properties
 			// A ranked pair whose tickets differ plays an unranked session.
+			// Both games read the rules from the first ticket, which the
+			// server wrote them into (netplay_rules.go).
 			if ev.Matchmaker.SessionMode() == "ranked" {
-				rules := RankedSetRules{BestOf: gameOptionInt("Netplay.Ranked.BestOf"), SwitchSides: gameOptionBool("Netplay.Ranked.SwitchSides"), WinnerKeepsSelection: gameOptionBool("Netplay.Ranked.WinnerKeepsSelection")}
-				if v, ok := props["ranked_best_of"].(float64); ok {
-					rules.BestOf = int(v)
-				} else if v, ok := props["ranked_best_of"].(string); ok {
-					if n, err := strconv.Atoi(v); err == nil {
-						rules.BestOf = n
-					}
-				}
-				if v, ok := props["ranked_switch_sides"].(string); ok {
-					rules.SwitchSides = strings.EqualFold(v, "true")
-				}
-				if v, ok := props["ranked_winner_keeps_selection"].(string); ok {
-					rules.WinnerKeepsSelection = strings.EqualFold(v, "true")
+				rules := rankedRulesFromProperties(ev.Matchmaker.Users[0].Properties)
+				if rules.FromServer {
+					log.Printf("Nakama ranked set: the server's rules: best of %d, switch sides %v, winner keeps selection %v, %s",
+						rules.BestOf, rules.SwitchSides, rules.WinnerKeepsSelection, rules.Match)
 				}
 				sys.rankedSet.Begin(players, rules)
 				sys.rankedSet.SetMatchID(ev.Matchmaker.MatchID)

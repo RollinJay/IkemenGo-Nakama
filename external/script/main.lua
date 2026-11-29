@@ -1219,7 +1219,7 @@ function main.f_commandLine()
 	end
 	if flags['-nakama-match'] ~= nil and nakama.rankedSet ~= nil and nakama.rankedSet().active then
 		-- A ranked quick match plays the set's first match: a set of more
-		-- matches (Netplay.Ranked.BestOf above 1) is left undecided. A
+		-- matches (the server's ranked rules, best_of above 1) is left undecided. A
 		-- decided set is claimed with the server before quitting, and the
 		-- screen after the set waits for its result (the player's level
 		-- before and after it, or a dispute) as in the menus, 10 seconds at

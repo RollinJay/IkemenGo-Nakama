@@ -2711,6 +2711,34 @@ func systemScriptInit(l *lua.LState) {
 			sys.netConnection = nil
 		}
 		sys.rankedSet.Reset()
+		sys.pendingMatchRules, sys.pendingMatchRulesSource = nil, ""
+		return 0
+	})
+	luaRegister(l, "setNetplayMatchRules", func(l *lua.LState) int {
+		/*Sets the match rules the next netplay session applies when this game
+		hosts it: the host sends them in place of its own options, and both
+		games play by them (a lobby's rules). A ranked session plays by the
+		server's rules instead. Used once; nil clears them.
+		@function setNetplayMatchRules
+		@tparam table|nil rules `{rounds, time, life, game_speed,
+		max_draw_games, auto_guard, guard_break, dizzy, red_life}`, each
+		optional; values out of range are clamped.
+		@tparam[opt] string source What the rules are, for the log ("lobby").*/
+		t, ok := l.Get(1).(*lua.LTable)
+		if !ok {
+			sys.pendingMatchRules, sys.pendingMatchRulesSource = nil, ""
+			return 0
+		}
+		rules := netplayMatchRulesFromLua(t)
+		if rules.Empty() {
+			sys.pendingMatchRules, sys.pendingMatchRulesSource = nil, ""
+			return 0
+		}
+		sys.pendingMatchRules = &rules
+		sys.pendingMatchRulesSource = "script"
+		if l.GetTop() >= 2 && l.Get(2) != lua.LNil {
+			sys.pendingMatchRulesSource = l.CheckString(2)
+		}
 		return 0
 	})
 	luaRegister(l, "exitReplay", func(*lua.LState) int {

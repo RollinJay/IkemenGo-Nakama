@@ -1,6 +1,7 @@
 local nk = require("nakama")
 local p2p_relay = require("ikemen_relay")
 local telemetry = require("ikemen_telemetry")
+local match_rules = require("ikemen_match_rules")
 
 -- IKEMEN GO authoritative lobby.
 --
@@ -228,6 +229,12 @@ local function normalize_settings(input, base)
     end
     -- Seconds the watched match runs behind the players; 0 turns watching off.
     s.watch = int_in(input.watch, base.watch or DEFAULT_SETTINGS.watch, 0, WATCH_DELAY_MAX)
+    -- The other rules the lobby's matches are played by (life, game speed
+    -- and so on, and the rounds and time "Default" stands for): the
+    -- creator's game sends its own options with the settings, and the host
+    -- of each pairing puts them in its netplay session (ikemen_match_rules.lua).
+    -- Settings from an older game, which has none, keep those there were.
+    s.rules = match_rules.normalize_lobby(input.rules, base.rules)
     return s
 end
 

@@ -13,7 +13,9 @@ local nk = require("nakama")
 -- levels players see for their ratings, IKEMEN_LEVELS) by the rating
 -- module, which the matchmaker and the moderation module use. ikemen_relay
 -- (the relay match of a P2P session's two players, and its RPC) is used by
--- the session and lobby modules, which make the relays.
+-- the session and lobby modules, which make the relays. ikemen_match_rules
+-- (the server's ranked rules, IKEMEN_RANKED_RULES, and the rules lobbies
+-- keep) is used by the matchmaker and the lobby module.
 require("ikemen_matchmaker")
 require("ikemen_rating")
 require("ikemen_moderation")

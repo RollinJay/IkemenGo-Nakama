@@ -22,7 +22,8 @@ local nk = require("nakama")
 -- "<match id>#<n>" for its n-th set.
 --
 -- A set record holds: match_id (the set id), session (the match id), set
--- (its number in the session), game, build, best_of, players (user_id and
+-- (its number in the session), game, build, best_of, rules (the match
+-- rules: rounds, time, life and so on, IKEMEN_RANKED_RULES), players (user_id and
 -- username, in the matchmaker's order: the first player hosts the netplay
 -- session and starts on side 1), created and ended (Unix time in seconds;
 -- ended is when the session, or for an earlier set the set, ended), status,
@@ -144,7 +145,9 @@ function M.normalize_best_of(value)
 end
 
 -- Records the set numbered set of the session match_id: info has game,
--- build, best_of and players ({user_id, username}, matchmaker order).
+-- build, best_of, rules (the server's match rules the set is played by,
+-- ikemen_match_rules.lua; nil from an older matchmaker) and players
+-- ({user_id, username}, matchmaker order).
 function M.create_set(match_id, set, info)
     local id = M.set_id(match_id, set)
     local value = {
@@ -154,6 +157,7 @@ function M.create_set(match_id, set, info)
         game = tostring(info.game or ""),
         build = tostring(info.build or ""),
         best_of = M.normalize_best_of(info.best_of),
+        rules = type(info.rules) == "table" and info.rules or nil,
         players = info.players or {},
         created = M.now(),
         status = "open",
@@ -325,6 +329,7 @@ function M.public_set(value)
         game = value.game or "",
         build = value.build or "",
         best_of = tonumber(value.best_of) or 3,
+        rules = type(value.rules) == "table" and value.rules or nil,
         status = value.status,
         reason = value.reason or "",
         players = players,

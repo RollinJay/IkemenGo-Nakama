@@ -60,6 +60,15 @@ Optional settings, at creation or later with `set mygame ...` (a running server 
 
 - **Levels** players see for their ratings, such as "Power level 9,001" for a new player: `--level-start 9001 --level-top 1e9 --level-label "Power level"` ([Levels](README.md#levels)).
 - **Ranked settings**, as Nakama runtime values ([Ranked settings](README.md#ranked-settings)), for example `--nakama-arg=--runtime.env --nakama-arg=IKEMEN_RANKED_REPLAY_DAYS=7`.
+- **Ranked rules**: the set length and the rules of every ranked match (rounds, time, life and so on) are yours to set, never the players' ([Ranked rules](README.md#ranked-rules)). Without them, ranked sets are best of 3, 2 rounds of 99 seconds. They are a JSON value, which is easiest in a Nakama settings file of its own, say `ranked-rules.yml`:
+
+  ```yaml
+  runtime:
+    env:
+      - 'IKEMEN_RANKED_RULES={"default":{"best_of":5,"rounds":2,"time":99,"switch_sides":true}}'
+  ```
+
+  given with `set mygame --nakama-arg=--config --nakama-arg=/path/to/ranked-rules.yml`. Nakama merges the `runtime.env` lists of all its settings files. `--nakama-arg` replaces the server's earlier ones, so repeat any you gave before. The server logs the rules in effect when it starts. The server kit's window has a Ranked rules row that writes this file for you ([server-kit/README.md](server-kit/README.md)).
 
 Start it once in a terminal:
 

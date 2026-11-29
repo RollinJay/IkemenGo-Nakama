@@ -23,7 +23,7 @@ libadwaita. On Windows, the fork's own launcher is the way for now
 | `run-caddy.sh`, `caddy/Caddyfile` | HTTPS in front of every server, with free Let's Encrypt certificates; each server's site is `caddy/sites/<id>.caddy` |
 | `ddns/duckdns-update.sh` | points every server's DuckDNS name at your home's address (token in `ddns/duckdns.env`) |
 | `install-services.sh` | installs a service `<id>-server` per server, the shared `<KIT_ID>-caddy` and `<KIT_ID>-duckdns`, and the window in the app menu; `--remove` removes them |
-| `server-control.py` | the window: every server, its public name, build and region, DuckDNS, playing on this PC, the logs |
+| `server-control.py` | the window: every server, its public name, build and region, its ranked rules, DuckDNS, playing on this PC, the logs |
 | `play-on-this-pc.sh` | starts the game signed in to a server directly (127.0.0.1), with `host-profiles/<id>.json` |
 | `package-game-zip.py` | builds the zip you share, without your own account and other per-PC files; `--server <id>` picks the server, `--android <apk>` builds the Android one |
 | `upgrade-kit.sh` | turns a folder from the one-server kit into this layout; the other scripts run it when they need to |
@@ -147,3 +147,18 @@ Each has its own service, ports, database, accounts and ratings.
   read): `tar -C ~ -czf ~/mygame-backup.tgz mygame-server`. The archive is
   as private as the folder.
 - **Security**: [hosting.md](../hosting.md), step 12.
+
+## Ranked rules
+
+The rules of ranked play are yours, never the players': the set length, side
+switching, winner keeps characters, and the rules of every ranked match
+(rounds, time, life, game speed, draw games, auto guard, guard break, dizzy,
+red life). Players' own options do not change them
+([Ranked rules](../README.md#ranked-rules)). In the window, the server's
+**Ranked rules** row shows them; **Edit…** changes them. Saving writes
+`ranked-rules/<id>.yml`, a Nakama settings file with
+`IKEMEN_RANKED_RULES`, and, the first time, gives it to the server's Nakama
+(`./server.sh set <id> --nakama-arg=--config --nakama-arg=<that file>`, with the
+`--nakama-arg` values the server had). The server takes them at its next start;
+the window offers to restart a running one. Without the file, ranked sets are
+best of 3, with 2 rounds of 99 seconds.

@@ -855,8 +855,60 @@ function lobby.f_joinCode(code)
 	return lobby.f_join(L.findReply.match_id, code)
 end
 
+-- The rules a lobby's matches are played by besides its settings: the
+-- options of the game that creates the lobby or changes its settings (the
+-- lobby's host), "Default" rounds and time included. The server keeps them
+-- with the settings (settings.rules, nakama/modules/ikemen_match_rules.lua),
+-- and the host of each pairing puts them in its netplay session
+-- (lobby.f_matchRules), so a lobby plays by its host's rules, not by those
+-- of whichever player hosts the pairing.
+function lobby.f_hostRules()
+	local function opt(name)
+		local ok, v = pcall(gameOption, name)
+		if ok then
+			return v
+		end
+		return nil
+	end
+	return {
+		rounds = opt('Options.Match.Wins'),
+		time = opt('Options.Time'),
+		life = opt('Options.Life'),
+		game_speed = opt('Options.GameSpeed'),
+		max_draw_games = opt('Options.Match.MaxDrawGames'),
+		auto_guard = opt('Options.AutoGuard'),
+		guard_break = opt('Options.GuardBreak'),
+		dizzy = opt('Options.Dizzy'),
+		red_life = opt('Options.RedLife'),
+	}
+end
+
+-- The rules of a pairing of a lobby with settings set: the lobby's rules
+-- (of version 1; a server older than them keeps none), with the lobby's
+-- rounds and time where they are not "Default".
+function lobby.f_matchRules(set)
+	local r = {}
+	if type(set.rules) == 'table' and tonumber(set.rules.v) == 1 then
+		for k, v in pairs(set.rules) do
+			if k ~= 'v' then
+				r[k] = v
+			end
+		end
+	end
+	local rounds = tonumber(set.rounds) or 0
+	if rounds > 0 then
+		r.rounds = rounds
+	end
+	local time = tonumber(set.time) or 0
+	if time ~= 0 then
+		r.time = time
+	end
+	return r
+end
+
 -- Creates a lobby with settings and joins it.
 function lobby.f_create(settings)
+	settings.rules = lobby.f_hostRules()
 	nakama.clearError()
 	L.createReply = nil
 	nakama.createLobby({settings = settings, name = settings.name, format = settings.format, max_games = settings.max_games})
@@ -2017,6 +2069,12 @@ function lobby.f_playMatch()
 		return
 	end
 	local winner = nil
+	-- The lobby's rules, which this game puts in the session when it hosts
+	-- the pairing (an older host sends its own options, which both games
+	-- then play by).
+	if setNetplayMatchRules ~= nil then
+		pcall(setNetplayMatchRules, lobby.f_matchRules(settings), 'lobby')
+	end
 	-- synchronize() raises an error for failures that are not session
 	-- warnings; the player stays in the lobby either way.
 	local okSync, synced = pcall(synchronize)
@@ -3357,6 +3415,7 @@ local function runRoomRequest(rs, req)
 				return roomClosed() ~= nil or myPairingPending()
 			end)
 			if new ~= nil and roomClosed() == nil then
+				new.rules = lobby.f_hostRules()
 				pcall(nakama.lobbySend, 'settings', {settings = new})
 			end
 		end

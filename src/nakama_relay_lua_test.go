@@ -138,6 +138,39 @@ func loadRelayLua(t *testing.T) *relayLua {
 			l.Push(lua.LNumber(time.Now().UnixMilli()))
 			return 1
 		})
+		// run_once runs at once, for a server whose runtime.env is the
+		// global run_once_env (a table, or empty).
+		set("run_once", func(l *lua.LState) int {
+			fn := l.CheckFunction(1)
+			ctx := l.NewTable()
+			env, ok := l.GetGlobal("run_once_env").(*lua.LTable)
+			if !ok {
+				env = l.NewTable()
+			}
+			ctx.RawSetString("env", env)
+			if err := l.CallByParam(lua.P{Fn: fn, NRet: 0, Protect: true}, ctx); err != nil {
+				l.RaiseError("run_once: %v", err)
+			}
+			return 0
+		})
+		// The hooks a module registers: hooks[name] (MatchmakerAdd,
+		// matchmaker_matched).
+		hook := func(name string, fn *lua.LFunction) {
+			hooks, ok := l.GetGlobal("hooks").(*lua.LTable)
+			if !ok {
+				hooks = l.NewTable()
+				l.SetGlobal("hooks", hooks)
+			}
+			hooks.RawSetString(name, fn)
+		}
+		set("register_rt_before", func(l *lua.LState) int {
+			hook(l.CheckString(2), l.CheckFunction(1))
+			return 0
+		})
+		set("register_matchmaker_matched", func(l *lua.LState) int {
+			hook("matchmaker_matched", l.CheckFunction(1))
+			return 0
+		})
 		set("register_rpc", func(l *lua.LState) int {
 			fn, id := l.CheckFunction(1), l.CheckString(2)
 			rpcs, ok := l.GetGlobal("rpcs").(*lua.LTable)

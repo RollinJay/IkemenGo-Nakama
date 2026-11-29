@@ -247,7 +247,10 @@ nakama.sendChat(channel_id, "hello")
 -- rankedSet(): active, best_of, matches, p1_wins, p2_wins, p1_id, p2_id
 -- (the set's players in the matchmaker's order), p1_side, p2_side, winner
 -- (1 or 2, 0 until the set is decided), set (its number in the session)
--- and match_id (the ranked session's match id), among others.
+-- and match_id (the ranked session's match id), switch_sides,
+-- winner_keeps_selection, server_rules (true when the set is played by the
+-- server's match rules) and rules ({rounds, time, life, ...}: those the
+-- server sets), among others.
 local rs = nakama.rankedSet()
 nakama.rankedSetRecordMatch(winner_side)   -- true when the match decides the set
 local sent, set_id = nakama.submitRankedSet()
@@ -441,7 +444,7 @@ menu.itemname.menunetwork.onlineranked = RANKED MATCH (ONLINE)
 menu.itemname.menunetwork.onlinelobby = ONLINE LOBBIES
 ```
 
-For testing, `-nakama-match unranked` (or `ranked`) with the quick-VS options (`-p1`, `-p2`, `-s`) does the same as `-ip`, with the opponent found by matchmaking. `-nakama-stun host:port,...` overrides the STUN list. A ranked quick match plays one match, the first of its set: with `Netplay.Ranked.BestOf = 1` that match decides the set, and the game claims the set's winner with the server and shows the screen after the set (with `-loadmotif`; without it the window stays blank), which waits up to 10 seconds as in the menus and then shows the result for 4 seconds (`online.rankedResultFrames`), so the game quits up to about 14 seconds after the match; it prints the set's result (`Ranked set <set ID>: You won the ranked set. Power level 9,001 -> 10,840 (+1,839)`) when it has come. A claim still without a final answer goes again at the game's next start. A longer set is not claimed: the player who quits first while the other is still in the session is noted as having left early, and once `IKEMEN_RANKED_CLAIM_MINUTES` have passed the set is disputed (`claim_timeout`), so it shows in the moderators' list (see [Ranked sets](#ranked-sets)).
+For testing, `-nakama-match unranked` (or `ranked`) with the quick-VS options (`-p1`, `-p2`, `-s`) does the same as `-ip`, with the opponent found by matchmaking. `-nakama-stun host:port,...` overrides the STUN list. A ranked quick match plays one match, the first of its set: on a server whose ranked rules have `best_of` 1 (see [Ranked rules](#ranked-rules)) that match decides the set, and the game claims the set's winner with the server and shows the screen after the set (with `-loadmotif`; without it the window stays blank), which waits up to 10 seconds as in the menus and then shows the result for 4 seconds (`online.rankedResultFrames`), so the game quits up to about 14 seconds after the match; it prints the set's result (`Ranked set <set ID>: You won the ranked set. Power level 9,001 -> 10,840 (+1,839)`) when it has come. A claim still without a final answer goes again at the game's next start. A longer set is not claimed: the player who quits first while the other is still in the session is noted as having left early, and once `IKEMEN_RANKED_CLAIM_MINUTES` have passed the set is disputed (`claim_timeout`), so it shows in the moderators' list (see [Ranked sets](#ranked-sets)).
 
 Lua API used by the flow, also used by the lobby screens:
 
@@ -462,6 +465,10 @@ local st = nakama.status()
 -- st.watch_links: lobby members this client, as a match's host, sends the stream to directly
 
 nakama.setPairing(peer_user_id, is_host) -- a lobby pairing, before startP2P
+-- The match rules the next session applies when this game hosts it (a
+-- lobby's rules; see Lobbies, Settings), used once; nil clears them. A
+-- ranked session plays by the server's rules instead.
+setNetplayMatchRules({rounds = 2, time = 99, life = 100}, 'lobby')
 nakama.enterNetPlay()                    -- or enterNetPlay(is_host)
 nakama.clearError()
 ```
@@ -486,13 +493,13 @@ The NAT rows were tested in a Linux network-namespace NAT lab with two games pla
 
 ## Ranked sets
 
-A ranked session is the session the matchmaker makes for two players who queued for a ranked match (`nakama.matchmake("ranked")`, RANKED MATCH in the online menu). Its players play best-of-N sets: `Netplay.Ranked.BestOf` matches (3 by default; an even number becomes the next odd one, and 99 is the most), with the side switching and winner-keeps-selection rules of `Netplay.Ranked.SwitchSides` and `Netplay.Ranked.WinnerKeepsSelection`. Both players' tickets carry these rules, and their queries pair only tickets that agree on them and on the game, its build and the region; the server makes an unranked session of a pair whose tickets differ in game, build or set length (which can meet when the server checks only one ticket's query, Nakama's `matchmaker.rev_precision` being false by default), and the games then play it as an unranked session. Ratings change once per set, never per match: a set is one rated result.
+A ranked session is the session the matchmaker makes for two players who queued for a ranked match (`nakama.matchmake("ranked")`, RANKED MATCH in the online menu). Its players play best-of-N sets by the server's rules (see [Ranked rules](#ranked-rules)): the set length, side switching and winner-keeps-selection, and the rules of each match (rounds, time, life and so on). The players' queries pair only tickets of the same game, build and region; the server makes an unranked session of a pair whose tickets differ in game, build, set length or ranked generation (which can meet when the server checks only one ticket's query, Nakama's `matchmaker.rev_precision` being false by default), and the games then play it as an unranked session. Ratings change once per set, never per match: a set is one rated result.
 
 The server does not watch the fight. It learns a set's result from the players' games, and keeps both players' replays of the set so that its moderators can watch the set when the players disagree. It does not replay them itself.
 
 ### The set's record
 
-When the matchmaker makes a ranked session (`ikemen_matchmaker.lua`), the server records the session's first set: the game, the build, the set's length (`best_of`), the two players (user ID and username) in the matchmaker's order, which every player receives too (the first player hosts the netplay session and starts on side 1), the time it was created, and the status `open`. When both players choose Play Another Set (see [Online rematch coordination](#online-rematch-coordination)), the session records the next set. A set's ID is the session's match ID for its first set, and `<match ID>#<n>` for its n-th set.
+When the matchmaker makes a ranked session (`ikemen_matchmaker.lua`), the server records the session's first set: the game, the build, the set's length (`best_of`), the match rules it is played by (`rules`, see [Ranked rules](#ranked-rules)), the two players (user ID and username) in the matchmaker's order, which every player receives too (the first player hosts the netplay session and starts on side 1), the time it was created, and the status `open`. When both players choose Play Another Set (see [Online rematch coordination](#online-rematch-coordination)), the session records the next set. A set's ID is the session's match ID for its first set, and `<match ID>#<n>` for its n-th set.
 
 | Status | Meaning |
 |---|---|
@@ -560,8 +567,42 @@ The ranked settings are Nakama runtime environment values (`runtime.env` in Naka
 | `IKEMEN_RANKED_CLAIM_MINUTES` | 15 | Minutes after the set's end within which the second claim must come; later, the set is disputed (or void when nobody claimed). |
 | `IKEMEN_RANKED_REPLAY_DAYS` | 30 | Days a replay is kept. 0 keeps none: the sessions do not keep the streams. |
 | `IKEMEN_RANKED_REPLAY_MAX_BYTES` | 16777216 | The most bytes of stream messages kept per player and set. |
+| `IKEMEN_RANKED_RULES` | The built-in rules | The rules of ranked sets and their matches (see [Ranked rules](#ranked-rules)). |
 
 The levels that players see for their ratings are another runtime environment value, `IKEMEN_LEVELS` (see [Level settings](#level-settings)).
+
+### Ranked rules
+
+Only the server's creator sets the rules of ranked play; players cannot. A player's own options (rounds, time, life, the Netplay Settings of older games) never change a ranked set or its matches. The rules are `IKEMEN_RANKED_RULES` in Nakama's `runtime.env`: a JSON object with `default`, the rules of every game, and `games`, entries by game ID (as a server profile names it) that take what they leave out from `default`.
+
+```json
+{"default": {"best_of": 3, "rounds": 2, "time": 99},
+ "games": {"my_game": {"best_of": 5, "switch_sides": true, "life": 120}}}
+```
+
+| Field | Values | Built-in |
+|---|---|---|
+| `best_of` | Matches in a set: odd, 1–99 | 3 |
+| `switch_sides` | The players change sides after each match | `false` |
+| `winner_keeps_selection` | The winner of a match keeps their characters and team | `false` |
+| `rounds` | Rounds to win a match (single, simul and tag), 1–10 | 2 |
+| `time` | Round time, 10–999, or -1 for none | 99 |
+| `life` | Life in percent, 10–300 | 100 |
+| `game_speed` | -9 (slowest) to 9 (fastest), 0 normal | 0 |
+| `max_draw_games` | Draw games a match allows, -1 (any) to 10 | 1 |
+| `auto_guard`, `guard_break`, `dizzy`, `red_life` | The game options of those names | `false`, `false`, `false`, `true` |
+
+A value out of its range is clamped, and an unknown field or a value of the wrong type is left out; the server logs both, and the rules in effect, when it starts. A value that is not JSON gives the built-in rules. A game whose own configuration changes these options (`GuardBreak = 1`, say) should give its ranked rules the same values. Nakama reads `runtime.env` when it starts, so changes take a restart. `Ikemen_GO -server` writes the value from its profile (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)).
+
+How they reach the games:
+
+1. The matchmaker's `MatchmakerAdd` hook writes the game's rules into every ranked ticket as string properties (`ranked_best_of`, `ranked_switch_sides`, `ranked_winner_keeps_selection`, `ranked_rounds`, `ranked_time`, `ranked_life`, `ranked_game_speed`, `ranked_max_draw_games`, `ranked_auto_guard`, `ranked_guard_break`, `ranked_dizzy`, `ranked_red_life`, and `ranked_rules`, their version, `1`), over whatever the game sent. It takes the games' own `ranked_*` clauses out of the ticket's query, so an older game that asks for another set length still finds players. Unranked tickets get the default set fields, so the casual pool is not split by players' ranked options.
+2. Both games read the rules from the first matched ticket (`rankedRulesFromProperties` in `src/netplay_rules.go`); the session's label (`ranked_rules`) and the set's record (`rules`) carry the match rules too.
+3. The game that hosts the session sends the match rules in place of its own options in the settings it sends the other game (`synchronizeNetplayConfig`), and both play by them. The guest applies the host's settings as every version does, and logs it when a host does not apply the server's rules.
+
+Ranked generations: a game that applies the server's rules sends `ranked_client = 2`, outside its query; the hook gives each ranked ticket `ranked_gen` (`2`, or `1` for an older game) and adds it to the query, so the two generations are not paired in ranked and the host of a ranked session always applies the rules. An older game still plays by the server's set length, side switching and winner-keeps-selection, which it reads from the tickets.
+
+On an older server (no `ranked_rules` in the tickets), a game plays the set rules that the first ticket carries and the host's own match options, as before. The `Netplay.Ranked` keys of the configuration file are no longer used and are not in the Netplay Settings screen; they stay in the file, with their sync tags, because games compare the list of host settings when a session starts and would refuse older games without them. A screenpack that still lists their items shows them, without effect on ranked play.
 
 ### Storage
 
@@ -591,7 +632,7 @@ With `unwrap`, the request body is the payload and the answer is the RPC's JSON 
 - `status`: `disputed` (the default), `open`, `settled`, `void` or `all`. `limit`: 1 to 100 sets (20 by default). `cursor`: the `cursor` of the previous answer, for the next page; it is `""` after the last page. A page can hold fewer than `limit` sets before the last page (one call reads at most 50 pages of the index).
 - `match_id`, a set ID: the list holds that set alone (or nothing), whatever its status unless `status` is given.
 - A set whose second claim is overdue is marked disputed (`claim_timeout`) or void when the list reads it (see [Claims and ratings](#claims-and-ratings)); its players are told of a dispute then (see [Levels](#levels)).
-- Newest first. Each set: `match_id` (the set ID, which the other RPCs take), `session` (the session's match ID), `set` (its number in the session), `game`, `build`, `best_of`, `status`, `reason`, `players` (`[{user_id, username, rating, level, level_text, result}]`, in the matchmaker's order, with each player's current rating and level, and, once the set has settled, `result`: the player's result in the set as the record kept it, `{won, label, rating_before, rating, level_before, level_before_text, level, level_text, change, change_text}`, see [Claims and ratings](#claims-and-ratings)), `label` (the name of the game's level), `claims` (`[{user_id, winner, at}]`), `left_early` (user IDs), `replays` (`[{user_id, bytes, complete}]`), `played`, `created`, `ended`, `decided` (when the status last changed), `winner`, `settled_by` and `note`. Times are Unix times in seconds; `ended`, `decided`, `winner` and `settled_by` are left out until they apply.
+- Newest first. Each set: `match_id` (the set ID, which the other RPCs take), `session` (the session's match ID), `set` (its number in the session), `game`, `build`, `best_of`, `rules` (the match rules, left out for a set an older matchmaker recorded), `status`, `reason`, `players` (`[{user_id, username, rating, level, level_text, result}]`, in the matchmaker's order, with each player's current rating and level, and, once the set has settled, `result`: the player's result in the set as the record kept it, `{won, label, rating_before, rating, level_before, level_before_text, level, level_text, change, change_text}`, see [Claims and ratings](#claims-and-ratings)), `label` (the name of the game's level), `claims` (`[{user_id, winner, at}]`), `left_early` (user IDs), `replays` (`[{user_id, bytes, complete}]`), `played`, `created`, `ended`, `decided` (when the status last changed), `winner`, `settled_by` and `note`. Times are Unix times in seconds; `ended`, `decided`, `winner` and `settled_by` are left out until they apply.
 
 **`ikemen_ranked_replay`** `{match_id, user_id}` → `{file_name, replay, user_id, complete, matches, bytes}`
 
@@ -809,14 +850,19 @@ The creator passes the settings as a table, and the host changes them with the `
 | `size` | 2–8 members | 8 |
 | `format` | `queue`, `winner_stays_on` (`winner_stays` is accepted), `round_robin`, `bracket` | `queue` |
 | `max_games` | 1–99: the winner-stays limit of straight wins | 3 |
-| `rounds` | 0–9 rounds to win a match; 0 uses the game options of the pairing's player 1, who hosts the netplay session | 0 |
-| `time` | Round time of 10–999 seconds; 0 uses player 1's game options; -1 has no time limit | 0 |
+| `rounds` | 0–9 rounds to win a match; 0 ("Default") uses the lobby's `rules` below (the host's options) | 0 |
+| `time` | Round time of 10–999 seconds; 0 ("Default") uses the lobby's `rules`; -1 has no time limit | 0 |
 | `teams` | `any`, `single` (single mode only) | `any` |
 | `stage` | `select`, `random` | `select` |
 | `start` | `auto` (play begins when players are ready), `host` (play begins when the host starts it) | `auto` |
 | `interval` | 3–30 seconds between a result and the next match | 5 |
 | `private` | `true`, `false` | `false` |
 | `watch` | 0–10: seconds a watched match runs behind the players; 0: nobody can watch | 3 |
+| `rules` | The other rules of the lobby's matches: `rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`, with the ranges of [Ranked rules](#ranked-rules), and `v` (1, the version); invalid fields are left out | None |
+
+The lobby's rules are its host's: the lobby screens send the host's own game options as `rules` whenever the host creates the lobby or changes its settings, and settings from an older game (without `rules`) keep the rules there were. In each pairing, the game that hosts the netplay session (player 1) puts the lobby's rules, with `rounds` and `time` where they are not 0, in the settings it sends the other game (`setNetplayMatchRules`, see [Lua API](#lua-api)), so both play by the lobby host's rules, not by player 1's options. With an older player 1, or on an older server, which keeps no `rules`, player 1's options apply as before; both games always agree.
+
+Quick matches (unranked matchmaking) and the host/join P2P of the netplay menu play by the options of the game that hosts the session, which the other game applies for the session.
 
 The host can change the settings while no match is being played or shown and no tournament is running. The size cannot drop below the member count. Changing the format starts the rotation over: the line is rebuilt in the order the members first joined, and any tournament is cleared.
 
@@ -926,7 +972,7 @@ Both players report, so a pairing logs one line for its first route however many
 When the lobby's current pairing (`state.current`) names this player and has a new `seq`, the lobby screens:
 
 1. call `nakama.setPairing(peer, is_host)` (the pairing's player 1 hosts), set how the match is published with `nakama.setReplayPublish` (player 1 publishes when the lobby's `watch` setting is above 0, with that delay), and call `online.f_openSession(true, is_host)`; if that fails, they send `pair_failed` with the reason, and if the pairing ends meanwhile (the other player backed out or reported a failure), they stop waiting and return to the room;
-2. run `synchronize()` and one match in game mode `netplaylobby`, with the rules from the lobby's settings (`lobby.f_setupMatch`), through `external/script/lobby_match.lua`, which adds the chosen characters to the match description (`nakama.setReplayInfo`) when the fight starts;
+2. set the lobby's rules for the session (`setNetplayMatchRules(lobby.f_matchRules(settings), 'lobby')`, used when this game hosts), run `synchronize()` and one match in game mode `netplaylobby`, with the rules from the lobby's settings (`lobby.f_setupMatch`), through `external/script/lobby_match.lua`, which adds the chosen characters to the match description (`nakama.setReplayInfo`) when the fight starts;
 3. end the session with `exitNetPlay()` and `online.f_endSession()`, which closes the P2P socket but keeps the player in the lobby, and restore the default publishing;
 4. report the winner with `nakama.reportLobbyResult(winner, loser, seq)`, or send `no_contest` with `draw` or `aborted`, or, when `synchronize()` failed, `pair_failed` with `session_failed`.
 
@@ -1036,14 +1082,15 @@ Commands (`nakama.lobbySend(kind, fields)`):
 
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step. The runtime entrypoint is `nakama/modules/main.lua`. Install all ten files into Nakama's runtime module path:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step. The runtime entrypoint is `nakama/modules/main.lua`. Install all twelve files into Nakama's runtime module path:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
-- `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings) and appends the Elo window to the query. It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
+- `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings) and appends the Elo window to the query. It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
 - `ikemen_session.lua` — Nakama coordination match for matched players, signaling, and replay chunks; it does not simulate the fight. In a ranked session it records the next sets, notes a player who leaves before a set is decided, and keeps both players' replay streams, which it stores for moderators. It makes its two players' relay (`ikemen_relay.lua`).
 - `ikemen_lobby.lua` — authoritative lobbies of up to 8 members (see [Lobbies](#lobbies)): membership, settings, ready states, pairing and tournament scheduling, results, chat, room IDs, connection types and direct round trips, and the relay of the match being played to its spectators, with the catch-up for late ones; it delivers P2P signals only to the member they name, and makes the relay of the pairing playing now (`ikemen_relay.lua`). Its RPCs are `ikemen_lobby_create` (`{settings, game, build}` → `{match_id, code}`) and `ikemen_lobby_find` (`{code}` → `{match_id, code}`). Room IDs are stored as system-owned objects in the `ikemen_lobby_codes` collection and deleted when the lobby ends.
 - `ikemen_rating.lua` — per-game Elo storage, and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label}`) reads the caller's rating, and `ikemen_leaderboard` a game's leaderboard (see [Levels](#levels)).
-- `ikemen_levels.lua` — the levels players see for their ratings, from `IKEMEN_LEVELS` (see [Levels](#levels)), used by the rating module; it registers nothing itself, and logs the levels in effect when the server starts.
+- `ikemen_levels.lua` — the levels players see for their ratings, from `IKEMEN_LEVELS` (see [Levels](#levels)), used by the rating module; it registers nothing itself, and logs the levels in effect when the server starts, with the ranked rules (Nakama runs only one `run_once` function per server).
+- `ikemen_match_rules.lua` — the server's ranked rules, from `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)), and the rules lobbies keep, used by the matchmaker and the lobby module; it registers nothing itself.
 - `ikemen_ranked.lua` — the ranked sets' records and their replays, shared by the modules above and the next one; it registers nothing itself.
 - `ikemen_moderation.lua` — the moderator RPCs `ikemen_ranked_list`, `ikemen_ranked_replay` and `ikemen_ranked_settle`, called with the runtime HTTP key (see [Moderator RPCs](#moderator-rpcs)).
 - `ikemen_relay.lua` — the relay match of a P2P session's two players (see [The connection ladder](#the-connection-ladder)), which the session and lobby modules make, and the `ikemen_relay` RPC (`{match_id, peer_id}` → `{match_id}`): the caller's relay with `peer_id`, made by the session or lobby `match_id` when it paired the two, error 9 otherwise. It never answers "not found", which a game takes for a server without it. A relay ends when one of its players leaves it, and after 30 seconds without data.
@@ -1066,7 +1113,7 @@ Nakama lets every signed-in player write and delete storage objects of their own
 | `matchmaker.rev_precision` | `true` (recommended) | Enforces both tickets' Elo windows instead of only the searching ticket's. |
 | `runtime.http_key` | A secret of the server's own | The moderator RPCs accept calls made with it (see [Moderator RPCs](#moderator-rpcs)); Nakama's default, `defaulthttpkey`, is public. |
 
-The ranked sets' time limits and replay retention are runtime environment values (see [Ranked settings](#ranked-settings)), and so are the levels (see [Level settings](#level-settings)).
+The ranked sets' rules, time limits and replay retention are runtime environment values (see [Ranked settings](#ranked-settings)), and so are the levels (see [Level settings](#level-settings)).
 
 The client refreshes its session token before HTTP calls, so the 60-second default `session.token_expiry_sec` is supported. The session and lobby handlers end when their last member leaves, and after 60 seconds when nobody joins them.
 
@@ -1185,6 +1232,7 @@ Ikemen_GO -server -server-config save/server.json
 | `console_signing_key` | `console.signing_key` | A random key, which signs the console's sessions. |
 | `mfa_key` | `mfa.storage_encryption_key`, and the console's | A random key. |
 | `nakama_modules` | `runtime.path` | `nakama/modules`, this fork's server modules; a relative path starts in Nakama's working directory (`working_dir`, or the game's folder). |
+| `ranked_best_of`, `ranked_switch_sides`, `winner_keeps_selection`, `ranked_rules` | `runtime.env` `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)) | The set length (3, the wizard asks), side switching and winner-keeps-selection, and `ranked_rules`: an object with the match rules (`rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`, each optional, the built-in value when left out; the wizard asks for `rounds` and `time`, 0 leaving them out). Values out of range are clamped when the profile loads. |
 
 `-server` launches the configured Nakama executable as a child process, forwards its stdout/stderr, and can append to a configured log file (mode 600). It hands Nakama the settings above in a file of its own, `save/server-nakama.yml`, and the profile's database (`database_dsn`), whose address holds the database's password, in another, `save/server-nakama-database.yml`, which it removes when the profile names no database. It writes both each time it starts Nakama, with mode 600, so the secrets and the database's password stay off Nakama's command line, which other programs on the computer can read, and out of the command line `-server` prints. Nakama reads `save/server-nakama.yml` first, then the Nakama configuration file of your own that `nakama_config` names, if it exists, which overrides it, and the database file last, which overrides both. The profile's ports, server key and bind address come as command-line flags, which override all three, and `extra_args` come last.
 

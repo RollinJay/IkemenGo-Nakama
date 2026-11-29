@@ -1,6 +1,7 @@
 local nk = require("nakama")
 local ranked = require("ikemen_ranked")
 local rating = require("ikemen_rating")
+local match_rules = require("ikemen_match_rules")
 
 -- IKEMEN GO ranked/unranked matchmaking.
 --
@@ -11,6 +12,20 @@ local rating = require("ikemen_rating")
 -- stored rating (ikemen_rating.lua, which also sets the rating of a player
 -- who has none yet) and appends the allowed Elo window to the ticket query,
 -- so the rating is never trusted from the client.
+--
+-- The rules of a ranked set and of its matches are the server's
+-- (IKEMEN_RANKED_RULES, ikemen_match_rules.lua), never a player's: the hook
+-- writes them into every ranked ticket (ranked_best_of, ranked_rounds, ...,
+-- and ranked_rules, their version) over whatever the game sent, and takes
+-- the games' own ranked_* clauses out of the ticket's query, so that players
+-- whose old games ask for other set lengths still meet. Both games of a pair
+-- read the rules from the matched tickets. Ranked tickets also get
+-- ranked_gen ("2" from games that apply the server's match rules, which say
+-- so with ranked_client = "2"; "1" from older games) in their properties and
+-- query: the two generations are not paired in ranked, so the host of a
+-- ranked session always puts the server's rules in the session. Unranked
+-- tickets get the default set fields, so that casual players are not split
+-- by the ranked settings of their games.
 
 -- The Elo window of ranked tickets. The ratings themselves, and the rating
 -- a new player starts with, are ikemen_rating.lua's.
@@ -28,6 +43,40 @@ local function config_for(game)
     return GAME_CONFIG[game] or DEFAULTS
 end
 
+-- The query without its ranked_* clauses (a game puts each of its string
+-- properties in its query as +properties.<key>:<value>).
+local function without_ranked_clauses(query)
+    query = tostring(query or "")
+    query = query:gsub("%+?properties%.ranked_[%w_]+:%S*", "")
+    query = query:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    return query
+end
+
+-- The ticket's ranked properties: the server's rules for ranked tickets,
+-- the default set fields for the others.
+local function set_rule_properties(context, add)
+    local props = add.string_properties
+    local client = props.ranked_client
+    for key in pairs(props) do
+        if string.sub(key, 1, 7) == "ranked_" then
+            props[key] = nil
+        end
+    end
+    add.query = without_ranked_clauses(add.query)
+    if props.mode ~= "ranked" then
+        props.ranked_best_of = tostring(match_rules.DEFAULT.best_of)
+        props.ranked_switch_sides = "false"
+        props.ranked_winner_keeps_selection = "false"
+        return
+    end
+    local rules = match_rules.ranked(context, props.game)
+    for key, value in pairs(match_rules.ticket_properties(rules)) do
+        props[key] = value
+    end
+    props.ranked_gen = client == match_rules.CLIENT_GENERATION and match_rules.CLIENT_GENERATION or "1"
+    add.query = (add.query == "" and "" or add.query .. " ") .. "+properties.ranked_gen:" .. props.ranked_gen
+end
+
 local function before_matchmaker_add(context, envelope)
     local add = envelope.matchmaker_add
     if type(add) ~= "table" then
@@ -35,6 +84,7 @@ local function before_matchmaker_add(context, envelope)
     end
     add.string_properties = add.string_properties or {}
     add.numeric_properties = add.numeric_properties or {}
+    set_rule_properties(context, add)
     if add.string_properties.mode ~= "ranked" then
         return envelope
     end
@@ -65,11 +115,13 @@ local function matchmaker_matched(context, matched_users)
     local props = matched_users[1].properties or {}
     local mode = props.mode or "unranked"
     if mode == "ranked" then
-        -- A ranked session needs two ranked tickets for the same game, build
-        -- and set length (each ticket's query asks for that; a client's own
-        -- query is not trusted to).
+        -- A ranked session needs two ranked tickets for the same game, build,
+        -- set length and generation (each ticket's query asks for that; a
+        -- client's own query is not trusted to). The set length is the
+        -- server's in both (before_matchmaker_add) unless the rules changed
+        -- between the two tickets.
         local other = matched_users[2].properties or {}
-        for _, key in ipairs({ "mode", "game", "build", "ranked_best_of" }) do
+        for _, key in ipairs({ "mode", "game", "build", "ranked_best_of", "ranked_gen" }) do
             if tostring(other[key] or "") ~= tostring(props[key] or "") then
                 nk.logger_warn(string.format("ikemen matchmaker: tickets differ in %s (%s, %s): the session is unranked",
                     key, tostring(props[key]), tostring(other[key])))
@@ -78,6 +130,19 @@ local function matchmaker_matched(context, matched_users)
             end
         end
     end
+    -- The rules the session is played by: those in the first ticket, which
+    -- both games read.
+    local rules = nil
+    if mode == "ranked" and props.ranked_rules == match_rules.VERSION then
+        rules = {}
+        for _, f in ipairs(match_rules.FIELDS) do
+            local v = props["ranked_" .. f.name]
+            if v ~= nil then
+                rules[f.name] = tonumber(v) or (v == "true")
+            end
+        end
+        rules = match_rules.match_part(rules)
+    end
     local match_id = nk.match_create("ikemen_session", {
         mode = mode,
         game = props.game or "",
@@ -85,6 +150,7 @@ local function matchmaker_matched(context, matched_users)
         ranked_best_of = props.ranked_best_of or "3",
         ranked_switch_sides = props.ranked_switch_sides or "false",
         ranked_winner_keeps_selection = props.ranked_winner_keeps_selection or "false",
+        ranked_rules = rules,
         expected_users = matched_users,
     })
     if mode == "ranked" then
@@ -97,6 +163,7 @@ local function matchmaker_matched(context, matched_users)
             game = props.game or "",
             build = props.build or "",
             best_of = props.ranked_best_of,
+            rules = rules,
             players = players,
         })
     end

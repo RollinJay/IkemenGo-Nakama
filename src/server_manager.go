@@ -71,7 +71,14 @@ type IkemenServerConfig struct {
 	RankedBestOf         int    `json:"ranked_best_of"`
 	RankedSwitchSides    bool   `json:"ranked_switch_sides"`
 	WinnerKeepsSelection bool   `json:"winner_keeps_selection"`
-	LobbyMaxGames        int    `json:"lobby_max_games"`
+	// The rules of ranked matches (rounds, time, life, game_speed,
+	// max_draw_games, auto_guard, guard_break, dizzy, red_life; each
+	// optional, the modules' default when left out). With the three set
+	// rules above they are the server's ranked rules, which -server hands
+	// the modules as IKEMEN_RANKED_RULES (rankedRulesEnv): players' own
+	// options never change ranked play.
+	RankedRules   NetplayMatchRules `json:"ranked_rules"`
+	LobbyMaxGames int               `json:"lobby_max_games"`
 }
 
 // serverSecrets are the profile's secrets, with Nakama's own default for
@@ -149,6 +156,7 @@ func normalizeServerConfig(c IkemenServerConfig) IkemenServerConfig {
 	if c.RankedBestOf < 1 {
 		c.RankedBestOf = 1
 	}
+	c.RankedRules = c.RankedRules.clamped()
 	if c.LobbyMaxGames <= 0 {
 		c.LobbyMaxGames = 3
 	}
@@ -359,6 +367,19 @@ func promptInt(in *bufio.Reader, out io.Writer, label string, def int) (int, err
 	return n, nil
 }
 
+// promptOptionalInt asks for a number of which 0 means "not set" (nil).
+func promptOptionalInt(in *bufio.Reader, out io.Writer, label string, def *int) (*int, error) {
+	d := 0
+	if def != nil {
+		d = *def
+	}
+	n, err := promptInt(in, out, label, d)
+	if err != nil || n == 0 {
+		return nil, err
+	}
+	return &n, nil
+}
+
 func runServerWizard(in io.Reader, out io.Writer, path string) error {
 	reader := bufio.NewReader(in)
 	resolved := resolveServerPath(path)
@@ -450,6 +471,12 @@ func runServerWizard(in io.Reader, out io.Writer, path string) error {
 		return err
 	}
 	if cfg.WinnerKeepsSelection, err = promptBool(reader, out, "Winner keeps character/team", cfg.WinnerKeepsSelection); err != nil {
+		return err
+	}
+	if cfg.RankedRules.Rounds, err = promptOptionalInt(reader, out, "Ranked rounds to win a match (0: 2, the default)", cfg.RankedRules.Rounds); err != nil {
+		return err
+	}
+	if cfg.RankedRules.Time, err = promptOptionalInt(reader, out, "Ranked round time (-1: none, 0: 99, the default)", cfg.RankedRules.Time); err != nil {
 		return err
 	}
 	if cfg.DefaultLobbyMode, err = promptLine(reader, out, "Default lobby mode", cfg.DefaultLobbyMode); err != nil {
@@ -572,19 +599,34 @@ func nakamaDatabaseYAML(dsn string) []byte {
 
 // nakamaServerYAML is the settings file -server hands Nakama first: the
 // profile's secrets, which stay off Nakama's command line (other programs on
-// the computer can read it), the console's address and user, and the
-// modules' folder.
+// the computer can read it), the console's address and user, the modules'
+// folder, and the ranked rules (runtime.env IKEMEN_RANKED_RULES; Nakama
+// merges the runtime.env lists of all its settings files, so the host's own
+// file can add other values).
 func nakamaServerYAML(c IkemenServerConfig, modules string) []byte {
 	var b strings.Builder
 	b.WriteString("# Nakama's settings from an IKEMEN GO server profile, written by Ikemen_GO -server\n")
 	b.WriteString("# each time it starts Nakama: change the profile, not this file.\n")
 	fmt.Fprintf(&b, "runtime:\n  path: %s\n  http_key: %s\n", yamlQuote(modules), yamlQuote(c.HTTPKey))
+	fmt.Fprintf(&b, "  env:\n    - %s\n", yamlQuote("IKEMEN_RANKED_RULES="+rankedRulesEnv(c)))
 	fmt.Fprintf(&b, "session:\n  encryption_key: %s\n  refresh_encryption_key: %s\n", yamlQuote(c.SessionKey), yamlQuote(c.RefreshKey))
 	fmt.Fprintf(&b, "mfa:\n  storage_encryption_key: %s\n", yamlQuote(c.MFAKey))
 	fmt.Fprintf(&b, "console:\n  address: %s\n  username: %s\n  password: %s\n  signing_key: %s\n",
 		yamlQuote(nakamaListenAddress(c.ConsoleAddress)), yamlQuote(c.ConsoleUser), yamlQuote(c.ConsolePassword), yamlQuote(c.ConsoleSigningKey))
 	fmt.Fprintf(&b, "  mfa:\n    storage_encryption_key: %s\n", yamlQuote(c.MFAKey))
 	return []byte(b.String())
+}
+
+// rankedRulesEnv is the profile's ranked rules as the modules read them
+// (IKEMEN_RANKED_RULES, nakama/modules/ikemen_match_rules.lua): the rules of
+// every game of the server.
+func rankedRulesEnv(c IkemenServerConfig) string {
+	entry := c.RankedRules.clamped().fields()
+	entry["best_of"] = normalizeRankedBestOf(c.RankedBestOf)
+	entry["switch_sides"] = c.RankedSwitchSides
+	entry["winner_keeps_selection"] = c.WinnerKeepsSelection
+	b, _ := json.Marshal(map[string]any{"default": entry})
+	return string(b)
 }
 
 // yamlQuote quotes s for a YAML file. A JSON string is a YAML double-quoted

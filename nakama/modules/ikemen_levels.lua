@@ -306,8 +306,14 @@ function M.describe(s)
 end
 
 -- Once, when the server starts: the settings in effect, or why the value
--- given is not valid.
+-- given is not valid. Nakama runs only the first function a server's modules
+-- give nk.run_once, so this one also logs the ranked rules
+-- (ikemen_match_rules.lua), when that module is there.
 nk.run_once(function(context)
+    local rules_ok, rules = pcall(require, "ikemen_match_rules")
+    if rules_ok and type(rules) == "table" and rules.log_settings ~= nil then
+        rules.log_settings(context)
+    end
     local text = ((context and context.env) or {}).IKEMEN_LEVELS
     local s, err = M.parse(text)
     if s == nil then

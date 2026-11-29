@@ -404,7 +404,12 @@ type System struct {
 	// Session-wide sync config override for netplay/replay.
 	// Must live on System because rollback temporarily steals sys.netConnection.
 	netplayOverride SessionConfigOverride
-	sessionWarning  string
+	// The match rules a script set for the next netplay session this game
+	// hosts (setNetplayMatchRules: a lobby's rules), and where they come
+	// from; synchronizeNetplayConfig uses them once (netplay_rules.go).
+	pendingMatchRules       *NetplayMatchRules
+	pendingMatchRulesSource string
+	sessionWarning          string
 }
 
 type drawAspectState struct {

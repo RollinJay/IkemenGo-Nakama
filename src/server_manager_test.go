@@ -30,7 +30,7 @@ func TestNormalizeServerConfig(t *testing.T) {
 }
 
 func TestServerWizardWritesJSON(t *testing.T) {
-	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n3\ny\ny\nqueue\n3\n\nlogs/server.log\n")
+	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\nqueue\n3\n\nlogs/server.log\n")
 	var out bytes.Buffer
 	path := t.TempDir() + "/server.json"
 	old := sys.baseDir
@@ -48,6 +48,10 @@ func TestServerWizardWritesJSON(t *testing.T) {
 	}
 	if cfg.Name != "Test Server" || cfg.Game != "my_game" || cfg.NakamaHTTPPort != 7350 || cfg.ServerKey != "defaultkey" || !cfg.ClientSSL {
 		t.Fatalf("unexpected cfg %+v", cfg)
+	}
+	// The ranked rules the wizard asks for.
+	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || cfg.DefaultLobbyMode != "queue" {
+		t.Fatalf("ranked rules: best of %d, %s; lobby mode %q", cfg.RankedBestOf, cfg.RankedRules, cfg.DefaultLobbyMode)
 	}
 	// A server key typed in stays, but the wizard warns about Nakama's own.
 	if !strings.Contains(out.String(), `WARNING: server_key in `+resolveServerPath(path)+` is Nakama's default, "defaultkey"`) {
@@ -479,6 +483,8 @@ func TestNakamaServerYAML(t *testing.T) {
 runtime:
   path: "C:\\Games\\My \"Game\"\\nakama\\modules"
   http_key: "httpkey"
+  env:
+    - "IKEMEN_RANKED_RULES={\"default\":{\"best_of\":3,\"switch_sides\":false,\"winner_keeps_selection\":false}}"
 session:
   encryption_key: "sessionkey"
   refresh_encryption_key: "refreshkey"

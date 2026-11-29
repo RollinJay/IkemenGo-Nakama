@@ -2187,6 +2187,10 @@ func pickLoopbackRollbackPort(hostPort int) (int, error) {
 }
 
 func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, error) {
+	// The rules for this session (netplay_rules.go); a script's are used
+	// once.
+	rules, rulesSource, expectServerRules := s.sessionMatchRules(nc)
+	s.pendingMatchRules, s.pendingMatchRulesSource = nil, ""
 	if s.netplayOverride.Active {
 		return s.currentReplayHeader(), nil
 	}
@@ -2206,6 +2210,15 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	}
 	localFingerprint := s.currentContentFingerprint()
 	localRollbackPort := s.cfg.Netplay.Rollback.Port
+
+	if nc.host && !rules.Empty() {
+		// The host sends the session's rules in place of its own options;
+		// the guest, of any version, applies them as host settings.
+		if localHost, err = rules.hostSettings(&s.cfg); err != nil {
+			return nil, err
+		}
+		log.Printf("Netplay sync config: the %s rules apply: %s", rulesSource, rules)
+	}
 
 	if nc.host {
 		hostPayload := SyncHandshake{
@@ -2268,6 +2281,15 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	}
 	log.Printf("Netplay sync config host->peer received: strict=%d host=%d fingerprint=%q",
 		len(hostPayload.Strict), len(hostPayload.Host), hostPayload.ContentFingerprint)
+	if expectServerRules {
+		// The host applies the server's ranked rules; the matchmaker pairs
+		// only games that do (ranked_gen), so a difference means a changed
+		// game. The session goes on with the host's settings, which both
+		// games must share.
+		if diff := rules.differences(&s.cfg, hostPayload.Host); len(diff) > 0 {
+			log.Printf("Netplay sync config: the host does not apply the server's ranked rules: %s", strings.Join(diff, ", "))
+		}
+	}
 
 	guestPayload := SyncHandshake{
 		SyncVersion:        syncConfigVersion,
