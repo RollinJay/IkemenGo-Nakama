@@ -38,6 +38,38 @@ check(near(g, 20.48) and near(l, 16), "small upset: +%.2f -%.2f", g, l)
 g, l = changes(1000, 1600)
 check(near(g, 31.02) and near(l, 16), "big upset: +%.2f -%.2f", g, l)
 
+-- A near-equal upset (1000 beats 1001): the loser loses 16, as between
+-- equals; the rule has no jump at equal ratings.
+g, l = changes(1000, 1001)
+check(near(g, 16.05) and near(l, 16), "near-equal upset: +%.2f -%.2f", g, l)
+
+-- Rating inflation (nakama/README.md, Claims and ratings): with players who
+-- win as often as their ratings predict, the underdog breaks even on
+-- average and the favourite gains K * p * (1/2 - p), p the underdog's
+-- expected score: about 2 points a set at 200 apart, 0.5 at 600.
+local function expected(fav, under)
+    local p = 1 / (1 + math.pow(10, (fav - under) / 400))
+    local ug, fl = changes(under, fav) -- the underdog wins (p)
+    local fg, ul = changes(fav, under) -- the favourite wins (1 - p)
+    return (1 - p) * fg - p * fl, p * ug - (1 - p) * ul
+end
+local fav, under = expected(1200, 1000)
+check(near(fav, 2.00) and near(under, 0), "200 apart: favourite %+.3f, underdog %+.3f a set", fav, under)
+fav, under = expected(1600, 1000)
+check(math.abs(fav - 0.46) < 0.01 and near(under, 0), "600 apart: favourite %+.3f, underdog %+.3f a set", fav, under)
+
+-- Two players who take turns winning (each win an upset) both gain: about
+-- 0.7 points a set together.
+local a, b = 1000, 1000
+for i = 1, 100 do
+    if a <= b then
+        local ga, lb = changes(a, b); a, b = a + ga, b - lb
+    else
+        local gb, la = changes(b, a); a, b = a - la, b + gb
+    end
+end
+check(a + b > 2060 and a + b < 2080, "taking turns, 100 sets: %.1f + %.1f", a, b)
+
 -- upset_loss = "elo": classic Elo, the loser loses what the winner gains.
 local classic = { k_factor = 32, rating_scale = 400, upset_loss = "elo" }
 g, l = changes(1000, 1600, classic)
