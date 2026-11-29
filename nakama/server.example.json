@@ -34,6 +34,7 @@
     "dizzy": false,
     "red_life": true
   },
+  "ranked_upset_rule": false,
   "lobby_max_games": 3,
   "database_dsn": "",
   "log_file": "save/logs/nakama-server.log"

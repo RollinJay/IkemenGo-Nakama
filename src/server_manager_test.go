@@ -30,7 +30,7 @@ func TestNormalizeServerConfig(t *testing.T) {
 }
 
 func TestServerWizardWritesJSON(t *testing.T) {
-	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\nqueue\n3\n\nlogs/server.log\n")
+	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\ny\nqueue\n3\n\nlogs/server.log\n")
 	var out bytes.Buffer
 	path := t.TempDir() + "/server.json"
 	old := sys.baseDir
@@ -50,8 +50,8 @@ func TestServerWizardWritesJSON(t *testing.T) {
 		t.Fatalf("unexpected cfg %+v", cfg)
 	}
 	// The ranked rules the wizard asks for.
-	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || cfg.DefaultLobbyMode != "queue" {
-		t.Fatalf("ranked rules: best of %d, %s; lobby mode %q", cfg.RankedBestOf, cfg.RankedRules, cfg.DefaultLobbyMode)
+	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || !cfg.RankedUpsetRule || cfg.DefaultLobbyMode != "queue" || cfg.LogFile != "logs/server.log" {
+		t.Fatalf("ranked rules: best of %d, %s, upset rule %v; lobby mode %q; log %q", cfg.RankedBestOf, cfg.RankedRules, cfg.RankedUpsetRule, cfg.DefaultLobbyMode, cfg.LogFile)
 	}
 	// A server key typed in stays, but the wizard warns about Nakama's own.
 	if !strings.Contains(out.String(), `WARNING: server_key in `+resolveServerPath(path)+` is Nakama's default, "defaultkey"`) {
@@ -500,6 +500,38 @@ console:
 `
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The upset rule of a profile goes to the modules as IKEMEN_RATING, after
+// the ranked rules; without it, the file has no IKEMEN_RATING and the
+// modules' own setting (classic Elo) or the host's own file decides.
+func TestNakamaServerYAMLUpsetRule(t *testing.T) {
+	cfg := testServerConfig()
+	if got := string(nakamaServerYAML(cfg, "modules")); strings.Contains(got, "IKEMEN_RATING") {
+		t.Fatalf("IKEMEN_RATING without the upset rule:\n%s", got)
+	}
+	cfg.RankedUpsetRule = true
+	got := string(nakamaServerYAML(cfg, "modules"))
+	want := `  env:
+    - "IKEMEN_RANKED_RULES={\"default\":{\"best_of\":3,\"switch_sides\":false,\"winner_keeps_selection\":false}}"
+    - "IKEMEN_RATING={\"default\":{\"upset_loss\":\"regular\"}}"
+session:
+`
+	if !strings.Contains(got, want) {
+		t.Fatalf("got\n%s\nwant it to hold\n%s", got, want)
+	}
+	// The profile keeps it.
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := saveIkemenServerConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadIkemenServerConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.RankedUpsetRule {
+		t.Fatalf("ranked_upset_rule was not kept")
 	}
 }
 

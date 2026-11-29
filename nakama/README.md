@@ -682,7 +682,7 @@ ikemen rating: ratings: upset rule (the favourite loses at most K / 2)
 ikemen rating: ratings: classic Elo (IKEMEN_RATING is not set)
 ```
 
-Nakama reads `runtime.env` when it starts, so a change takes a restart, and it changes only the sets settled after it.
+Nakama reads `runtime.env` when it starts, so a change takes a restart, and it changes only the sets settled after it. `Ikemen_GO -server` writes the value when its profile has `ranked_upset_rule` (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)).
 
 ### Storage
 
@@ -1356,6 +1356,7 @@ Ikemen_GO -server -server-config save/server.json
 | `mfa_key` | `mfa.storage_encryption_key`, and the console's | A random key. |
 | `nakama_modules` | `runtime.path` | `nakama/modules`, this fork's server modules; a relative path starts in Nakama's working directory (`working_dir`, or the game's folder). |
 | `ranked_best_of`, `ranked_switch_sides`, `winner_keeps_selection`, `ranked_rules` | `runtime.env` `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)) | The set length (3, the wizard asks), side switching and winner-keeps-selection, and `ranked_rules`: an object with the match rules (`rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`, each optional, the built-in value when left out; the wizard asks for `rounds` and `time`, 0 leaving them out). Values out of range are clamped when the profile loads. |
+| `ranked_upset_rule` | `runtime.env` `IKEMEN_RATING` (see [Rating settings](#rating-settings)) | `true` turns on the upset rule for every game: `IKEMEN_RATING={"default":{"upset_loss":"regular"}}` (the wizard asks). `false`, the default, writes no `IKEMEN_RATING`: classic Elo, unless your own Nakama configuration file sets it. |
 
 `-server` launches the configured Nakama executable as a child process, forwards its stdout/stderr, and can append to a configured log file (mode 600). It hands Nakama the settings above in a file of its own, `save/server-nakama.yml`, and the profile's database (`database_dsn`), whose address holds the database's password, in another, `save/server-nakama-database.yml`, which it removes when the profile names no database. It writes both each time it starts Nakama, with mode 600, so the secrets and the database's password stay off Nakama's command line, which other programs on the computer can read, and out of the command line `-server` prints. Nakama reads `save/server-nakama.yml` first, then the Nakama configuration file of your own that `nakama_config` names, if it exists, which overrides it, and the database file last, which overrides both. The profile's ports, server key and bind address come as command-line flags, which override all three, and `extra_args` come last.
 

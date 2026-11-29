@@ -77,8 +77,13 @@ type IkemenServerConfig struct {
 	// rules above they are the server's ranked rules, which -server hands
 	// the modules as IKEMEN_RANKED_RULES (rankedRulesEnv): players' own
 	// options never change ranked play.
-	RankedRules   NetplayMatchRules `json:"ranked_rules"`
-	LobbyMaxGames int               `json:"lobby_max_games"`
+	RankedRules NetplayMatchRules `json:"ranked_rules"`
+	// The upset rule of the ratings: true makes the loser of an upset (the
+	// winner was rated lower) lose at most what a loss between equals
+	// costs, which -server hands the modules as IKEMEN_RATING
+	// (ratingEnv); false leaves the modules' own setting, classic Elo.
+	RankedUpsetRule bool `json:"ranked_upset_rule"`
+	LobbyMaxGames   int  `json:"lobby_max_games"`
 }
 
 // serverSecrets are the profile's secrets, with Nakama's own default for
@@ -479,6 +484,9 @@ func runServerWizard(in io.Reader, out io.Writer, path string) error {
 	if cfg.RankedRules.Time, err = promptOptionalInt(reader, out, "Ranked round time (-1: none, 0: 99, the default)", cfg.RankedRules.Time); err != nil {
 		return err
 	}
+	if cfg.RankedUpsetRule, err = promptBool(reader, out, "Ranked upset rule (the favourite loses at most a regular loss; ratings slowly rise)", cfg.RankedUpsetRule); err != nil {
+		return err
+	}
 	if cfg.DefaultLobbyMode, err = promptLine(reader, out, "Default lobby mode", cfg.DefaultLobbyMode); err != nil {
 		return err
 	}
@@ -600,15 +608,19 @@ func nakamaDatabaseYAML(dsn string) []byte {
 // nakamaServerYAML is the settings file -server hands Nakama first: the
 // profile's secrets, which stay off Nakama's command line (other programs on
 // the computer can read it), the console's address and user, the modules'
-// folder, and the ranked rules (runtime.env IKEMEN_RANKED_RULES; Nakama
-// merges the runtime.env lists of all its settings files, so the host's own
-// file can add other values).
+// folder, the ranked rules (runtime.env IKEMEN_RANKED_RULES) and, when the
+// profile turns it on, the upset rule (IKEMEN_RATING). Nakama merges the
+// runtime.env lists of all its settings files, so the host's own file can
+// add other values.
 func nakamaServerYAML(c IkemenServerConfig, modules string) []byte {
 	var b strings.Builder
 	b.WriteString("# Nakama's settings from an IKEMEN GO server profile, written by Ikemen_GO -server\n")
 	b.WriteString("# each time it starts Nakama: change the profile, not this file.\n")
 	fmt.Fprintf(&b, "runtime:\n  path: %s\n  http_key: %s\n", yamlQuote(modules), yamlQuote(c.HTTPKey))
 	fmt.Fprintf(&b, "  env:\n    - %s\n", yamlQuote("IKEMEN_RANKED_RULES="+rankedRulesEnv(c)))
+	if env := ratingEnv(c); env != "" {
+		fmt.Fprintf(&b, "    - %s\n", yamlQuote("IKEMEN_RATING="+env))
+	}
 	fmt.Fprintf(&b, "session:\n  encryption_key: %s\n  refresh_encryption_key: %s\n", yamlQuote(c.SessionKey), yamlQuote(c.RefreshKey))
 	fmt.Fprintf(&b, "mfa:\n  storage_encryption_key: %s\n", yamlQuote(c.MFAKey))
 	fmt.Fprintf(&b, "console:\n  address: %s\n  username: %s\n  password: %s\n  signing_key: %s\n",
@@ -626,6 +638,18 @@ func rankedRulesEnv(c IkemenServerConfig) string {
 	entry["switch_sides"] = c.RankedSwitchSides
 	entry["winner_keeps_selection"] = c.WinnerKeepsSelection
 	b, _ := json.Marshal(map[string]any{"default": entry})
+	return string(b)
+}
+
+// ratingEnv is the profile's rating settings as the modules read them
+// (IKEMEN_RATING, nakama/modules/ikemen_rating.lua), or "" when the profile
+// leaves them to the modules (classic Elo, unless the host's own Nakama
+// settings set IKEMEN_RATING).
+func ratingEnv(c IkemenServerConfig) string {
+	if !c.RankedUpsetRule {
+		return ""
+	}
+	b, _ := json.Marshal(map[string]any{"default": map[string]any{"upset_loss": "regular"}})
 	return string(b)
 }
 
