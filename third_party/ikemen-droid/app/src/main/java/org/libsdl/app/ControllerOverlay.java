@@ -202,9 +202,9 @@ public class ControllerOverlay extends RelativeLayout {
                 float my = event.getY(i);
 
                 if (movePId == leftJoyPointerId) {
-                    updateJoystickLogic(findViewById(R.id.left_analog), mx, my);
+                    moveJoystick(findViewById(R.id.left_analog), mx, my);
                 } else if (movePId == rightJoyPointerId) {
-                    updateJoystickLogic(findViewById(R.id.right_analog), mx, my);
+                    moveJoystick(findViewById(R.id.right_analog), mx, my);
                 } else {
                     Set<Integer> currentButtons = getButtonsAt(mx, my);
                     Set<Integer> lastButtons = pointerStates.get(movePId);
@@ -229,6 +229,15 @@ public class ControllerOverlay extends RelativeLayout {
 
         updateDpadState(event);
         return true;
+    }
+
+    // A finger on stick v moved to x, y. A stick hidden since the finger
+    // went down (On-screen Sticks turned off, or a panel) stays centred, as
+    // setButtonsShown left it, the finger still its own, as on iOS.
+    private void moveJoystick(View v, float x, float y) {
+        if (v != null && v.getVisibility() == View.VISIBLE) {
+            updateJoystickLogic(v, x, y);
+        }
     }
 
     private void updateJoystickLogic(View v, float x, float y) {
@@ -606,19 +615,18 @@ public class ControllerOverlay extends RelativeLayout {
             reloadCustom();
         }
         // The analog sticks only when the game asks for them, and never on
-        // a panel, where its buttons go. Hidden, a finger holding one lets
-        // go of it.
+        // a panel, where its buttons go. Hidden, one a finger holds is
+        // centred, and that finger stays on it, playing nothing and pressing
+        // no button, until it lifts (moveJoystick), as on iOS.
         int sticks = sticksShown && !TouchPanels.isPanel(layout) ? View.VISIBLE : View.INVISIBLE;
         findViewById(R.id.left_analog).setVisibility(sticks);
         findViewById(R.id.right_analog).setVisibility(sticks);
         if (sticks != View.VISIBLE) {
             if (leftJoyPointerId != -1) {
                 resetJoystick(findViewById(R.id.left_analog));
-                leftJoyPointerId = -1;
             }
             if (rightJoyPointerId != -1) {
                 resetJoystick(findViewById(R.id.right_analog));
-                rightJoyPointerId = -1;
             }
         }
         placeStart(slot);
