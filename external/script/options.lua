@@ -74,6 +74,9 @@ function options.f_precision(v, decimal)
 	return tonumber(string.format(decimal, v))
 end
 
+-- Changes the open options screen made, from before (see options.f_trackChanges).
+local changes = nil -- {list = {{key, value before}}, seen = {[lowercase key] = true}}
+
 --- Save the current configuration to the config file and handle common file modifications
 local t_commonFilesOriginal = gameOption('Common')
 function options.f_saveCfg(reload)
@@ -94,6 +97,216 @@ function options.f_saveCfg(reload)
 	for _, k in ipairs({'Air', 'Cmd', 'Const', 'States', 'Fx', 'Modules', 'Lua'}) do
 		modifyGameOption('Common.' .. k, t_commonFiles[k][k:lower()] or {})
 	end
+	-- what is on disk now stays if the screen is then left without saving
+	if changes ~= nil then
+		options.f_trackChanges()
+		changes.modified, changes.needReload = false, false
+	end
+end
+
+--- Return Without Saving puts back what the screen changed. While a main
+-- options screen (Options, or the netplay settings screen) is open, the
+-- first change to each game option records the value it had before, and
+-- the key and joystick bindings of every player (Keys_Pn, Joystick_Pn) are
+-- kept as they were when it opened: Key Config applies its changes at once,
+-- and Input Settings' Default and Players change them from the engine,
+-- out of this wrapper's sight. Save and Return keeps the changes; Return
+-- Without Saving, or leaving with the cancel key, puts it all back, so a
+-- discarded change is not used for the rest of the session or written by
+-- a later save. The select screen's pop-up saves as it goes and records
+-- nothing. Common.* is left out: options.f_saveCfg puts it back itself.
+local modifyGameOptionRaw = modifyGameOption
+function modifyGameOption(key, value, ...)
+	if changes ~= nil and type(key) == 'string' then
+		local k = key:lower()
+		if not changes.seen[k] and k:sub(1, 7) ~= 'common.' then
+			local ok, old = pcall(gameOption, key)
+			if ok then
+				changes.seen[k] = true
+				table.insert(changes.list, {key, old})
+			end
+		end
+	end
+	return modifyGameOptionRaw(key, value, ...)
+end
+
+-- The bindings sections of players 1 to Config.Players, copied. (Asking
+-- gameOption for a section that isn't there makes an empty one, which would
+-- keep setPlayers from giving that player default bindings later.)
+local function f_bindingsSnapshot()
+	local t = {}
+	for _, cfgType in ipairs({'Keys', 'Joystick'}) do
+		for n = 1, gameOption('Config.Players') do
+			local section = cfgType .. '_P' .. n
+			local ok, c = pcall(gameOption, section)
+			if ok and type(c) == 'table' then
+				local copy = {}
+				for field, v in pairs(c) do
+					if type(v) ~= 'table' then
+						copy[field] = v
+					end
+				end
+				t[section] = copy
+			end
+		end
+	end
+	return t
+end
+
+-- Starts recording changes (a main options screen opened, or it saved).
+-- What was pending when the screen opened (e.g. a remap from the pause
+-- menu's Key Config, saved by the next Save and Return) stays pending after
+-- a discard.
+function options.f_trackChanges()
+	changes = {list = {}, seen = {}, bindings = f_bindingsSnapshot(),
+		modified = options.modified, needReload = options.needReload}
+end
+
+-- Stops recording and keeps the changes (Save and Return).
+function options.f_keepChanges()
+	changes = nil
+end
+
+-- The save flags the screen leaves with, set again when it closes: an item
+-- whose submenu held Save and Return / Return Without Saving sets them after
+-- that submenu returns.
+local closeFlags = nil
+
+-- Shows the shader items' ticks and order as Video.ExternalShaders has them.
+local function f_shaderItemsRefresh()
+	local list = gameOption('Video.ExternalShaders') or {}
+	local isShader = {}
+	for _, v in ipairs(options.t_shaders or {}) do
+		isShader[v.path .. v.filename] = true
+	end
+	local items = {}
+	local function collect(m)
+		for name, sub in pairs(m.submenu or {}) do
+			if name == 'shaders' then
+				for _, v in ipairs(sub.items or {}) do
+					table.insert(items, v)
+				end
+			end
+			collect(sub)
+		end
+	end
+	collect(options.menu or {})
+	for _, v in ipairs(items) do
+		if isShader[v.itemname] then
+			local idx = nil
+			for k, name in ipairs(list) do
+				if name == v.itemname then
+					idx = k
+					break
+				end
+			end
+			v.selected = idx ~= nil
+			v.vardisplay = options.f_boolDisplay(v.selected, tostring(idx), '')
+		end
+	end
+end
+
+-- Stops recording and puts every recorded option and the bindings back,
+-- applies again those that act at once, and refreshes the shown values.
+function options.f_discardChanges()
+	if changes == nil then
+		return
+	end
+	local list, bindings = changes.list, changes.bindings
+	local modified, needReload = changes.modified, changes.needReload
+	changes = nil
+	local touched = {}
+	local rebind = false
+	for i = #list, 1, -1 do
+		local key, old = list[i][1], list[i][2]
+		local k = key:lower()
+		touched[k] = true
+		-- the bindings come back from the snapshot, after Players
+		if k:match('^keys_p%d') or k:match('^joystick_p%d') then
+			rebind = true
+		else
+			local ok, err = pcall(modifyGameOptionRaw, key, old)
+			if not ok then
+				print('options: could not put back ' .. key .. ': ' .. tostring(err))
+			end
+		end
+	end
+	local function was(prefix)
+		for k in pairs(touched) do
+			if k:sub(1, #prefix) == prefix then
+				return true
+			end
+		end
+		return false
+	end
+	-- Players first: it makes or drops the bindings sections.
+	if touched['config.players'] then
+		setPlayers()
+	end
+	rebind = rebind or touched['config.players'] or false
+	-- sections whose device (controller number, GUID, rumble) needs setting
+	-- again: those setPlayers made anew, and those whose device fields come
+	-- back changed (Input Settings' Default resets them)
+	local device = {}
+	for section, saved in pairs(bindings or {}) do
+		local ok, now = pcall(gameOption, section)
+		if touched['config.players'] then
+			device[section] = true
+		end
+		for field, v in pairs(saved) do
+			if not ok or type(now) ~= 'table' or now[field] ~= v then
+				if pcall(modifyGameOptionRaw, section .. '.' .. field, v) then
+					rebind = true
+					local f = field:lower()
+					if f == 'joystick' or f == 'guid' or f == 'rumbleon' then
+						device[section] = true
+					end
+				end
+			end
+		end
+	end
+	if rebind then
+		options.f_setKeyConfig('Keys')
+		if getCommandLineValue("-nojoy") == nil then
+			options.f_setKeyConfig('Joystick')
+		end
+		-- the device each player reads, where Default or Players reset it
+		-- (left alone otherwise: on macOS the engine swaps pads by GUID)
+		for section in pairs(device) do
+			local cfgType, n = section:match('^(%a+)_P(%d+)$')
+			local ok, c = pcall(gameOption, section)
+			if n ~= nil and ok and type(c) == 'table' and tonumber(n) <= gameOption('Config.Players') then
+				if cfgType == 'Joystick' then
+					pcall(setKeyConfigDevice, tonumber(n), true, c.Joystick, c.GUID, c.RumbleOn)
+				else
+					pcall(setKeyConfigDevice, tonumber(n), false, c.Joystick)
+				end
+			end
+		end
+	end
+	if touched['video.fullscreen'] then
+		toggleFullscreen(gameOption('Video.Fullscreen'))
+	end
+	if touched['video.vsync'] then
+		toggleVSync(gameOption('Video.VSync'))
+	end
+	if was('sound.') then
+		updateVolume()
+	end
+	if touched['config.lifebar'] then
+		reloadFightScreen()
+	end
+	for _, v in ipairs(options.t_vardisplayPointers or {}) do
+		if options.t_vardisplay[v.itemname] ~= nil then
+			v.vardisplay = options.f_vardisplay(v.itemname)
+		end
+	end
+	if touched['video.externalshaders'] then
+		f_shaderItemsRefresh()
+	end
+	options.modified = modified or false
+	options.needReload = needReload or false
+	closeFlags = {options.modified, options.needReload}
 end
 
 --;===========================================================
@@ -1718,19 +1931,20 @@ options.t_itemname = {
 			if options.modified then
 				options.f_saveCfg(options.needReload)
 			end
+			options.f_keepChanges()
+			options.modified = false
+			closeFlags = {false, false}
 			fadeOutInit(motif.option_info.fadeout.FadeData)
 			main.close = true
 			--return false
 		end
 		return true
 	end,
-	--Return Without Saving
+	--Return Without Saving: what this screen changed is put back
 	['return'] = function(t, item, cursorPosY, moveTxt)
 		if getInput(-1, motif.option_info.menu.done.key) then
 			sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
-			if options.needReload then
-				main.f_warning(motif.warning_info.text.text.noreload, motif.option_info, motif.optionbgdef)
-			end
+			options.f_discardChanges()
 			fadeOutInit(motif.option_info.fadeout.FadeData)
 			main.close = true
 			--return false
@@ -1744,6 +1958,7 @@ options.t_itemname = {
 			if options.modified then
 				options.f_saveCfg(options.needReload)
 			end
+			options.modified = false
 		end
 		return true
 	end,
@@ -1764,6 +1979,8 @@ function options.f_createMenu(tbl, bool_main)
 			fadeInInit(motif.option_info.fadein.FadeData)
 			playBgm({source = "motif.option"})
 			main.close = false
+			options.f_trackChanges()
+			closeFlags = nil
 		end
 		while true do
 			if tbl.reset then
@@ -1785,20 +2002,25 @@ function options.f_createMenu(tbl, bool_main)
 				textImgReset(motif.option_info.title.TextSpriteData)
 				textImgSetText(motif.option_info.title.TextSpriteData, tbl.title)
 				if main.close then
-					bgReset(motif[main.background].BGDef)
-					fadeInInit(motif[main.group].fadein.FadeData)
-					playBgm({source = "motif.title", interrupt = true})
-					main.close = false
+					-- A Save and Return / Return Without Saving item in a
+					-- submenu closes the whole screen: the submenu just leaves,
+					-- and the main screen it is in closes after it.
+					if bool_main then
+						bgReset(motif[main.background].BGDef)
+						fadeInInit(motif[main.group].fadein.FadeData)
+						playBgm({source = "motif.title", interrupt = true})
+						main.close = false
+						if closeFlags ~= nil then
+							options.modified, options.needReload = closeFlags[1], closeFlags[2]
+							closeFlags = nil
+						end
+					end
 					break
 				elseif esc() or getInput(-1, motif.option_info.menu.cancel.key) then
 					sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
 					if bool_main then
-						if options.modified then
-							--options.f_saveCfg(options.needReload)
-						end
-						if options.needReload then
-							main.f_warning(motif.warning_info.text.text.noreload, motif.option_info, motif.optionbgdef)
-						end
+						-- leaving with the cancel key is Return Without Saving
+						options.f_discardChanges()
 						fadeOutInit(motif.option_info.fadeout.FadeData)
 						main.close = true
 					else
@@ -1833,6 +2055,12 @@ function options.f_createMenu(tbl, bool_main)
 					end
 				end
 			end
+		end
+		-- however the screen was left (e.g. a screenpack's own Back item),
+		-- stop recording: what wasn't put back stays, as it always did
+		if bool_main then
+			options.f_keepChanges()
+			closeFlags = nil
 		end
 	end
 end

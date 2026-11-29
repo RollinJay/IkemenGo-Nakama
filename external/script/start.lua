@@ -3402,6 +3402,9 @@ function start.f_selectPopupOptions(name)
 	end
 	main.f_menuSnap(motif.option_info)
 	sub.loop()
+	-- a Save and Return / Return Without Saving item in the submenu only
+	-- leaves it here: the select screen stays
+	main.close = false
 	if options.modified then
 		options.f_saveCfg(false)
 		options.modified = false

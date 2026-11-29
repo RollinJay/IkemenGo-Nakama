@@ -6596,6 +6596,46 @@ func systemScriptInit(l *lua.LState) {
 		sys.uiResetTokenGuard()
 		return 0
 	})
+	luaRegister(l, "setKeyConfigDevice", func(l *lua.LState) int {
+		/*Set which device a player's bindings read, as config.ini has it:
+		the controller number and, for joystick bindings, the controller's
+		GUID and rumble. setKeyConfig sets only the buttons; the options
+		screen calls this too when it puts discarded bindings back.
+		@function setKeyConfigDevice
+		@tparam int playerNo Player number (1-based).
+		@tparam boolean joystick `true` for the joystick bindings, `false` for the keyboard's.
+		@tparam int controllerId The controller number (`Joystick` in config.ini).
+		@tparam[opt] string guid The controller's GUID (joystick bindings).
+		@tparam[opt] boolean rumbleOn Rumble (joystick bindings).*/
+		pn := int(numArg(l, 1))
+		joystick := boolArg(l, 2)
+		cfgs := sys.keyConfig
+		if joystick {
+			cfgs = sys.joystickConfig
+		}
+		if pn < 1 || pn > len(cfgs) {
+			return 0
+		}
+		joy := int(numArg(l, 3))
+		if joy < -1 || joy > len(sys.joystickConfig) {
+			l.RaiseError("\nInvalid controller number: %v\n", joy)
+		}
+		kc := &cfgs[pn-1]
+		kc.Joy = joy
+		if joystick {
+			if !nilArg(l, 4) {
+				kc.GUID = strArg(l, 4)
+			}
+			// config.ini's RumbleOn may come back as a number or a bool
+			switch v := l.Get(5).(type) {
+			case lua.LBool:
+				kc.rumbleOn = bool(v)
+			case lua.LNumber:
+				kc.rumbleOn = v != 0
+			}
+		}
+		return 0
+	})
 	luaRegister(l, "setLastInputController", func(l *lua.LState) int {
 		/*Set the last UI input controller.
 		@function setLastInputController
