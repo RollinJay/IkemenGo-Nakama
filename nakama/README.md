@@ -460,7 +460,7 @@ The window is mutual whichever ticket's query Nakama checks (`matchmaker.rev_pre
 
 So a near player is never paired with someone outside their window, even when it is an open player's ticket that Nakama checks, and two open players meet whatever their levels. An older server ignores `elo_scope`: every search is near, with the window the game sends (100).
 
-A server can make beating a much stronger player worth more: see the upset rule in [Claims and ratings](#claims-and-ratings).
+A server can make losing to a much weaker player cost less (at most K / 2): see the upset rule in [Claims and ratings](#claims-and-ratings).
 
 ### Netcode
 
