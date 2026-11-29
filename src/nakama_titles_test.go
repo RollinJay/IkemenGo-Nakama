@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 const hdbzLevelsWithTitles = `{"default": {"start": 9001, "top": 1000000000, "label": "Power level",
@@ -198,15 +200,28 @@ function player(id, elo, wins)
         { rating = elo, wins = wins, losses = 0, games = wins })
 end
 function ctx_of(user)
-    return { user_id = user, username = user, env = { IKEMEN_LEVELS = levels_env } }
+    return { user_id = user, username = user, env = { IKEMEN_LEVELS = levels_env, IKEMEN_RATING = rating_env } }
 end
 function decode(text) return nk.json_decode(text) end
 `
 
 func loadRatingLua(t *testing.T, levelsEnv string) *relayLua {
 	t.Helper()
+	return loadRatingLuaWith(t, levelsEnv, "")
+}
+
+// loadRatingLuaWith is loadRatingLua on a server whose runtime.env also has
+// IKEMEN_RATING = ratingEnv (when not empty), at its start (run_once, whose
+// env has only that) and in every context (ctx_of).
+func loadRatingLuaWith(t *testing.T, levelsEnv, ratingEnv string) *relayLua {
+	t.Helper()
 	m := loadRelayLua(t)
-	m.l.SetGlobal("run_once_env", m.l.NewTable())
+	env := m.l.NewTable()
+	if ratingEnv != "" {
+		env.RawSetString("IKEMEN_RATING", lua.LString(ratingEnv))
+		m.l.SetGlobal("rating_env", lua.LString(ratingEnv))
+	}
+	m.l.SetGlobal("run_once_env", env)
 	m.run(t, "levels_env = [=["+levelsEnv+"]=]")
 	m.run(t, ratingLuaPrelude)
 	return m

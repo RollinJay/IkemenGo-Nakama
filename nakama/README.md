@@ -460,7 +460,7 @@ The window is mutual whichever ticket's query Nakama checks (`matchmaker.rev_pre
 
 So a near player is never paired with someone outside their window, even when it is an open player's ticket that Nakama checks, and two open players meet whatever their levels. An older server ignores `elo_scope`: every search is near, with the window the game sends (100).
 
-Beating a much stronger player is worth it: see the upset rule in [Claims and ratings](#claims-and-ratings).
+A server can make beating a much stronger player worth more: see the upset rule in [Claims and ratings](#claims-and-ratings).
 
 ### Netcode
 
@@ -576,9 +576,11 @@ The answer is `{accepted, settled, status, match_id}`, with, once the set is set
 
 A claim sent again with the same winner is answered as the first was. When both claims name the same winner, the set settles: one storage transaction writes a settlement marker (`ikemen_settlement/<set ID>`, only if it does not exist yet), both players' new Elo ratings and the set's record, so claims sent at the same time, or a claim and a moderator's settlement at the same time, change the ratings once. Then the server writes both players' entries on the game's leaderboard and sends each player a notification with their level before and after the set (see [Levels](#levels)); neither can undo the settlement, and their failures are logged. When the claims differ, the set is disputed, and both players are told so. The second claim is due within `IKEMEN_RANKED_CLAIM_MINUTES` (15 by default) of the set's end; the server checks this when it next reads the set (for a claim or for the moderators' list), and a set whose session never reported its end (the server stopped meanwhile) times out 24 hours after it was created.
 
-The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400 (`GAME_CONFIG` in `ikemen_rating.lua` changes them per game, an entry taking what it leaves out from `DEFAULTS`; the matchmaker reads the ratings with the same settings).
+The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400 (`GAME_CONFIG` in `ikemen_rating.lua` changes them per game, an entry taking what it leaves out from `DEFAULTS`; the matchmaker reads the ratings with the same settings). By default they are classic Elo: the winner of a set gains K × (1 − the winner's expected score), 16 between equal players and more the stronger the loser was (up to 32), and the loser loses the same amount. For example 1000 beating 1600: +31.0 and −31.0; 1200 beating 1000: +7.7 and −7.7. The points on the ladder stay the same.
 
-The winner of a set gains the Elo amount, K × (1 − the winner's expected score): 16 between equal players, more the stronger the loser was (up to 32). The loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger; sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (plain Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So upsets add points to the ladder, and a strong player who meets an open searcher risks no more than any loss. What that does to the ratings over time: every upset creates K × (½ − the winner's expected score) points (up to 16) that no one loses; when players win as often as their ratings predict, the underdog of a pairing breaks even on average while the favourite gains 1.6 to 2 points a set at 100 to 250 apart (1.2 at 400, 0.5 at 600), so ratings, and above all the top of the ladder, slowly rise; and two players who take turns winning (each win then an upset) both gain, about 0.7 points a set together. Moderators who see such a pair can void their sets. `upset_loss = "elo"` in a game's `GAME_CONFIG` entry makes upsets symmetric again (`"regular"`, the default, is the rule above). The levels, titles and notifications follow from the new ratings. `games`, `wins` and `losses` count sets. The matchmaker pairs ranked players by the rating stored on the server, not by the one the client sends. Players see a level computed from their rating, which each server sets (see [Levels](#levels)).
+**The upset rule.** A server's runner can turn it on with `IKEMEN_RATING` (see [Rating settings](#rating-settings)), for every game or for some. The winner still gains the Elo amount. But the loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger. Sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (classic Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So beating a much stronger player earns a lot, and a strong player who meets an open searcher risks no more than any loss. What the rule does to the ratings over time: every upset creates K × (½ − the winner's expected score) points (up to 16) that no one loses. When players win as often as their ratings predict, the underdog of a pairing breaks even on average, while the favourite gains 1.6 to 2 points a set at 100 to 250 apart (1.2 at 400, 0.5 at 600). So ratings, and above all the top of the ladder, slowly rise. Two players who take turns winning (each win then an upset) both gain, about 0.7 points a set together; moderators who see such a pair can void their sets. Turning the rule off again keeps the ratings as they are: it only changes the sets settled after the next start.
+
+The levels, titles and notifications follow from the new ratings. `games`, `wins` and `losses` count sets. The matchmaker pairs ranked players by the rating stored on the server, not by the one the client sends. Players see a level computed from their rating, which each server sets (see [Levels](#levels)).
 
 The first version's fields still work: `result` (1: the caller won, 0: the caller lost) in place of `winner`, `opponent_id` and `game` (checked against the set when given) and `replay_hash` (claims whose hashes differ disagree).
 
@@ -615,6 +617,7 @@ The ranked settings are Nakama runtime environment values (`runtime.env` in Naka
 | `IKEMEN_RANKED_REPLAY_DAYS` | 30 | Days a replay is kept. 0 keeps none: the sessions do not keep the streams. |
 | `IKEMEN_RANKED_REPLAY_MAX_BYTES` | 16777216 | The most bytes of stream messages kept per player and set. |
 | `IKEMEN_RANKED_RULES` | The built-in rules | The rules of ranked sets and their matches (see [Ranked rules](#ranked-rules)). |
+| `IKEMEN_RATING` | Classic Elo | How a ranked set changes the ratings: classic Elo, or the upset rule (see [Rating settings](#rating-settings)). |
 
 The levels that players see for their ratings are another runtime environment value, `IKEMEN_LEVELS` (see [Level settings](#level-settings)).
 
@@ -650,6 +653,36 @@ How they reach the games:
 Ranked generations: a game that applies the server's rules sends `ranked_client = 2`, outside its query; the hook gives each ranked ticket `ranked_gen` (`2`, or `1` for an older game) and adds it to the query, so the two generations are not paired in ranked and the host of a ranked session always applies the rules. An older game still plays by the server's set length, side switching and winner-keeps-selection, which it reads from the tickets.
 
 On an older server (no `ranked_rules` in the tickets), a game plays the set rules that the first ticket carries and the host's own match options, as before. The `Netplay.Ranked` keys of the configuration file are no longer used and are not in the Netplay Settings screen; they stay in the file, with their sync tags, because games compare the list of host settings when a session starts and would refuse older games without them. A screenpack that still lists their items shows them, without effect on ranked play.
+
+### Rating settings
+
+A ranked set changes the players' ratings by classic Elo unless the server's runner says otherwise (see [Claims and ratings](#claims-and-ratings)). `IKEMEN_RATING` in Nakama's `runtime.env` turns on the upset rule, without editing the modules. It is a JSON object with `default`, the setting of every game, and `games`, entries by game ID (as a server profile names it) that take what they leave out from `default`:
+
+```json
+{"default": {"upset_loss": "regular"},
+ "games": {"my_game": {"upset_loss": "elo"}}}
+```
+
+| Field | Values | Default |
+|---|---|---|
+| `upset_loss` | What the loser of an upset loses: `"elo"`, classic Elo (what the winner gains); `"regular"`, the upset rule (at most what a loss between equals costs, K / 2) | `"elo"` |
+
+For example, in a Nakama settings file of its own, say `rating.yml`:
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RATING={"default":{"upset_loss":"regular"}}'
+```
+
+`IKEMEN_RATING` wins over `DEFAULTS` and `GAME_CONFIG` in `ikemen_rating.lua`. The other Elo settings (starting rating, K-factor, scale) stay in `GAME_CONFIG`: changing the starting rating or the scale changes what every stored rating means. An unknown field, a value that is not `"elo"` or `"regular"` and a value that is not a JSON object are left out; the server logs them, and the settings in effect, when it starts, for example:
+
+```text
+ikemen rating: ratings: upset rule (the favourite loses at most K / 2)
+ikemen rating: ratings: classic Elo (IKEMEN_RATING is not set)
+```
+
+Nakama reads `runtime.env` when it starts, so a change takes a restart, and it changes only the sets settled after it.
 
 ### Storage
 
@@ -1178,8 +1211,8 @@ Commands (`nakama.lobbySend(kind, fields)`):
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings) and appends the mutual Elo window of the player's matching scope to the query (see [Ranked matching scope](#ranked-matching-scope)). It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
 - `ikemen_session.lua` — Nakama coordination match for matched players, signaling, and replay chunks; it does not simulate the fight. In a ranked session it records the next sets, notes a player who leaves before a set is decided, and keeps both players' replay streams, which it stores for moderators. It makes its two players' relay (`ikemen_relay.lua`).
 - `ikemen_lobby.lua` — authoritative lobbies of up to 8 members (see [Lobbies](#lobbies)): membership, settings, ready states, pairing and tournament scheduling, results, chat, room IDs, connection types and direct round trips, and the relay of the match being played to its spectators, with the catch-up for late ones; it delivers P2P signals only to the member they name, and makes the relay of the pairing playing now (`ikemen_relay.lua`). Its RPCs are `ikemen_lobby_create` (`{settings, game, build}` → `{match_id, code}`) and `ikemen_lobby_find` (`{code}` → `{match_id, code}`). Room IDs are stored as system-owned objects in the `ikemen_lobby_codes` collection and deleted when the lobby ends.
-- `ikemen_rating.lua` — per-game Elo storage, and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label}`) reads the caller's rating, and `ikemen_leaderboard` a game's leaderboard (see [Levels](#levels)).
-- `ikemen_levels.lua` — the levels players see for their ratings, from `IKEMEN_LEVELS` (see [Levels](#levels)), used by the rating module; it registers nothing itself, and logs the levels in effect when the server starts, with the ranked rules (Nakama runs only one `run_once` function per server).
+- `ikemen_rating.lua` — per-game Elo storage, with the server's rating settings from `IKEMEN_RATING` (see [Rating settings](#rating-settings)), and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label}`) reads the caller's rating, and `ikemen_leaderboard` a game's leaderboard (see [Levels](#levels)).
+- `ikemen_levels.lua` — the levels players see for their ratings, from `IKEMEN_LEVELS` (see [Levels](#levels)), used by the rating module; it registers nothing itself, and logs the levels in effect when the server starts, with the ranked rules (Nakama runs only one `run_once` function per server); it keeps that function's context, with which the rating module logs its settings when it loads.
 - `ikemen_match_rules.lua` — the server's ranked rules, from `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)), and the rules lobbies keep, used by the matchmaker and the lobby module; it registers nothing itself.
 - `ikemen_ranked.lua` — the ranked sets' records and their replays, shared by the modules above and the next one; it registers nothing itself.
 - `ikemen_moderation.lua` — the moderator RPCs `ikemen_ranked_list`, `ikemen_ranked_replay` and `ikemen_ranked_settle`, called with the runtime HTTP key (see [Moderator RPCs](#moderator-rpcs)).

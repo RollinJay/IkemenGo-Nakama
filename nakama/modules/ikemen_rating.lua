@@ -113,42 +113,217 @@ local levels = require("ikemen_levels")
 -- The Elo settings of each game: the rating a new player starts with, the
 -- K-factor, the scale and how much an upset costs the favourite. The
 -- matchmaker reads the ratings with these too. A game's entry takes what it
--- leaves out from DEFAULTS.
+-- leaves out from DEFAULTS. The server's runner can set upset_loss without
+-- editing this file: IKEMEN_RATING (below) wins over both tables.
 --
 -- upset_loss: what the loser of an upset loses (the winner was rated lower
 -- than the loser before the set). The winner always gains the Elo amount,
 -- K * (1 - expected score), which is large for a big upset (up to K).
---   "regular"  the loser loses only the regular amount, what a loss between
---              two equally rated players costs (K / 2), when the Elo amount
---              is larger; so beating a much stronger player earns a lot,
---              and the stronger player loses no more than any loss costs.
---   "elo"      classic, symmetric Elo: the loser loses what the winner gains.
+--   "elo"      classic, symmetric Elo: the loser loses what the winner
+--              gains. The default.
+--   "regular"  the upset rule: the loser loses only the regular amount,
+--              what a loss between two equally rated players costs (K / 2),
+--              when the Elo amount is larger; so beating a much stronger
+--              player earns a lot, and the stronger player loses no more
+--              than any loss costs. Upsets then add points that no one
+--              loses, so ratings slowly rise over time (nakama/README.md,
+--              Claims and ratings).
 -- Sets the favourite wins (and sets between equal ratings) are plain Elo
 -- either way.
 local DEFAULTS = {
     initial_rating = 1000,
     k_factor = 32,
     rating_scale = 400,
-    upset_loss = "regular",
+    upset_loss = "elo",
 }
 
 local GAME_CONFIG = {
-    -- ["my_game"] = { initial_rating = 1000, k_factor = 32, rating_scale = 400, upset_loss = "elo" },
+    -- ["my_game"] = { initial_rating = 1000, k_factor = 32, rating_scale = 400, upset_loss = "regular" },
 }
 
-local function config_for(game)
+-- Settings: IKEMEN_RATING in Nakama's runtime.env, a JSON object:
+--
+--   {"default": {"upset_loss": "regular"},
+--    "games": {"<game id>": {"upset_loss": "elo"}}}
+--
+--   default  the setting of every game without an entry of its own.
+--   games    entries of their own, by game id (the game a server profile
+--            names, as the game sends it in its tickets); what an entry
+--            leaves out comes from default.
+-- An entry has one field, upset_loss: "elo" or "regular" (above). The other
+-- Elo settings stay in the tables above: changing the starting rating or
+-- the scale changes what every stored rating means. An unknown field, a
+-- value that is not one of these and a value that is not a JSON object are
+-- left out; the server logs them, and the settings in effect, when it
+-- starts. Without IKEMEN_RATING, the tables above decide.
+local SETTINGS_FIELDS = { upset_loss = { elo = true, regular = true } }
+local GAME_ID_MAX = 114
+
+-- An entry of IKEMEN_RATING (where names it in messages): the fields with a
+-- valid value; what is wrong is added to problems.
+local function check_settings_entry(where, entry, problems)
+    local out = {}
+    if type(entry) ~= "table" then
+        problems[#problems + 1] = where .. " must be an object"
+        return out
+    end
+    for k, v in pairs(entry) do
+        local values = SETTINGS_FIELDS[k]
+        if values == nil then
+            problems[#problems + 1] = string.format("%s has an unknown field %s (it has upset_loss)", where, tostring(k))
+        elseif type(v) ~= "string" or not values[v] then
+            problems[#problems + 1] = string.format("%s.%s: %s is not a value of it (elo or regular)", where, k, tostring(v))
+        else
+            out[k] = v
+        end
+    end
+    return out
+end
+
+-- The settings of an IKEMEN_RATING value: {default = entry, games = {[game
+-- id] = entry}}, each entry holding only the fields it sets validly (a
+-- game's entry with default's under its own), and the problems found (a
+-- list of texts, sorted; empty when the value is valid as it is).
+local function parse_settings(text)
+    local problems = {}
+    local out = { default = {}, games = {} }
+    if text == nil or not string.find(text, "%S") then
+        return out, problems
+    end
+    local ok, value = pcall(nk.json_decode, text)
+    if not ok or type(value) ~= "table" or value[1] ~= nil then
+        problems[#problems + 1] = "it is not a JSON object: the modules' own settings apply"
+        return out, problems
+    end
+    for k in pairs(value) do
+        if k ~= "default" and k ~= "games" then
+            problems[#problems + 1] = string.format("unknown field %s (it has default and games)", tostring(k))
+        end
+    end
+    if value.default ~= nil then
+        out.default = check_settings_entry("default", value.default, problems)
+    end
+    if value.games ~= nil then
+        if type(value.games) ~= "table" then
+            problems[#problems + 1] = "games must be an object"
+        else
+            for id, entry in pairs(value.games) do
+                if type(id) ~= "string" or id == "" or #id > GAME_ID_MAX then
+                    problems[#problems + 1] = string.format("games: %s is not a game id (1 to %d bytes)", tostring(id), GAME_ID_MAX)
+                else
+                    local e = check_settings_entry(string.format("games[%q]", id), entry, problems)
+                    for k, v in pairs(out.default) do
+                        if e[k] == nil then
+                            e[k] = v
+                        end
+                    end
+                    out.games[id] = e
+                end
+            end
+        end
+    end
+    table.sort(problems)
+    return out, problems
+end
+
+-- The settings parsed last (each Lua runtime of the server keeps its own).
+local cached_text, cached = nil, nil
+
+-- The server's settings (IKEMEN_RATING of context.env). Without a context,
+-- none: the tables above decide.
+local function settings(context)
+    local env = (context and context.env) or {}
+    local text = env.IKEMEN_RATING or ""
+    if text ~= cached_text then
+        cached = parse_settings(text)
+        cached_text = text
+    end
+    return cached
+end
+
+-- The Elo settings of game: DEFAULTS, under the game's GAME_CONFIG entry,
+-- under the server's IKEMEN_RATING (its default, then the game's entry) when
+-- context is given. Every rating change is worked out with a context, so
+-- with the server's settings; the callers without one only read
+-- initial_rating, which IKEMEN_RATING does not set.
+local function config_for(game, context)
     local entry = GAME_CONFIG[game]
-    if entry == nil then
+    local env = nil
+    if context ~= nil then
+        local s = settings(context)
+        env = s.games[tostring(game or "")] or s.default
+        if next(env) == nil then
+            env = nil
+        end
+    end
+    if entry == nil and env == nil then
         return DEFAULTS
     end
     local cfg = {}
     for k, v in pairs(DEFAULTS) do
         cfg[k] = v
     end
-    for k, v in pairs(entry) do
+    for k, v in pairs(entry or {}) do
+        cfg[k] = v
+    end
+    for k, v in pairs(env or {}) do
         cfg[k] = v
     end
     return cfg
+end
+
+-- What a game's upset_loss is, for the server's log.
+local function describe_upsets(upset_loss)
+    if upset_loss == "regular" then
+        return "upset rule (the favourite loses at most K / 2)"
+    end
+    return "classic Elo"
+end
+
+-- The ratings' settings in effect, for the server's log: every game's that
+-- IKEMEN_RATING or GAME_CONFIG names, after the default.
+local function describe_settings(s)
+    local ids, seen = {}, {}
+    for id in pairs(s.games) do
+        ids[#ids + 1] = id
+        seen[id] = true
+    end
+    for id in pairs(GAME_CONFIG) do
+        if not seen[id] then
+            ids[#ids + 1] = id
+        end
+    end
+    table.sort(ids)
+    local function upset_of(game)
+        local e = (game ~= nil and s.games[game]) or s.default
+        if e.upset_loss ~= nil then
+            return e.upset_loss
+        end
+        local g = game ~= nil and GAME_CONFIG[game] or nil
+        if g ~= nil and g.upset_loss ~= nil then
+            return g.upset_loss
+        end
+        return DEFAULTS.upset_loss
+    end
+    local text = "ratings: " .. describe_upsets(upset_of(nil))
+    for _, id in ipairs(ids) do
+        text = text .. string.format("; game %q: %s", id, describe_upsets(upset_of(id)))
+    end
+    return text
+end
+
+-- When the server starts: the settings in effect, and what was wrong with
+-- the value given. Nakama runs only the first function a server's modules
+-- give nk.run_once, which is ikemen_levels.lua's; it keeps its context, and
+-- this module logs with it when it loads (the end of this file).
+local function log_settings(context)
+    local text = ((context and context.env) or {}).IKEMEN_RATING
+    local s, problems = parse_settings(text)
+    for _, p in ipairs(problems) do
+        nk.logger_warn("ikemen rating: IKEMEN_RATING: " .. p)
+    end
+    local source = (text == nil or text == "") and " (IKEMEN_RATING is not set)" or ""
+    nk.logger_info("ikemen rating: " .. describe_settings(s) .. source)
 end
 
 -- The rating changes of a set: winner (rated w) beat loser (rated l). Returns
@@ -158,8 +333,8 @@ local function rating_changes(cfg, w, l)
     local expected_w = 1 / (1 + math.pow(10, (l - w) / cfg.rating_scale))
     local gain = k * (1 - expected_w)
     local loss = gain
-    if w < l and cfg.upset_loss ~= "elo" then
-        -- An upset: the regular amount, K / 2, at most.
+    if w < l and cfg.upset_loss == "regular" then
+        -- An upset under the upset rule: the regular amount, K / 2, at most.
         loss = math.min(loss, k / 2)
     end
     return gain, loss
@@ -482,7 +657,7 @@ local function settle_set(context, value, version, winner_id, by)
     if loser_id == nil then
         error({ "the set has no second player", 3 })
     end
-    local cfg = config_for(game)
+    local cfg = config_for(game, context)
     for _ = 1, 3 do
         local w, w_version = read_rating(winner_id, game)
         local l, l_version = read_rating(loser_id, game)
@@ -844,13 +1019,26 @@ local function leaderboard(context, payload)
     return (string.gsub(nk.json_encode(out), '"records":{}', '"records":[]'))
 end
 
+-- The settings, once, in the Lua runtime that ran ikemen_levels.lua's
+-- nk.run_once (it has the server's context).
+if levels.startup_context ~= nil then
+    local ok, err = pcall(log_settings, levels.startup_context)
+    if not ok then
+        nk.logger_error("ikemen rating: cannot log the settings: " .. tostring(err))
+    end
+end
+
 nk.register_rpc(submit_result, "ikemen_submit_result")
 nk.register_rpc(get_rating, "ikemen_get_rating")
 nk.register_rpc(leaderboard, "ikemen_leaderboard")
 
 return {
+    DEFAULTS = DEFAULTS,
     GAME_CONFIG = GAME_CONFIG,
     config_for = config_for,
+    parse_settings = parse_settings,
+    describe_settings = describe_settings,
+    log_settings = log_settings,
     rating_changes = rating_changes,
     read_rating = read_rating,
     level_of = level_of,

@@ -1,21 +1,69 @@
 package main
 
-// The upset rule of the ratings (nakama/modules/ikemen_rating.lua), run with
-// gopher-lua on the stand-ins of nakama_titles_test.go: the winner of a set
-// gains the Elo amount; the loser of an upset (rated higher before the set)
-// loses at most the regular amount, K / 2.
+// The rating changes of a ranked set (nakama/modules/ikemen_rating.lua), run
+// with gopher-lua on the stand-ins of nakama_titles_test.go. By default they
+// are classic Elo: the loser loses what the winner gains. With the upset
+// rule (upset_loss "regular", which IKEMEN_RATING or GAME_CONFIG turns on)
+// the winner of a set gains the Elo amount, and the loser of an upset (rated
+// higher before the set) loses at most the regular amount, K / 2.
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+const plainPowerLevels = `{"default": {"start": 9001, "top": 1000000000, "label": "Power level"}}`
+
+// Classic Elo is the default: a settled upset takes from the loser what it
+// gives the winner.
+func TestRatingClassicByDefault(t *testing.T) {
+	m := loadRatingLua(t, plainPowerLevels)
+	m.run(t, `
+local function near(a, b) return math.abs(a - b) < 0.01 end
+check(rating.DEFAULTS.upset_loss == "elo", "DEFAULTS.upset_loss %s", tostring(rating.DEFAULTS.upset_loss))
+local cfg = rating.config_for("hdbz", ctx_of("x"))
+check(cfg.upset_loss == "elo" and cfg.k_factor == 32 and cfg.initial_rating == 1000, "defaults: %s", nk.json_encode(cfg))
+check(rating.config_for("hdbz").upset_loss == "elo", "no context")
+
+local g, l = rating.rating_changes(cfg, 1000, 1600)
+check(near(g, 31.02) and near(l, 31.02), "big upset: +%.2f -%.2f", g, l)
+g, l = rating.rating_changes(cfg, 1000, 1000)
+check(near(g, 16) and near(l, 16), "equal: +%.2f -%.2f", g, l)
+g, l = rating.rating_changes(cfg, 1200, 1000)
+check(near(g, 7.69) and near(l, 7.69), "favourite wins: +%.2f -%.2f", g, l)
+
+-- Classic Elo keeps the sum of the ratings.
+local a, b = 1000, 1000
+for i = 1, 100 do
+    if a <= b then
+        local ga, lb = rating.rating_changes(cfg, a, b); a, b = a + ga, b - lb
+    else
+        local gb, la = rating.rating_changes(cfg, b, a); a, b = a - la, b + gb
+    end
+end
+check(near(a + b, 2000), "taking turns, 100 sets: %.2f + %.2f", a, b)
+
+-- A settled set stores the new ratings: 1000 beats 1600.
+player("under", 1000, 0)
+player("fav", 1600, 0)
+local value = {
+    match_id = "set-u", session = "set-u", set = 1, game = "hdbz", status = "open",
+    players = { { user_id = "under", username = "under" }, { user_id = "fav", username = "fav" } },
+    claims = {},
+}
+store["ikemen_ranked_sets/set-u/"] = { value = value, version = "v1" }
+local ok, w, lo = rating.settle_set(ctx_of("under"), value, "v1", "under", "players")
+check(ok == true and near(w.rating, 1031.02) and near(lo.rating, 1568.98), "settled: %s %.2f %.2f", tostring(ok), w.rating, lo.rating)
+`)
+}
 
 // The upset rule: the winner gains the Elo amount, K * (1 - expected); the
 // loser of an upset (rated higher before the set) loses at most the
-// regular amount, K / 2. Favourite wins and equal ratings are plain Elo;
-// upset_loss = "elo" makes upsets symmetric again.
+// regular amount, K / 2. Favourite wins and equal ratings are plain Elo.
 func TestRatingUpsetLoss(t *testing.T) {
-	m := loadRatingLua(t, `{"default": {"start": 9001, "top": 1000000000, "label": "Power level"}}`)
+	m := loadRatingLua(t, plainPowerLevels)
 	m.run(t, `
-local cfg = rating.config_for("hdbz")
-check(cfg.upset_loss == "regular" and cfg.k_factor == 32, "defaults")
+local cfg = { k_factor = 32, rating_scale = 400, upset_loss = "regular" }
 local function near(a, b) return math.abs(a - b) < 0.01 end
 local function changes(w, l, c)
     local gain, loss = rating.rating_changes(c or cfg, w, l)
@@ -70,41 +118,153 @@ for i = 1, 100 do
 end
 check(a + b > 2060 and a + b < 2080, "taking turns, 100 sets: %.1f + %.1f", a, b)
 
--- upset_loss = "elo": classic Elo, the loser loses what the winner gains.
-local classic = { k_factor = 32, rating_scale = 400, upset_loss = "elo" }
-g, l = changes(1000, 1600, classic)
-check(near(g, 31.02) and near(l, 31.02), "classic big upset: +%.2f -%.2f", g, l)
-g, l = changes(1000, 1000, classic)
-check(near(g, 16) and near(l, 16), "classic equal")
+-- A cfg without upset_loss is classic Elo.
+g, l = changes(1000, 1600, { k_factor = 32, rating_scale = 400 })
+check(near(g, 31.02) and near(l, 31.02), "no upset_loss: +%.2f -%.2f", g, l)
 
--- A game's entry takes what it leaves out from the defaults.
-rating.GAME_CONFIG.classic = { upset_loss = "elo" }
-local c = rating.config_for("classic")
-check(c.upset_loss == "elo" and c.k_factor == 32 and c.initial_rating == 1000 and c.rating_scale == 400, "game entry: %s", nk.json_encode(c))
+-- A game's GAME_CONFIG entry turns the rule on, and takes what it leaves
+-- out from the defaults.
+rating.GAME_CONFIG.upsets = { upset_loss = "regular" }
+local c = rating.config_for("upsets", ctx_of("x"))
+check(c.upset_loss == "regular" and c.k_factor == 32 and c.initial_rating == 1000 and c.rating_scale == 400, "game entry: %s", nk.json_encode(c))
 
--- A settled set stores the new ratings: 1000 beats 1600.
-player("under", 1000, 0)
-player("fav", 1600, 0)
+-- A set on that game: 1000 beats 1600, the loser loses 16.
+store["ikemen_rating/upsets/under2"] = { value = { rating = 1000, wins = 0, losses = 0, games = 0 }, version = "c1" }
+store["ikemen_rating/upsets/fav2"] = { value = { rating = 1600, wins = 0, losses = 0, games = 0 }, version = "c2" }
 local value = {
-    match_id = "set-u", session = "set-u", set = 1, game = "hdbz", status = "open",
-    players = { { user_id = "under", username = "under" }, { user_id = "fav", username = "fav" } },
-    claims = {},
-}
-store["ikemen_ranked_sets/set-u/"] = { value = value, version = "v1" }
-local ok, w, lo = rating.settle_set(ctx_of("under"), value, "v1", "under", "players")
-check(ok == true and near(w.rating, 1031.02) and near(lo.rating, 1584), "settled: %s %.2f %.2f", tostring(ok), w.rating, lo.rating)
-check(value.results.under.rating_before == 1000 and value.results.fav.rating_before == 1600, "results kept")
-
--- The same set on a game with classic Elo.
-store["ikemen_rating/classic/under2"] = { value = { rating = 1000, wins = 0, losses = 0, games = 0 }, version = "c1" }
-store["ikemen_rating/classic/fav2"] = { value = { rating = 1600, wins = 0, losses = 0, games = 0 }, version = "c2" }
-value = {
-    match_id = "set-c", session = "set-c", set = 1, game = "classic", status = "open",
+    match_id = "set-c", session = "set-c", set = 1, game = "upsets", status = "open",
     players = { { user_id = "under2", username = "under2" }, { user_id = "fav2", username = "fav2" } },
     claims = {},
 }
 store["ikemen_ranked_sets/set-c/"] = { value = value, version = "v1" }
-ok, w, lo = rating.settle_set(ctx_of("under2"), value, "v1", "under2", "players")
-check(ok == true and near(w.rating, 1031.02) and near(lo.rating, 1568.98), "classic settled: %.2f %.2f", w.rating, lo.rating)
+local ok, w, lo = rating.settle_set(ctx_of("under2"), value, "v1", "under2", "players")
+check(ok == true and near(w.rating, 1031.02) and near(lo.rating, 1584), "upset rule settled: %.2f %.2f", w.rating, lo.rating)
+check(value.results.under2.rating_before == 1000 and value.results.fav2.rating_before == 1600, "results kept")
+`)
+}
+
+// settleUpsetLua: settle_upset(game, want_loser, by) settles a set of game
+// in which a 1000 player beats a 1600 player, with the winner's context
+// (the server's runtime.env), and checks the loser's new rating.
+const settleUpsetLua = `
+local function near(a, b) return math.abs(a - b) < 0.01 end
+local n = 0
+function settle_upset(game, want_loser, by)
+    n = n + 1
+    local under, fav = "under" .. n, "fav" .. n
+    store["ikemen_rating/" .. game .. "/" .. under] = { value = { rating = 1000, wins = 0, losses = 0, games = 0 }, version = "u" .. n }
+    store["ikemen_rating/" .. game .. "/" .. fav] = { value = { rating = 1600, wins = 0, losses = 0, games = 0 }, version = "f" .. n }
+    local id = "set-" .. n
+    local value = {
+        match_id = id, session = id, set = 1, game = game, status = "open",
+        players = { { user_id = under, username = under }, { user_id = fav, username = fav } },
+        claims = {},
+    }
+    store["ikemen_ranked_sets/" .. id .. "/"] = { value = value, version = "v1" }
+    local ok, w, lo = rating.settle_set(ctx_of(under), value, "v1", under, by or "players")
+    check(ok == true and near(w.rating, 1031.02) and near(lo.rating, want_loser),
+        "%s: %s +%.2f, loser %.2f (want %.2f)", game, tostring(ok), w.rating - 1000, lo.rating, want_loser)
+end
+`
+
+// IKEMEN_RATING turns the upset rule on for every game, without editing the
+// modules; the server logs it when it starts.
+func TestRatingSettingsDefault(t *testing.T) {
+	m := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"upset_loss": "regular"}}`)
+	m.run(t, settleUpsetLua)
+	m.run(t, `
+local cfg = rating.config_for("hdbz", ctx_of("x"))
+check(cfg.upset_loss == "regular" and cfg.k_factor == 32, "env default: %s", nk.json_encode(cfg))
+-- Without a context, the modules' own settings (callers without one read
+-- only initial_rating).
+check(rating.config_for("hdbz").upset_loss == "elo", "no context")
+settle_upset("hdbz", 1584)
+settle_upset("another", 1584)
+-- A moderator's settlement goes through the same code, with its context.
+settle_upset("hdbz", 1584, "moderator")
+-- IKEMEN_RATING wins over GAME_CONFIG.
+rating.GAME_CONFIG.coded = { upset_loss = "elo", k_factor = 16 }
+local c = rating.config_for("coded", ctx_of("x"))
+check(c.upset_loss == "regular" and c.k_factor == 16, "env over GAME_CONFIG: %s", nk.json_encode(c))
+`)
+	if m.logged("logger_info", `ikemen rating: ratings: upset rule (the favourite loses at most K / 2)`) != 1 {
+		t.Errorf("logs %q: want the settings once", m.logs)
+	}
+	if m.logged("logger_warn", "IKEMEN_RATING") != 0 {
+		t.Errorf("warnings for a valid value: %q", m.logs)
+	}
+}
+
+// A game's entry of IKEMEN_RATING turns the rule on for that game only, or
+// off for one game of a server that has it on.
+func TestRatingSettingsPerGame(t *testing.T) {
+	m := loadRatingLuaWith(t, plainPowerLevels, `{"games": {"hdbz": {"upset_loss": "regular"}}}`)
+	m.run(t, settleUpsetLua)
+	m.run(t, `
+settle_upset("hdbz", 1584)
+settle_upset("other", 1568.98)
+check(rating.config_for("other", ctx_of("x")).upset_loss == "elo", "other game")
+`)
+	if m.logged("logger_info", `ikemen rating: ratings: classic Elo; game "hdbz": upset rule`) != 1 {
+		t.Errorf("logs %q", m.logs)
+	}
+
+	off := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"upset_loss": "regular"}, "games": {"plain": {"upset_loss": "elo"}, "same": {}}}`)
+	off.run(t, settleUpsetLua)
+	off.run(t, `
+settle_upset("hdbz", 1584)
+settle_upset("plain", 1568.98)
+-- An empty entry takes default's.
+settle_upset("same", 1584)
+`)
+	if off.logged("logger_info", `ikemen rating: ratings: upset rule (the favourite loses at most K / 2); game "plain": classic Elo; game "same": upset rule`) != 1 {
+		t.Errorf("logs %q", off.logs)
+	}
+}
+
+// Values that are not valid are logged and left out: the rest of the value
+// still counts, and what is left out takes the modules' own settings.
+func TestRatingSettingsBadValues(t *testing.T) {
+	m := loadRatingLuaWith(t, plainPowerLevels,
+		`{"default": {"upset_loss": "maybe", "k_factor": 10}, "games": {"hdbz": {"upset_loss": "regular"}, "num": {"upset_loss": 1}}, "extra": true}`)
+	m.run(t, settleUpsetLua)
+	m.run(t, `
+local cfg = rating.config_for("other", ctx_of("x"))
+check(cfg.upset_loss == "elo" and cfg.k_factor == 32, "bad default left out: %s", nk.json_encode(cfg))
+settle_upset("hdbz", 1584)
+settle_upset("num", 1568.98)
+settle_upset("other", 1568.98)
+`)
+	for _, want := range []string{
+		`IKEMEN_RATING: default.upset_loss: maybe is not a value of it (elo or regular)`,
+		`IKEMEN_RATING: default has an unknown field k_factor (it has upset_loss)`,
+		`IKEMEN_RATING: games["num"].upset_loss: 1 is not a value of it`,
+		`IKEMEN_RATING: unknown field extra (it has default and games)`,
+	} {
+		if m.logged("logger_warn", want) != 1 {
+			t.Errorf("no warning %q: %q", want, m.logs)
+		}
+	}
+
+	for _, text := range []string{`not json`, `[1, 2]`, `"regular"`} {
+		bad := loadRatingLuaWith(t, plainPowerLevels, text)
+		bad.run(t, settleUpsetLua)
+		bad.run(t, `settle_upset("hdbz", 1568.98)`)
+		if bad.logged("logger_warn", "IKEMEN_RATING: it is not a JSON object") != 1 {
+			t.Errorf("%s: logs %q", text, bad.logs)
+		}
+		if bad.logged("logger_info", "ikemen rating: ratings: classic Elo") != 1 {
+			t.Errorf("%s: logs %q", text, bad.logs)
+		}
+	}
+
+	// parse_settings itself: a game id too long, games not an object.
+	m.run(t, `
+local s, problems = rating.parse_settings('{"games": {"`+strings.Repeat("g", 115)+`": {"upset_loss": "regular"}}}')
+check(next(s.games) == nil and #problems == 1 and problems[1]:find("is not a game id", 1, true), "long id: %s", nk.json_encode(problems))
+s, problems = rating.parse_settings('{"games": 3}')
+check(next(s.games) == nil and #problems == 1 and problems[1] == "games must be an object", "games: %s", nk.json_encode(problems))
+s, problems = rating.parse_settings('')
+check(next(s.default) == nil and #problems == 0, "empty")
 `)
 }
