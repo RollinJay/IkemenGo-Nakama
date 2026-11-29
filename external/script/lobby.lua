@@ -3835,7 +3835,6 @@ function lobby.f_rankings()
 	local page = 1
 	local data = lobby.f_rankingRows(nil)
 	local loaded = false
-	local me = nakama.userId ~= nil and nakama.userId() or ''
 	-- Asks for page n; returns whether the connection is still there and
 	-- whether the page came.
 	local function load(n)
@@ -3860,6 +3859,10 @@ function lobby.f_rankings()
 		end)
 		if r == true then
 			page = n
+			-- The account id is read here, once the game has signed in:
+			-- RANKINGS can be the run's first online screen, and before
+			-- signing in there is no id to mark the player's own row by.
+			local me = nakama.userId ~= nil and nakama.userId() or ''
 			data = lobby.f_rankingRows(L.rankingsReply.payload, me)
 			loaded = true
 			cursors[n + 1] = data.cursor ~= '' and data.cursor or nil
