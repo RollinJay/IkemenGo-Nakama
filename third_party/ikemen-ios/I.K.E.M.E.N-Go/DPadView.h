@@ -29,7 +29,8 @@ IB_DESIGNABLE
 
 @property (nonatomic, assign) IBInspectable CGFloat deadZone;
 
-// Visual offset in pt. during roll (default 6.0pt.)
+// Offset in pt. of the roll (default 6.0pt.); the disc is no longer drawn
+// rolling, as the Android app's d-pad does not move.
 @property (nonatomic, assign) IBInspectable CGFloat maxDiscOffset;
 
 // The game's glyph for each direction (the engine writes up.png, down.png,

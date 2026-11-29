@@ -51,7 +51,7 @@ static const CGFloat DPadMM = 64;
 static const CGFloat MaxHeight = 0.45;
 static const CGFloat MinButtonPt = 48;
 static const CGFloat MinDPadPt = 120;
-static const CGFloat MarginPt = 16;
+static const CGFloat MarginPt = TOUCH_PANEL_MARGIN;
 
 NSString *TouchLayoutName(int layout) {
     return layout >= 1 && layout <= LayoutCount ? LayoutNames[layout - 1] : LayoutNames[0];

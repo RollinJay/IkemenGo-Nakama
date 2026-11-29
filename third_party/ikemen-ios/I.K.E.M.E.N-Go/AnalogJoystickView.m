@@ -36,9 +36,12 @@ IB_DESIGNABLE
     return self;
 }
 
+// As the Android app's JoystickOverlay: the base is a third of the view
+// across from its centre, and the handle travels as far; the whole view
+// takes the touch.
 - (CGFloat)maxRadius {
     CGFloat minDimension = fmin(self.bounds.size.width, self.bounds.size.height);
-    return minDimension / 2.0;
+    return minDimension / 3.0;
 }
 
 - (void)setupViews {
@@ -47,15 +50,16 @@ IB_DESIGNABLE
     }
     self.multipleTouchEnabled = NO;
     
-    // Base outer circle
+    // Base outer circle, white at 0x44 as the Android app's
     _baseView = [[UIView alloc] init];
-    _baseView.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.2];
-    //_baseView.layer.borderWidth = 2.0;
+    _baseView.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0x44 / 255.0];
+    _baseView.userInteractionEnabled = NO;
     [self addSubview:_baseView];
     
-    // Center handle
+    // Center handle, white at 0x88
     _handleView = [[UIView alloc] init];
-    _handleView.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.7];
+    _handleView.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0x88 / 255.0];
+    _handleView.userInteractionEnabled = NO;
     [self addSubview:_handleView];
 }
 
@@ -70,16 +74,26 @@ IB_DESIGNABLE
         minDimension = 120.0;
     }
     
-    // Frame outer base circle
-    self.baseView.frame = CGRectMake(0, 0, minDimension, minDimension);
-    self.baseView.layer.cornerRadius = minDimension / 2.0;
+    // As the Android app's JoystickOverlay draws it: the base two thirds of
+    // the view across, the handle half the base, both centred. The view (in
+    // the classic and grid layouts 125 across for the left stick, 120 for
+    // the right) is the stick's reach; a base drawn as big as the view
+    // looked half as big again as Android's, and the right one reached up
+    // under the attack buttons.
+    CGPoint centre = CGPointMake(minDimension / 2.0, minDimension / 2.0);
+    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
+        centre = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    }
+    CGFloat baseSize = minDimension * 2.0 / 3.0;
+    self.baseView.bounds = CGRectMake(0, 0, baseSize, baseSize);
+    self.baseView.center = centre;
+    self.baseView.layer.cornerRadius = baseSize / 2.0;
     self.baseView.clipsToBounds = YES;
     
-    // Frame center handle (50% size of base)
-    CGFloat handleSize = minDimension * 0.5;
+    CGFloat handleSize = baseSize / 2.0;
     self.handleView.bounds = CGRectMake(0, 0, handleSize, handleSize);
     self.handleView.layer.cornerRadius = handleSize / 2.0;
-    self.handleView.center = CGPointMake(minDimension / 2.0, minDimension / 2.0);
+    self.handleView.center = centre;
     self.handleView.clipsToBounds = YES;
     
     [self bringSubviewToFront:self.handleView];
@@ -117,7 +131,7 @@ IB_DESIGNABLE
     CGFloat dy = touchPoint.y - center.y;
     CGFloat distance = hypotf(dx, dy);
     
-    CGFloat clampRadius = self.maxRadius * 0.5; // Maximum travel distance inside base
+    CGFloat clampRadius = self.maxRadius; // the base's edge, as on Android
     
     if (distance <= clampRadius) {
         self.handleView.center = touchPoint;

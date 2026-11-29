@@ -10,7 +10,11 @@
 #                       (build/ios-sim-app/ikemen-ios/DefaultAssets)
 #   device              iPhone or iPad: the newest available simulator of that kind
 #                       on the newest iOS runtime
-#   out-dir             screenshots/, logs/ and result.txt go here
+#   out-dir             screenshots/, logs/ and result.txt go here (an iPhone's
+#                       screenshots also upright in screenshots/upright/, and
+#                       logs/touch-layout*.txt: where each on-screen element was
+#                       drawn, the classic and grid layouts checked against
+#                       Android's by check_layout.py)
 #
 # The app gets a fresh test game folder in its Documents (IKEMEN_TEST_GAME_FOLDER,
 # a test hook that only simulator builds have) holding only the test's files:
@@ -297,6 +301,36 @@ if compgen -G "$out/logs/crash-reports/*" >/dev/null; then
 	failed=1
 fi
 grep -h '^FAIL' "$game/ci/steps.log" 2>/dev/null | while read -r line; do gh_warning "mod: $line"; done
+
+# Where the app drew each on-screen element in each layout (a simulator-only
+# log, TouchOverlayView logPlaces), and the classic and grid layouts checked
+# against the Android app's places (check_layout.py).
+grep -o '\[TouchLayout\].*' "$out/logs/device-log.txt" > "$out/logs/touch-layout.txt" 2>/dev/null || true
+if [[ -s "$out/logs/touch-layout.txt" ]]; then
+	if python3 "$here/check_layout.py" "$out/logs/touch-layout.txt" > "$out/logs/touch-layout-check.txt" 2>&1; then
+		note "classic and grid layouts: as on Android ($(grep -c '^ok' "$out/logs/touch-layout-check.txt") checked)"
+	else
+		gh_warning "classic or grid layout differs from Android's: $(grep -m1 MISMATCH "$out/logs/touch-layout-check.txt")"
+	fi
+else
+	gh_warning "no [TouchLayout] lines in the device log"
+fi
+
+# The simulator screenshots the screen as it is mounted: an iPhone running
+# the game in landscape comes out on its side. Upright copies for looking at.
+if [[ "$kind" == iPhone ]]; then
+	mkdir -p "$out/screenshots/upright"
+	for f in "$out/screenshots"/*.png; do
+		[[ -e "$f" ]] || continue
+		h="$(sips -g pixelHeight "$f" 2>/dev/null | awk '/pixelHeight/{print $2}')"
+		w="$(sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/{print $2}')"
+		if [[ -n "$w" && -n "$h" ]] && (( h > w )); then
+			sips --rotate 270 "$f" --out "$out/screenshots/upright/$(basename "$f")" >/dev/null 2>&1 || true
+		else
+			cp "$f" "$out/screenshots/upright/" 2>/dev/null || true
+		fi
+	done
+fi
 
 xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 note "result: $([[ $failed == 0 ]] && echo pass || echo FAIL)"

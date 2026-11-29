@@ -67,6 +67,13 @@ IB_DESIGNABLE
     _currentDirection = DPadDirectionNeutral;
 }
 
+// Drawn as the Android app's d-pad (virtual_controller.xml's dpad_container):
+// its round_button tinted #88FFFFFF, which makes both the disc and its rim
+// white at 0x88 of 0x88 (27%), the rim 2 across at the d-pad's 150 (scaling
+// with it) and drawn over the disc's edge; then the four arrows, where its
+// arrow buttons are, each a third of the d-pad across by its edge. Nothing
+// moves while pressed, as on Android. The game's direction glyphs, or
+// without them the arrow buttons' black arrows, at half opacity.
 - (void)drawRect:(CGRect)rect {
     [super drawRect:rect];
     
@@ -78,76 +85,44 @@ IB_DESIGNABLE
     // Fallback bounds
     CGFloat width = self.bounds.size.width > 0 ? self.bounds.size.width : 120.0;
     CGFloat height = self.bounds.size.height > 0 ? self.bounds.size.height : 120.0;
-    
+    CGFloat size = MIN(width, height);
     CGPoint center = CGPointMake(width / 2.0, height / 2.0);
-    CGFloat radius = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0 - 4.0;
     
-    // Draw the wall of the D-Pad
-    CGRect padRect = CGRectMake(center.x - radius, center.y - radius, radius*2.0, radius*2.0);
-    CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.10, 0.6);
-    CGContextSetRGBStrokeColor(ctx, 0.25, 0.25, 0.28, 0.8);
-    CGContextSetLineWidth(ctx, 2.0);
-    CGContextFillEllipseInRect(ctx, padRect);
-    CGContextStrokeEllipseInRect(ctx, padRect);
-    
-    // Draw 8-way direction markers
-    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.25);
-    CGContextSetLineWidth(ctx, kCGLineCapRound);
-    CGFloat markerRadius = radius - 8.0;
-    for (int i = 0; i < 8; i++) {
-        CGFloat angle = i * M_PI_4;
-        CGPoint innerP = CGPointMake(center.x + cosf(angle)*(markerRadius-6.0),
-                                     center.y + sinf(angle)*(markerRadius-6.0));
-        CGPoint outerP = CGPointMake(center.x + cosf(angle)*markerRadius,
-                                     center.y + sinf(angle)*markerRadius);
-        CGContextMoveToPoint(ctx, innerP.x, innerP.y);
-        CGContextAddLineToPoint(ctx, outerP.x, outerP.y);
-        CGContextStrokePath(ctx);
-    }
-    
-    // Now draw the D-Pad BG
-    CGPoint discCenter = CGPointMake(center.x + self.discOffset.x, center.y + self.discOffset.y);
-    CGFloat discRadius = radius * 0.82;
-    CGRect discRect = CGRectMake(discCenter.x - discRadius, discCenter.y - discRadius, discRadius*2.0, discRadius*2.0);
-    
-    // Base Disc gradient fill
-    CGContextSaveGState(ctx);
-    CGContextAddEllipseInRect(ctx, discRect);
-    CGContextClip(ctx);
-    CGFloat colors[] = {
-        0.30, 0.32, 0.35, 0.95,
-        0.18, 0.19, 0.21, 0.95
-    };
-    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-    CGGradientRef grad = CGGradientCreateWithColorComponents(rgb, colors, NULL, 2);
-    CGContextDrawLinearGradient(ctx, grad,
-                                CGPointMake(discCenter.x, discCenter.y - discRadius),
-                                CGPointMake(discCenter.x, discCenter.y + discRadius), 0);
-    CGGradientRelease(grad);
-    CGColorSpaceRelease(rgb);
-    CGContextRestoreGState(ctx);
-    
-    // Outer bevel rim of floating disc
-    CGContextSetRGBStrokeColor(ctx, 0.50, 0.52, 0.55, 0.9);
-    CGContextSetLineWidth(ctx, 1.5);
+    CGFloat alpha = (0x88 / 255.0) * (0x88 / 255.0);
+    CGFloat rim = 2.0 * size / 150.0;
+    CGFloat r = size / 2.0 - rim / 2.0;
+    CGRect discRect = CGRectMake(center.x - r, center.y - r, r * 2.0, r * 2.0);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, alpha);
+    CGContextFillEllipseInRect(ctx, discRect);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, alpha);
+    CGContextSetLineWidth(ctx, rim);
     CGContextStrokeEllipseInRect(ctx, discRect);
     
-    // Thumb nub (deadZone)
-    CGFloat nubRadius = discRadius * _deadZone;
-    CGRect nubRect = CGRectMake(discCenter.x - nubRadius, discCenter.y - nubRadius, nubRadius*2.0, nubRadius*2.0);
-    // Inner Concave Dip
-    CGContextSetRGBFillColor(ctx, 0.12, 0.13, 0.15, 0.9);
-    CGContextSetRGBStrokeColor(ctx, 0.40, 0.42, 0.45, 0.6);
-    CGContextSetLineWidth(ctx, 1.0);
-    CGContextFillEllipseInRect(ctx, nubRect);
-    CGContextStrokeEllipseInRect(ctx, nubRect);
+    CGFloat cell = size / 3.0;
+    CGPoint centres[4] = {
+        CGPointMake(center.x, center.y - cell), CGPointMake(center.x, center.y + cell),
+        CGPointMake(center.x - cell, center.y), CGPointMake(center.x + cell, center.y),
+    };
+    UIImage *glyphs[4] = {self.glyphUp, self.glyphDown, self.glyphLeft, self.glyphRight};
+    NSString *arrows[4] = {@"\u2191", @"\u2193", @"\u2190", @"\u2192"};
+    for (int i = 0; i < 4; i++) {
+        if (glyphs[i]) {
+            [self drawGlyph:glyphs[i] centre:centres[i] cell:cell context:ctx];
+        } else {
+            [self drawArrow:arrows[i] centre:centres[i] cell:cell];
+        }
+    }
+}
 
-    // The game's direction glyphs, fixed while the disc rolls.
-    CGFloat cell = MIN(width, height) / 3.0;
-    [self drawGlyph:self.glyphUp centre:CGPointMake(center.x, center.y - cell) cell:cell context:ctx];
-    [self drawGlyph:self.glyphDown centre:CGPointMake(center.x, center.y + cell) cell:cell context:ctx];
-    [self drawGlyph:self.glyphLeft centre:CGPointMake(center.x - cell, center.y) cell:cell context:ctx];
-    [self drawGlyph:self.glyphRight centre:CGPointMake(center.x + cell, center.y) cell:cell context:ctx];
+// An arrow button's text, as Android draws it with no glyph: black, at half
+// opacity, about a third of the button high.
+- (void)drawArrow:(NSString *)arrow centre:(CGPoint)c cell:(CGFloat)cell {
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [UIFont systemFontOfSize:cell * 0.36],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.0 alpha:0.5],
+    };
+    CGSize textSize = [arrow sizeWithAttributes:attrs];
+    [arrow drawAtPoint:CGPointMake(c.x - textSize.width / 2.0, c.y - textSize.height / 2.0) withAttributes:attrs];
 }
 
 - (void)setGlyphUp:(UIImage *)up down:(UIImage *)down left:(UIImage *)left right:(UIImage *)right {
@@ -248,8 +223,8 @@ IB_DESIGNABLE
 }
 
 - (void)updateDirection:(DPadDirection)direction offset:(CGPoint)offset {
+    // Kept, though nothing draws it: the d-pad stays still, as on Android.
     self.discOffset = offset;
-    [self setNeedsDisplay]; // Force vector redraw
     
     if (self.currentDirection != direction) {
         self.currentDirection = direction;
