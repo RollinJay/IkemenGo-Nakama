@@ -971,14 +971,37 @@ function main.f_commandLine()
 	local ref = #main.t_selChars
 	local t_teamMode = {0, 0}
 	local t_numChars = {0, 0}
-	local t_matchWins = {
-		draw = {gameOption('Options.Match.MaxDrawGames'), gameOption('Options.Match.MaxDrawGames')},
-		simul = {gameOption('Options.Simul.Match.Wins'), gameOption('Options.Simul.Match.Wins')},
-		single = {gameOption('Options.Match.Wins'), gameOption('Options.Match.Wins')},
-		tag = {gameOption('Options.Tag.Match.Wins'), gameOption('Options.Tag.Match.Wins')},
-	}
-	local roundTime = gameOption('Options.Time')
-	setFightScreenElements({guardbar = gameOption('Options.GuardBreak'), stunbar = gameOption('Options.Dizzy'), redlifebar = gameOption('Options.RedLife')})
+	-- The rounds to win, draw games, round time and fight screen elements:
+	-- the options, or the -rounds, -draws and -time flags. They are read
+	-- again once a netplay session (-ip, -nakama-match) has applied its
+	-- rules, which replace the options: the host's settings, or a ranked
+	-- session's server rules. Values read before would differ between the
+	-- two games and desync the match.
+	local t_matchWins, roundTime
+	local function readRules()
+		t_matchWins = {
+			draw = {gameOption('Options.Match.MaxDrawGames'), gameOption('Options.Match.MaxDrawGames')},
+			simul = {gameOption('Options.Simul.Match.Wins'), gameOption('Options.Simul.Match.Wins')},
+			single = {gameOption('Options.Match.Wins'), gameOption('Options.Match.Wins')},
+			tag = {gameOption('Options.Tag.Match.Wins'), gameOption('Options.Tag.Match.Wins')},
+		}
+		roundTime = gameOption('Options.Time')
+		if flags['-time'] ~= nil then
+			roundTime = tonumber(flags['-time'])
+		end
+		for i = 1, 2 do
+			if flags['-rounds'] ~= nil then
+				t_matchWins.single[i] = tonumber(flags['-rounds'])
+				t_matchWins.simul[i] = tonumber(flags['-rounds'])
+				t_matchWins.tag[i] = tonumber(flags['-rounds'])
+			end
+			if flags['-draws'] ~= nil then
+				t_matchWins.draw[i] = tonumber(flags['-draws'])
+			end
+		end
+		setFightScreenElements({guardbar = gameOption('Options.GuardBreak'), stunbar = gameOption('Options.Dizzy'), redlifebar = gameOption('Options.RedLife')})
+	end
+	readRules()
 	local frames = fightScreenVar("time.framespercount")
 	local t = {}
 	local t_assignedPals = {}
@@ -1032,18 +1055,6 @@ function main.f_commandLine()
 			t_teamMode[1] = tonumber(v)
 		elseif k:match('^-tmode2$') then
 			t_teamMode[2] = tonumber(v)
-		elseif k:match('^-time$') then
-			roundTime = tonumber(v)
-		elseif k:match('^-rounds$') then
-			for i = 1, 2 do
-				t_matchWins.single[i] = tonumber(v)
-				t_matchWins.simul[i] = tonumber(v)
-				t_matchWins.tag[i] = tonumber(v)
-			end
-		elseif k:match('^-draws$') then
-			for i = 1, 2 do
-				t_matchWins.draw[i] = tonumber(v)
-			end
 		end
 	end
 	--Ensure proper team modes and prepare time scaling
@@ -1060,23 +1071,26 @@ function main.f_commandLine()
 			start.p[side].numChars = t_numChars[side]
 		end
 	end
-	--Rounds to win. Determined by enemy team mode
-	for side = 1, 2 do
-		local enemy = 3 - side
-		if t_teamMode[enemy] == 1 then --Simul
-			setMatchWins(side, t_matchWins.simul[enemy])
-		elseif t_teamMode[enemy] == 2 then --Turns
-			setMatchWins(side, t_numChars[enemy])
-		elseif t_teamMode[enemy] == 3 then --Tag
-			setMatchWins(side, t_matchWins.tag[enemy])
-		else --Single
-			setMatchWins(side, t_matchWins.single[enemy])
-		end
-		setMatchMaxDrawGames(side, t_matchWins.draw[side])
-	end
 	frames = frames * math.max(t_framesMul[1], t_framesMul[2])
-	setTimeFramesPerCount(frames)
-	setRoundTime(math.max(-1, roundTime * frames))
+	local function applyRules()
+		--Rounds to win. Determined by enemy team mode
+		for side = 1, 2 do
+			local enemy = 3 - side
+			if t_teamMode[enemy] == 1 then --Simul
+				setMatchWins(side, t_matchWins.simul[enemy])
+			elseif t_teamMode[enemy] == 2 then --Turns
+				setMatchWins(side, t_numChars[enemy])
+			elseif t_teamMode[enemy] == 3 then --Tag
+				setMatchWins(side, t_matchWins.tag[enemy])
+			else --Single
+				setMatchWins(side, t_matchWins.single[enemy])
+			end
+			setMatchMaxDrawGames(side, t_matchWins.draw[side])
+		end
+		setTimeFramesPerCount(frames)
+		setRoundTime(math.max(-1, roundTime * frames))
+	end
+	applyRules()
 	local stage = gameOption('Debug.StartStage')
 	if flags['-s'] ~= nil then
 		for _, v in ipairs({flags['-s'], 'stages/' .. flags['-s'], 'stages/' .. flags['-s'] .. '.def'}) do
@@ -1169,6 +1183,8 @@ function main.f_commandLine()
 			print(getSessionWarning())
 			os.exit()
 		end
+		readRules()
+		applyRules()
 		if loadMotif then
 			main.f_clearShuffleTables()
 		end
@@ -1191,6 +1207,8 @@ function main.f_commandLine()
 			online.f_leave()
 			os.exit()
 		end
+		readRules()
+		applyRules()
 		if replayable then
 			replay.f_describe({
 				p1teammode = replay.f_teamModeName(t_teamMode[1]),
