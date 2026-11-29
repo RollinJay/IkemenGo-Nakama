@@ -4625,38 +4625,9 @@ func systemScriptInit(l *lua.LState) {
 			p.RawSetString(key, t)
 			return t
 		}
-		// Requires PreserveSurroundedQuote=true when loading INI files.
-		normalizeMenuValue := func(v string) (string, bool) {
-			raw := v
-			if len(raw) >= 2 {
-				if (raw[0] == '"' && raw[len(raw)-1] == '"') ||
-					(raw[0] == '\'' && raw[len(raw)-1] == '\'') {
-					inner := raw[1 : len(raw)-1]
-					return inner, inner == ""
-				}
-			}
-			trimmed := strings.TrimSpace(raw)
-			return trimmed, trimmed == ""
-		}
-
 		isEmpty := func(v string) bool {
 			_, empty := normalizeMenuValue(v)
 			return empty
-		}
-		isSpacerKey := func(name string) bool {
-			n := strings.ToLower(name)
-			if !strings.HasPrefix(n, "spacer") {
-				return false
-			}
-			if len(n) == len("spacer") {
-				return true
-			}
-			for _, r := range n[len("spacer"):] {
-				if r < '0' || r > '9' {
-					return false
-				}
-			}
-			return true
 		}
 		eachIniKeys := func(file *ini.File, sec, pref string, fn func(rest, val string)) {
 			if file == nil || sec == "" {
@@ -4783,133 +4754,17 @@ func systemScriptInit(l *lua.LState) {
 			if dst == nil {
 				return
 			}
-			type entry struct {
-				flat, base string
-				disabled   bool
-			}
-			collect := func(file *ini.File, sec string) (out []entry) {
-				if file == nil || sec == "" {
-					return
-				}
-				lp := strings.ToLower(pref)
-				// Build effective entries per overlay semantics:
-				// [Section] then [<lang>.Section] overwriting values/disabled flags.
-				byFlat := map[string]entry{}
-				var order []string
-
-				addFrom := func(s *ini.Section) {
-					if s == nil {
-						return
+			user := collectMenuOrderEntries(sys.motif.UserIniFile, sec, pref)
+			defs := collectMenuOrderEntries(sys.motif.IniFile, sec, pref)
+			final, moved := menuItemOrder(user, defs)
+			// A default item moved into one of the user's submenus keeps its name.
+			if names, _ := dst.RawGetString("itemname").(*lua.LTable); names != nil {
+				for to, from := range moved {
+					if names.RawGetString(to) == lua.LNil {
+						names.RawSetString(to, names.RawGetString(from))
 					}
-					for _, k := range s.Keys() {
-						n := k.Name()
-						if !strings.HasPrefix(strings.ToLower(n), lp) {
-							continue
-						}
-						p := n[len(pref):]
-						base := p
-						if i := strings.LastIndex(base, "."); i >= 0 {
-							base = base[i+1:]
-						}
-						e := entry{
-							flat:     strings.ReplaceAll(p, ".", "_"),
-							base:     strings.ToLower(base),
-							disabled: isEmpty(k.Value()),
-						}
-						if _, ok := byFlat[e.flat]; !ok {
-							order = append(order, e.flat)
-						}
-						byFlat[e.flat] = e
-					}
-				}
-
-				for _, secName := range ResolveLangSectionNames(file, sec, SelectedLanguage()) {
-					s, err := file.GetSection(secName)
-					if err != nil || s == nil {
-						continue
-					}
-					addFrom(s)
-				}
-
-				for _, flat := range order {
-					out = append(out, byFlat[flat])
-				}
-				return
-			}
-
-			user := collect(sys.motif.UserIniFile, sec)
-			defs := collect(sys.motif.IniFile, sec)
-
-			seenFlat := map[string]bool{}     // exact items we've added (e.g. "menuversus_back")
-			seenBase := map[string]bool{}     // leafs seen among added items (e.g. "arcade", "survival")
-			disabledFlat := map[string]bool{} // exact items disabled
-			disabledBase := map[string]bool{} // leaf/suffix disabled via any user empty assignment
-
-			// Pre-seed disabledFlat with user-disabled keys so descendant suppression works
-			// even if children appear before the disabled parent key in INI ordering.
-			enabledBase := map[string]bool{}
-			userDisabledBase := map[string]bool{}
-			for _, e := range user {
-				if e.disabled {
-					disabledFlat[e.flat] = true
-					userDisabledBase[e.base] = true
-				} else {
-					enabledBase[e.base] = true
 				}
 			}
-			for b := range userDisabledBase {
-				// Only treat the leaf as globally disabled if the non-empty value for the same leaf is not defined somewhere else.
-				if !enabledBase[b] {
-					disabledBase[b] = true
-				}
-			}
-
-			// If a parent/submenu key is disabled, its descendants must be suppressed too.
-			isUnderDisabled := func(flat string) bool {
-				for p := range disabledFlat {
-					if strings.HasPrefix(flat, p+"_") {
-						return true
-					}
-				}
-				return false
-			}
-
-			var final []string
-			process := func(arr []entry, isDefault bool) {
-				for _, e := range arr {
-					if e.disabled {
-						disabledFlat[e.flat] = true
-						continue
-					}
-					// If the user disabled this leaf via any suffix match, suppress default entries for it.
-					if isDefault && disabledBase[e.base] {
-						continue
-					}
-					// If this key is disabled (directly) or is a descendant of a disabled submenu, skip it.
-					if disabledFlat[e.flat] || isUnderDisabled(e.flat) {
-						continue
-					}
-					// Never include the same *exact* key twice (including spacers).
-					if seenFlat[e.flat] {
-						continue
-					}
-					// For defaults, suppress items whose leaf was already added from user entries (or earlier), but do not suppress back or spacer*
-					if isDefault && e.base != "back" && !isSpacerKey(e.base) && seenBase[e.base] {
-						continue
-					}
-					seenFlat[e.flat] = true
-					seenBase[e.base] = true
-					final = append(final, e.flat)
-				}
-			}
-
-			process(user, false)
-			process(defs, true)
-
-			sort.SliceStable(final, func(i, j int) bool {
-				return strings.Count(final[i], "_") < strings.Count(final[j], "_")
-			})
-
 			t := l.NewTable()
 			for _, v := range final {
 				t.Append(lua.LString(v))
