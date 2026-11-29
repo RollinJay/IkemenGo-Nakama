@@ -1506,6 +1506,37 @@ func (n *NakamaClient) GetRating(ctx context.Context, game string) ([]byte, erro
 	return n.CallRPC(ctx, "ikemen_get_rating", map[string]string{"game": game})
 }
 
+// NakamaLeaderboardRequest is the payload of ikemen_leaderboard: a page of
+// the game's leaderboard, highest rating first (nakama/README.md,
+// Leaderboards). Limit is 1 to 100; Cursor the cursor of the previous page,
+// "" for the first.
+type NakamaLeaderboardRequest struct {
+	Game   string `json:"game"`
+	Limit  int    `json:"limit"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// leaderboardRequest is the request for a page of game's leaderboard (the
+// profile's game when empty), with limit clamped to what the server takes.
+func (n *NakamaClient) leaderboardRequest(game string, limit int, cursor string) NakamaLeaderboardRequest {
+	if game == "" {
+		game = n.cfg.Game
+	}
+	if limit < 1 {
+		limit = 10
+	} else if limit > 100 {
+		limit = 100
+	}
+	return NakamaLeaderboardRequest{Game: game, Limit: limit, Cursor: cursor}
+}
+
+// GetLeaderboard asks for a page of the game's leaderboard: {label, records,
+// cursor, mine}, each record {rank, user_id, name, level, level_text, wins,
+// losses, title}.
+func (n *NakamaClient) GetLeaderboard(ctx context.Context, game string, limit int, cursor string) ([]byte, error) {
+	return n.CallRPC(ctx, "ikemen_leaderboard", n.leaderboardRequest(game, limit, cursor))
+}
+
 func (n *NakamaClient) ListMatches(ctx context.Context, authoritative bool, query, label string, minSize, maxSize, limit int) ([]map[string]any, error) {
 	session, err := n.freshSession(ctx)
 	if err != nil {

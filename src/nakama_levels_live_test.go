@@ -11,7 +11,9 @@ package main
 // NAKAMA_LEVELS says which IKEMEN_LEVELS the server's runtime.env has:
 //   (empty)   none: the plain Elo ratings, as for the other live tests;
 //   example   liveLevelsExample below;
-//   bad       liveLevelsBad below, which is not valid.
+//   bad       liveLevelsBad below, which is not valid;
+//   titles    liveLevelsTitles below: the README's levels with a title for
+//             the leaderboard's first player with a ranked set won.
 // Most tests run in every mode and expect its levels; those of one mode
 // skip the others. With NAKAMA_LOG naming the server's log file, they also
 // check the line the server logs about the settings when it starts.
@@ -45,6 +47,11 @@ const liveLevelsExample = `{"default":{"start":9001,"top":1000000000,"label":"Po
 // start.
 const liveLevelsBad = `{"default":{"start":9001,"top":10,"label":"Power level"}}`
 
+// The IKEMEN_LEVELS of a server for NAKAMA_LEVELS=titles: HDBZNakama2's
+// levels, with a title that the first set of a new game earns its winner
+// (rank 1, 1 win) where HDBZNakama2's needs the top ten and 100 wins.
+const liveLevelsTitles = `{"default":{"start":9001,"top":1000000000,"label":"Power level","titles":[{"name":"God of Destruction","top":1,"min_wins":1}]}}`
+
 func levelsMode() string {
 	return os.Getenv("NAKAMA_LEVELS")
 }
@@ -63,6 +70,9 @@ type liveLevelEntry struct {
 
 // liveLevelsOf is the entry a game's levels come from in this mode.
 func liveLevelsOf(game string) liveLevelEntry {
+	if levelsMode() == "titles" {
+		return liveLevelEntry{9001, 1e9, "Power level"}
+	}
 	if levelsMode() == "example" {
 		switch game {
 		case "lv-small":
@@ -239,7 +249,11 @@ func checkRecord(t *testing.T, what string, r any, userID, name, game string, el
 		num(m["wins"]) != float64(wins) || num(m["losses"]) != float64(losses) || (rank > 0 && num(m["rank"]) != float64(rank)) {
 		t.Fatalf("%s: record %v, want %s %q level %v %q %d-%d rank %d", what, r, userID, name, lv, text, wins, losses, rank)
 	}
-	if len(m) != 7 {
+	fields := 7
+	if _, ok := m["title"]; ok && levelsMode() == "titles" {
+		fields = 8
+	}
+	if len(m) != fields {
 		t.Fatalf("%s: record fields %v", what, m)
 	}
 }
@@ -715,6 +729,11 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 			t.Fatalf("lv-label: %v", s)
 		}
 		line = `"ikemen levels: levels are start 9001, top 1000000000, labelled \"Power level\"; game \"lv-cap\": start 8900000000000000, top 9000000000000000, labelled \"Power level\"; game \"lv-label\": start 9001, top 1000000000, labelled \"Score\"; game \"lv-small\": start 100, top 10000, labelled \"Rank\""`
+	case "titles":
+		if r["level"] != float64(9001) || r["label"] != "Power level" || r["title"] != nil {
+			t.Fatalf("titles: %v", r)
+		}
+		line = `"ikemen levels: levels are start 9001, top 1000000000, labelled \"Power level\", titles \"God of Destruction\" (top 1, 1 wins)"`
 	case "bad":
 		// Not valid: the plain Elo ratings.
 		if r["level"] != float64(1000) || r["level_text"] != "1,000" || r["label"] != "Rating" {
@@ -722,7 +741,7 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 		}
 		line = `"ikemen levels: IKEMEN_LEVELS is not valid (default: top must be more than start): levels are the plain Elo ratings, labelled \"Rating\", for every game"`
 	default:
-		t.Fatalf("NAKAMA_LEVELS=%s: example, bad or nothing", levelsMode())
+		t.Fatalf("NAKAMA_LEVELS=%s: example, bad, titles or nothing", levelsMode())
 	}
 	path := os.Getenv("NAKAMA_LOG")
 	if path == "" {
@@ -737,4 +756,67 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 		t.Fatalf("the log has %d lines %s", n, line)
 	}
 	t.Logf("logged once: %s", line)
+}
+
+// Titles (NAKAMA_LEVELS=titles): the winner of a new game's first set ranks
+// first with one set won and earns the title; the loser, second without a
+// win, holds none. The claim's answers, the notifications, ikemen_get_rating
+// and the leaderboard say so.
+func TestNakamaLive_LevelsTitles(t *testing.T) {
+	fixedEnabled(t)
+	levelsModeOnly(t, "titles")
+	const title = "God of Destruction"
+	game := "lv-" + randID()
+	a, recA := liveClient(t)
+	b, recB := liveClient(t)
+	ida, idb := a.Session().UserID, b.Session().UserID
+	if r := ratingOf(t, a, game); r["title"] != nil {
+		t.Fatalf("a new player's rating: %v", r)
+	}
+	p := rankedPairOf(t, a, b, recA, recB, game, 1)
+	if out, err := claim(a, p.matchID, 1, ida); err != nil || out["status"] != "open" {
+		t.Fatalf("first claim: %v %v", out, err)
+	}
+	out, err := claim(b, p.matchID, 1, ida)
+	if err != nil || out["status"] != "settled" {
+		t.Fatalf("second claim: %v %v", out, err)
+	}
+	result, _ := out["result"].(map[string]any)
+	if out["title"] != nil || result == nil || result["title"] != nil || result["title_before"] != nil {
+		t.Fatalf("the loser's answer: %v", out)
+	}
+	again, err := claim(a, p.matchID, 1, ida)
+	if err != nil || again["title"] != title {
+		t.Fatalf("the winner's claim sent again: %v %v", again, err)
+	}
+	ca := waitNotification(t, recA, "ikemen_ranked_settled", p.matchID)
+	cb := waitNotification(t, recB, "ikemen_ranked_settled", p.matchID)
+	if ca["title"] != title || ca["title_before"] != nil {
+		t.Fatalf("the winner's notification: %v", ca)
+	}
+	if cb["title"] != nil || cb["title_before"] != nil {
+		t.Fatalf("the loser's notification: %v", cb)
+	}
+	if r := ratingOf(t, a, game); r["title"] != title {
+		t.Fatalf("the winner's rating: %v", r)
+	}
+	if r := ratingOf(t, b, game); r["title"] != nil {
+		t.Fatalf("the loser's rating: %v", r)
+	}
+	board := leaderboardOf(t, b, map[string]any{"game": game})
+	records, _ := board["records"].([]any)
+	if len(records) != 2 {
+		t.Fatalf("leaderboard %v", board)
+	}
+	first, _ := records[0].(map[string]any)
+	second, _ := records[1].(map[string]any)
+	mine, _ := board["mine"].(map[string]any)
+	if first["user_id"] != ida || first["title"] != title || second["user_id"] != idb || second["title"] != nil ||
+		mine == nil || mine["user_id"] != idb || mine["title"] != nil || num(mine["rank"]) != 2 {
+		t.Fatalf("leaderboard %v", board)
+	}
+	if mineA, _ := leaderboardOf(t, a, map[string]any{"game": game})["mine"].(map[string]any); mineA == nil || mineA["title"] != title {
+		t.Fatalf("the winner's own record: %v", mineA)
+	}
+	t.Logf("%s holds %q; the leaderboard: %v", ida, title, records)
 }

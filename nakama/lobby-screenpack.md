@@ -209,7 +209,7 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `cursor.move.snd`, `cursor.done.snd`, `cancel.snd` | sound | Menu sounds. |
 | `event.<event>.snd` | sound | `join` (a member joined), `leave` (a member left or was removed), `ready` (this player readied up), `chat` (a message from another member), `match` (this player's match is starting), `error`. |
 | `status` | text | Full-screen message while waiting on the server or the other player. |
-| `status.text.<key>` | text map | `connecting`, `searching`, `creating`, `finding` (looking up a room ID), `joining`, `pairing` (%s: the opponent), `session` (%s: the opponent), `account` (saving the online name), `watching` (%s, %s: the two players, while watching waits for the match). |
+| `status.text.<key>` | text map | `connecting`, `searching`, `creating`, `finding` (looking up a room ID), `joining`, `pairing` (%s: the opponent), `session` (%s: the opponent), `account` (saving the online name), `watching` (%s, %s: the two players, while watching waits for the match), `rankings` (loading a page of the RANKINGS screen). |
 | `status.overlay.col`, `status.overlay.alpha` | | Overlay drawn under the message. |
 | `textinput` | text | Text entry for the lobby name, comment, room ID and online name. |
 | `textinput.text.<key>` | text map | Prompts: `name`, `comment`, `code`, `account` (a new online name), `firstaccount` (the online name, on the first visit). |
@@ -392,9 +392,37 @@ The match window and the room's layout while the window shows a match or waits f
 
 The rest of the room (header, panels, status line, in-game panel, chat) keeps its usual layout, so a screenpack places those around the window too. While the match plays, the room is drawn behind the window (the background, the window's frame and its texts) and around it (everything else): elements that overlap the window are drawn over the match.
 
+### Rankings
+
+The RANKINGS screen (title menu item `onlinerankings`, see [README.md, Rankings](README.md#rankings)) lists a page of the game's ranked leaderboard, best first, and the player's own row under it. It is drawn from these `[Lobby Info]` keys, over `[LobbyBgDef]`, with the lobby's `localcoord`, fades, sounds and `status` texts (`status.text.rankings` while a page loads). Its names are players' online names, so `rankings.list.name` needs a font that has every character the lifebar's name fonts have (see [Fonts](#fonts)), and so does `rankings.list.title` for the titles the server's creator names. Confirm, cancel (the lobby search menu's keys) and Esc go back.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `rankings.panel.<name>` | box | Boxes drawn behind the screen in name order, in screen coordinates. |
+| `rankings.title` | text | Screen title. |
+| `rankings.page` | text | Page number (%d). |
+| `rankings.hint` | text | A line about the keys. |
+| `rankings.list.pos`, `rankings.list.spacing` | | The first row, and the step from one row to the next. |
+| `rankings.list.visibleitems` | | Players per page, 1 to 100 (default 10): each page asks the server for this many. |
+| `rankings.list.next.key`, `rankings.list.previous.key` | | Keys that show the next and the previous page (default `D, R` and `U, L`; empty: lobby search's list keys). |
+| `rankings.list.box` | box | Behind the whole list, relative to `rankings.list.pos`. |
+| `rankings.list.header.rank`, `.name`, `.level`, `.wins`, `.title` | text | Column headings, relative to `rankings.list.pos`. `header.level` receives the server's name for the number (%s, such as `Power level`). |
+| `rankings.list.row`, `rankings.list.self` | element | Behind each row, and behind the player's own row instead. |
+| `rankings.list.rank` | text | Rank (%d), counting from 1. |
+| `rankings.list.name` | text | Online name (%s). |
+| `rankings.list.level` | text | Level (%s), as the server writes it (`1,000,000,000`). |
+| `rankings.list.wins` | text | Ranked sets won (%d). |
+| `rankings.list.title` | text | Title (%s); not drawn for a player who holds none. The default puts it under the name. |
+| `rankings.list.empty` | text | Shown when no ranked set has settled, relative to `rankings.list.pos`. |
+| `rankings.list.arrow.up`, `rankings.list.arrow.down` | sprite | Shown when there is a previous or a next page, in screen coordinates. |
+| `rankings.mine.pos` | | The player's own row: the columns of `rankings.list` at this position, whichever page shows. |
+| `rankings.mine.bg` | element | Behind the player's own row. |
+| `rankings.mine.header` | text | A heading for the player's own row, relative to `rankings.mine.pos`. Not shown by default. |
+| `rankings.mine.empty` | text | Shown in place of the row when the player has no ranked set, relative to `rankings.mine.pos`. |
+
 ## Background, music and related screens
 
-- `[LobbyBgDef]` is the background of all lobby screens. A screenpack without it gets its `[OptionBgDef]`, or its title background when that is missing too.
+- `[LobbyBgDef]` is the background of all lobby screens, and of the RANKINGS screen. A screenpack without it gets its `[OptionBgDef]`, or its title background when that is missing too.
 - Message boxes (a failed request, a room that closed) use `[Warning Info]`. Backing out of a connection uses the title menu's cancel key and `cancel.snd` (`[Title Info]`).
 - `[Music]` `lobby.bgm` (with the usual `.loop`, `.volume` and other bgm keys) plays in the lobby screens and again after each match. Without it, the title music keeps playing, and starts again after each match.
 - The character select title of a lobby match is `[Select Info]` `title.netplaylobby.text` (default `Online Lobby`).

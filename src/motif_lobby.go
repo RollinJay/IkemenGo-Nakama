@@ -338,6 +338,64 @@ type LobbyRoomProperties struct {
 	} `ini:"watching"`
 }
 
+// LobbyRankingsColumns are the texts of one leaderboard row: rank (%d),
+// name (%s: the player's online name), level (%s: the level as the server
+// writes it, 9,001), wins (%d: ranked sets won) and title (%s: the title the
+// player holds; not drawn when none). Offsets are relative to the row.
+type LobbyRankingsColumns struct {
+	Rank  TextProperties `ini:"rank"`
+	Name  TextProperties `ini:"name"`
+	Level TextProperties `ini:"level"`
+	Wins  TextProperties `ini:"wins"`
+	Title TextProperties `ini:"title"`
+}
+
+// LobbyRankingsProperties is the RANKINGS screen (the title menu item
+// onlinerankings, external/script/lobby.lua): a page of the game's ranked
+// leaderboard, best first, and the player's own row under it. It shares
+// [Lobby Info]'s localcoord, fonts lookup, fades, sounds, status texts and
+// [LobbyBgDef] background.
+type LobbyRankingsProperties struct {
+	// panel.<name>: boxes drawn behind everything else, in name order;
+	// coords are screen coordinates.
+	Panel map[string]*LobbyBoxProperties `ini:"panel"`
+	Title TextProperties                 `ini:"title"`
+	Page  TextProperties                 `ini:"page"` // %d: the page number
+	Hint  TextProperties                 `ini:"hint"`
+	List  struct {
+		Pos          [2]float32         `ini:"pos"`
+		Spacing      [2]float32         `ini:"spacing"`
+		VisibleItems int32              `ini:"visibleitems" default:"10"` // rows per page (1 to 100)
+		Box          LobbyBoxProperties `ini:"box"`                       // panel behind the whole list
+		// Column headings, at list.pos; header.level receives the server's
+		// name for the number (%s: "Power level").
+		Header LobbyRankingsColumns   `ini:"header"`
+		Row    LobbyElementProperties `ini:"row"`  // behind each row
+		Self   LobbyElementProperties `ini:"self"` // behind the player's own row, in place of row
+		LobbyRankingsColumns
+		Empty TextProperties `ini:"empty"` // no player has a ranked set yet
+		// Keys that show the next and the previous page.
+		Next struct {
+			Key []string `ini:"key"`
+		} `ini:"next"`
+		Previous struct {
+			Key []string `ini:"key"`
+		} `ini:"previous"`
+		Arrow struct {
+			Up   AnimationProperties `ini:"up"`
+			Down AnimationProperties `ini:"down"`
+		} `ini:"arrow"`
+	} `ini:"list"`
+	// The player's own row, whichever page shows: the list's columns at
+	// mine.pos, over mine.bg; mine.empty when the player has no ranked set.
+	Mine struct {
+		Pos    [2]float32             `ini:"pos"`
+		Bg     LobbyElementProperties `ini:"bg"`
+		Header TextProperties         `ini:"header"`
+		Empty  TextProperties         `ini:"empty"`
+	} `ini:"mine"`
+}
+
 type LobbyInfoProperties struct {
 	// Coordinate space of every lobby position, offset and box. An element
 	// may still set its own localcoord.
@@ -375,4 +433,5 @@ type LobbyInfoProperties struct {
 	// matchsettings: before a P2P host or a quick match search.
 	MatchSettings LobbyMatchSettingsProperties `ini:"matchsettings"`
 	Room          LobbyRoomProperties          `ini:"room"`
+	Rankings      LobbyRankingsProperties      `ini:"rankings"`
 }

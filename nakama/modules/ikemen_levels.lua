@@ -30,16 +30,35 @@ local nk = require("nakama")
 --            names, as the game sends it in its tickets): 1 to GAME_ID_MAX
 --            bytes, so that the game's leaderboard ID, ikemen_rating.<game
 --            id>, fits in Nakama's 128.
---   An entry has start and top (both, or neither) and label, all optional:
---            start a number of at least 1, top a number more than start and
---            at most MAX, label a name for the number of 1 to LABEL_MAX
---            characters without control characters (surrounding spaces are
---            removed). A game's entry takes what it leaves out from default
---            (start and top together); default's label is "Rating" when it
---            gives none.
+--   An entry has start and top (both, or neither), label and titles, all
+--            optional: start a number of at least 1, top a number more than
+--            start and at most MAX, label a name for the number of 1 to
+--            LABEL_MAX characters without control characters (surrounding
+--            spaces are removed). A game's entry takes what it leaves out
+--            from default (start and top together); default's label is
+--            "Rating" when it gives none.
+--   titles   a list of titles players hold while they rank high enough on
+--            the game's leaderboard with enough ranked set wins:
+--            [{"name": "God of Destruction", "top": 10, "min_wins": 100}].
+--            name: 1 to LABEL_MAX characters without control characters;
+--            top: a whole number from 1 to TITLE_TOP_MAX, the lowest
+--            leaderboard rank that holds the title (10: the top ten);
+--            min_wins: a whole number of at least 0 (0 when left out), the
+--            ranked sets a player must have won. A player holds the first
+--            title of the list whose top and min_wins they meet, so the
+--            list goes from the hardest title to the easiest. A game's entry
+--            without titles takes default's; "titles": [] gives none. At
+--            most TITLES_MAX titles.
 -- Any other field is an error. A value that is not valid is logged when the
 -- server starts, and the server shows the plain Elo ratings, labelled
--- "Rating", for every game; a valid value is logged too.
+-- "Rating", for every game; a valid value is logged too. Titles that are not
+-- valid are logged as an error too, but only cost their entry its titles:
+-- its levels stay.
+--
+-- Titles are worked out whenever an answer carries them (title_of), from
+-- the player's leaderboard rank and wins at that moment: nothing about them
+-- is stored, so a player who drops out of the top ten loses the title at
+-- once, and changing the settings changes everyone's titles.
 --
 -- Levels are texts as well as numbers: text() writes them with thousands
 -- separators (9,001), on the server, so that every client shows the same
@@ -51,13 +70,15 @@ M.MAX = 9000000000000000
 M.DEFAULT_LABEL = "Rating"
 M.LABEL_MAX = 32
 M.GAME_ID_MAX = 114
+M.TITLES_MAX = 16
+M.TITLE_TOP_MAX = 1000
 
 -- From 2^52 on, a number is a whole number already (and adding 0.5 to it
 -- would round to the next even one).
 local WHOLE = 4503599627370496
 
 -- The plain Elo ratings: an entry without start and top.
-local PLAIN = { label = M.DEFAULT_LABEL }
+local PLAIN = { label = M.DEFAULT_LABEL, titles = {} }
 
 -- The characters (Unicode code points) of UTF-8 text: its bytes other than
 -- continuation bytes.
@@ -99,18 +120,99 @@ end
 
 -- An entry of IKEMEN_LEVELS (where names it in messages), with what it
 -- leaves out taken from base; or nil and what is wrong.
-local function check_entry(where, entry, base)
+-- A name of 1 to LABEL_MAX characters without control characters, without
+-- its surrounding spaces; or nil.
+local function clean_name(text)
+    if type(text) ~= "string" then
+        return nil
+    end
+    local name = text:gsub("^%s+", ""):gsub("%s+$", "")
+    local n = characters(name)
+    if n < 1 or n > M.LABEL_MAX or has_control(name) then
+        return nil
+    end
+    return name
+end
+
+local function whole(v)
+    return type(v) == "number" and v == v and v == math.floor(v)
+end
+
+-- The titles of an entry: a list of {name, top, min_wins}; or nil and what is
+-- wrong.
+local function check_titles(where, list)
+    if type(list) ~= "table" then
+        return nil, where .. ": titles must be a list"
+    end
+    local n = 0
+    for k in pairs(list) do
+        if not whole(k) or k < 1 then
+            return nil, where .. ": titles must be a list"
+        end
+        n = n + 1
+    end
+    if n > M.TITLES_MAX then
+        return nil, string.format("%s: at most %d titles", where, M.TITLES_MAX)
+    end
+    local out = {}
+    for i = 1, n do
+        local t = list[i]
+        local at = string.format("%s: titles[%d]", where, i)
+        if type(t) ~= "table" then
+            return nil, at .. " must be an object"
+        end
+        for k in pairs(t) do
+            if k ~= "name" and k ~= "top" and k ~= "min_wins" then
+                return nil, string.format("%s has an unknown field %s (it has name, top and min_wins)", at, tostring(k))
+            end
+        end
+        local name = clean_name(t.name)
+        if name == nil then
+            return nil, string.format("%s: name must have 1 to %d characters, none of them a control character", at, M.LABEL_MAX)
+        end
+        if not whole(t.top) or t.top < 1 or t.top > M.TITLE_TOP_MAX then
+            return nil, string.format("%s: top must be a whole number from 1 to %d", at, M.TITLE_TOP_MAX)
+        end
+        local min_wins = t.min_wins
+        if min_wins == nil then
+            min_wins = 0
+        end
+        if not whole(min_wins) or min_wins < 0 then
+            return nil, at .. ": min_wins must be a whole number of at least 0"
+        end
+        out[i] = { name = name, top = t.top, min_wins = min_wins }
+    end
+    return out
+end
+
+local NO_TITLES = {}
+
+-- An entry of IKEMEN_LEVELS (where names it in messages), with what it
+-- leaves out taken from base; or nil and what is wrong. Titles that are not
+-- valid do not make the entry fail: what is wrong with them is added to
+-- problems, and the entry has no titles.
+local function check_entry(where, entry, base, problems)
     if type(entry) ~= "table" then
         return nil, where .. " must be an object"
     end
     for k in pairs(entry) do
-        if k ~= "start" and k ~= "top" and k ~= "label" then
-            return nil, string.format("%s has an unknown field %s (it has start, top and label)", where, tostring(k))
+        if k ~= "start" and k ~= "top" and k ~= "label" and k ~= "titles" then
+            return nil, string.format("%s has an unknown field %s (it has start, top, label and titles)", where, tostring(k))
         end
     end
-    local out = { label = M.DEFAULT_LABEL }
+    local out = { label = M.DEFAULT_LABEL, titles = NO_TITLES }
     if base ~= nil then
-        out.start, out.top, out.label = base.start, base.top, base.label
+        out.start, out.top, out.label, out.titles = base.start, base.top, base.label, base.titles or NO_TITLES
+    end
+    if entry.titles ~= nil then
+        local titles, err = check_titles(where, entry.titles)
+        if titles == nil then
+            if problems ~= nil then
+                problems[#problems + 1] = err
+            end
+            titles = NO_TITLES
+        end
+        out.titles = titles
     end
     if entry.start ~= nil or entry.top ~= nil then
         local start, top = entry.start, entry.top
@@ -132,9 +234,8 @@ local function check_entry(where, entry, base)
         if type(entry.label) ~= "string" then
             return nil, where .. ": label must be text"
         end
-        local label = entry.label:gsub("^%s+", ""):gsub("%s+$", "")
-        local n = characters(label)
-        if n < 1 or n > M.LABEL_MAX or has_control(label) then
+        local label = clean_name(entry.label)
+        if label == nil then
             return nil, string.format("%s: label must have 1 to %d characters, none of them a control character", where, M.LABEL_MAX)
         end
         out.label = label
@@ -143,12 +244,13 @@ local function check_entry(where, entry, base)
 end
 
 -- The settings of an IKEMEN_LEVELS value: {default = entry, games = {[game
--- id] = entry}}, an entry being {start, top, label} (start and top nil for
--- the plain Elo ratings); or nil and what is wrong. An empty or absent value
--- gives the plain Elo ratings.
+-- id] = entry}}, an entry being {start, top, label, titles} (start and top
+-- nil for the plain Elo ratings); or nil and what is wrong. An empty or
+-- absent value gives the plain Elo ratings. The third value lists what is
+-- wrong with titles, which only cost their entry its titles.
 function M.parse(text)
     if text == nil or not string.find(text, "%S") then
-        return { default = PLAIN, games = {} }
+        return { default = PLAIN, games = {} }, nil, {}
     end
     local ok, value = pcall(nk.json_decode, text)
     if not ok or type(value) ~= "table" then
@@ -159,9 +261,10 @@ function M.parse(text)
             return nil, string.format("unknown field %s (it has default and games)", tostring(k))
         end
     end
+    local problems = {}
     local default = PLAIN
     if value.default ~= nil then
-        local entry, err = check_entry("default", value.default, nil)
+        local entry, err = check_entry("default", value.default, nil, problems)
         if entry == nil then
             return nil, err
         end
@@ -176,14 +279,15 @@ function M.parse(text)
             if type(id) ~= "string" or id == "" or #id > M.GAME_ID_MAX then
                 return nil, string.format("games: %s is not a game id (1 to %d bytes)", tostring(id), M.GAME_ID_MAX)
             end
-            local checked, err = check_entry(string.format("games[%q]", id), entry, default)
+            local checked, err = check_entry(string.format("games[%q]", id), entry, default, problems)
             if checked == nil then
                 return nil, err
             end
             games[id] = checked
         end
     end
-    return { default = default, games = games }
+    table.sort(problems)
+    return { default = default, games = games }, nil, problems
 end
 
 -- The settings parsed last (each Lua runtime of the server keeps its own).
@@ -274,6 +378,34 @@ function M.label(context, game)
     return M.entry(context, game).label
 end
 
+-- The title a player holds under entry: the name of the first of its titles
+-- whose top the player's leaderboard rank is within (rank <= top) and whose
+-- min_wins their ranked set wins reach; nil when none (or no rank: the
+-- player is not on the leaderboard).
+function M.title_of(entry, rank, wins)
+    rank, wins = tonumber(rank), tonumber(wins) or 0
+    if entry == nil or entry.titles == nil or rank == nil or rank < 1 then
+        return nil
+    end
+    for _, t in ipairs(entry.titles) do
+        if rank <= t.top and wins >= t.min_wins then
+            return t.name
+        end
+    end
+    return nil
+end
+
+-- Whether a game has titles (when it has none, nobody's rank is looked up).
+function M.has_titles(context, game)
+    local titles = M.entry(context, game).titles
+    return titles ~= nil and #titles > 0
+end
+
+-- The title of a player of game ranked rank with wins ranked set wins.
+function M.title(context, game, rank, wins)
+    return M.title_of(M.entry(context, game), rank, wins)
+end
+
 -- Adds level, level_text and label to out (an RPC's answer) and returns it.
 function M.fields(context, game, elo, out)
     local entry = M.entry(context, game)
@@ -284,11 +416,23 @@ function M.fields(context, game, elo, out)
     return out
 end
 
+local function describe_titles(entry)
+    local parts = {}
+    for _, t in ipairs(entry.titles or {}) do
+        parts[#parts + 1] = string.format("%q (top %d, %d wins)", t.name, t.top, t.min_wins)
+    end
+    if #parts == 0 then
+        return ""
+    end
+    return ", titles " .. table.concat(parts, ", ")
+end
+
 local function describe_entry(entry)
     if entry.start == nil then
-        return string.format("the plain Elo ratings, labelled %q", entry.label)
+        return string.format("the plain Elo ratings, labelled %q", entry.label) .. describe_titles(entry)
     end
-    return string.format("start %s, top %s, labelled %q", number_text(entry.start), number_text(entry.top), entry.label)
+    return string.format("start %s, top %s, labelled %q", number_text(entry.start), number_text(entry.top), entry.label) ..
+        describe_titles(entry)
 end
 
 -- What the settings are, for the server's log.
@@ -315,7 +459,10 @@ nk.run_once(function(context)
         rules.log_settings(context)
     end
     local text = ((context and context.env) or {}).IKEMEN_LEVELS
-    local s, err = M.parse(text)
+    local s, err, problems = M.parse(text)
+    for _, problem in ipairs(problems or {}) do
+        nk.logger_error(string.format("ikemen levels: IKEMEN_LEVELS has titles that are not valid (%s): that entry has no titles", problem))
+    end
     if s == nil then
         nk.logger_error(string.format("ikemen levels: IKEMEN_LEVELS is not valid (%s): levels are the plain Elo ratings, labelled %q, for every game",
             err, M.DEFAULT_LABEL))

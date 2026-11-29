@@ -448,20 +448,21 @@ The fork's AI that learns from earlier fights by case-based reasoning and takes 
 
 ### The screen after a ranked set
 
-In a ranked search, the searching screen also shows the player's level (`Power level 9,001`, see [Levels](#levels)), which the game asks the server for when the player queues.
+In a ranked search, the searching screen also shows the player's level (`Power level 9,001`, see [Levels](#levels)), which the game asks the server for when the player queues, and under it the title they hold (`God of Destruction`, see [Titles](#titles)), if any.
 
 After the last match of each ranked set, each game claims the set's winner with the server (see [Claims and ratings](#claims-and-ratings)), and a screen waits for the set's result. Between fights, the two games run a netplay session's menus in step: each frame runs on both players' input bits, which the games send each other, so both run the same frames on the same inputs. A screen that waits for something one game learns from the network cannot end when that one game learns it: the other game would go on alone, out of step. Each game has one more bit in what it sends, the *ready* bit, which is not a key and never acts as one. A game raises it once it has its final answer about the set: the server's answer to its claim, or the server's notification of the result (or at once, when it sent no claim). The screen ends on the first frame on which both games' bits are up, which both games see on the same frame, or after 600 frames (10 seconds), which both count alike. Until its own answer has come, it shows "Reporting the result..."; then "Waiting for the other player's result...".
 
-Then each game shows its own result for 240 frames (4 seconds): who won the set and the player's level before and after it (`Power level 9,001 -> 10,840 (+1,839)`), that the result is disputed (or void, or refused), or, without an answer yet, "The result is still being reported; it will show when it arrives". If the other player leaves the session during the wait (the session ends), the game waits alone for its own answer, until 10 seconds have passed since the screen began. A result that comes later is printed to the log, and shows on the next screen the game draws itself, as "Last ranked set: ..." under the screen's own text: the ranked search screen, the menu with the online items, or the screen after the next set. It is not drawn over fights.
+Then each game shows its own result for 240 frames (4 seconds): who won the set and the player's level before and after it (`Power level 9,001 -> 10,840 (+1,839)`), on a server with titles a line with the title the player holds (`God of Destruction`), has just earned (`New title: God of Destruction!`) or has just lost (`Title lost: God of Destruction`), that the result is disputed (or void, or refused), or, without an answer yet, "The result is still being reported; it will show when it arrives". If the other player leaves the session during the wait (the session ends), the game waits alone for its own answer, until 10 seconds have passed since the screen began. A result that comes later is printed to the log, and shows on the next screen the game draws itself, as "Last ranked set: ..." under the screen's own text: the ranked search screen, the menu with the online items, or the screen after the next set. It is not drawn over fights.
 
-The texts are `online.text` entries of `external/script/online.lua` (`ranked_reporting`, `ranked_waiting_other`, `ranked_pending`, `ranked_won`, `ranked_lost`, `ranked_level`, `ranked_disputed`, `ranked_void`, `ranked_refused`, `ranked_last` and others), which a screenpack or module can replace; the engine's default font for these screens (`f-6x9`) draws ASCII only, hence `->` for the arrow. `online.rankedWaitFrames`, `online.rankedWaitSeconds` and `online.rankedResultFrames` hold the lengths. A session's replay (see [Session replays](#session-replays)) records the ready bits with the inputs, and they do not act as keys when it plays either; its playback does not show this screen, since a replay has no ranked set (nor the online rematch choices, which come from the server).
+The texts are `online.text` entries of `external/script/online.lua` (`searching_level`, `searching_title`, `ranked_reporting`, `ranked_waiting_other`, `ranked_pending`, `ranked_won`, `ranked_lost`, `ranked_level`, `ranked_title`, `ranked_new_title`, `ranked_lost_title`, `ranked_disputed`, `ranked_void`, `ranked_refused`, `ranked_last` and others), which a screenpack or module can replace; the engine's default font for these screens (`f-6x9`) draws ASCII only, hence `->` for the arrow. `online.rankedWaitFrames`, `online.rankedWaitSeconds` and `online.rankedResultFrames` hold the lengths. A session's replay (see [Session replays](#session-replays)) records the ready bits with the inputs, and they do not act as keys when it plays either; its playback does not show this screen, since a replay has no ranked set (nor the online rematch choices, which come from the server).
 
-A screenpack adds the entry points as title menu items (the third one opens the lobby screens, see [Lobbies](#lobbies)):
+A screenpack adds the entry points as title menu items (the third one opens the lobby screens, see [Lobbies](#lobbies), the fourth the ranked leaderboard, see [Rankings](#rankings)):
 
 ```ini
 menu.itemname.menunetwork.onlinematch = QUICK MATCH (ONLINE)
 menu.itemname.menunetwork.onlineranked = RANKED MATCH (ONLINE)
 menu.itemname.menunetwork.onlinelobby = ONLINE LOBBIES
+menu.itemname.menunetwork.onlinerankings = RANKINGS
 ```
 
 For testing, `-nakama-match unranked` (or `ranked`) with the quick-VS options (`-p1`, `-p2`, `-s`) does the same as `-ip`, with the opponent found by matchmaking. With `-ip` or `-nakama-match`, the `-rounds`, `-time` and `-draws` flags are the session host's rules, which both games play by; a guest's are not used, and a ranked session plays by the server's rules (see [Ranked rules](#ranked-rules)). `-nakama-stun host:port,...` overrides the STUN list. A ranked quick match plays one match, the first of its set: on a server whose ranked rules have `best_of` 1 (see [Ranked rules](#ranked-rules)) that match decides the set, and the game claims the set's winner with the server and shows the screen after the set (with `-loadmotif`; without it the window stays blank), which waits up to 10 seconds as in the menus and then shows the result for 4 seconds (`online.rankedResultFrames`), so the game quits up to about 14 seconds after the match; it prints the set's result (`Ranked set <set ID>: You won the ranked set. Power level 9,001 -> 10,840 (+1,839)`) when it has come. A claim still without a final answer goes again at the game's next start. A longer set is not claimed: the player who quits first while the other is still in the session is noted as having left early, and once `IKEMEN_RANKED_CLAIM_MINUTES` have passed the set is disputed (`claim_timeout`), so it shows in the moderators' list (see [Ranked sets](#ranked-sets)).
@@ -721,6 +722,7 @@ The levels are set by `IKEMEN_LEVELS`, a runtime environment value like the [ran
 | `games` | Entries of their own, by game ID: the `game` of the game's server profile (see [Shipped client server profiles](#shipped-client-server-profiles)), which the game sends in its tickets. A game ID has 1 to 114 bytes, so that the game's leaderboard ID (see [Leaderboards](#leaderboards)) fits in Nakama's 128. |
 | `start`, `top` | Both, or neither. `start` is a number of at least 1, `top` a number more than `start` and at most 9000000000000000. A game's entry without them takes the default's. |
 | `label` | The name of the number, as players see it before the level: 1 to 32 characters, none of them a control character (surrounding spaces are removed). A game's entry without one takes the default's, and the default's is `Rating`. |
+| `titles` | Titles players hold while they rank high on the game's leaderboard (see [Titles](#titles)): a list of up to 16 `{"name", "top", "min_wins"}` objects. A game's entry without titles takes the default's; `"titles": []` gives it none. |
 
 Each field is optional, and any other field is an error. In Nakama's YAML configuration file, the value goes in single quotes:
 
@@ -744,14 +746,45 @@ A value that is not valid is logged as an error, with what is wrong, and the ser
 ikemen levels: IKEMEN_LEVELS is not valid (default: top must be more than start): levels are the plain Elo ratings, labelled "Rating", for every game
 ```
 
+### Titles
+
+An entry's `titles` name titles for the best players. A player holds a title while their rank on the game's leaderboard (see [Leaderboards](#leaderboards)) is `top` or better **and** they have won at least `min_wins` ranked sets. For example, the top ten players with 100 or more ranked set wins are each a "God of Destruction":
+
+```json
+{"default": {"start": 9001, "top": 1000000000, "label": "Power level",
+             "titles": [{"name": "God of Destruction", "top": 10, "min_wins": 100}]}}
+```
+
+A player ranked 3rd with 99 wins does not hold it, nor does a player with 500 wins ranked 11th; the 10th player with exactly 100 wins does. Both conditions are read literally: a top-ten player with too few wins leaves the place empty, it does not pass to the 11th.
+
+| Field | Meaning |
+|---|---|
+| `name` | The title as players see it: 1 to 32 characters, none of them a control character (surrounding spaces are removed). |
+| `top` | A whole number from 1 to 1000: the lowest leaderboard rank that holds the title. |
+| `min_wins` | A whole number of at least 0 (0 when left out): the ranked sets the player must have won (the `wins` of their rating, sets and not matches). |
+
+A player holds the first title of the list whose `top` and `min_wins` they meet, so a list of several goes from the hardest to the easiest (`[{"name": "God of Destruction", "top": 10, "min_wins": 100}, {"name": "Super Elite", "top": 100}]`). Nakama gives every leaderboard entry a rank of its own, even when two players have the same rating: the ranks follow the score (the rating), then the subscore (the sets won), then Nakama's own order, so of two players tied for 10th place exactly one is 10th.
+
+Titles are worked out each time an answer carries one, from the player's rank and wins at that moment, and are never stored: a player who drops to 11th loses the title at once, the next answer about the new 10th player gives it to them, and changing the settings changes everyone's titles. A server whose levels have no titles reads no ranks for them.
+
+Titles that are not valid only cost their entry its titles, not its levels: the server logs an error and starts with the levels and without those titles.
+
+```text
+ikemen levels: IKEMEN_LEVELS has titles that are not valid (default: titles[1]: top must be a whole number from 1 to 1000): that entry has no titles
+```
+
+The line about the settings names the titles in effect: `levels are start 9001, top 1000000000, labelled "Power level", titles "God of Destruction" (top 10, 100 wins)`.
+
 ### Where players see them
 
-The server writes each level as text too (`level_text`), with thousands separators (`9,001`), so that every client shows the same text; levels reach billions and more, past what a 32-bit integer holds, and a client that reads them as numbers needs 64-bit ones. IKEMEN GO shows the player's level while it searches for a ranked match, and the set's result after each ranked set (see [The screen after a ranked set](#the-screen-after-a-ranked-set)). Each game's leaderboard lists the players by rating, with their levels, for a launcher to show (Nakama Matchmaker's does).
+The server writes each level as text too (`level_text`), with thousands separators (`9,001`), so that every client shows the same text; levels reach billions and more, past what a 32-bit integer holds, and a client that reads them as numbers needs 64-bit ones. IKEMEN GO shows the player's level (and title) while it searches for a ranked match, and the set's result after each ranked set (see [The screen after a ranked set](#the-screen-after-a-ranked-set)). Each game's leaderboard lists the players by rating, with their levels and titles, for the game's RANKINGS screen (see [Rankings](#rankings)) and for a launcher to show (Nakama Matchmaker's does).
+
+Every answer below that carries a player's level also carries `title`, the title the player holds (see [Titles](#titles)), on a server whose levels have titles; it is left out when the player holds none.
 
 These answers carry the levels:
 
-- **`ikemen_get_rating`** `{game}` → `{rating, games, wins, losses, level, level_text, label}`: the caller's Elo `rating`, the ranked sets they played, won and lost, their `level` as a number and as text, and the `label` of the game's number. A player without a rating has the rating new players start with. When the caller has played a ranked set and their leaderboard entry is missing or older than their rating (a rating from before the leaderboards, or a write that failed), it writes the entry. A payload without `game` is refused with code 3.
-- The answer to a claim, once the set is settled, with the caller's level before and after the set (see [Claims and ratings](#claims-and-ratings)).
+- **`ikemen_get_rating`** `{game}` → `{rating, games, wins, losses, level, level_text, label, title}`: the caller's Elo `rating`, the ranked sets they played, won and lost, their `level` as a number and as text, and the `label` of the game's number. A player without a rating has the rating new players start with. When the caller has played a ranked set and their leaderboard entry is missing or older than their rating (a rating from before the leaderboards, or a write that failed), it writes the entry. A payload without `game` is refused with code 3.
+- The answer to a claim, once the set is settled, with the caller's level before and after the set (see [Claims and ratings](#claims-and-ratings)), and `title`, the caller's title now. The answer to the claim that settled the set also has `title_before` and `title` in its `result`, as the notification has them.
 - The moderators' list of sets, with each player's current level, and their levels before and after a settled set (see [Moderator RPCs](#moderator-rpcs)).
 
 ### Leaderboards
@@ -763,7 +796,7 @@ Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, c
 Called with a player's session, or server to server with the runtime HTTP key, like the [moderator RPCs](#moderator-rpcs).
 
 - `game`: the game ID. `limit`: 1 to 100 records (20 by default). `cursor`: the `cursor` of the previous answer, for the next page; it is `""` after the last page.
-- `records`: `[{rank, user_id, name, level, level_text, wins, losses}]`, highest rating first, `rank` counting from 1. `name` is the player's online name (see [Online names](#online-names)): the account's display name, or its username until the player chooses a name, at most 16 characters.
+- `records`: `[{rank, user_id, name, level, level_text, wins, losses, title}]`, highest rating first, `rank` counting from 1; `title` is left out for a player who holds none. `name` is the player's online name (see [Online names](#online-names)): the account's display name, or its username until the player chooses a name, at most 16 characters.
 - `mine`: the caller's own record, with its rank, whichever page is asked for; left out when the caller has no record, or the call has no player's session.
 - `label`: the name of the game's number. A game none of whose sets has settled has no records.
 - Errors: code 3 `INVALID_ARGUMENT` for no `game`, a game ID over 114 bytes, or a `limit` out of range.
@@ -784,7 +817,7 @@ When a set settles, by its players' claims or by a moderator, the server sends e
 
 | Subject | Code | Content |
 |---|---|---|
-| `ikemen_ranked_settled` | 4101 | `match_id` (the set ID), `session` (the session's match ID), `set` (its number in the session), `game`, `won` (whether this player won the set), `settled_by` (`players` or `moderator`), `label`, `rating_before`, `rating`, `level_before`, `level_before_text`, `level`, `level_text`, `change` (`level` − `level_before`), `change_text` (with its sign: `+1,839`, `-1,527`, `+0`), `wins` and `losses` (the player's sets, this one included). |
+| `ikemen_ranked_settled` | 4101 | `match_id` (the set ID), `session` (the session's match ID), `set` (its number in the session), `game`, `won` (whether this player won the set), `settled_by` (`players` or `moderator`), `label`, `rating_before`, `rating`, `level_before`, `level_before_text`, `level`, `level_text`, `change` (`level` − `level_before`), `change_text` (with its sign: `+1,839`, `-1,527`, `+0`), `wins` and `losses` (the player's sets, this one included), and on a server with titles `title_before` and `title`: the title the player held just before the set's leaderboard entries were written, and the one they hold after (each left out when none). A `title` that differs from `title_before` is newly earned; IKEMEN GO shows "New title: God of Destruction!". |
 | `ikemen_ranked_disputed` | 4102 | `match_id`, `session`, `set`, `game` and `reason`: `claims_disagree` or `replay_hash_disagree` (the claims disagree), or `claim_timeout` (the second claim did not come in time, which the server finds when it next reads the set, see [Claims and ratings](#claims-and-ratings)). |
 
 For example, the winner of a first set between two new players, on a server with the settings above:
@@ -796,6 +829,17 @@ For example, the winner of a first set between two new players, on a server with
 ```
 
 The leaderboard entries and the notifications follow the settlement's storage transaction and cannot undo it: when one fails, the server logs the failure, and the settlement stands.
+
+### Rankings
+
+A title menu item named `onlinerankings` opens the RANKINGS screen: the game's leaderboard (`nakama.getLeaderboard`, the `game` of the server profile), ten players a page, best first, with each player's rank, online name, level, ranked sets won and title, and the player's own row under the list whichever page shows. Up and down (or left and right) turn the pages; the lobby search menu's confirm and cancel keys and Esc go back. The default title menu does not include it; a screenpack adds it, for example in its network submenu next to the ranked match:
+
+```ini
+menu.itemname.menunetwork.onlineranked = RANKED MATCH (ONLINE)
+menu.itemname.menunetwork.onlinerankings = RANKINGS
+```
+
+The screen is drawn from `[Lobby Info]`'s `rankings.*` keys, with the lobby's fonts, fades, sounds and background (see [lobby-screenpack.md, Rankings](lobby-screenpack.md#rankings)).
 
 ## Online names
 

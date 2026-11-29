@@ -2753,6 +2753,11 @@ main.t_itemname = {
 		main.f_menuPathEnd()
 		return lobby.f_menu(t, item)
 	end,
+	--RANKINGS (the ranked leaderboard of the online server)
+	['onlinerankings'] = function(t, item)
+		main.f_menuPathEnd()
+		return lobby.f_rankingsMenu(t, item)
+	end,
 	--STORY MODE ARC
 	['storyarc'] = function(t, item)
 		main.motif.continuescreen = true

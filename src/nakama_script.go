@@ -1327,6 +1327,22 @@ func nakamaScriptInit(l *lua.LState) {
 		return 0
 	}))
 
+	// getLeaderboard([limit[, cursor[, game]]]) asks for a page of the game's
+	// leaderboard (ikemen_leaderboard); the "leaderboard" event brings it:
+	// payload {label, records, cursor, mine}, or error.
+	api.RawSetString("getLeaderboard", l.NewFunction(func(l *lua.LState) int {
+		if sys.nakama == nil {
+			l.RaiseError("nakama is not connected")
+		}
+		n := sys.nakama
+		req := n.leaderboardRequest(optionalLuaString(l, 3, ""), optionalLuaInt(l, 1, 10), optionalLuaString(l, 2, ""))
+		SafeGo(func() {
+			body, err := n.GetLeaderboard(context.Background(), req.Game, req.Limit, req.Cursor)
+			n.emit(NakamaEvent{Type: "leaderboard", Payload: rpcAnswer(body), Error: err})
+		})
+		return 0
+	}))
+
 	api.RawSetString("submitResult", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.RaiseError("nakama is not connected")

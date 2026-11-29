@@ -12,6 +12,8 @@
 --     from the players' replay stream while it is played: in a window of
 --     the room, which keeps working around it (automatically with WATCH
 --     AUTO), or full screen when the screenpack has no window.
+-- The RANKINGS screen (lobby.f_rankings) shows the game's ranked
+-- leaderboard with the same screenpack sections (rankings.* keys).
 -- Every element comes from [Lobby Info] and [LobbyBgDef] in the screenpack.
 
 local lobby = {}
@@ -540,6 +542,9 @@ if nakama ~= nil and nakama.on ~= nil then
 	end, 'lobby')
 	nakama.on('account_name', function(_, ev)
 		L.accountReply = ev
+	end, 'lobby')
+	nakama.on('leaderboard', function(_, ev)
+		L.rankingsReply = ev
 	end, 'lobby')
 end
 
@@ -3716,6 +3721,227 @@ function lobby.f_room()
 			lobby.roomDraw(rs)
 			refresh()
 		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rankings
+
+-- The rows of an ikemen_leaderboard answer (nakama.getLeaderboard): {rows,
+-- mine, label, cursor}. Each row is {rank, user_id, name, level, wins,
+-- title, self}: level the server's text (level_text), title '' when the
+-- player holds none, self true for the player's own row. mine is the
+-- player's own row (whichever page), or nil.
+function lobby.f_rankingRows(payload, me)
+	local out = {rows = {}, mine = nil, label = '', cursor = ''}
+	if type(payload) ~= 'table' then
+		return out
+	end
+	out.label = tostring(payload.label or '')
+	out.cursor = tostring(payload.cursor or '')
+	local function row(r)
+		if type(r) ~= 'table' then
+			return nil
+		end
+		return {
+			rank = tonumber(r.rank) or 0,
+			user_id = tostring(r.user_id or ''),
+			name = tostring(r.name or ''),
+			level = tostring(r.level_text or r.level or ''),
+			wins = tonumber(r.wins) or 0,
+			title = type(r.title) == 'string' and r.title or '',
+			self = me ~= nil and me ~= '' and r.user_id == me,
+		}
+	end
+	for _, r in ipairs(type(payload.records) == 'table' and payload.records or {}) do
+		local x = row(r)
+		if x ~= nil then
+			table.insert(out.rows, x)
+		end
+	end
+	out.mine = row(payload.mine)
+	if out.mine ~= nil then
+		out.mine.self = true
+	end
+	return out
+end
+
+-- Draws one leaderboard row's columns (rankings.list) at (x, y).
+local function drawRankingRow(li, r, x, y)
+	drawText(li.rank, fmt(li.rank.text, r.rank), x, y)
+	drawText(li.name, fmt(li.name.text, r.name), x, y)
+	if r.title ~= '' then
+		drawText(li.title, fmt(li.title.text, r.title), x, y)
+	end
+	drawText(li.level, fmt(li.level.text, r.level), x, y)
+	drawText(li.wins, fmt(li.wins.text, r.wins), x, y)
+end
+
+local function drawRankings(data, page, more, loaded)
+	local ri = info().rankings
+	local li = ri.list
+	drawPanels(ri.panel)
+	drawText(ri.title, ri.title.text)
+	drawText(ri.page, fmt(ri.page.text, page))
+	drawText(ri.hint, ri.hint.text)
+	local x0, y0 = li.pos[1], li.pos[2]
+	drawBox(li.box, x0, y0)
+	local h = li.header
+	drawText(h.rank, h.rank.text, x0, y0)
+	drawText(h.name, h.name.text, x0, y0)
+	drawText(h.level, fmt(h.level.text, data.label ~= '' and data.label or 'LEVEL'), x0, y0)
+	drawText(h.wins, h.wins.text, x0, y0)
+	drawText(h.title, h.title.text, x0, y0)
+	if loaded and #data.rows == 0 then
+		drawText(li.empty, li.empty.text, x0, y0)
+	end
+	for i, r in ipairs(data.rows) do
+		local x = x0 + (i - 1) * li.spacing[1]
+		local y = y0 + (i - 1) * li.spacing[2]
+		drawElement(r.self and li.self or li.row, x, y, '')
+		drawRankingRow(li, r, x, y)
+	end
+	if page > 1 then
+		main.f_animPosDraw(li.arrow.up.AnimData)
+	end
+	if more then
+		main.f_animPosDraw(li.arrow.down.AnimData)
+	end
+	local m = ri.mine
+	local mx, my = m.pos[1], m.pos[2]
+	if loaded then
+		drawElement(m.bg, mx, my, '')
+		drawText(m.header, m.header.text, mx, my)
+		if data.mine ~= nil then
+			drawRankingRow(li, data.mine, mx, my)
+		else
+			drawText(m.empty, m.empty.text, mx, my)
+		end
+	end
+end
+
+-- The RANKINGS screen: the game's ranked leaderboard, a page at a time
+-- (rankings.list.visibleitems players), and the player's own row. Returns
+-- when the player backs out.
+function lobby.f_rankings()
+	local ri = info().rankings
+	local li = ri.list
+	local limit = math.max(1, math.min(100, li.visibleitems or 10))
+	local browserMenu = info().browser.menu
+	local nextKeys = (li.next.key ~= nil and #li.next.key > 0) and li.next.key or info().browser.list.next.key
+	local previousKeys = (li.previous.key ~= nil and #li.previous.key > 0) and li.previous.key or info().browser.list.previous.key
+	-- cursors[n]: the cursor of page n ('' for the first).
+	local cursors = {''}
+	local page = 1
+	local data = lobby.f_rankingRows(nil)
+	local loaded = false
+	local me = nakama.userId ~= nil and nakama.userId() or ''
+	-- Asks for page n; returns whether the connection is still there and
+	-- whether the page came.
+	local function load(n)
+		L.rankingsReply = nil
+		nakama.clearError()
+		local sent = false
+		local r = waitFor('rankings', nil, lobby.requestFrames, function()
+			if not sent then
+				sent = true
+				if not pcall(nakama.getLeaderboard, limit, cursors[n]) then
+					return false
+				end
+			end
+			if L.rankingsReply ~= nil then
+				return L.rankingsReply.error == nil
+			end
+			if not status().connected then
+				return false
+			end
+		end, function()
+			drawRankings(data, page, false, loaded)
+		end)
+		if r == true then
+			page = n
+			data = lobby.f_rankingRows(L.rankingsReply.payload, me)
+			loaded = true
+			cursors[n + 1] = data.cursor ~= '' and data.cursor or nil
+			print(string.format('Rankings page %d: %d players%s', n, #data.rows,
+				data.mine ~= nil and string.format(', mine #%d', data.mine.rank) or ''))
+		elseif r ~= 'cancel' then
+			warn(L.rankingsReply and L.rankingsReply.error or lastError(online.text.service))
+		end
+		return status().connected, r == true
+	end
+	if not online.f_ensureConnected(true, function(key)
+		drawBackground()
+		drawStatus('connecting')
+		drawForeground()
+		refresh()
+	end) then
+		warn(online.f_reasonText('service'))
+		return
+	end
+	bgReset(motif.lobbybgdef.BGDef)
+	fadeInInit(info().fadein.FadeData)
+	playMusic(false)
+	local connected, came = load(1)
+	if not connected or not came then
+		return
+	end
+	local guard = lobby.inputGuardFrames
+	local closing = false
+	while true do
+		if closing then
+			if not fadeActive() then
+				break
+			end
+		elseif guard > 0 then
+			guard = guard - 1
+		elseif fadeActive() then
+			if esc() or pressed(browserMenu.cancel.key) then
+				fadeSkip()
+			end
+		elseif cancelPressed(browserMenu) or pressed(browserMenu.done.key) then
+			snd(info().cancel.snd)
+			fadeOutInit(info().fadeout.FadeData)
+			closing = true
+		elseif pressed(nextKeys) then
+			if cursors[page + 1] ~= nil then
+				snd(info().cursor.move.snd)
+				if not load(page + 1) then
+					break
+				end
+				guard = lobby.inputGuardFrames
+			end
+		elseif pressed(previousKeys) then
+			if page > 1 then
+				snd(info().cursor.move.snd)
+				if not load(page - 1) then
+					break
+				end
+				guard = lobby.inputGuardFrames
+			end
+		end
+		drawBackground()
+		drawRankings(data, page, cursors[page + 1] ~= nil, loaded)
+		drawForeground()
+		refresh()
+	end
+end
+
+-- main.t_itemname.onlinerankings: returns the function the title menu runs
+-- after its fade out.
+function lobby.f_rankingsMenu(t, item)
+	if nakama == nil or nakama.getLeaderboard == nil then
+		return nil
+	end
+	hook.run('main.t_itemname', t, item)
+	return function()
+		main.f_waitForPreloads(true)
+		lobby.f_rankings()
+		esc(false)
+		resetKey()
+		bgReset(motif[main.background].BGDef)
+		fadeInInit(motif[main.group].fadein.FadeData)
+		playBgm({source = 'motif.title', interrupt = true})
 	end
 end
 

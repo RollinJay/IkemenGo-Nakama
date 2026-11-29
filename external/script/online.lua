@@ -25,8 +25,10 @@ online.sessionFrames = 60 * 15
 online.text = {
 	connecting = 'Connecting to the online service...',
 	searching = 'Searching for an opponent...',
-	-- Under searching, in a ranked search: the player's level.
+	-- Under searching, in a ranked search: the player's level, and under it
+	-- the title they hold (on a server whose levels have titles).
 	searching_level = '{label} {level}',
+	searching_title = '{title}',
 	found = 'Opponent found. Opening a connection...',
 	-- Shown instead of found once the direct connection has not worked and
 	-- the game also tries IPv6, a port the router opens and the relay
@@ -47,6 +49,11 @@ online.text = {
 	ranked_won = 'You won the ranked set.',
 	ranked_lost = 'You lost the ranked set.',
 	ranked_level = '{label} {before} -> {after} ({change})',
+	-- Under the level: the title the player holds after the set, one they
+	-- have just earned, or one they have just lost.
+	ranked_title = '{title}',
+	ranked_new_title = 'New title: {title}!',
+	ranked_lost_title = 'Title lost: {title}',
 	ranked_settled = 'The ranked set is settled.',
 	ranked_disputed = 'Result disputed: a moderator will decide.',
 	ranked_void = 'The ranked set has no result (void).',
@@ -106,6 +113,9 @@ function online.f_statusText(key)
 	local text = online.text[key] or tostring(key)
 	if key == 'searching' and searchMode == 'ranked' and type(searchRating) == 'table' and searchRating.level_text ~= nil then
 		text = text .. '\n' .. online.f_fill(online.text.searching_level, {label = searchRating.label or '', level = searchRating.level_text})
+		if type(searchRating.title) == 'string' and searchRating.title ~= '' and online.text.searching_title ~= nil then
+			text = text .. '\n' .. online.f_fill(online.text.searching_title, {title = searchRating.title})
+		end
 	end
 	if key == 'searching' and searchMode == 'ranked' and online.f_lateResultText ~= nil and online.f_lateResultText() ~= nil then
 		text = text .. '\n' .. online.f_lateResultText()
@@ -132,7 +142,11 @@ local function requestRating()
 		end
 		searchRating = ev.payload
 		if searchRating.level_text ~= nil then
-			print('Ranked search: ' .. online.f_fill(online.text.searching_level, {label = searchRating.label or '', level = searchRating.level_text}))
+			local title = ''
+			if type(searchRating.title) == 'string' and searchRating.title ~= '' then
+				title = ' (' .. searchRating.title .. ')'
+			end
+			print('Ranked search: ' .. online.f_fill(online.text.searching_level, {label = searchRating.label or '', level = searchRating.level_text}) .. title)
 		end
 	end, 'online')
 	pcall(nakama.getRating)
@@ -437,20 +451,57 @@ function online.f_rankedSetId()
 	return id
 end
 
+-- The title line of a settled set's result: the title the player holds
+-- after the set (title), as newly earned when it differs from the one held
+-- before (title_before); a title lost; or the title held now (title_now: an
+-- answer to a claim sent again, which knows no title_before). nil without
+-- a title.
+local function titleLine(c)
+	local function name(v)
+		if type(v) == 'string' and v ~= '' then
+			return v
+		end
+		return nil
+	end
+	local after, before, now = name(c.title), name(c.title_before), name(c.title_now)
+	if after ~= nil then
+		if after ~= before and online.text.ranked_new_title ~= nil then
+			return online.f_fill(online.text.ranked_new_title, {title = after})
+		end
+		return online.f_fill(online.text.ranked_title or '{title}', {title = after})
+	end
+	if before ~= nil and online.text.ranked_lost_title ~= nil then
+		return online.f_fill(online.text.ranked_lost_title, {title = before})
+	end
+	if now ~= nil then
+		return online.f_fill(online.text.ranked_title or '{title}', {title = now})
+	end
+	return nil
+end
+
 -- The text of a settled set's result for this player: content has won,
--- label, level_before_text, level_text and change_text.
+-- label, level_before_text, level_text and change_text, and title and
+-- title_before on a server whose levels have titles.
 local function settledText(c)
 	local head = c.won == true and online.text.ranked_won or online.text.ranked_lost
 	if c.level_text == nil then
 		return head
 	end
-	return head .. '\n' .. online.f_fill(online.text.ranked_level, {
+	local text = head .. '\n' .. online.f_fill(online.text.ranked_level, {
 		label = c.label or '',
 		before = c.level_before_text or '',
 		after = c.level_text or '',
 		change = c.change_text or '',
 	})
+	local title = titleLine(c)
+	if title ~= nil then
+		text = text .. '\n' .. title
+	end
+	return text
 end
+
+-- For the tests (src/online_titles_test.go).
+online.f_settledText = settledText
 
 -- The text of a ranked set's result, or nil while it has not come.
 function online.f_rankedResultText(setId)
@@ -494,6 +545,10 @@ if nakama ~= nil and nakama.on ~= nil then
 		claims[id] = nil
 		if p.status == 'settled' then
 			if type(p.result) == 'table' then
+				if p.result.title == nil and p.result.title_before == nil and type(p.title) == 'string' then
+					-- An answer to a claim sent again: the title held now.
+					p.result.title_now = p.title
+				end
 				recordResult(id, 'settled', p.result, settledText(p.result))
 			else
 				recordResult(id, 'settled', nil, online.text.ranked_settled)
@@ -642,7 +697,7 @@ function online.f_rankedSetOver()
 end
 
 -- The line of a late result on the menu with the online items.
-local onlineItems = {onlinematch = true, onlineranked = true, onlinelobby = true}
+local onlineItems = {onlinematch = true, onlineranked = true, onlinelobby = true, onlinerankings = true}
 hook.add('main.f_menuCommonDraw', 'online', function(t)
 	local text = online.f_lateResultText()
 	if text == nil or type(t) ~= 'table' or motif == nil or motif.title_info == nil then

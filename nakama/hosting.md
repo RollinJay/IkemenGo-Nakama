@@ -59,6 +59,15 @@ nakama-matchmaker-server add mygame --kinds ikemen --title "My Game Online" --bi
 Optional settings, at creation or later with `set mygame ...` (a running server takes them at its next start):
 
 - **Levels** players see for their ratings, such as "Power level 9,001" for a new player: `--level-start 9001 --level-top 1e9 --level-label "Power level"` ([Levels](README.md#levels)).
+- **Titles** for the best ranked players, such as "God of Destruction" for the top ten with 100 or more ranked set wins ([Titles](README.md#titles)). The `--level-*` options cannot write them: give the whole `IKEMEN_LEVELS` value, levels and titles, in a Nakama settings file of its own, say `levels.yml`:
+
+  ```yaml
+  runtime:
+    env:
+      - 'IKEMEN_LEVELS={"default":{"start":9001,"top":1000000000,"label":"Power level","titles":[{"name":"God of Destruction","top":10,"min_wins":100}]}}'
+  ```
+
+  given with `--nakama-arg=--config --nakama-arg=/path/to/levels.yml` like the ranked rules below. Nakama reads the server's own settings file first and yours after it, and a later file's value replaces an earlier one of the same name, so this one wins over the `--level-*` options' (keep them the same, for the server's `show`). The server logs the levels and titles in effect when it starts: check that the line names your titles.
 - **Ranked settings**, as Nakama runtime values ([Ranked settings](README.md#ranked-settings)), for example `--nakama-arg=--runtime.env --nakama-arg=IKEMEN_RANKED_REPLAY_DAYS=7`.
 - **Ranked rules**: the set length and the rules of every ranked match (rounds, time, life and so on) are yours to set, never the players' ([Ranked rules](README.md#ranked-rules)). Without them, ranked sets are best of 3, 2 rounds of 99 seconds. They are a JSON value, which is easiest in a Nakama settings file of its own, say `ranked-rules.yml`:
 
