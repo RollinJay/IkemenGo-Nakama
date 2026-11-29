@@ -61,6 +61,19 @@ func screenpackTouchControls(t *testing.T, screenpack string) TouchControlsPrope
 // the buttons shown, the grid button whose place Start takes (-1 for none)
 // and the layout.
 func appButtons(msg int) (set, slot, layout int) {
+	set, slot, layout, _ = appButtonsSticks(msg)
+	return set, slot, layout
+}
+
+// appButtonsSticks is appButtons, and whether the apps show the analog
+// sticks: only with touchSticks, and never on an arcade panel.
+func appButtonsSticks(msg int) (set, slot, layout int, sticks bool) {
+	set, slot, layout = appButtonsOnly(msg)
+	sticks = msg&touchSticks != 0 && layout <= touchLayoutGridID
+	return set, slot, layout, sticks
+}
+
+func appButtonsOnly(msg int) (set, slot, layout int) {
 	slot = (msg>>10)&0xF - 1
 	layout = int(uint32(msg) >> 16 & 0xF)
 	if layout == 0 {
@@ -76,6 +89,147 @@ func appButtons(msg int) (set, slot, layout int) {
 		slot = -1
 	}
 	return set, slot, layout
+}
+
+// appGridColumns are the attack grid's columns as both apps hold them
+// (ControllerOverlay.GRID_COLUMNS, TouchOverlayView's GridColumns), right to
+// left, each top (punch) over bottom (kick), by index in touchButtonTokens:
+// w over d, z over c (heavies), y over b (mediums), x over a (lights).
+var appGridColumns = [4][2]int{{7, 6}, {5, 2}, {4, 1}, {3, 0}}
+
+// appColumnPlace is where an element stands in the classic or the grid
+// layout: its column place, counted from the right (0 is the rightmost of
+// the four), and its row (0 top, 1 bottom).
+type appColumnPlace struct{ col, row int }
+
+// appColumns is where both apps put each shown grid button, and Start when
+// it is in the grid ("start"), in the classic and the grid layouts
+// (ControllerOverlay closeGaps and arrangeGrid, TouchOverlayView
+// arrangeGrid): a column is shown while either of its buttons, or Start in
+// its slot, is; the shown columns keep their order in the rightmost places;
+// each button stays in its own row, Start in its slot button's. Start
+// outside the grid and Menu are not in it: they sit at the bottom middle.
+func appColumns(set, slot int) map[string]appColumnPlace {
+	out := map[string]appColumnPlace{}
+	place := 0
+	for _, column := range appGridColumns {
+		shown := false
+		for row, b := range column {
+			name := ""
+			if b == slot {
+				name = "start"
+			} else if set&(1<<b) != 0 {
+				name = touchButtonTokens[b]
+			}
+			if name != "" {
+				out[name] = appColumnPlace{place, row}
+				shown = true
+			}
+		}
+		if shown {
+			place++
+		}
+	}
+	return out
+}
+
+func TestTouchColumnsGapClosing(t *testing.T) {
+	type cp = appColumnPlace
+	all := touchButtonsAll
+	without := func(names ...string) int {
+		set := all
+		for _, n := range names {
+			for i, tok := range touchButtonTokens {
+				if tok == n {
+					set &^= 1 << i
+				}
+			}
+		}
+		return set
+	}
+	for _, tc := range []struct {
+		what string
+		set  int
+		slot int
+		want map[string]appColumnPlace
+	}{
+		{"every button: lights, mediums, heavies, then w over d", all, -1, map[string]appColumnPlace{
+			"x": cp{3, 0}, "a": cp{3, 1}, "y": cp{2, 0}, "b": cp{2, 1},
+			"z": cp{1, 0}, "c": cp{1, 1}, "w": cp{0, 0}, "d": cp{0, 1}}},
+		// HDBZ: Start (its taunt) in D's place, W hidden. The column of D and
+		// W stays, so LP stays over LK: before, the top row closed its own
+		// gap and slid one place right of the bottom row.
+		{"HDBZ: no D and W, Start in D's place", without("d", "w"), 6, map[string]appColumnPlace{
+			"x": cp{3, 0}, "a": cp{3, 1}, "y": cp{2, 0}, "b": cp{2, 1},
+			"z": cp{1, 0}, "c": cp{1, 1}, "start": cp{0, 1}}},
+		{"no D and W, Start beside Menu: the three columns move right", without("d", "w"), -1, map[string]appColumnPlace{
+			"x": cp{2, 0}, "a": cp{2, 1}, "y": cp{1, 0}, "b": cp{1, 1}, "z": cp{0, 0}, "c": cp{0, 1}}},
+		{"W alone hidden: D keeps its place, no column moves", without("w"), -1, map[string]appColumnPlace{
+			"x": cp{3, 0}, "a": cp{3, 1}, "y": cp{2, 0}, "b": cp{2, 1},
+			"z": cp{1, 0}, "c": cp{1, 1}, "d": cp{0, 1}}},
+		{"MP alone hidden: MK keeps its row, no column moves", without("y"), -1, map[string]appColumnPlace{
+			"x": cp{3, 0}, "a": cp{3, 1}, "b": cp{2, 1},
+			"z": cp{1, 0}, "c": cp{1, 1}, "w": cp{0, 0}, "d": cp{0, 1}}},
+		{"both mediums hidden: the lights move into their column", without("y", "b"), -1, map[string]appColumnPlace{
+			"x": cp{2, 0}, "a": cp{2, 1}, "z": cp{1, 0}, "c": cp{1, 1}, "w": cp{0, 0}, "d": cp{0, 1}}},
+		{"Start in W's place, D hidden too", without("d", "w"), 7, map[string]appColumnPlace{
+			"x": cp{3, 0}, "a": cp{3, 1}, "y": cp{2, 0}, "b": cp{2, 1},
+			"z": cp{1, 0}, "c": cp{1, 1}, "start": cp{0, 0}}},
+		{"Start in MP's place", without("y"), 4, map[string]appColumnPlace{
+			"x": cp{3, 0}, "a": cp{3, 1}, "start": cp{2, 0}, "b": cp{2, 1},
+			"z": cp{1, 0}, "c": cp{1, 1}, "w": cp{0, 0}, "d": cp{0, 1}}},
+	} {
+		if got := appColumns(tc.set, tc.slot); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s:\n got %v\nwant %v", tc.what, got, tc.want)
+		}
+	}
+
+	// For every set of grid buttons and every Start slot the apps accept:
+	// each button in its own row, a punch and its kick in one column, the
+	// columns in order (lights left of mediums, left of heavies, left of the
+	// fourth), packed to the right.
+	for grid := 0; grid < 1<<touchGridButtons; grid++ {
+		for slot := -1; slot < touchGridButtons; slot++ {
+			set := grid | 1<<8 | 1<<9
+			if slot >= 0 && set&(1<<slot) != 0 {
+				continue
+			}
+			got := appColumns(set, slot)
+			used := map[int]bool{}
+			last := -1
+			for _, column := range appGridColumns {
+				col := -1
+				for row, b := range column {
+					name := touchButtonTokens[b]
+					if b == slot {
+						name = "start"
+					}
+					p, ok := got[name]
+					if !ok {
+						continue
+					}
+					if p.row != row {
+						t.Errorf("set %#x slot %d: %s in row %d, want %d", set, slot, name, p.row, row)
+					}
+					if col >= 0 && p.col != col {
+						t.Errorf("set %#x slot %d: %s in column %d, its partner in %d", set, slot, name, p.col, col)
+					}
+					col = p.col
+				}
+				if col < 0 {
+					continue
+				}
+				if col != last+1 {
+					t.Errorf("set %#x slot %d: column place %d after %d", set, slot, col, last)
+				}
+				last = col
+				used[col] = true
+			}
+			if len(got) > 0 && len(used) != last+1 {
+				t.Errorf("set %#x slot %d: places %v not packed", set, slot, used)
+			}
+		}
+	}
 }
 
 // appPanelPlace is the panel place (0 to 7, top row then bottom row) of grid
@@ -104,10 +258,13 @@ func TestTouchControlsHDBZBothApps(t *testing.T) {
 
 	// What touchControlsUpdate sends, with the player's options left empty.
 	set := touchButtonsShown("", tc.Buttons)
-	msg := touchButtonsMessage(set, touchStartSlot(tc.Start.Slot, set), touchLayoutID("", tc.Layout))
+	msg := touchButtonsMessage(set, touchStartSlot(tc.Start.Slot, set), touchLayoutID("", tc.Layout), false)
 	panel := touchPanelMessage(tc.Panel.Top, tc.Panel.Bottom)
 
-	gotSet, slot, layout := appButtons(msg)
+	gotSet, slot, layout, sticks := appButtonsSticks(msg)
+	if sticks {
+		t.Error("the analog sticks show by default")
+	}
 	wantSet := 0
 	for _, b := range []string{"a", "b", "c", "x", "y", "z", "s", "m"} {
 		wantSet |= 1 << button(b)
@@ -133,13 +290,43 @@ func TestTouchControlsHDBZBothApps(t *testing.T) {
 	// The player's options win: On-screen Buttons All shows D and W again,
 	// and Start goes back beside Menu; On-screen Layout Classic.
 	set = touchButtonsShown("a, b, c, x, y, z, d, w, s, m", tc.Buttons)
-	gotSet, slot, layout = appButtons(touchButtonsMessage(set, touchStartSlot(tc.Start.Slot, set), touchLayoutID("classic", tc.Layout)))
+	gotSet, slot, layout = appButtons(touchButtonsMessage(set, touchStartSlot(tc.Start.Slot, set), touchLayoutID("classic", tc.Layout), false))
 	if gotSet != touchButtonsAll || slot != -1 || layout != touchLayoutClassic {
 		t.Errorf("with All and Classic: set %#x, slot %d, layout %d", gotSet, slot, layout)
 	}
 	// Grid: the grid bit too, for an app from before the layout numbers.
-	if msg := touchButtonsMessage(wantSet, button("d"), touchLayoutID("grid", tc.Layout)); msg&touchLayoutGrid == 0 {
+	if msg := touchButtonsMessage(wantSet, button("d"), touchLayoutID("grid", tc.Layout), false); msg&touchLayoutGrid == 0 {
 		t.Errorf("grid layout message %#x lacks the grid bit", msg)
+	}
+
+	// On-screen Layout Classic or Grid with HDBZ's own buttons: the taunt
+	// in D's place, next to HK, under W's empty place; LP over LK, MP over
+	// MK, HP over HK. The sticks hidden, until On-screen Sticks is On, and
+	// then never on HDBZ's own vewlix panel.
+	for _, name := range []string{"classic", "grid"} {
+		set = touchButtonsShown("", tc.Buttons)
+		gotSet, slot, layout, sticks = appButtonsSticks(touchButtonsMessage(set, touchStartSlot(tc.Start.Slot, set), touchLayoutID(name, tc.Layout), false))
+		if touchLayouts[layout-1] != name || sticks {
+			t.Errorf("%s: layout %d, sticks %v", name, layout, sticks)
+		}
+		cols := appColumns(gotSet, slot)
+		if got := cols["start"]; got != (appColumnPlace{0, 1}) {
+			t.Errorf("%s: Start (the taunt) at %v, want D's place {0 1}", name, got)
+		}
+		for _, pair := range [][2]string{{"x", "a"}, {"y", "b"}, {"z", "c"}} {
+			if cols[pair[0]].col != cols[pair[1]].col {
+				t.Errorf("%s: %s in column %d, %s in %d", name, pair[0], cols[pair[0]].col, pair[1], cols[pair[1]].col)
+			}
+		}
+		if _, ok := cols["w"]; ok {
+			t.Errorf("%s: W shown", name)
+		}
+		if _, _, _, sticks = appButtonsSticks(touchButtonsMessage(set, -1, touchLayoutID(name, tc.Layout), true)); !sticks {
+			t.Errorf("%s: On-screen Sticks On hides them", name)
+		}
+	}
+	if _, _, _, sticks = appButtonsSticks(touchButtonsMessage(set, -1, touchLayoutID("", tc.Layout), true)); sticks {
+		t.Error("the sticks show on the vewlix panel")
 	}
 }
 
