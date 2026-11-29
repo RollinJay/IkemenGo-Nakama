@@ -31,10 +31,33 @@ static const int StartIndex = 8;
 static const int MenuIndex = 9;
 static const int AllButtons = (1 << 10) - 1;
 static const int LayoutGrid = 1 << 14;
-// The rows of the arcade grid, right to left, as indexes above. A hidden
-// button keeps its place, and the shown ones left of it move right over the
-// gap (arrangeButtons).
-static const int GridRows[2][4] = {{7, 5, 4, 3}, {6, 2, 1, 0}};
+// The analog sticks show (On-screen Sticks: touchSticks in the engine's
+// src/touch_glyphs.go), never on a panel; without it they are hidden and
+// take no touches.
+static const int TouchSticks = 1 << 15;
+// The columns of the attack grid, right to left, each a punch over its kick,
+// as indexes above: w over d, z over c (the heavies), y over b (the
+// mediums), x over a (the lights). In the classic and grid layouts a column
+// moves right over the gap only while both its buttons are hidden (and Start
+// is not in its place); a column with one button shown keeps it in its row
+// (ShownColumns), as Android's ControllerOverlay GRID_COLUMNS.
+static const int GridColumns[4][2] = {{7, 6}, {5, 2}, {4, 1}, {3, 0}};
+
+// Each of GridColumns' place, counting from the right, or -1 for a column
+// hidden: one is shown while either of its buttons is in set, or Start takes
+// one's place (slot). The shown ones keep their order in the rightmost
+// places. As Android's ControllerOverlay shownColumns.
+static void ShownColumns(int set, int slot, int places[4]) {
+    int place = 0;
+    for (int c = 0; c < 4; c++) {
+        BOOL shown = NO;
+        for (int row = 0; row < 2; row++) {
+            int b = GridColumns[c][row];
+            shown = shown || (set & (1 << b)) != 0 || b == slot;
+        }
+        places[c] = shown ? place++ : -1;
+    }
+}
 // A button's look, as the Android app's round_button: a grey disc, darker
 // while pressed, with a white rim 2 across at the Android buttons' size
 // (ClassicButton), all at 0x88 (53%) opacity, faded by the player's opacity.
@@ -89,11 +112,10 @@ static const CGFloat ClassicGrid[8][2] = {
     {27.5, 94.5},   // d
     {27.5, 27.5},   // w
 };
-// The grid layout: the buttons' gap, the rows' distance from the grid's top,
-// and Start's gap when it stands apart on the right.
+// The grid layout: the buttons' gap and the rows' distance from the grid's
+// top.
 static const CGFloat GridGap = 6;
 static const CGFloat GridTop = 20;
-static const CGFloat GridStartGap = 20;
 // How far in from a screen edge an element goes that the Android app puts
 // distance from it: as far as on Android, but never into the safe area
 // there (the Dynamic Island or the notch, the rounded corners, the home
@@ -127,6 +149,8 @@ static const CGFloat CornerMargin = 16;
 @property (nonatomic, assign) int shownButtons;
 @property (nonatomic, assign) int startSlot;
 @property (nonatomic, assign) BOOL gridLayout;
+// The analog sticks asked for (TouchSticks).
+@property (nonatomic, assign) BOOL sticksShown;
 @property (nonatomic, assign, readwrite) int layout;
 @property (nonatomic, assign) uint32_t panelMap;
 @property (nonatomic, strong) TouchCustomLayout *customLayout;
@@ -229,6 +253,7 @@ static SDL_JoystickID virtualJoystickID = -1;
     _shownButtons = AllButtons;
     _startSlot = -1;
     _gridLayout = NO;
+    _sticksShown = NO;
     _layout = TouchLayoutClassic;
     _panelMap = TouchPanelDefaultMap;
     _customLayout = [TouchCustomLayout loadForLayout:_layout];
@@ -503,8 +528,9 @@ static SDL_JoystickID virtualJoystickID = -1;
 
 #pragma mark - AnalogJoystickDelegate
 - (void)joystick:(AnalogJoystickView *)joystick didMoveX:(CGFloat)x y:(CGFloat)y {
-    if (self.editing) {
-        // Held from before the editor opened: centred.
+    if (self.editing || ![self isShown:joystick]) {
+        // Held from before the editor opened, or from before the stick
+        // hid: centred.
         x = 0;
         y = 0;
     }
@@ -641,18 +667,20 @@ static SDL_JoystickID virtualJoystickID = -1;
         layout = TouchLayoutClassic;
     }
     BOOL grid = layout == TouchLayoutGrid;
+    BOOL sticks = (message & TouchSticks) != 0;
     int set = message & AllButtons;
     // Start goes into the grid only over a hidden grid button, and only if it
     // shows itself.
     if (slot >= GridButtons || (slot >= 0 && (set & (1 << slot)) != 0) || (set & (1 << StartIndex)) == 0) {
         slot = -1;
     }
-    if (set == _shownButtons && slot == _startSlot && layout == _layout) {
+    if (set == _shownButtons && slot == _startSlot && layout == _layout && sticks == _sticksShown) {
         return;
     }
     _shownButtons = set;
     _startSlot = slot;
     _gridLayout = grid;
+    _sticksShown = sticks;
     if (layout != _layout) {
         _layout = layout;
         // Each layout keeps the player's own changes, its opacity too.
@@ -677,11 +705,18 @@ static SDL_JoystickID virtualJoystickID = -1;
 // Shows or hides each part, for controlsShown and the buttons the game chose.
 - (void)applyVisibility {
     BOOL shown = self.controlsShown;
-    // The analog sticks sit where a panel's buttons go.
-    BOOL panel = TouchLayoutIsPanel(self.layout);
+    // The analog sticks only when the game asks for them (TouchSticks), and
+    // never on a panel, where its buttons go. Hidden, one a finger holds
+    // lets go (and joystick:didMoveX:y: keeps it centred).
+    BOOL sticks = self.sticksShown && !TouchLayoutIsPanel(self.layout);
+    BOOL sticksWere = [self isShown:self.leftJoystickView] || [self isShown:self.rightJoystickView];
     self.dPadView.hidden = !shown;
-    self.leftJoystickView.hidden = !shown || panel;
-    self.rightJoystickView.hidden = panel;
+    self.leftJoystickView.hidden = !shown || !sticks;
+    self.rightJoystickView.hidden = !sticks;
+    if (sticksWere && !sticks && virtualJoystick != NULL) {
+        [self.leftJoystickView resetHandle];
+        [self.rightJoystickView resetHandle];
+    }
     self.vewlixButtonView.hidden = !shown;
     // The player's opacity, on what the editor moves as on Android: the
     // d-pad and the buttons (with their pressed look), not the sticks.
@@ -763,9 +798,11 @@ static SDL_JoystickID virtualJoystickID = -1;
 - (void)logPlaces {
     static NSString *last;
     UIEdgeInsets in = self.safeAreaInsets;
-    NSMutableString *line = [NSMutableString stringWithFormat:@"[TouchLayout] layout=%@ screen=%.0fx%.0f safe=%.0f,%.0f,%.0f,%.0f",
+    // The game's choice too: the buttons shown (hex, bit i for button i),
+    // Start's grid button (-1 for none) and the sticks asked for.
+    NSMutableString *line = [NSMutableString stringWithFormat:@"[TouchLayout] layout=%@ screen=%.0fx%.0f safe=%.0f,%.0f,%.0f,%.0f set=%x slot=%d sticks=%d",
                              TouchLayoutName(self.layout), self.bounds.size.width, self.bounds.size.height,
-                             in.top, in.left, in.bottom, in.right];
+                             in.top, in.left, in.bottom, in.right, self.shownButtons, self.startSlot, self.sticksShown ? 1 : 0];
     static NSString * const names[] = {@"dpad", @"a", @"b", @"c", @"x", @"y", @"z", @"d", @"w", @"start", @"menu", @"lstick", @"rstick"};
     for (int i = 0; i < TOUCH_EDIT_ELEMENTS + 2; i++) {
         UIView *v = i < TOUCH_EDIT_ELEMENTS ? [self elementView:i]
@@ -862,11 +899,12 @@ static SDL_JoystickID virtualJoystickID = -1;
 }
 
 // The classic and grid layouts, placed as the Android app places them
-// (ClassicGrid and the other Classic sizes above): in the classic one each
-// row's shown buttons keep their order in the row's rightmost places, Start
-// taking the place of the grid button start.slot names (ControllerOverlay
-// closeGaps); in the grid layout each punch sits straight above its kick,
-// with Start, in the grid, apart on the right (ControllerOverlay
+// (ClassicGrid and the other Classic sizes above): in both the attack
+// buttons stand in columns (GridColumns), the shown columns keeping their
+// order in the rightmost columns' places (ShownColumns), each button in its
+// own row, Start in the place of the grid button start.slot names. The
+// classic layout takes the xib's arched places (ControllerOverlay
+// closeGaps), the grid layout two straight rows (ControllerOverlay
 // arrangeGrid). Menu and Start sit side by side at the bottom, Menu on the
 // left; one alone is centred. The analog sticks go where Android's are.
 - (void)arrangeGrid {
@@ -889,42 +927,48 @@ static SDL_JoystickID virtualJoystickID = -1;
         [self setPlace:1 + i centre:CGPointMake(right - ClassicGrid[i][0], top + ClassicGrid[i][1]) size:ClassicButton];
     }
 
+    int places[4];
+    ShownColumns(self.shownButtons, slot, places);
     if (self.gridLayout) {
         // Each column's distance from the grid's right edge, as Android's
-        // right margins.
-        CGFloat r = 0;
+        // right margins: the shown columns from the right, the hidden ones
+        // after them, out of the way.
         CGFloat topY = top + GridTop + ClassicButton / 2.0;
         CGFloat bottomY = topY + ClassicButton + GridGap;
-        if (slot >= 0) {
-            [self setPlace:1 + StartIndex
-                    centre:CGPointMake(right - r - ClassicButton / 2.0, topY + floor((ClassicButton + GridGap) / 2.0))
-                      size:ClassicButton];
-            r += ClassicButton + GridStartGap;
-        }
-        // Columns from the right: w over d (while either shows), z over c,
-        // y over b, x over a.
-        BOOL dw = (self.shownButtons & (3 << 6)) != 0;
-        const int columns[4][2] = {{7, 6}, {5, 2}, {4, 1}, {3, 0}};
+        int next = 0; // the first place after the shown columns
         for (int c = 0; c < 4; c++) {
-            if (c == 0 && !dw) {
-                continue;
+            if (places[c] >= 0) {
+                next++;
             }
-            CGFloat x = right - r - ClassicButton / 2.0;
-            [self setPlace:1 + columns[c][0] centre:CGPointMake(x, topY) size:ClassicButton];
-            [self setPlace:1 + columns[c][1] centre:CGPointMake(x, bottomY) size:ClassicButton];
-            r += ClassicButton + GridGap;
+        }
+        for (int c = 0; c < 4; c++) {
+            int place = places[c] >= 0 ? places[c] : next++;
+            CGFloat x = right - place * (ClassicButton + GridGap) - ClassicButton / 2.0;
+            for (int row = 0; row < 2; row++) {
+                int b = GridColumns[c][row];
+                CGPoint centre = CGPointMake(x, row == 0 ? topY : bottomY);
+                [self setPlace:1 + b centre:centre size:ClassicButton];
+                if (b == slot) {
+                    [self setPlace:1 + StartIndex centre:centre size:ClassicButton];
+                }
+            }
         }
     } else {
-        for (int row = 0; row < 2; row++) {
-            int place = 0;
-            for (int k = 0; k < 4; k++) {
-                int i = GridRows[row][k];
-                int e = i == slot ? StartIndex : i;
-                UIView *v = [self buttonAtIndex:e];
-                if (!v || v.hidden) {
+        // Classic: each shown column to its place's column in the xib, each
+        // button (and Start, in its button's place) to that column's place
+        // in its own row, so the arch stays and every punch stays over its
+        // kick.
+        for (int c = 0; c < 4; c++) {
+            if (places[c] < 0) {
+                continue;
+            }
+            for (int row = 0; row < 2; row++) {
+                int b = GridColumns[c][row];
+                int e = b == slot ? StartIndex : b;
+                if (e != StartIndex && (self.shownButtons & (1 << b)) == 0) {
                     continue;
                 }
-                int spot = GridRows[row][place++];
+                int spot = GridColumns[places[c]][row];
                 [self setPlace:1 + e centre:CGPointMake(right - ClassicGrid[spot][0], top + ClassicGrid[spot][1]) size:ClassicButton];
             }
         }
