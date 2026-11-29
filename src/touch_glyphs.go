@@ -38,9 +38,10 @@ type TouchControlsProperties struct {
 		Slot string `ini:"slot"`
 	} `ini:"start"`
 	// Layout is how the buttons are arranged (touchLayouts): "arcade" (the
-	// default) staggers the grid, "grid" puts each punch straight above its
-	// kick, and straight, vewlix, arch and staggered lay the d-pad and the
-	// eight attack buttons out as those arcade panels are.
+	// default, classic) arches the grid's columns, "grid" puts them in two
+	// straight rows, each punch above its kick in both, and straight,
+	// vewlix, arch and staggered lay the d-pad and the eight attack buttons
+	// out as those arcade panels are.
 	Layout string `ini:"layout"`
 	// Panel places the attack buttons on an arcade panel's eight buttons,
 	// left to right on its top and bottom rows (touchPanelMessage).
@@ -131,7 +132,8 @@ func touchStartSlot(slot string, set int) int {
 
 // touchLayouts name the on-screen layouts, layout i+1 being touchLayouts[i]
 // (bits 16 to 19 of appMsgTouchButtons' parameter): classic, the app's own
-// staggered grid ("arcade" in [Touch Controls]); grid, two straight rows;
+// arched grid ("arcade" in [Touch Controls]); grid, two straight rows (both
+// in columns: touchLayoutGrid);
 // and four arcade panels from slagcoin.com's Japanese layouts, the d-pad
 // where the stick is: straight (two straight rows of four), vewlix (the
 // first two columns curving down to the stick), arch (the second column
@@ -165,18 +167,35 @@ func touchLayoutID(option, screenpack string) int {
 
 // touchLayoutGrid is bit 14 of appMsgTouchButtons' parameter: the grid's
 // buttons in two straight rows, x, y and z above a, b and c, with d and w in
-// a fourth column and Start, when it is in the grid, apart on the right. An
-// app that reads the layout from bits 16 to 19 ignores it.
+// a fourth column, Start in the grid taking its button's place. An app that
+// reads the layout from bits 16 to 19 ignores it.
+//
+// In both default layouts, classic and grid, the attack buttons stand in
+// columns, from the left: the lights (x over a), the mediums (y over b), the
+// heavies (z over c) and the fourth column (w over d). A column moves right
+// over the gap only when both its buttons are hidden; a column with one
+// button shown keeps it in its own row. Start in the grid (touchStartSlot)
+// stands in its button's place in that button's column, and otherwise beside
+// Menu at the bottom middle.
 const touchLayoutGrid = 1 << 14
+
+// touchSticks is bit 15 of appMsgTouchButtons' parameter: the apps show
+// their two analog sticks (never on an arcade panel). Without it, as by
+// default, the sticks are hidden and take no touches.
+const touchSticks = 1 << 15
 
 // touchButtonsMessage is the parameter of appMsgTouchButtons: the set of
 // buttons shown in bits 0 to 9, in bits 10 to 13 one more than the grid
 // place Start takes (touchStartSlot), 0 for none, touchLayoutGrid for the
-// grid layout, and the layout (touchLayoutID) in bits 16 to 19.
-func touchButtonsMessage(set, startSlot, layout int) int {
+// grid layout, touchSticks to show the analog sticks (config.ini's [Input]
+// TouchSticks), and the layout (touchLayoutID) in bits 16 to 19.
+func touchButtonsMessage(set, startSlot, layout int, sticks bool) int {
 	msg := set | (startSlot+1)<<10 | layout<<16
 	if layout == touchLayoutGridID {
 		msg |= touchLayoutGrid
+	}
+	if sticks {
+		msg |= touchSticks
 	}
 	return msg
 }

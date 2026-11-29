@@ -38,7 +38,7 @@ func touchControlsUpdate() {
 		sendToApp(appMsgTouchPanel, msg)
 	}
 	layout := touchLayoutID(sys.cfg.Input.TouchLayout, m.TouchControls.Layout)
-	if msg := touchButtonsMessage(set, touchStartSlot(m.TouchControls.Start.Slot, set), layout); msg != touchButtonsSent {
+	if msg := touchButtonsMessage(set, touchStartSlot(m.TouchControls.Start.Slot, set), layout, sys.cfg.Input.TouchSticks); msg != touchButtonsSent {
 		touchButtonsSent = msg
 		sendToApp(appMsgTouchButtons, msg)
 	}

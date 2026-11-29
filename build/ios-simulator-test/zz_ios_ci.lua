@@ -16,6 +16,13 @@
 --               add key): default (the screenpack's), straight, vewlix,
 --               arch, staggered, grid, classic; the app has the new layout
 --               once the game has sent it (within 30 frames)
+--   all-grid    On-screen Buttons All (all ten buttons, Start beside Menu)
+--               and On-screen Layout Grid
+--   all-classic the same with On-screen Layout Classic
+--   sticks-classic  On-screen Sticks On, still Classic with all ten buttons
+--               (an engine without On-screen Sticks logs "SKIP
+--               sticks-classic"); then Sticks, Layout and Buttons go back
+--               to their defaults
 --   editor      back on default, Edit On-screen Buttons is confirmed, which
 --               opens the app's layout editor over the buttons
 -- At each step it writes "STEP <name>" to ci/steps.log in the game folder,
@@ -32,6 +39,7 @@ local ci = {
 	press = nil,     -- menu key token pressed this frame
 	pressAt = -1,
 	moves = 0,       -- cursor moves in the current menu, to give up on loops
+	presses = 0,     -- value changes in the current step (setOption)
 	textbox = false, -- inside the test's text box
 	layout = 0,      -- index in layouts of the On-screen Layout value shown (0: Default)
 	selectFrame = nil, -- frame the select screen was first drawn
@@ -121,6 +129,7 @@ local function nextStep(name)
 	ci.step = name
 	ci.stepFrame = nil
 	ci.moves = 0
+	ci.presses = 0
 	ci.nextAction = ci.frame + 20
 end
 
@@ -166,6 +175,34 @@ local function goToItem(t, item, sec, name, confirm)
 		pressKey(firstKey(m.done.key))
 	end
 	return true
+end
+
+-- In options menu t, moves to the item called name and presses its add key
+-- (the next value) until want() is true. True once it is.
+local function setOption(t, item, sec, name, want)
+	if want() then
+		return true
+	end
+	if not goToItem(t, item, sec, name, false) then
+		return false
+	end
+	if ci.presses > 12 then
+		log('FAIL could not set ' .. name)
+		ci.done = true
+		return false
+	end
+	ci.presses = ci.presses + 1
+	pressKey(firstKey((sec.menu or sec).add.key))
+	return false
+end
+
+-- config.ini's [Input] value of name, without spaces, in lower case.
+local function inputOption(name)
+	local v = gameOption('Input.' .. name)
+	if type(v) ~= 'string' then
+		return v
+	end
+	return (v:gsub('%s', ''):lower())
 end
 
 -- Whether menu t has an item called name (or ending in ".name").
@@ -334,8 +371,57 @@ local function drive(t, item, sec)
 				ci.stepFrame = nil
 				ci.nextAction = ci.frame + layoutWait
 			else
-				nextStep('touchedit')
+				nextStep('allbuttons')
 			end
+		end
+	elseif ci.step == 'allbuttons' and sec == motif.option_info then
+		-- On-screen Buttons All: the ten buttons, Start beside Menu.
+		if setOption(t, item, sec, 'touchbuttons', function() return inputOption('TouchButtons') == 'a,b,c,x,y,z,d,w,s,m' end) then
+			nextStep('allgrid')
+		end
+	elseif ci.step == 'allgrid' and sec == motif.option_info then
+		if setOption(t, item, sec, 'touchlayout', function() return inputOption('TouchLayout') == 'grid' end) then
+			nextStep('all-grid')
+			ci.nextAction = ci.frame + layoutWait
+		end
+	elseif ci.step == 'all-grid' and sec == motif.option_info and ci.frame >= ci.nextAction then
+		if stepReached('all-grid') then
+			nextStep('allclassic')
+		end
+	elseif ci.step == 'allclassic' and sec == motif.option_info then
+		if setOption(t, item, sec, 'touchlayout', function() return inputOption('TouchLayout') == 'classic' end) then
+			nextStep('all-classic')
+			ci.nextAction = ci.frame + layoutWait
+		end
+	elseif ci.step == 'all-classic' and sec == motif.option_info and ci.frame >= ci.nextAction then
+		if stepReached('all-classic') then
+			nextStep('sticks')
+		end
+	elseif ci.step == 'sticks' and sec == motif.option_info then
+		-- On-screen Sticks On (still Classic, all ten buttons).
+		if not hasItem(t, 'touchsticks') then
+			skip('sticks-classic')
+			nextStep('restorelayout')
+		elseif setOption(t, item, sec, 'touchsticks', function() return inputOption('TouchSticks') == true end) then
+			nextStep('sticks-classic')
+			ci.nextAction = ci.frame + layoutWait
+		end
+	elseif ci.step == 'sticks-classic' and sec == motif.option_info and ci.frame >= ci.nextAction then
+		if stepReached('sticks-classic') then
+			nextStep('restoresticks')
+		end
+	elseif ci.step == 'restoresticks' and sec == motif.option_info then
+		if setOption(t, item, sec, 'touchsticks', function() return inputOption('TouchSticks') ~= true end) then
+			nextStep('restorelayout')
+		end
+	elseif ci.step == 'restorelayout' and sec == motif.option_info then
+		if setOption(t, item, sec, 'touchlayout', function() return inputOption('TouchLayout') == '' end) then
+			nextStep('restorebuttons')
+		end
+	elseif ci.step == 'restorebuttons' and sec == motif.option_info then
+		if setOption(t, item, sec, 'touchbuttons', function() return inputOption('TouchButtons') == '' end) then
+			nextStep('touchedit')
+			ci.nextAction = ci.frame + layoutWait
 		end
 	elseif ci.step == 'touchedit' and sec == motif.option_info then
 		if goToItem(t, item, sec, 'touchedit', true) then

@@ -242,7 +242,8 @@ esac
 # Text box with the on-screen keyboard, the select screen's Start pop-up
 # (where the engine has it), then Options > Input Settings >
 # On-screen Buttons, each On-screen Layout (the screenpack's vewlix first),
-# and Edit On-screen Buttons' layout editor.
+# all ten buttons in Grid and Classic, On-screen Sticks On (Classic), and
+# Edit On-screen Buttons' layout editor.
 shot_name() {
 	case "$1" in
 		textbox) echo 03-textbox-keyboard ;;
@@ -255,13 +256,16 @@ shot_name() {
 		layout-staggered) echo 09-layout-staggered ;;
 		layout-grid) echo 10-layout-grid ;;
 		layout-classic) echo 11-layout-classic ;;
+		all-grid) echo 11a-all-buttons-grid ;;
+		all-classic) echo 11b-all-buttons-classic ;;
+		sticks-classic) echo 11c-sticks-classic ;;
 		editor) echo 12-layout-editor ;;
 		*) echo "step-$1" ;;
 	esac
 }
 if (( ! failed )); then
 	for step in textbox selectpopup touchbuttons layout-default layout-straight layout-vewlix layout-arch \
-		layout-staggered layout-grid layout-classic editor; do
+		layout-staggered layout-grid layout-classic all-grid all-classic sticks-classic editor; do
 		wait_step "$step" "$step_timeout"
 		case $? in
 			0)

@@ -44,7 +44,8 @@
 // The game's choice of buttons (command 0x8003, touchButtonsMessage in the
 // engine's src/touch_glyphs.go): bit i of the low ten shows button i of a, b,
 // c, x, y, z, d, w, Start and Menu; bits 10 to 13 are one more than the grid
-// button whose place Start takes, 0 for none; bit 14 is the grid layout, and
+// button whose place Start takes, 0 for none; bit 14 is the grid layout,
+// bit 15 shows the analog sticks (never on a panel; hidden without it), and
 // bits 16 to 19 the layout (TouchLayout), 0 from a game before them.
 - (void)setButtonsShown:(int)message;
 // The layout shown (TouchLayout).

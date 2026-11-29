@@ -316,20 +316,53 @@ func TestTouchStartSlot(t *testing.T) {
 			t.Errorf("touchStartSlot(%q, %#x) = %d, want %d", tc.slot, tc.set, got, tc.want)
 		}
 	}
-	if got := touchButtonsMessage(noDW, 6, touchLayoutClassic); got != noDW|7<<10|1<<16 {
+	if got := touchButtonsMessage(noDW, 6, touchLayoutClassic, false); got != noDW|7<<10|1<<16 {
 		t.Errorf("touchButtonsMessage = %#x", got)
 	}
-	if got := touchButtonsMessage(touchButtonsAll, -1, touchLayoutClassic); got != touchButtonsAll|1<<16 {
+	if got := touchButtonsMessage(touchButtonsAll, -1, touchLayoutClassic, false); got != touchButtonsAll|1<<16 {
 		t.Errorf("touchButtonsMessage without a slot = %#x", got)
 	}
-	if got := touchButtonsMessage(noDW, 6, touchLayoutGridID); got != noDW|7<<10|touchLayoutGrid|2<<16 {
+	if got := touchButtonsMessage(noDW, 6, touchLayoutGridID, false); got != noDW|7<<10|touchLayoutGrid|2<<16 {
 		t.Errorf("touchButtonsMessage with the grid layout = %#x", got)
+	}
+	// The analog sticks: bit 15, free of the set, the slot, the grid bit and
+	// the layout, and set only when the player turns them on.
+	if got := touchButtonsMessage(noDW, 6, touchLayoutGridID, true); got != noDW|7<<10|touchLayoutGrid|touchSticks|2<<16 {
+		t.Errorf("touchButtonsMessage with the sticks = %#x", got)
+	}
+	if touchSticks != 1<<15 || touchSticks&(touchButtonsAll|0xF<<10|touchLayoutGrid|0xF<<16) != 0 {
+		t.Errorf("touchSticks = %#x overlaps another field", touchSticks)
+	}
+	for _, sticks := range []bool{false, true} {
+		for layout := 1; layout <= len(touchLayouts); layout++ {
+			msg := touchButtonsMessage(touchButtonsAll, -1, layout, sticks)
+			if got := msg&touchSticks != 0; got != sticks {
+				t.Errorf("layout %d, sticks %v: message %#x has the sticks bit %v", layout, sticks, msg, got)
+			}
+			if msg>>16&0xF != layout || msg&touchButtonsAll != touchButtonsAll || msg>>10&0xF != 0 {
+				t.Errorf("layout %d, sticks %v: message %#x lost another field", layout, sticks, msg)
+			}
+		}
 	}
 	if l := defaultTouchControls(t).Layout; l != "arcade" {
 		t.Errorf("default layout = %q, want arcade", l)
 	}
 	if s := defaultTouchControls(t).Start.Slot; s != "" {
 		t.Errorf("default start.slot = %q, want empty", s)
+	}
+}
+
+func TestTouchSticksDefaultOff(t *testing.T) {
+	f, err := ini.Load(defaultConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := f.Section("Input").Key("TouchSticks")
+	if key.String() == "" {
+		t.Fatal("defaultConfig.ini has no [Input] TouchSticks")
+	}
+	if on, err := key.Bool(); err != nil || on {
+		t.Errorf("[Input] TouchSticks = %q, want off", key.String())
 	}
 }
 
@@ -393,7 +426,7 @@ func TestTouchLayoutID(t *testing.T) {
 	if !reflect.DeepEqual(touchLayouts, want) {
 		t.Errorf("touchLayouts = %q, want %q", touchLayouts, want)
 	}
-	if got := touchButtonsMessage(touchButtonsAll, -1, 4); got>>16&0xF != 4 || got&touchLayoutGrid != 0 {
+	if got := touchButtonsMessage(touchButtonsAll, -1, 4, false); got>>16&0xF != 4 || got&touchLayoutGrid != 0 {
 		t.Errorf("touchButtonsMessage for vewlix = %#x", got)
 	}
 }

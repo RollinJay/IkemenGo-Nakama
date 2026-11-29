@@ -306,6 +306,7 @@ options.t_itemname = {
 			--modifyGameOption('Input.PauseExitDelay', 10)
 			modifyGameOption('Input.TouchButtons', "")
 			modifyGameOption('Input.TouchLayout', "")
+			modifyGameOption('Input.TouchSticks', false)
 
 			loadFightScreen(motif.files.fight)
 			setPlayers()
@@ -1469,6 +1470,16 @@ options.t_itemname = {
 		end
 		return true
 	end,
+	--On-screen Sticks (Android and iOS): the two analog sticks, off by default
+	['touchsticks'] = function(t, item, cursorPosY, moveTxt)
+		if getInput(-1, motif.option_info.menu.add.key, motif.option_info.menu.subtract.key) then
+			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
+			modifyGameOption('Input.TouchSticks', not gameOption('Input.TouchSticks'))
+			t.items[item].vardisplay = options.t_vardisplay['touchsticks']()
+			options.modified = true
+		end
+		return true
+	end,
 	--Edit On-screen Buttons (Android and iOS): the app's editor, over the menu
 	['touchedit'] = function(t, item, cursorPosY, moveTxt)
 		if getInput(-1, motif.option_info.menu.done.key) then
@@ -2070,6 +2081,9 @@ options.t_vardisplay = {
 		local entry = options.t_touchLayouts[options.f_touchLayoutIndex()]
 		return motif.option_info.menu.valuename[entry.valuename] or entry.name
 	end,
+	['touchsticks'] = function()
+		return options.f_boolDisplay(gameOption('Input.TouchSticks'), motif.option_info.menu.valuename.touchsticks_on or 'On', motif.option_info.menu.valuename.touchsticks_off or 'Off')
+	end,
 	['vsync'] = function()
 		return options.f_definedDisplay(gameOption('Video.VSync'), {[1] = motif.option_info.menu.valuename.enabled}, motif.option_info.menu.valuename.disabled)
 	end,
@@ -2299,7 +2313,7 @@ function options.f_start()
 	end
 	-- Runtime platform filtering
 	local runtimeOS = getRuntimeOS()
-	local excluded = {gles32 = true, touchbuttons = true, touchlayout = true, touchedit = true}
+	local excluded = {gles32 = true, touchbuttons = true, touchlayout = true, touchsticks = true, touchedit = true}
 	if runtimeOS == 'android' then
 		excluded = {keyboard = true, gl33 = true}
 	elseif runtimeOS == 'ios' then

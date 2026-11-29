@@ -59,6 +59,8 @@
 <!--            android:alpha="0.5"/>-->
     </RelativeLayout>
 
+    <!-- The analog sticks stay hidden until the game turns them on
+         (On-screen Sticks: ControllerOverlay.STICKS). -->
     <org.libsdl.app.JoystickOverlay
         android:id="@+id/left_analog"
         android:layout_width="125dp"
@@ -66,7 +68,8 @@
         android:layout_toRightOf="@id/dpad_container"
         android:layout_alignTop="@id/dpad_container"
         android:layout_marginLeft="34dp"
-        app:axisX="0" app:axisY="1" />
+        app:axisX="0" app:axisY="1"
+        android:visibility="invisible" />
 
     <RelativeLayout
         android:id="@+id/button_grid"
@@ -143,7 +146,8 @@
         android:layout_alignParentRight="true"
         android:layout_marginRight="34dp"
         android:layout_marginTop="-120dp"
-        app:axisX="2" app:axisY="3" />
+        app:axisX="2" app:axisY="3"
+        android:visibility="invisible" />
 
     <LinearLayout
         android:layout_width="wrap_content"

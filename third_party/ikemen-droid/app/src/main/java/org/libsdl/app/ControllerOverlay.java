@@ -53,12 +53,16 @@ public class ControllerOverlay extends RelativeLayout {
     // The buttons the game can hide are REMOTE_VIEWS, button i being bit i
     // of the set it sends (touchButtonTokens in src/touch_glyphs.go).
     static final int ALL_BUTTONS = (1 << 10) - 1;
-    // The rows of the button grid, right to left. A hidden button keeps its
-    // place in the layout, since others are placed from it, and the buttons
-    // left of it move right to close the gap (closeGaps). The other layouts
-    // move and scale the buttons from these places (applyLayout).
-    private static final int[][] GRID_ROWS = {{R.id.btn_w, R.id.btn_z, R.id.btn_y, R.id.btn_x},
-            {R.id.btn_d, R.id.btn_c, R.id.btn_b, R.id.btn_a}};
+    // The columns of the button grid, right to left, each a punch over its
+    // kick, by index in REMOTE_VIEWS: w over d, z over c (the heavies), y
+    // over b (the mediums), x over a (the lights). In the classic and grid
+    // layouts a column moves right over the gap only while both its buttons
+    // are hidden (and Start is not in its place); a column with one button
+    // shown keeps it in its row (shownColumns). A hidden button keeps its
+    // place in the layout, since others are placed from it. The other
+    // layouts move and scale the buttons from these places (applyLayout).
+    // src/touch_parity_test.go's appColumns follows this.
+    private static final int[][] GRID_COLUMNS = {{7, 6}, {5, 2}, {4, 1}, {3, 0}};
     private int shownButtons = ALL_BUTTONS;
     // The grid button whose place Start takes (an index in REMOTE_VIEWS),
     // or -1 while Start sits beside Menu, where startParent holds it.
@@ -66,10 +70,15 @@ public class ControllerOverlay extends RelativeLayout {
     private ViewGroup startParent;
     private int startIndex;
     private ViewGroup.LayoutParams startParams;
-    // The grid layout (set by the game): each punch straight above its kick,
-    // and Start, in the grid, apart on the right. Otherwise the grid keeps
-    // the layout file's staggered rows, saved in arcadeParams.
+    // The grid layout (set by the game): the columns in two straight rows,
+    // Start, in the grid, in its button's place. Otherwise the grid keeps
+    // the layout file's arched columns, saved in arcadeParams.
     static final int LAYOUT_GRID = 1 << 14;
+    // The analog sticks show (set by the game: On-screen Sticks, bit 15 of
+    // the set, touchSticks in src/touch_glyphs.go), never on a panel. Off,
+    // as by default, they are hidden and take no touches.
+    static final int STICKS = 1 << 15;
+    private boolean sticksShown;
     private boolean gridLayout;
     private RelativeLayout.LayoutParams[] arcadeParams;
     // The layout (TouchPanels: classic, grid or an arcade panel), from bits
@@ -193,9 +202,9 @@ public class ControllerOverlay extends RelativeLayout {
                 float my = event.getY(i);
 
                 if (movePId == leftJoyPointerId) {
-                    updateJoystickLogic(findViewById(R.id.left_analog), mx, my);
+                    moveJoystick(findViewById(R.id.left_analog), mx, my);
                 } else if (movePId == rightJoyPointerId) {
-                    updateJoystickLogic(findViewById(R.id.right_analog), mx, my);
+                    moveJoystick(findViewById(R.id.right_analog), mx, my);
                 } else {
                     Set<Integer> currentButtons = getButtonsAt(mx, my);
                     Set<Integer> lastButtons = pointerStates.get(movePId);
@@ -220,6 +229,15 @@ public class ControllerOverlay extends RelativeLayout {
 
         updateDpadState(event);
         return true;
+    }
+
+    // A finger on stick v moved to x, y. A stick hidden since the finger
+    // went down (On-screen Sticks turned off, or a panel) stays centred, as
+    // setButtonsShown left it, the finger still its own, as on iOS.
+    private void moveJoystick(View v, float x, float y) {
+        if (v != null && v.getVisibility() == View.VISIBLE) {
+            updateJoystickLogic(v, x, y);
+        }
     }
 
     private void updateJoystickLogic(View v, float x, float y) {
@@ -567,7 +585,9 @@ public class ControllerOverlay extends RelativeLayout {
     /**
      * Shows the buttons in set (bit i for REMOTE_VIEWS[i]) and hides the
      * others, letting go of any a finger holds. Start and Menu, centred
-     * together, close up; in the grid, the buttons move right over the gaps.
+     * together, close up; in the classic and grid layouts, a column whose
+     * buttons are both hidden makes way for those left of it (shownColumns).
+     * The analog sticks show only with STICKS.
      */
     public void setButtonsShown(int set) {
         int slot = ((set >> 10) & 0xF) - 1;
@@ -579,23 +599,36 @@ public class ControllerOverlay extends RelativeLayout {
             newLayout = TouchPanels.CLASSIC;
         }
         boolean grid = newLayout == TouchPanels.GRID;
+        boolean sticksOn = (set & STICKS) != 0;
         set &= ALL_BUTTONS;
         if (slot >= 8 || (set & (1 << slot)) != 0 || (set & (1 << 8)) == 0) {
             slot = -1;
         }
-        if (set == shownButtons && slot == startSlot && newLayout == layout) {
+        if (set == shownButtons && slot == startSlot && newLayout == layout && sticksOn == sticksShown) {
             return;
         }
         shownButtons = set;
+        sticksShown = sticksOn;
         gridLayout = grid;
         if (newLayout != layout) {
             layout = newLayout;
             reloadCustom();
         }
-        // The analog sticks sit where a panel's buttons go.
-        int sticks = TouchPanels.isPanel(layout) ? View.INVISIBLE : View.VISIBLE;
+        // The analog sticks only when the game asks for them, and never on
+        // a panel, where its buttons go. Hidden, one a finger holds is
+        // centred, and that finger stays on it, playing nothing and pressing
+        // no button, until it lifts (moveJoystick), as on iOS.
+        int sticks = sticksShown && !TouchPanels.isPanel(layout) ? View.VISIBLE : View.INVISIBLE;
         findViewById(R.id.left_analog).setVisibility(sticks);
         findViewById(R.id.right_analog).setVisibility(sticks);
+        if (sticks != View.VISIBLE) {
+            if (leftJoyPointerId != -1) {
+                resetJoystick(findViewById(R.id.left_analog));
+            }
+            if (rightJoyPointerId != -1) {
+                resetJoystick(findViewById(R.id.right_analog));
+            }
+        }
         placeStart(slot);
         for (int i = 0; i < REMOTE_VIEWS.length; i++) {
             View v = findViewById(REMOTE_VIEWS[i]);
@@ -623,34 +656,54 @@ public class ControllerOverlay extends RelativeLayout {
         }
         View start = findViewById(R.id.btn_start);
         if (!gridLayout) {
+            // Classic: the layout file's places; closeGaps closes the gaps.
             for (int i = 0; i < 8; i++) {
                 findViewById(REMOTE_VIEWS[i]).setLayoutParams(new RelativeLayout.LayoutParams(arcadeParams[i]));
             }
-            if (startSlot >= 0 && start != null) {
-                View place = findViewById(REMOTE_VIEWS[startSlot]);
-                RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(place.getLayoutParams().width, place.getLayoutParams().height);
-                params.addRule(RelativeLayout.ALIGN_LEFT, REMOTE_VIEWS[startSlot]);
-                params.addRule(RelativeLayout.ALIGN_TOP, REMOTE_VIEWS[startSlot]);
-                start.setLayoutParams(params);
+        } else {
+            // Grid: the shown columns from the right, each punch straight
+            // over its kick; the hidden columns after them, out of the way.
+            int size = dpToPx(55), gap = dpToPx(6), top = dpToPx(20);
+            int[] places = shownColumns();
+            int next = 0; // the first place after the shown columns
+            for (int p : places) {
+                if (p >= 0) next++;
             }
-            return;
+            for (int c = 0; c < GRID_COLUMNS.length; c++) {
+                int place = places[c] >= 0 ? places[c] : next++;
+                int right = place * (size + gap);
+                findViewById(REMOTE_VIEWS[GRID_COLUMNS[c][0]]).setLayoutParams(gridParams(size, right, top));
+                findViewById(REMOTE_VIEWS[GRID_COLUMNS[c][1]]).setLayoutParams(gridParams(size, right, top + size + gap));
+            }
         }
-        int size = dpToPx(55), gap = dpToPx(6), top = dpToPx(20);
-        int right = 0;
+        // Start, in the grid, exactly where its hidden button is (in the
+        // classic layout, closeGaps then moves it with that button's column).
         if (startSlot >= 0 && start != null) {
-            start.setLayoutParams(gridParams(size, right, top + (size + gap) / 2));
-            right += size + dpToPx(20);
+            View place = findViewById(REMOTE_VIEWS[startSlot]);
+            RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(place.getLayoutParams().width, place.getLayoutParams().height);
+            params.addRule(RelativeLayout.ALIGN_LEFT, REMOTE_VIEWS[startSlot]);
+            params.addRule(RelativeLayout.ALIGN_TOP, REMOTE_VIEWS[startSlot]);
+            start.setLayoutParams(params);
         }
-        // Columns from the right: w over d (while either shows), z over c,
-        // y over b, x over a.
-        boolean dw = (shownButtons & (3 << 6)) != 0;
-        int[][] columns = {{R.id.btn_w, R.id.btn_d}, {R.id.btn_z, R.id.btn_c}, {R.id.btn_y, R.id.btn_b}, {R.id.btn_x, R.id.btn_a}};
-        for (int[] column : columns) {
-            if (column[0] == R.id.btn_w && !dw) continue;
-            findViewById(column[0]).setLayoutParams(gridParams(size, right, top));
-            findViewById(column[1]).setLayoutParams(gridParams(size, right, top + size + gap));
-            right += size + gap;
+    }
+
+    /**
+     * Each of GRID_COLUMNS' place, counting from the right, in the classic
+     * and grid layouts, or -1 for a column hidden: one is shown while either
+     * of its buttons shows, or Start takes one's place. The shown ones keep
+     * their order in the rightmost places.
+     */
+    private int[] shownColumns() {
+        int[] places = new int[GRID_COLUMNS.length];
+        int place = 0;
+        for (int c = 0; c < GRID_COLUMNS.length; c++) {
+            boolean shown = false;
+            for (int b : GRID_COLUMNS[c]) {
+                shown |= (shownButtons & (1 << b)) != 0 || b == startSlot;
+            }
+            places[c] = shown ? place++ : -1;
         }
+        return places;
     }
 
     private RelativeLayout.LayoutParams gridParams(int size, int right, int top) {
@@ -771,20 +824,24 @@ public class ControllerOverlay extends RelativeLayout {
                 t > b ? (t + b) / 2f : TouchPanels.clamp(cy, t, b)};
     }
 
-    // Classic: moves each row's shown buttons, keeping their order, to the
-    // row's rightmost places. Start, in the grid, holds the place it took.
+    // Classic: moves each shown column (shownColumns), keeping their order,
+    // to the rightmost columns' places in the layout file, each button to
+    // the place in its own row there, so the arch stays and every punch
+    // stays over its kick. Start, in the grid, goes with its button's column.
     private void closeGaps() {
-        int startId = startSlot >= 0 ? REMOTE_VIEWS[startSlot] : View.NO_ID;
-        for (int[] row : GRID_ROWS) {
-            int place = 0;
-            for (int id : row) {
-                View v = findViewById(id == startId ? R.id.btn_start : id);
+        int[] places = shownColumns();
+        for (int c = 0; c < GRID_COLUMNS.length; c++) {
+            if (places[c] < 0 || places[c] == c) continue;
+            for (int row = 0; row < 2; row++) {
+                int b = GRID_COLUMNS[c][row];
+                int id = b == startSlot ? R.id.btn_start : REMOTE_VIEWS[b];
+                View v = findViewById(id);
                 if (v == null || v.getVisibility() != View.VISIBLE) continue;
-                float[] slot = fileCentre(findViewById(row[place++]));
-                float[] p = layoutPlace[editIndex(v.getId())];
+                float[] to = fileCentre(findViewById(REMOTE_VIEWS[GRID_COLUMNS[places[c]][row]]));
+                float[] p = layoutPlace[editIndex(id)];
                 if (p != null) {
-                    p[0] = slot[0];
-                    p[1] = slot[1];
+                    p[0] = to[0];
+                    p[1] = to[1];
                 }
             }
         }
