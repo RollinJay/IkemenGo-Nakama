@@ -2281,13 +2281,16 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	}
 	log.Printf("Netplay sync config host->peer received: strict=%d host=%d fingerprint=%q",
 		len(hostPayload.Strict), len(hostPayload.Host), hostPayload.ContentFingerprint)
+	// The host applies the server's ranked rules; the matchmaker pairs only
+	// games that do (ranked_gen), so a difference means a changed game,
+	// whose rules the set must not be played by: the session does not
+	// start (after the reply, so that the host is not left waiting).
+	var rankedRulesErr error
 	if expectServerRules {
-		// The host applies the server's ranked rules; the matchmaker pairs
-		// only games that do (ranked_gen), so a difference means a changed
-		// game. The session goes on with the host's settings, which both
-		// games must share.
 		if diff := rules.differences(&s.cfg, hostPayload.Host); len(diff) > 0 {
 			log.Printf("Netplay sync config: the host does not apply the server's ranked rules: %s", strings.Join(diff, ", "))
+			s.sessionWarning = "The other game does not play by the server's ranked rules:\n" + strings.Join(diff, "\n")
+			rankedRulesErr = Error(s.sessionWarning)
 		}
 	}
 
@@ -2309,6 +2312,12 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 			return nil, err
 		}
 		return nil, Error("Sync config version mismatch")
+	}
+	if rankedRulesErr != nil {
+		if err := sendGuestPayload(); err != nil {
+			return nil, err
+		}
+		return nil, rankedRulesErr
 	}
 	if err := validateHostSignature(localHost, hostPayload.Host); err != nil {
 		if werr := sendGuestPayload(); werr != nil {

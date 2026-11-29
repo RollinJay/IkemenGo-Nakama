@@ -19,9 +19,10 @@ import (
 // The scripts and modules these rules changed parse.
 func TestMatchRulesScriptsParse(t *testing.T) {
 	for _, path := range []string{
-		"../external/script/lobby.lua", "../external/script/options.lua",
+		"../external/script/lobby.lua", "../external/script/options.lua", "../external/script/main.lua",
 		"../nakama/modules/ikemen_match_rules.lua", "../nakama/modules/ikemen_matchmaker.lua",
 		"../nakama/modules/ikemen_levels.lua", "../nakama/modules/ikemen_ranked.lua",
+		"../nakama/modules/ikemen_lobby.lua", "../nakama/modules/ikemen_session.lua",
 	} {
 		f, err := os.Open(filepath.FromSlash(path))
 		if err != nil {

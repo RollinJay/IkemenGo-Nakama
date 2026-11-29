@@ -181,6 +181,10 @@ func (r NetplayMatchRules) Empty() bool {
 	return true
 }
 
+// defaultGameSpeedStep is Options.GameSpeedStep's default
+// (resources/defaultConfig.ini): the step a game_speed rule counts in.
+const defaultGameSpeedStep = 5
+
 // applyTo sets cfg's options to the rules.
 func (r NetplayMatchRules) applyTo(cfg *Config) {
 	if r.Rounds != nil {
@@ -195,7 +199,11 @@ func (r NetplayMatchRules) applyTo(cfg *Config) {
 		cfg.Options.Life = float32(*r.Life)
 	}
 	if r.GameSpeed != nil {
+		// The speed is 60 + GameSpeed*GameSpeedStep frames a second: the
+		// step is the default one, so that the host's own step (a config
+		// value) cannot change the speed the rules set.
 		cfg.Options.GameSpeed = *r.GameSpeed
+		cfg.Options.GameSpeedStep = defaultGameSpeedStep
 	}
 	if r.MaxDrawGames != nil {
 		cfg.Options.Match.MaxDrawGames = int32(*r.MaxDrawGames)
@@ -236,6 +244,7 @@ func (r NetplayMatchRules) paths() []string {
 	add(r.Time != nil, "Options.Time")
 	add(r.Life != nil, "Options.Life")
 	add(r.GameSpeed != nil, "Options.GameSpeed")
+	add(r.GameSpeed != nil, "Options.GameSpeedStep")
 	add(r.MaxDrawGames != nil, "Options.Match.MaxDrawGames")
 	add(r.AutoGuard != nil, "Options.AutoGuard")
 	add(r.GuardBreak != nil, "Options.GuardBreak")

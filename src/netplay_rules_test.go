@@ -253,6 +253,99 @@ func TestLobbyRulesPropagateFromHost(t *testing.T) {
 	endSessions(t, host, guest)
 }
 
+// A game_speed rule counts in the default step: a host whose own
+// Options.GameSpeedStep (a config value) differs cannot change the speed
+// the rules set, and the guest plays the same speed.
+func TestGameSpeedRulePinsTheStep(t *testing.T) {
+	host := rulesTestSystem(2, 99, 100, false)
+	host.cfg.Options.GameSpeedStep = 30
+	guest := rulesTestSystem(2, 99, 100, false)
+	guest.cfg.Options.GameSpeedStep = 1
+	rules := rulesFromMap(map[string]string{"game_speed": "2"})
+	host.pendingMatchRules, host.pendingMatchRulesSource = &rules, "lobby"
+	herr, gerr := syncPair(t, host, guest, true)
+	if herr != nil || gerr != nil {
+		t.Fatalf("sync: host %v, guest %v", herr, gerr)
+	}
+	for name, s := range map[string]*System{"host": host, "guest": guest} {
+		if o := s.cfg.Options; o.GameSpeed != 2 || o.GameSpeedStep != defaultGameSpeedStep {
+			t.Errorf("%s plays speed %d step %d, want 2 step %d", name, o.GameSpeed, o.GameSpeedStep, defaultGameSpeedStep)
+		}
+	}
+	endSessions(t, host, guest)
+	if host.cfg.Options.GameSpeedStep != 30 || guest.cfg.Options.GameSpeedStep != 1 {
+		t.Fatalf("steps not restored: host %d guest %d", host.cfg.Options.GameSpeedStep, guest.cfg.Options.GameSpeedStep)
+	}
+	// Without a game_speed rule, the host's own speed and step apply.
+	if p := (NetplayMatchRules{}).paths(); len(p) != 0 {
+		t.Fatalf("paths of no rules: %v", p)
+	}
+}
+
+// In a ranked session a script's rules (a mod, the command line's -rounds,
+// -time and -draws flags) do not replace the server's, and are used up; on
+// an older server they do not replace the host's options either.
+func TestRankedSessionIgnoresScriptRules(t *testing.T) {
+	for _, withServer := range []bool{true, false} {
+		host := rulesTestSystem(5, 30, 300, true)
+		guest := rulesTestSystem(2, 99, 100, false)
+		props := map[string]any{"ranked_best_of": "3"}
+		if withServer {
+			props = map[string]any{"ranked_best_of": "3", "ranked_rules": "1", "ranked_rounds": "3", "ranked_time": "45"}
+		}
+		set := rankedRulesFromProperties(props)
+		host.rankedSet.Begin([2]string{"a", "b"}, set)
+		guest.rankedSet.Begin([2]string{"a", "b"}, set)
+		mine := rulesFromMap(map[string]string{"rounds": "1", "time": "10"})
+		host.pendingMatchRules, host.pendingMatchRulesSource = &mine, "command line"
+		herr, gerr := syncPair(t, host, guest, true)
+		if herr != nil || gerr != nil {
+			t.Fatalf("server rules %v: host %v, guest %v", withServer, herr, gerr)
+		}
+		wantRounds, wantTime := int32(5), int32(30) // the host's options
+		if withServer {
+			wantRounds, wantTime = 3, 45
+		}
+		for name, s := range map[string]*System{"host": host, "guest": guest} {
+			if o := s.cfg.Options; o.Match.Wins != wantRounds || o.Time != wantTime {
+				t.Errorf("server rules %v: %s plays rounds %d time %d, want %d %d", withServer, name, o.Match.Wins, o.Time, wantRounds, wantTime)
+			}
+		}
+		if host.pendingMatchRules != nil {
+			t.Fatalf("server rules %v: the script's rules were kept", withServer)
+		}
+		endSessions(t, host, guest)
+	}
+}
+
+// A ranked guest whose host does not put the server's rules in the session
+// (a changed game) does not start it: the set is not played by the host's
+// own options.
+func TestRankedGuestRefusesHostWithoutServerRules(t *testing.T) {
+	host := rulesTestSystem(5, 30, 300, true)
+	guest := rulesTestSystem(2, 99, 100, false)
+	server := rankedRulesFromProperties(map[string]any{
+		"ranked_best_of": "3", "ranked_rules": "1", "ranked_rounds": "2", "ranked_time": "99",
+		"ranked_life": "100", "ranked_guard_break": "false",
+	})
+	// Only the guest knows the set: the host sends its own options.
+	guest.rankedSet.Begin([2]string{"a", "b"}, server)
+	herr, gerr := syncPair(t, host, guest, true)
+	if herr != nil {
+		t.Fatalf("host: %v", herr)
+	}
+	if gerr == nil || !strings.Contains(gerr.Error(), "ranked rules") {
+		t.Fatalf("guest: %v, want a refusal for the server's ranked rules", gerr)
+	}
+	if guest.netplayOverride.Active {
+		t.Fatal("the guest applied the host's settings")
+	}
+	if guest.cfg.Options.Match.Wins != 2 || guest.cfg.Options.Life != 100 {
+		t.Fatalf("guest options changed: rounds %d life %v", guest.cfg.Options.Match.Wins, guest.cfg.Options.Life)
+	}
+	endSessions(t, host)
+}
+
 // The host settings with the rules applied keep the list of paths (the
 // session's schema, which games compare) and change only the rules' values.
 func TestMatchRulesKeepSyncSchema(t *testing.T) {

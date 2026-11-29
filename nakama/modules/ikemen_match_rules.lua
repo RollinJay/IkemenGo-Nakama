@@ -31,7 +31,9 @@ local nk = require("nakama")
 --   rounds                  rounds to win a match, 1 to 10 (2)
 --   time                    round time, 10 to 999, or -1 for none (99)
 --   life                    life in percent, 10 to 300 (100)
---   game_speed              -9 (slowest) to 9 (fastest), 0 normal (0)
+--   game_speed              -9 (slowest) to 9 (fastest), 0 normal (0); each
+--                           step is 5 frames a second, whatever a game's own
+--                           GameSpeedStep
 --   max_draw_games          draw games a match allows, -1 (any) to 10 (1)
 --   auto_guard, guard_break, dizzy, red_life
 --                           the options of those names (false, false, false, true)

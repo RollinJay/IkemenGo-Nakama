@@ -976,9 +976,19 @@ function main.f_commandLine()
 	-- again once a netplay session (-ip, -nakama-match) has applied its
 	-- rules, which replace the options: the host's settings, or a ranked
 	-- session's server rules. Values read before would differ between the
-	-- two games and desync the match.
+	-- two games and desync the match. In a netplay session the flags are
+	-- the host's rules (setNetplayMatchRules, which a ranked session with
+	-- the server's rules ignores), never one game's own: read again, the
+	-- rules are the session's alone.
 	local t_matchWins, roundTime
-	local function readRules()
+	local function flagRules()
+		return {
+			rounds = tonumber(flags['-rounds'] or ''),
+			time = tonumber(flags['-time'] or ''),
+			max_draw_games = tonumber(flags['-draws'] or ''),
+		}
+	end
+	local function readRules(session)
 		t_matchWins = {
 			draw = {gameOption('Options.Match.MaxDrawGames'), gameOption('Options.Match.MaxDrawGames')},
 			simul = {gameOption('Options.Simul.Match.Wins'), gameOption('Options.Simul.Match.Wins')},
@@ -986,6 +996,10 @@ function main.f_commandLine()
 			tag = {gameOption('Options.Tag.Match.Wins'), gameOption('Options.Tag.Match.Wins')},
 		}
 		roundTime = gameOption('Options.Time')
+		if session then
+			setFightScreenElements({guardbar = gameOption('Options.GuardBreak'), stunbar = gameOption('Options.Dizzy'), redlifebar = gameOption('Options.RedLife')})
+			return
+		end
 		if flags['-time'] ~= nil then
 			roundTime = tonumber(flags['-time'])
 		end
@@ -1176,6 +1190,9 @@ function main.f_commandLine()
 			refresh()
 		end
 		refresh()
+		if setNetplayMatchRules ~= nil then
+			setNetplayMatchRules(flagRules(), 'command line')
+		end
 		if not synchronize() then
 			replayStop()
 			exitNetPlay()
@@ -1183,7 +1200,7 @@ function main.f_commandLine()
 			print(getSessionWarning())
 			os.exit()
 		end
-		readRules()
+		readRules(true)
 		applyRules()
 		if loadMotif then
 			main.f_clearShuffleTables()
@@ -1199,6 +1216,9 @@ function main.f_commandLine()
 		end
 		online.f_setMatchNames()
 		refresh()
+		if setNetplayMatchRules ~= nil then
+			setNetplayMatchRules(flagRules(), 'command line')
+		end
 		if not synchronize() then
 			replayStop()
 			exitNetPlay()
@@ -1207,7 +1227,7 @@ function main.f_commandLine()
 			online.f_leave()
 			os.exit()
 		end
-		readRules()
+		readRules(true)
 		applyRules()
 		if replayable then
 			replay.f_describe({
