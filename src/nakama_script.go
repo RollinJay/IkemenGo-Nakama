@@ -249,10 +249,17 @@ func nakamaScriptInit(l *lua.LState) {
 		// rules (netplay_quickmatch.go: {rounds, time, life, game_speed,
 		// max_draw_games, auto_guard, guard_break, dizzy, red_life}, each
 		// optional, a rule left out is Any); an unranked search only.
+		// matching is a ranked search's scope: 'near' (players near this
+		// player's level) or 'open' (any ranked player); the server decides
+		// what each means (nakama/modules/ikemen_matchmaker.lua).
 		var quickRules NetplayMatchRules
+		scope := ""
 		if opts, ok := l.Get(2).(*lua.LTable); ok {
 			if t, ok := opts.RawGetString("rules").(*lua.LTable); ok && mode != "ranked" {
 				quickRules = netplayMatchRulesFromLua(t)
+			}
+			if s, ok := opts.RawGetString("matching").(lua.LString); ok && mode == "ranked" {
+				scope = normalizeRankedScope(string(s))
 			}
 			l.Replace(2, lua.LNil)
 		}
@@ -272,6 +279,7 @@ func nakamaScriptInit(l *lua.LState) {
 			RankedSwitchSides:          false,
 			RankedWinnerKeepsSelection: false,
 			QuickMatchRules:            quickRules,
+			RankedScope:                scope,
 		}
 		if err := sys.nakama.Matchmake(req); err != nil {
 			l.RaiseError(err.Error())

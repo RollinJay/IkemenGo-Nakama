@@ -258,7 +258,9 @@ end
 -- matchmaker has paired this client and it has joined the pairing's match.
 -- rules: the quick match rules of an unranked search ({rounds = 2, ...};
 -- a rule left out is Any), which the ticket carries: the matchmaker pairs
--- only players whose rules agree (src/netplay_quickmatch.go).
+-- only players whose rules agree (src/netplay_quickmatch.go). For a ranked
+-- search, rules.matching is its scope: 'near' (players near this player's
+-- level, also without rules) or 'open' (any ranked player).
 function online.f_findMatch(mode, interactive, rules)
 	online.f_leave()
 	nakama.clearError()
@@ -267,7 +269,10 @@ function online.f_findMatch(mode, interactive, rules)
 		requestRating()
 	end
 	local ok
-	if searchMode ~= 'ranked' and type(rules) == 'table' and next(rules) ~= nil then
+	if searchMode == 'ranked' then
+		local scope = type(rules) == 'table' and rules.matching == 'open' and 'open' or 'near'
+		ok = pcall(nakama.matchmake, searchMode, {matching = scope})
+	elseif type(rules) == 'table' and next(rules) ~= nil then
 		ok = pcall(nakama.matchmake, searchMode, {rules = rules})
 	else
 		ok = pcall(nakama.matchmake, searchMode)
@@ -357,8 +362,9 @@ end
 -- Matchmaking through to a connected netplay session. Returns true, or false
 -- and a reason key: 'service', 'match', 'p2p', 'p2p_old', 'session_failed'
 -- or 'cancel'.
--- rules are the player's quick match rules (an unranked search only:
--- lobby.f_matchSettings, or the command line's -rounds, -time and -draws).
+-- rules are the player's quick match rules (an unranked search:
+-- lobby.f_matchSettings, or the command line's -rounds, -time and -draws),
+-- or a ranked search's {matching = 'near' | 'open'}.
 function online.f_connect(mode, interactive, rules)
 	online.matchMode = mode
 	if not online.f_ensureConnected(interactive) then
@@ -837,15 +843,16 @@ end
 -- Join Game lead to. enterMenu and showWarning are main.lua's local helpers.
 -- A quick match ('unranked') first shows the match settings
 -- (lobby.f_matchSettings): the rules the player searches with; going back
--- from them returns to the menu. A ranked match plays by the server's rules.
+-- from them returns to the menu. A ranked match plays by the server's rules;
+-- its screen has only the matching scope (near my level or open).
 function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 	main.f_waitForPreloads(true)
 	local doneSnd = motif[main.group].cursor.done.snd[t[item].itemname] or motif[main.group].cursor.done.snd.default
 	sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 	hook.run("main.t_itemname", t, item)
 	local rules = nil
-	if mode ~= 'ranked' and lobby ~= nil and lobby.f_matchSettings ~= nil and not main.f_menuPathSelected(t[item].itemname) then
-		rules = lobby.f_matchSettings('quickmatch')
+	if lobby ~= nil and lobby.f_matchSettings ~= nil and not main.f_menuPathSelected(t[item].itemname) then
+		rules = lobby.f_matchSettings(mode == 'ranked' and 'ranked' or 'quickmatch')
 		if rules == nil then
 			esc(false)
 			return nil

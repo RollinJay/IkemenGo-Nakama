@@ -207,6 +207,23 @@ type NakamaMatchmakerRequest struct {
 	// (netplay_quickmatch.go); a rule not set is Any. Ranked tickets carry
 	// the server's rules instead.
 	QuickMatchRules NetplayMatchRules
+	// RankedScope is whom a ranked search may be paired with: "near"
+	// (players near this player's level, the server's window) or "open"
+	// (any ranked player). Empty sends none: the server then uses EloRange,
+	// as for an older game (nakama/modules/ikemen_matchmaker.lua).
+	RankedScope string
+}
+
+// normalizeRankedScope is scope as a ticket carries it: "open", "near", or
+// "" (none) for anything else.
+func normalizeRankedScope(scope string) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "open":
+		return "open"
+	case "near":
+		return "near"
+	}
+	return ""
 }
 
 type NakamaLobbyConfig struct {
@@ -1159,6 +1176,12 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 	// Not in the query: a server with ikemen_match_rules.lua pairs ranked
 	// tickets by it (ranked_gen), an older one ignores it.
 	stringsProps["ranked_client"] = rankedClientGeneration
+	if scope := normalizeRankedScope(req.RankedScope); req.Mode == "ranked" && scope != "" {
+		// The matching scope; not in the query (the server's hook makes the
+		// Elo window from it). elo_range stays as it is: an older server,
+		// which ignores elo_scope, uses it.
+		stringsProps["elo_scope"] = scope
+	}
 	if req.Mode != "ranked" {
 		// The player's quick match rules (netplay_quickmatch.go); qm_client
 		// says this game plays by them, and is in the query only of a

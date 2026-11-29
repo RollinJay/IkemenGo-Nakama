@@ -1282,21 +1282,106 @@ function lobby.f_saveMatchRules(mode, rules)
 	savePrefs()
 end
 
+-- A ranked search's last matching scope: 'near' (players near this
+-- player's level, the default) or 'open' (any ranked player); kept in
+-- save/lobby.json.
+function lobby.f_lastRankedMatching()
+	return loadPrefs().ranked_matching == 'open' and 'open' or 'near'
+end
+
+function lobby.f_saveRankedMatching(scope)
+	loadPrefs().ranked_matching = scope == 'open' and 'open' or 'near'
+	savePrefs()
+end
+
 -- True when the screenpack shows the match settings (it has the confirm
--- item; an empty matchsettings.menu.itemname.confirm turns them off).
-function lobby.f_matchSettingsShown()
+-- item; an empty matchsettings.menu.itemname.confirm turns them off). For
+-- mode 'ranked', the matching item is needed too.
+function lobby.f_matchSettingsShown(mode)
 	local ms = info() ~= nil and info().matchsettings or nil
-	return ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
+	local shown = ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
 		and info().settings ~= nil and info().settings.menu ~= nil
+	if shown and mode == 'ranked' then
+		return ms.menu.itemname.matching ~= nil
+	end
+	return shown
+end
+
+-- The items of the match settings screen of mode, in order: a ranked
+-- search shows only the matching scope (first, wherever the screenpack put
+-- it), Start and Back; the others show everything but the matching scope.
+function lobby.f_matchSettingsOrder(mode, order)
+	local out = {}
+	if mode == 'ranked' then
+		table.insert(out, 'matching')
+	end
+	for _, name in ipairs(order or {}) do
+		if mode == 'ranked' then
+			if name == 'confirm' or name == 'back' then
+				table.insert(out, name)
+			end
+		elseif name ~= 'matching' then
+			table.insert(out, name)
+		end
+	end
+	return out
+end
+
+-- The ranked search's screen: the matching scope, Start and Back. Returns
+-- {matching = 'near' | 'open'}, or nil when the player went back.
+local function rankedMatchSettings(menu, ms, v)
+	local scope = lobby.f_lastRankedMatching()
+	local done = settingsScreen(menu, {
+		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text.ranked or '',
+		value = function(name)
+			if name ~= 'matching' then
+				return nil
+			elseif scope == 'open' then
+				return v.matchopen or 'OPEN'
+			end
+			return v.matchnear or 'NEAR MY LEVEL'
+		end,
+		cycle = function(name, dir)
+			if name ~= 'matching' then
+				return false
+			end
+			scope = scope == 'open' and 'near' or 'open'
+			return true
+		end,
+		select = function(name)
+			if name == 'confirm' then
+				return 'done'
+			elseif name == 'back' then
+				return 'back'
+			end
+			return nil
+		end,
+		info = function(name)
+			local t = ms.info ~= nil and ms.info.text or {}
+			return t[name] or ''
+		end,
+	})
+	esc(false)
+	resetKey()
+	if not done then
+		return nil
+	end
+	lobby.f_saveRankedMatching(scope)
+	return {matching = scope}
 end
 
 -- The match settings screen: mode is 'host' (a P2P game this player hosts:
--- not set is the host's own options) or 'quickmatch' (a quick match search:
--- not set is Any). Returns the chosen rules ({rounds = 2, ...}, the rules
--- set), or nil when the player went back. Without the screen (turned off by
--- the screenpack) returns {} at once: the host's options, Any.
+-- not set is the host's own options), 'quickmatch' (a quick match search:
+-- not set is Any) or 'ranked' (a ranked search: only whom it may meet, as
+-- the server sets the rules). Returns the chosen rules ({rounds = 2, ...},
+-- the rules set; {matching = 'near' | 'open'} for 'ranked'), or nil when
+-- the player went back. Without the screen (turned off by the screenpack)
+-- returns at once: {} (the host's options, Any), {matching = 'near'}.
 function lobby.f_matchSettings(mode)
-	if not lobby.f_matchSettingsShown() then
+	if not lobby.f_matchSettingsShown(mode) then
+		if mode == 'ranked' then
+			return {matching = 'near'}
+		end
 		return {}
 	end
 	local si = info().settings
@@ -1306,7 +1391,10 @@ function lobby.f_matchSettings(mode)
 	-- match settings' items.
 	local menu = copy(si.menu)
 	menu.itemname = ms.menu.itemname
-	menu.itemname_order = ms.menu.itemname_order
+	menu.itemname_order = lobby.f_matchSettingsOrder(mode, ms.menu.itemname_order)
+	if mode == 'ranked' then
+		return rankedMatchSettings(menu, ms, v)
+	end
 	local rules = lobby.f_lastMatchRules(mode)
 	local own = lobby.f_hostRules()
 	local function unset(key)

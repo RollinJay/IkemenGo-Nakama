@@ -78,6 +78,7 @@ Optional settings, at creation or later with `set mygame ...` (a running server 
   ```
 
   given with `set mygame --nakama-arg=--config --nakama-arg=/path/to/ranked-rules.yml`. Nakama merges the `runtime.env` lists of all its settings files. `--nakama-arg` replaces the server's earlier ones, so repeat any you gave before. The server logs the rules in effect when it starts. The server kit's window has a Ranked rules row that writes this file for you ([server-kit/README.md](server-kit/README.md)).
+- **Ranked matching**: before a ranked search, players choose **Near my level** or **Open** ([Ranked matching scope](README.md#ranked-matching-scope)). Near pairs players at most 200 Elo apart; open pairs any two open searchers, and never takes a near player outside their 200. `GAME_CONFIG` in `ikemen_matchmaker.lua` sets a game's `elo_range`, and `open_matching = false` turns open matching off: edit your server's copy of the modules and restart it.
 - **Ranked upsets**: a player who beats a much stronger one gains a lot (up to 32), while the stronger one loses only what any loss between equals costs (16); favourites' wins are plain Elo ([Claims and ratings](README.md#claims-and-ratings)). `upset_loss = "elo"` in a game's `GAME_CONFIG` entry in `ikemen_rating.lua` makes it classic, symmetric Elo: edit your server's copy of the modules and restart it.
 
 Start it once in a terminal:

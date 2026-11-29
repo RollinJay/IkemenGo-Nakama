@@ -92,7 +92,7 @@ The host opens this screen from the room menu while no match is being played or 
 
 ### Match settings
 
-The match settings screen comes before a quick match search (title menu item `onlinematch`, title `matchsettings.title.text.quickmatch`) and before hosting a host/join netplay game (`serverhost`, title `matchsettings.title.text.host`): the casual rules both players play by. It is not a lobby screen, but it is drawn in the lobby settings' style, with `settings.panel`, the fonts and positions of `settings.title`, `settings.menu` and `settings.info`, and `settings.menu`'s cursor and keys; only its texts are its own (`matchsettings.*`). A screenpack that styles lobby settings styles this screen too.
+The match settings screen comes before a quick match search (title menu item `onlinematch`, title `matchsettings.title.text.quickmatch`) and before hosting a host/join netplay game (`serverhost`, title `matchsettings.title.text.host`): the casual rules both players play by. Before a ranked search (`onlineranked`, title `matchsettings.title.text.ranked`) it shows only the `matching` item, `confirm` and `back`: whom the search may meet, as the server sets ranked rules. It is not a lobby screen, but it is drawn in the lobby settings' style, with `settings.panel`, the fonts and positions of `settings.title`, `settings.menu` and `settings.info`, and `settings.menu`'s cursor and keys; only its texts are its own (`matchsettings.*`). A screenpack that styles lobby settings styles this screen too.
 
 | Item | Rule | Values offered |
 |---|---|---|
@@ -102,12 +102,13 @@ The match settings screen comes before a quick match search (title menu item `on
 | `speed` | Game speed | Not set, slow 3 to fast 3 |
 | `draws` | Draw games before a match ends in a draw | Not set, 0 to 3 |
 | `autoguard`, `guardbreak`, `dizzy`, `redlife` | The game options of those names | Not set, off, on |
+| `matching` | Ranked search only (always its first item): whom it may meet | Near my level (`valuename.matchnear`), open (`valuename.matchopen`) |
 | `confirm` | Starts: hosts the game, or searches | |
 | `back` | Back to the title menu | |
 
-On the host's screen "not set" is **Default**, the host's own option, shown as `valuename.defaultvalue` (`DEFAULT (%s)`, with the option's value). On the quick match's it is **Any** (`valuename.any`): the player meets players whatever their value, and plays theirs (a rule both players leave at Any uses the host's option); players with different values never meet (see [README.md, Quick match rules](README.md#quick-match-rules)). The line at the bottom is `matchsettings.info.text.<item>`, with `matchsettings.info.text.default` (host) or `matchsettings.info.text.any` (quick match) under a rule's text. The screen remembers the last choices of each in `save/lobby.json`. Ranked matches have no screen (the server's rules apply), nor has joining a host/join game (the host decides), nor the command line (`-ip`, `-nakama-match` and a `-menu` path that ends on either item start at once).
+On the host's screen "not set" is **Default**, the host's own option, shown as `valuename.defaultvalue` (`DEFAULT (%s)`, with the option's value). On the quick match's it is **Any** (`valuename.any`): the player meets players whatever their value, and plays theirs (a rule both players leave at Any uses the host's option); players with different values never meet (see [README.md, Quick match rules](README.md#quick-match-rules)). The line at the bottom is `matchsettings.info.text.<item>`, with `matchsettings.info.text.default` (host) or `matchsettings.info.text.any` (quick match) under a rule's text. The screen remembers the last choices of each in `save/lobby.json`. Ranked searches show only `matching`, **Near my level** (players near the player's level, the default) or **Open** (any ranked player); the server decides how near is near and may turn open matching off (see [README.md, Ranked matching scope](README.md#ranked-matching-scope)); the choice is kept in `save/lobby.json` too. Joining a host/join game has no screen (the host decides), nor has the command line (`-ip`, `-nakama-match` and a `-menu` path that ends on one of these items start at once; a ranked search then searches near).
 
-An empty name hides an item. An empty `matchsettings.menu.itemname.confirm` turns the screen off: both items then start at once, with the host's options, as before the screen. The value lists come from `lobby.matchChoices` (see [Script hooks and tunables](#script-hooks-and-tunables)).
+An empty name hides an item. An empty `matchsettings.menu.itemname.confirm` turns the screen off: the items then start at once, with the host's options, as before the screen, and ranked searches near the player's level; an empty `matchsettings.menu.itemname.matching` turns off the ranked search's screen alone. Do not put a `;` in these texts: it starts an INI comment. The value lists come from `lobby.matchChoices` (see [Script hooks and tunables](#script-hooks-and-tunables)).
 
 ### Lobby room
 
@@ -237,6 +238,7 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `off` | Spectators off. |
 | `size`, `maxgames`, `rounds`, `time`, `interval`, `watch` | Setting values (%d). |
 | `on`, `off`, `life` (%d), `normal`, `slow` (%d), `fast` (%d), `draws` (%d) | Match settings values: on/off rules, life in percent, game speed, draw games. |
+| `matchnear`, `matchopen` | The ranked search's matching values (NEAR MY LEVEL, OPEN). `open` is another value: the lobby search's filter. |
 | `defaultvalue` | A match setting left to the host's own option, with its value (%s). |
 | `streak_rule` (%d), `rounds_rule` (%d), `time_rule` (%d), `infinite_rule`, `single_rule`, `random_rule`, `private_rule`, `nowatch_rule`, `separator` | Parts of the rules summary. |
 
@@ -284,7 +286,7 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 
 | Key | Type | Meaning |
 |---|---|---|
-| `matchsettings.title.text.host`, `matchsettings.title.text.quickmatch` | text | Title before hosting and before a quick match search, drawn with `settings.title`'s font. |
+| `matchsettings.title.text.host`, `matchsettings.title.text.quickmatch`, `matchsettings.title.text.ranked` | text | Title before hosting, before a quick match search and before a ranked search, drawn with `settings.title`'s font. |
 | `matchsettings.menu.itemname.<item>` | | Items as listed under [Match settings](#match-settings), in the lobby settings' menu style (`settings.menu`). An empty `confirm` turns the screen off. |
 | `matchsettings.info.text.<item>` | | Description of the highlighted item, drawn with `settings.info`'s font. |
 | `matchsettings.info.text.default`, `matchsettings.info.text.any` | | Under a rule's description: what not set means on the host's screen and on the quick match's. |

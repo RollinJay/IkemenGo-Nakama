@@ -213,6 +213,10 @@ nakama.matchmake("unranked")
 -- A quick match with the player's rules (each optional; a rule left out is
 -- Any): see Quick match rules. Ranked searches ignore them.
 nakama.matchmake("unranked", {rules = {rounds = 2, time = -1, auto_guard = false}})
+-- A ranked search's matching scope, 'near' or 'open': see Ranked matching
+-- scope. (The positional form above sends none: the server then uses its
+-- elo_range, 100, as for an older game.)
+nakama.matchmake("ranked", {matching = "open"})
 -- nakama.status().match_rules: once a quick match is paired, the rules the
 -- session plays by, from both players' tickets (an empty table: the host's
 -- own options). nil for a ranked session and a lobby pairing.
@@ -426,7 +430,7 @@ The router is asked with PCP and NAT-PMP first, and with UPnP only when neither 
 
 ### Quick match rules
 
-Before a quick match search (the `onlinematch` menu item), the match settings screen asks the player for the rules they want to play by: rounds to win, round time, life, game speed, draw games, auto-guard, guard break, dizzy and red life (the screen is described in [lobby-screenpack.md, Match settings](lobby-screenpack.md#match-settings)). Each rule is **Any** (the default) or a value. The screen remembers the last choices (`save/lobby.json`). Ranked searches have no such screen: ranked play follows the server's rules (see [Ranked rules](#ranked-rules)). The command line's `-nakama-match unranked` uses `-rounds`, `-time` and `-draws` as the player's rules, without the screen.
+Before a quick match search (the `onlinematch` menu item), the match settings screen asks the player for the rules they want to play by: rounds to win, round time, life, game speed, draw games, auto-guard, guard break, dizzy and red life (the screen is described in [lobby-screenpack.md, Match settings](lobby-screenpack.md#match-settings)). Each rule is **Any** (the default) or a value. The screen remembers the last choices (`save/lobby.json`). Ranked searches do not choose rules: ranked play follows the server's rules (see [Ranked rules](#ranked-rules)); their screen asks only whom to meet (see [Ranked matching scope](#ranked-matching-scope)). The command line's `-nakama-match unranked` uses `-rounds`, `-time` and `-draws` as the player's rules, without the screen.
 
 How the rules find players who agree, and reach both games:
 
@@ -437,6 +441,26 @@ How the rules find players who agree, and reach both games:
 On an older server (without this hook), tickets keep their `qm_*` properties and clauses, so players with different values still never meet; a player with rules may then meet an older game, which hosts by its own options when it is the first player. An older game on a new server meets players with Any only.
 
 The old host/join P2P has the same screen before hosting (the `serverhost` menu item), where each rule is **Default** (the host's own option) or a value; the host's choices go through `setNetplayMatchRules(rules, 'host menu')` and both players play by them. Joining has no screen: the host decides. `-ip` on the command line keeps using `-rounds`, `-time` and `-draws`.
+
+### Ranked matching scope
+
+Before a ranked search (the `onlineranked` menu item), the same screen asks one thing, **Matching**: **Near my level** (the default) or **Open**. The screen remembers the choice (`save/lobby.json`, `ranked_matching`); a screenpack without the screen's `matching` or `confirm` item, `-menu` and `-nakama-match ranked` search near. The game puts the choice in its ticket's `elo_scope` string property, `near` or `open` (`nakama.matchmake('ranked', {matching = 'open'})`), outside the ticket's query.
+
+The server decides what it means (`before_matchmaker_add` in `ikemen_matchmaker.lua`, with `GAME_CONFIG` there per game):
+
+- **Near** pairs the player with players whose Elo is at most `elo_range` from theirs: 200 by default, wide enough that the players of a small server find each other, close enough for fair sets (200 apart, the favourite is expected to win 76% of sets). The ticket's own `elo_range` is ignored.
+- **Open** has no level limit, unless the game's entry says `open_matching = false`: then open searches are near searches.
+- A ticket without `elo_scope` (an older game) keeps the window it asks for, its `elo_range` (100 from older games) clamped to `max_elo_range` (1000), as before.
+
+The window is mutual whichever ticket's query Nakama checks (`matchmaker.rev_precision` false, its default, checks only one): the hook writes every ranked ticket's window into its numeric properties `elo_lo` and `elo_hi` (open: 0 to 1,000,000,000; Elo below 0 counts as 0) and gives it a query that asks for an opponent whose Elo is in its window and whose window holds its own Elo:
+
+```
++properties.elo:>=800 +properties.elo:<=1200 -properties.elo_lo:>1000 -properties.elo_hi:<1000
+```
+
+So a near player is never paired with someone outside their window, even when it is an open player's ticket that Nakama checks, and two open players meet whatever their levels. An older server ignores `elo_scope`: every search is near, with the window the game sends (100).
+
+Beating a much stronger player is worth it: see the upset rule in [Claims and ratings](#claims-and-ratings).
 
 ### Netcode
 
@@ -554,7 +578,7 @@ A claim sent again with the same winner is answered as the first was. When both 
 
 The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400 (`GAME_CONFIG` in `ikemen_rating.lua` changes them per game, an entry taking what it leaves out from `DEFAULTS`; the matchmaker reads the ratings with the same settings).
 
-The winner of a set gains the Elo amount, K × (1 − the winner's expected score): 16 between equal players, more the stronger the loser was (up to 32). The loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger; sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (plain Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So upsets add points to the ladder, and a strong player risks no more than any loss. `upset_loss = "elo"` in a game's `GAME_CONFIG` entry makes upsets symmetric again (`"regular"`, the default, is the rule above). The levels, titles and notifications follow from the new ratings. `games`, `wins` and `losses` count sets. The matchmaker pairs ranked players by the rating stored on the server, not by the one the client sends. Players see a level computed from their rating, which each server sets (see [Levels](#levels)).
+The winner of a set gains the Elo amount, K × (1 − the winner's expected score): 16 between equal players, more the stronger the loser was (up to 32). The loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger; sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (plain Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So upsets add points to the ladder, and a strong player who meets an open searcher risks no more than any loss. `upset_loss = "elo"` in a game's `GAME_CONFIG` entry makes upsets symmetric again (`"regular"`, the default, is the rule above). The levels, titles and notifications follow from the new ratings. `games`, `wins` and `losses` count sets. The matchmaker pairs ranked players by the rating stored on the server, not by the one the client sends. Players see a level computed from their rating, which each server sets (see [Levels](#levels)).
 
 The first version's fields still work: `result` (1: the caller won, 0: the caller lost) in place of `winner`, `opponent_id` and `game` (checked against the set when given) and `replay_hash` (claims whose hashes differ disagree).
 
@@ -1151,7 +1175,7 @@ Commands (`nakama.lobbySend(kind, fields)`):
 [hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step. The runtime entrypoint is `nakama/modules/main.lua`. Install all twelve files into Nakama's runtime module path:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
-- `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings) and appends the Elo window to the query. It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
+- `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings) and appends the mutual Elo window of the player's matching scope to the query (see [Ranked matching scope](#ranked-matching-scope)). It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
 - `ikemen_session.lua` — Nakama coordination match for matched players, signaling, and replay chunks; it does not simulate the fight. In a ranked session it records the next sets, notes a player who leaves before a set is decided, and keeps both players' replay streams, which it stores for moderators. It makes its two players' relay (`ikemen_relay.lua`).
 - `ikemen_lobby.lua` — authoritative lobbies of up to 8 members (see [Lobbies](#lobbies)): membership, settings, ready states, pairing and tournament scheduling, results, chat, room IDs, connection types and direct round trips, and the relay of the match being played to its spectators, with the catch-up for late ones; it delivers P2P signals only to the member they name, and makes the relay of the pairing playing now (`ikemen_relay.lua`). Its RPCs are `ikemen_lobby_create` (`{settings, game, build}` → `{match_id, code}`) and `ikemen_lobby_find` (`{code}` → `{match_id, code}`). Room IDs are stored as system-owned objects in the `ikemen_lobby_codes` collection and deleted when the lobby ends.
 - `ikemen_rating.lua` — per-game Elo storage, and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label}`) reads the caller's rating, and `ikemen_leaderboard` a game's leaderboard (see [Levels](#levels)).
@@ -1176,7 +1200,7 @@ Nakama lets every signed-in player write and delete storage objects of their own
 | Setting | Value | Why |
 |---|---|---|
 | `socket.max_message_size_bytes` | `65536` | The replay stream header is ~6 KB on the wire; Nakama's 4096-byte default disconnects the sender. |
-| `matchmaker.rev_precision` | `true` (recommended) | Enforces both tickets' Elo windows instead of only the searching ticket's. |
+| `matchmaker.rev_precision` | `true` (optional) | Makes Nakama check both tickets' queries. The modules no longer need it: every ranked ticket's query checks both Elo windows (see [Ranked matching scope](#ranked-matching-scope)), and the quick match rules keep each other away either way. |
 | `runtime.http_key` | A secret of the server's own | The moderator RPCs accept calls made with it (see [Moderator RPCs](#moderator-rpcs)); Nakama's default, `defaulthttpkey`, is public. |
 
 The ranked sets' rules, time limits and replay retention are runtime environment values (see [Ranked settings](#ranked-settings)), and so are the levels (see [Level settings](#level-settings)).

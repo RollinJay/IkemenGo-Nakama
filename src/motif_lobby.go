@@ -95,20 +95,24 @@ type LobbySettingsProperties struct {
 }
 
 // LobbyMatchSettingsProperties is the match settings screen shown before
-// hosting a P2P game (serverhost) and before a quick match search
-// (onlinematch): external/script/lobby.lua, lobby.f_matchSettings. It is
+// hosting a P2P game (serverhost), before a quick match search (onlinematch)
+// and, with only its matching item, before a ranked search (onlineranked):
+// external/script/lobby.lua, lobby.f_matchSettings. It is
 // drawn in the lobby settings' style (settings.panel, settings.title's font,
 // settings.menu's fonts, positions, cursor and keys, settings.info's font);
 // only its texts are its own.
 type LobbyMatchSettingsProperties struct {
-	// text.host, text.quickmatch: the title of each screen.
+	// text.host, text.quickmatch, text.ranked: the title of each screen.
 	Title struct {
 		Text map[string]string `ini:"text"`
 	} `ini:"title"`
-	// Menu items: rounds, time, life, speed, draws, autoguard, guardbreak,
-	// dizzy, redlife, confirm, back. Order and hiding follow the INI; an
-	// empty itemname.confirm turns the screen off (hosting and searching
-	// start at once, with the host's options and Any rules, as before).
+	// Menu items: matching (the ranked screen's only rule: valuename.matchnear
+	// or valuename.matchopen), rounds, time, life, speed, draws, autoguard,
+	// guardbreak, dizzy, redlife, confirm, back. Order and hiding follow the
+	// INI; an empty itemname.confirm turns the screen off (hosting and
+	// searching start at once, with the host's options and Any rules, as
+	// before; ranked searches near the player's level), an empty
+	// itemname.matching the ranked screen alone.
 	Menu struct {
 		Itemname map[string]string `ini:"itemname"`
 	} `ini:"menu"`

@@ -34,21 +34,69 @@ local match_rules = require("ikemen_match_rules")
 -- of an older game (no qm_client) gets a clause that keeps away tickets
 -- with rules (qm_rules), which it would not play by. Ranked tickets lose
 -- them: a ranked set is played by the server's rules.
+--
+-- Matching scope. A player chooses, before a ranked search, whom the search
+-- may pair them with: players near their level ("near") or any ranked
+-- player ("open"). The game says so in the ticket's elo_scope string
+-- property (src/nakama_client.go; not in its query). The server decides
+-- what it means: near is the game's elo_range below (the ticket's own
+-- elo_range is ignored), open has no level limit unless the game's config
+-- turns open matching off (open_matching = false: open searches are near
+-- ones). A ticket without elo_scope (an older game) keeps the window it
+-- asks for, its elo_range clamped to max_elo_range, as before.
+--
+-- The window is MUTUAL, whichever ticket's query Nakama checks
+-- (matchmaker.rev_precision false checks only one): every ranked ticket
+-- carries its window as numeric properties, elo_lo and elo_hi, and its
+-- query asks for an opponent whose Elo is in its window AND whose window
+-- holds its own Elo:
+--
+--   +properties.elo:>=lo +properties.elo:<=hi
+--   -properties.elo_lo:>elo -properties.elo_hi:<elo
+--
+-- So a near player is never paired with someone outside their window, even
+-- when it is an open player's ticket that Nakama checks; two open players
+-- meet whatever their levels.
 
 -- The Elo window of ranked tickets. The ratings themselves, and the rating
--- a new player starts with, are ikemen_rating.lua's.
+-- a new player starts with, are ikemen_rating.lua's. A game's entry takes
+-- what it leaves out from DEFAULTS.
+--   elo_range      the near window: opponents at most this far from the
+--                  player's Elo (200: wide enough that a small server's
+--                  players find each other, close enough for fair sets;
+--                  at 200 apart the favourite is expected to win 76%).
+--   max_elo_range  the widest window an older game (no elo_scope) may ask
+--                  for with its elo_range.
+--   open_matching  false: open searches are near searches.
 local DEFAULTS = {
-    elo_range = 100,
+    elo_range = 200,
     max_elo_range = 1000,
+    open_matching = true,
 }
 
 local GAME_CONFIG = {
     -- Example:
-    -- ["my_game"] = { elo_range = 100, max_elo_range = 400 },
+    -- ["my_game"] = { elo_range = 100, max_elo_range = 400, open_matching = false },
 }
 
+-- The window of an open search: every Elo a player can have (ratings are
+-- clamped to at least 0 for matching).
+local OPEN_LO = 0
+local OPEN_HI = 1000000000
+
 local function config_for(game)
-    return GAME_CONFIG[game] or DEFAULTS
+    local entry = GAME_CONFIG[game]
+    if entry == nil then
+        return DEFAULTS
+    end
+    local cfg = {}
+    for k, v in pairs(DEFAULTS) do
+        cfg[k] = v
+    end
+    for k, v in pairs(entry) do
+        cfg[k] = v
+    end
+    return cfg
 end
 
 -- The query without its ranked_* clauses (a game puts each of its string
@@ -129,15 +177,36 @@ local function before_matchmaker_add(context, envelope)
     local game = tostring(add.string_properties.game or "")
     local cfg = config_for(game)
     local elo = math.floor(rating.read_rating(context.user_id, game).rating + 0.5)
-    local range = math.floor(tonumber(add.numeric_properties.elo_range) or cfg.elo_range)
-    if range < 0 then range = 0 end
-    if range > cfg.max_elo_range then range = cfg.max_elo_range end
+    if elo < 0 then elo = 0 end
+    local scope = add.string_properties.elo_scope
+    local lo, hi, range
+    if scope == "open" and cfg.open_matching ~= false then
+        scope = "open"
+        lo, hi, range = OPEN_LO, OPEN_HI, -1
+    else
+        if scope ~= nil then
+            -- near, open on a game without open matching, or a value this
+            -- server does not know: the game's window.
+            scope = "near"
+            range = math.floor(tonumber(cfg.elo_range) or DEFAULTS.elo_range)
+        else
+            -- An older game: the window it asks for, as before.
+            range = math.floor(tonumber(add.numeric_properties.elo_range) or cfg.elo_range)
+            if range > cfg.max_elo_range then range = cfg.max_elo_range end
+        end
+        if range < 0 then range = 0 end
+        lo, hi = elo - range, elo + range
+        if lo < OPEN_LO then lo = OPEN_LO end
+    end
 
     -- Server-authoritative values; the client's copies are overwritten.
     add.numeric_properties.elo = elo
     add.numeric_properties.elo_range = range
-    add.query = string.format("%s +properties.elo:>=%d +properties.elo:<=%d",
-        tostring(add.query or ""), elo - range, elo + range)
+    add.numeric_properties.elo_lo = lo
+    add.numeric_properties.elo_hi = hi
+    add.string_properties.elo_scope = scope
+    add.query = string.format("%s +properties.elo:>=%d +properties.elo:<=%d -properties.elo_lo:>%d -properties.elo_hi:<%d",
+        tostring(add.query or ""), lo, hi, elo, elo)
     return envelope
 end
 
