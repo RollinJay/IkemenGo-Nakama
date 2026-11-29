@@ -312,8 +312,13 @@ and `[Select Info] menu.key = m`). The mod presses the screenpack's menu keys to
 each screen and waits for the screenshot. Where the engine has the select screen's Start
 pop-up, it opens it over Arcade's select screen (answering No to the CBR AI's questions) and
 leaves by Back to Main Menu; elsewhere it logs `SKIP selectpopup`. In Options > Input
-Settings it steps On-screen Layout through every value, then opens Edit On-screen Buttons'
-layout editor.
+Settings it steps On-screen Layout through every value, then with On-screen Buttons All
+(all ten buttons) shows Grid and Classic, turns On-screen Sticks on (Classic), sets the
+three back to their defaults and opens Edit On-screen Buttons' layout editor.
+`check_layout.py` checks every classic and grid layout the app drew against the Android
+app's places, and the rules both follow: the attack buttons in columns (LP over LK, MP over
+MK, HP over HK, W over D), Start in its `start.slot` button's place (D's, for the HDBZ-like
+screenpack), and the analog sticks hidden unless On-screen Sticks is on.
 
 * Start it from the Actions tab or with `gh workflow run ios-simulator.yml --ref <branch>`
   (dispatching needs the workflow on the default branch; until then a push of a branch
@@ -325,7 +330,8 @@ layout editor.
   * `screenshots/`: `01-title`, `02-touch-controls`, `03-textbox-keyboard`,
     `03b-select-start-popup` (with the pop-up only), `04-options-onscreen-buttons`, `05-layout-default-vewlix` (the screenpack's), `06-layout-straight`,
     `07-layout-vewlix`, `08-layout-arch`, `09-layout-staggered`, `10-layout-grid`,
-    `11-layout-classic`, `12-layout-editor` and `99-last` (`missing-<step>` where a step
+    `11-layout-classic`, `11a-all-buttons-grid`, `11b-all-buttons-classic`,
+    `11c-sticks-classic`, `12-layout-editor` and `99-last` (`missing-<step>` where a step
     never came);
   * `logs/game-stdout.txt` and `game-stderr.txt` (the engine's own output and the mod's
     `[ios-ci]` lines), `device-log.txt` (the app's `NSLog`), `steps.txt` (the mod's steps),

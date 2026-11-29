@@ -6,7 +6,8 @@
 # the default screenpack with HDBZ-like [Touch Controls]), and screenshots the
 # title screen with the touch controls, a text box with the on-screen keyboard,
 # the select screen's Start pop-up (in an engine that has it), Options > Input
-# Settings > On-screen Buttons, each On-screen Layout and the layout editor. Screenshots and logs are
+# Settings > On-screen Buttons, each On-screen Layout, all ten buttons in Grid
+# and Classic, On-screen Sticks on, and the layout editor. Screenshots and logs are
 # uploaded as the "ios-simulator-<run>" artifact. The job fails when the app
 # crashes or the title screen never comes up. See BUILDING.md ("iOS Simulator
 # test").
