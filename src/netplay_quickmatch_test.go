@@ -126,6 +126,39 @@ func readMatchmakerAdd(t *testing.T, n *NakamaClient) (query string, str map[str
 	return env.Add.Query, env.Add.StringProperties, env.Add.NumericProperties
 }
 
+// A cancelled search forgets its ticket: Nakama's reply to matchmaker_remove
+// does not say which ticket went, and a ticket kept was removed again by the
+// cancel before the next search, whose "ticket not found" error then stopped
+// that search (a player who cancels to change the match settings).
+func TestCancelMatchmakingForgetsTicket(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	n := &NakamaClient{conn: a, writeQueue: make(chan []byte, 2), closed: make(chan struct{}), ticket: "t1"}
+	if err := n.CancelMatchmaking(); err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Remove struct {
+			Ticket string `json:"ticket"`
+		} `json:"matchmaker_remove"`
+	}
+	if err := json.Unmarshal(<-n.writeQueue, &env); err != nil || env.Remove.Ticket != "t1" {
+		t.Fatalf("matchmaker_remove %+v (%v)", env, err)
+	}
+	if n.ticket != "" || n.Status().Matchmaking {
+		t.Fatalf("ticket %q kept after the cancel", n.ticket)
+	}
+	if err := n.CancelMatchmaking(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case body := <-n.writeQueue:
+		t.Fatalf("second cancel sent %s", body)
+	default:
+	}
+}
+
 // An unranked ticket carries the player's quick match rules and says the
 // game knows them (qm_client, in the query only with rules); a ranked
 // ticket carries none.

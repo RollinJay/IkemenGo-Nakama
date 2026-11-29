@@ -1194,7 +1194,20 @@ func (n *NakamaClient) CancelMatchmaking() error {
 	if ticket == "" {
 		return nil
 	}
-	return n.sendEnvelope("matchmaker_remove", map[string]any{"ticket": ticket})
+	if err := n.sendEnvelope("matchmaker_remove", map[string]any{"ticket": ticket}); err != nil {
+		return err
+	}
+	// Nakama answers a matchmaker_remove with an empty envelope, not with
+	// the matchmaker_remove the reader clears the ticket on. Kept, the ticket
+	// was removed again by every later cancel (online.f_leave runs one before
+	// each search), and the server's "Matchmaker ticket not found" arrived
+	// during the next search, which then stopped at once.
+	n.mu.Lock()
+	if n.ticket == ticket {
+		n.ticket = ""
+	}
+	n.mu.Unlock()
+	return nil
 }
 
 func (n *NakamaClient) JoinMatch(matchID, token string) error {
