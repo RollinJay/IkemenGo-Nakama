@@ -417,7 +417,7 @@ The router is asked with PCP and NAT-PMP first, and with UPnP only when neither 
 
 ### Netcode
 
-IKEMEN GO has two netcodes. With delay-based netcode, each game waits for the other's input before it runs a frame, so a slow connection delays every frame. With rollback netcode (GGPO), each game runs on at once with a guess of the other's input and corrects the frames it guessed wrong when the input arrives. The Netcode option (Options > Netplay Settings, `Netplay.RollbackNetcode`) chooses between them for Host Game and Join Game, and both players must have chosen the same one.
+IKEMEN GO has two netcodes. With delay-based netcode, each game waits for the other's input before it runs a frame, so a slow connection delays every frame. With rollback netcode (GGPO), each game runs on at once with a guess of the other's input and corrects the frames it guessed wrong when the input arrives. The Netcode option (Netplay Settings, `Netplay.RollbackNetcode`) chooses between them for Host Game and Join Game, and both players must have chosen the same one.
 
 Online play through Nakama (quick match, ranked match and lobby matches) always uses rollback netcode, whatever each player's Netcode option says, and the two players' options are not compared. Its fights are always saved as match replays (see [Match replays](#match-replays)). The Options screen says so (Netcode (Online): Always Rollback). Host Game and Join Game are unchanged.
 

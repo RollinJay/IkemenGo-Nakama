@@ -2113,6 +2113,93 @@ function options.f_vardisplay(itemname, player)
 	return ''
 end
 
+-- Removes from menu table tbl, and its submenus, the items that open a
+-- submenu with nothing in it but Back and spacers: one whose items were all
+-- hidden, moved elsewhere by the screenpack or left out on this platform.
+-- Spacers at the start or the end of a menu go too (a default spacer that a
+-- screenpack's own menu leaves out is added after its Back).
+function options.f_pruneEmptySubmenus(tbl)
+	local function isSpacer(v)
+		return v.itemname:match('^spacer%d*$') ~= nil
+	end
+	for i = #tbl.items, 1, -1 do
+		local name = tbl.items[i].itemname
+		local sub = tbl.submenu[name]
+		if sub ~= nil and #sub.items > 0 then
+			options.f_pruneEmptySubmenus(sub)
+		end
+		if sub ~= nil and options.t_itemname[name] == nil and #sub.items > 0 then
+			local empty = true
+			for _, v in ipairs(sub.items) do
+				if v.itemname ~= 'back' and not v.itemname:match('^spacer%d*$') then
+					empty = false
+					break
+				end
+			end
+			if empty then
+				table.remove(tbl.items, i)
+				tbl.submenu[name] = nil
+			end
+		end
+	end
+	while #tbl.items > 0 and isSpacer(tbl.items[#tbl.items]) do
+		table.remove(tbl.items)
+	end
+	while #tbl.items > 0 and isSpacer(tbl.items[1]) do
+		table.remove(tbl.items, 1)
+	end
+end
+
+-- The netplay settings ([Option Info] menunetplay) leave the Options menu
+-- for a screen of their own when the title menu shows a netplaysettings
+-- item (main.t_itemname.netplaysettings opens options.netplayMenu). The
+-- screen keeps the menunetplay items, values and saving, with Save and
+-- Return and Return Without Saving in place of Back, and the options
+-- background and music. Otherwise they stay in Options, as they were.
+function options.f_netplayStart()
+	options.netplayMenu = nil
+	local sub = options.menu.submenu.menunetplay
+	if sub == nil or not main.f_menuShowsItem(main.menu, 'netplaysettings') then
+		-- nothing to show there: no title item that opens nothing
+		if sub == nil then
+			main.f_pruneMenu(main.menu, {netplaysettings = true})
+		end
+		return
+	end
+	for i = #options.menu.items, 1, -1 do
+		if options.menu.items[i].itemname == 'menunetplay' then
+			table.remove(options.menu.items, i)
+		end
+	end
+	local m = {title = sub.title, submenu = sub.submenu, items = {}, name = 'netplaysettings'}
+	local hasSave = false
+	for _, v in ipairs(sub.items) do
+		if v.itemname == 'savereturn' or v.itemname == 'return' then
+			hasSave = true
+		end
+		if v.itemname ~= 'back' then
+			table.insert(m.items, v)
+		end
+	end
+	if not hasSave then
+		local names = motif.option_info.menu.itemname
+		local last = m.items[#m.items]
+		if last == nil or not last.itemname:match('^spacer%d*$') then
+			local name = 'spacer'
+			while m.submenu[name] ~= nil do
+				name = name .. '0'
+			end
+			m.submenu[name] = {title = '', submenu = {}, items = {}}
+			m.submenu[name].loop = options.f_createMenu(m.submenu[name], false)
+			table.insert(m.items, {itemname = name, displayname = '-', paramname = name, vardisplay = '', selected = false})
+		end
+		table.insert(m.items, {itemname = 'savereturn', displayname = names.savereturn or 'Save and Return', paramname = 'savereturn', vardisplay = '', selected = false})
+		table.insert(m.items, {itemname = 'return', displayname = names['return'] or 'Return Without Saving', paramname = 'return', vardisplay = '', selected = false})
+	end
+	m.loop = options.f_createMenu(m, true)
+	options.netplayMenu = m
+end
+
 -- Dynamically generates all menus and submenus
 function options.f_start()
 	-- external shaders
@@ -2247,7 +2334,12 @@ function options.f_start()
 	local t_pos = {} --for storing current options.menu table position
 	local lastNum = 0
 	for i, suffix in ipairs(motif.option_info.menu.itemname_order) do
-		for j, c in ipairs(main.f_strsplit('_', suffix)) do --split using "_" delimiter
+		local parts = main.f_strsplit('_', suffix) --split using "_" delimiter
+		--a bordered resolution item is one name with "_" in it (outer WxH _ game WxH)
+		if suffix:match('_borderedresolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') then
+			parts[#parts - 1] = parts[#parts - 1] .. '_' .. table.remove(parts)
+		end
+		for j, c in ipairs(parts) do
 			--populate shaders submenu
 			if suffix:match('_shaders_back$') and c == 'back' then
 				for k = #options.t_shaders, 1, -1 do
@@ -2313,7 +2405,7 @@ function options.f_start()
 	end
 	-- Runtime platform filtering
 	local runtimeOS = getRuntimeOS()
-	local excluded = {gles32 = true, touchbuttons = true, touchlayout = true, touchsticks = true, touchedit = true}
+	local excluded = {gles32 = true, menutouch = true, touchbuttons = true, touchlayout = true, touchsticks = true, touchedit = true}
 	if runtimeOS == 'android' then
 		excluded = {keyboard = true, gl33 = true}
 	elseif runtimeOS == 'ios' then
@@ -2321,6 +2413,8 @@ function options.f_start()
 	end
 	main.f_pruneMenu(options.menu, excluded)
 	main.f_prunePointers(options.t_vardisplayPointers, excluded)
+	options.f_pruneEmptySubmenus(options.menu)
+	options.f_netplayStart()
 	-- Menu windows
 	textImgSetWindow(motif.option_info.menu.item.selected.active.TextSpriteData, w[1], w[2], w[3], w[4])
 	textImgSetWindow(motif.option_info.menu.item.active.TextSpriteData, w[1], w[2], w[3], w[4])
@@ -2363,6 +2457,7 @@ function options.f_start()
 	end
 	-- log
 	if gameOption('Debug.DumpLuaTables') then main.f_printTable(options.menu, 'debug/t_optionsMenu.txt') end
+	if gameOption('Debug.DumpLuaTables') and options.netplayMenu ~= nil then main.f_printTable(options.netplayMenu, 'debug/t_netplayMenu.txt') end
 end
 
 --;===========================================================

@@ -2625,6 +2625,15 @@ main.t_itemname = {
 		hook.run("main.t_itemname", t, item)
 		return options.menu.loop
 	end,
+	--NETPLAY SETTINGS (the Options netplay settings, as a screen of their own)
+	['netplaysettings'] = function(t, item)
+		if options.netplayMenu == nil then
+			return nil
+		end
+		options.netplayMenu.title = main.f_itemnameUpper(t[item].displayname, motif.option_info.menu.title.uppercase)
+		hook.run("main.t_itemname", t, item)
+		return options.netplayMenu.loop
+	end,
 	--RANDOMTEST
 	['randomtest'] = function(t, item)
 		main.pauseMenu = false
@@ -3055,6 +3064,8 @@ local function menuPathList(tbl, items, prefix, list)
 			local sub = tbl.submenu ~= nil and tbl.submenu[v.itemname] or nil
 			if v.itemname == 'options' and tbl ~= options.menu and (sub == nil or sub.items == nil or #sub.items == 0) then
 				sub = options.menu
+			elseif v.itemname == 'netplaysettings' and options.netplayMenu ~= nil and tbl ~= options.netplayMenu then
+				sub = options.netplayMenu
 			end
 			if sub ~= nil and sub.items ~= nil and #sub.items > 0 then
 				menuPathList(sub, sub.items, prefix .. v.itemname .. '.', list)
@@ -3464,6 +3475,46 @@ function main.f_prunePointers(ptrs, excluded)
 	end
 end
 
+-- In menu table tbl and its submenus: an item named name that comes after
+-- its menu's Back is moved to just before that Back.
+function main.f_moveBeforeBack(tbl, name)
+	if type(tbl) ~= 'table' or type(tbl.items) ~= 'table' then
+		return
+	end
+	local back, idx = nil, nil
+	for i, v in ipairs(tbl.items) do
+		if v.itemname == 'back' and back == nil then
+			back = i
+		elseif v.itemname == name then
+			idx = i
+		end
+	end
+	if back ~= nil and idx ~= nil and idx > back then
+		table.insert(tbl.items, back, table.remove(tbl.items, idx))
+	end
+	for _, sub in pairs(tbl.submenu or {}) do
+		main.f_moveBeforeBack(sub, name)
+	end
+end
+
+-- Returns true if menu table tbl, or a submenu that its items open, shows
+-- an item named name.
+function main.f_menuShowsItem(tbl, name)
+	if type(tbl) ~= 'table' or type(tbl.items) ~= 'table' then
+		return false
+	end
+	for _, v in ipairs(tbl.items) do
+		if v.itemname == name then
+			return true
+		end
+		local sub = tbl.submenu ~= nil and tbl.submenu[v.itemname] or nil
+		if sub ~= nil and sub ~= tbl and main.f_menuShowsItem(sub, name) then
+			return true
+		end
+	end
+	return false
+end
+
 -- Dynamically generates all menus and submenus
 function main.f_start()
 	main.menu = {title = main.f_itemnameUpper(motif[main.group].title.text, motif[main.group].menu.title.uppercase), submenu = {}, items = {}}
@@ -3560,6 +3611,9 @@ function main.f_start()
 			end
 		end
 	end
+	-- A screenpack that names its own menunetwork items gets the default
+	-- netplaysettings item after them, so after its Back: put it before Back.
+	main.f_moveBeforeBack(main.menu, 'netplaysettings')
 	textImgSetWindow(motif[main.group].menu.item.selected.active.TextSpriteData, w[1], w[2], w[3], w[4])
 	textImgSetWindow(motif[main.group].menu.item.active.TextSpriteData, w[1], w[2], w[3], w[4])
 	textImgSetWindow(motif[main.group].menu.item.value.active.TextSpriteData, w[1], w[2], w[3], w[4])

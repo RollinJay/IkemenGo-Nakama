@@ -312,7 +312,7 @@ and `[Select Info] menu.key = m`). The mod presses the screenpack's menu keys to
 each screen and waits for the screenshot. Where the engine has the select screen's Start
 pop-up, it opens it over Arcade's select screen (answering No to the CBR AI's questions) and
 leaves by Back to Main Menu; elsewhere it logs `SKIP selectpopup`. In Options > Input
-Settings it steps On-screen Layout through every value, then with On-screen Buttons All
+Settings > On-screen Controls (Input Settings itself in an engine without that submenu) it steps On-screen Layout through every value, then with On-screen Buttons All
 (all ten buttons) shows Grid and Classic, turns On-screen Sticks on (Classic), sets the
 three back to their defaults and opens Edit On-screen Buttons' layout editor.
 `check_layout.py` checks every classic and grid layout the app drew against the Android
