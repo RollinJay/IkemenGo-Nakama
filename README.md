@@ -18,6 +18,7 @@ What the fork adds:
 - **Ranked results.** After a ranked set, both games wait together, up to 10 seconds, for the server's result, then show who won and the player's level before and after. A game without a final answer keeps sending its claim, after a restart too, until the answer is final or the claim is a day old.
 - **Watching and replays.** Lobby members who are not playing can watch the current match a few seconds behind the players, when the lobby allows it. Matches played online with rollback netcode (every match through Nakama) are saved as replay files in `save/replays`, and local versus matches too when an option is on; WATCH MODE > REPLAY plays them.
 - **An AI that learns from play.** With *case-based reasoning* (CBR), the game records fights as situations, what the players did in them and how it turned out. A CPU character's own AI plays as usual, and the CBR AI takes over only with moves its own plays have proved better than that AI in the same situation, counting each play only in the situation it was made in, by a margin chosen with the Take-Over Margin setting (Low, Medium or High). It can take over during and after movement too, when a move proved better at the distance the AI walks, runs or jumps to. Now and then (a few times a round at most) it tries a move it has not proved yet. It works with any kind of character AI: a character with an AI of its own keeps playing with it, and one without plays with the engine's AI, as it would without the CBR AI. The CBR AI is based on the original CBR AI for IKEMEN GO by [KDing](https://github.com/KDing0), who makes CBR AIs for many games. It is on by default for CPU opponents in offline fights, off in training, and never active online or in ranked matches. When a player starts an offline mode against CPU opponents (arcade, survival, time attack and the like; not training or watch mode), the game asks whether to fight and to train the CBR AI, unless the CBR AI or the Ask Before Modes setting is off. It learns from offline fights and replays into one file per character in `save/cbr/` and starts empty, so at first CPU characters play as they would without it. It learns moves from people playing the character and from CPU play, including character AIs that change states directly (the most common kind): the game checks each such move at the moment the AI made it, never learns one that only a direct state change could reach, and has the CBR AI test the others by inputting their command (at most a couple of extra test plays a round, until each move is settled) before taking over with them. Moving or renaming a character's folder starts that character over. Settings: Options > Game Settings > CBR AI Settings, and the `[CBR]` section of `save/config.ini` (described at the top of [`external/mods/cbr.lua`](external/mods/cbr.lua)).
+- **MUGEN push and corner rules, opt-in.** A stage, a character or a single move can ask for the push and corner rules of WinMUGEN, MUGEN 1.0 or MUGEN 1.1 (`mugencompat`), so moves made for those engines, such as MUGEN 1.0 corner steals, work, while content tuned for IKEMEN keeps IKEMEN's rules. See [docs/mugen-compat.md](docs/mugen-compat.md).
 
 Online play needs a Nakama server running this fork's server modules (`nakama/modules`), and a *server profile*, `data/online/servers.json`, that names the server; the profile in this repository is an example for a game to replace. The packages include the modules, an example server configuration and the documentation in `nakama/`. [nakama/hosting.md](nakama/hosting.md) walks a game's developer through running a server for its players, step by step. (`Ikemen_GO -server-wizard` and `Ikemen_GO -server` also start a Nakama of your own, with keys of its own, its console on that computer only and these modules; you provide its database.) A screenpack adds the online menu items (QUICK MATCH (ONLINE), RANKED MATCH (ONLINE) and ONLINE LOBBIES); the default menus do not have them. When the direct connection between two players does not work, the game also tries IPv6, a port the player's router opens (PCP, NAT-PMP or UPnP), and then a relay through the Nakama server, which needs no setting ([nakama/README.md](nakama/README.md#the-connection-ladder)); play across real internet NATs has not been tested yet, only in a simulated NAT lab.
 
@@ -81,6 +82,76 @@ It covers Windows, Linux, macOS, Android, and iOS.
 
 ### Debugging
 In order to run the compiled Ikemen GO executable, you will need to download the [engine dependencies](https://github.com/ikemen-engine/Ikemen-GO-Screenpack) and unpack them into the Ikemen-GO source directory. After that, you can use [Goland](https://www.jetbrains.com/go/) or [Visual Studio Code](https://code.visualstudio.com/) to debug.
+
+### Starting in a menu
+`-menu <path>` starts the game in a place of its menus, with the full screenpack, music, mods and online features, which makes testing quicker. It skips the logo and intro storyboards and the title screen (attract mode's too), then selects each item of the path in turn, as if the player had moved the cursor to it and confirmed it. After that the game is the player's, and backing out works as usual.
+
+The path is the menu items' names, one per menu level, separated by dots: the names in the screenpack's `menu.itemname` keys in `[Title Info]`, and in `[Option Info]` after `options`. A name that is not in a menu but in one of its submenus (only one) stands for the path to it, so `-menu training` works whether the screenpack puts training in the main menu or in a submenu, and `-menu menuvideo` opens the options' video settings. A wrong name prints the paths of that menu's items and leaves the player in it. In the options menu, a setting that the path confirms changes as a press of confirm would change it. The path ends at an item that starts a netplay or replay session (host, join, online match, lobbies, replays), as both sides of those menus must make the same selections.
+
+```
+./Ikemen_GO -menu training
+./Ikemen_GO -menu menuversus.versus
+./Ikemen_GO -menu menunetwork.onlinelobby
+./Ikemen_GO -menu menunetwork.onlinematch -nakama-config host-profile.json
+./Ikemen_GO -menu options.menuvideo
+./Ikemen_GO -menu nonsense      # prints the main menu's item names
+```
+
+Android and iOS have no command line, so this is for the desktop builds.
+
+### Simulating bad connections
+The game has a network simulator built in, in the spirit of [Clumsy](https://jagt.github.io/clumsy/) or Linux's netem, for testing netplay, rollback and watching on a bad connection. It needs no administrator rights and works the same on Windows, Linux, macOS and Android. It is off unless one of these gives it a profile (the first one set wins):
+
+- the `-netsim "<profile>"` command-line option,
+- the `IKEMEN_NETSIM` environment variable,
+- `NetSim` in the `[Debug]` section of `save/config.ini`.
+
+The log shows the profile at start (`netsim: ON ...`, one line per shaped path and direction, and the seed), and every 30 seconds what each path did (packets, losses, duplicates, retransmissions).
+
+A profile is a list of `key=value` items. Every value is **one way**, applied to each direction, so `lat=40` adds 80 ms to the round trip.
+
+| Key | Meaning |
+| --- | --- |
+| `lat=<ms>` | Fixed latency (`80`, `80ms` or `0.08s`). |
+| `jitter=<ms>` | Each packet's delay is `lat` ± up to this. On UDP packets then overtake each other, unless `reorder=0`. |
+| `reorder=0` | Jitter keeps the packets in order. |
+| `loss=<%>` | Random loss. |
+| `burst=<n>` | Losses come in bursts of about `n` packets (Gilbert-Elliott), with the same average `loss`. |
+| `dup=<%>` | Packets delivered twice. |
+| `bw=<rate>` | Bandwidth cap: kbit/s (`256`, `256k`), Mbit/s (`2m`) or bytes (`32kB`). |
+| `queue=<ms>` | How long a UDP packet may wait for the bandwidth cap before it is dropped (500 ms by default). |
+| `outage=<ms>/<ms>` | Periodic outages: everything is dropped for the first duration, at the end of every period of the second. `outage=500/10000` is half a second without anything every 10 seconds. |
+| `seed=<n>` | Repeats a run's random choices exactly (the log gives the seed of each run). |
+| `off` | Clears what came before it, for the paths and directions of its section. |
+
+A preset stands for a list of keys and starts from nothing: like `off`, it first clears what came before it for its section, so `bad;udp:transatlantic` gives UDP the transatlantic profile alone. Keys after a preset change it. The presets: `lan`, `wifi`, `4g` (`lte`), `3g`, `transatlantic`, `transpacific`, `congested`, `bad` (70 ms ± 40, 5% loss in bursts, 1% duplicates, a 300 ms outage every 15 s) and `outage`. `src/netsim.go` lists their values.
+
+Sections separated by `;` apply to one kind of traffic and/or one direction. Where they set the same key, the more specific section wins, whatever their order: all paths, then a direction (`in:`), then a path (`udp:`), then a path and direction (`udp.in:`), so `udp:lat=50;lat=10` still gives UDP 50 ms. Within a section, later items win.
+
+- `udp:` every UDP datagram between the players: the P2P handshake and its paths (direct, IPv6, the server's UDP relay), and what the P2P connection carries (GGPO, the netplay stream, pings), as well as legacy `-ip` rollback's GGPO socket.
+- `ws:` the Nakama websocket: matchmaking, lobbies, chat, signals, the websocket relay and the watch stream the server relays.
+- `watch:` the watch stream only, on a watch link's own P2P connection or on the websocket. Each direction a `watch:` (or `watch.in:` / `watch.out:`) section names takes the watch profile, built from the sections for all paths and the watch ones (not from `udp:` or `ws:`); a direction none names keeps the profile of what carries it. `watch:off` leaves the watch stream unshaped while everything else is impaired (`bad;watch:off`). On the websocket the watch messages stay in its one ordered stream: their profile sets their delay, but they never overtake the messages sent before them, nor are overtaken by later ones.
+- `tcp:` legacy `-ip` netplay's TCP session.
+- `in:` / `out:` (or `down:` / `up:`) what this game receives / sends; combined as `udp.out:`, `ws.in:` and so on.
+
+UDP traffic gets datagram behaviour. The websocket and TCP are streams, as the real ones are: nothing is lost, duplicated or reordered there; a loss costs a retransmission delay (at least 200 ms) that holds back everything after it, and an outage stalls the stream until it ends. Closing a shaped socket first waits (at most 2 seconds) until what was sent on it is delivered, as a real network still delivers what it took: the goodbyes a P2P session sends as it ends, the last websocket messages, the last TCP writes. Not simulated: Nakama's HTTP calls (sign-in, RPCs), STUN, the UDP relay's join and keepalive messages, and websocket ping/pong frames.
+
+Examples:
+
+```sh
+# A bad Wi-Fi link for everything
+./Ikemen_GO -netsim wifi
+# 80 ms ± 20 each way, 2% loss, 0.5% duplicates, 256 kbit/s, a 0.5 s outage every 10 s
+./Ikemen_GO -netsim "lat=80,jitter=20,loss=2,dup=0.5,bw=256k,outage=500/10000"
+# Only the player link is bad; the server is fine
+./Ikemen_GO -netsim "udp:4g,loss=3"
+# Watch smoothness: the watch stream jitters a lot, nothing else is touched
+./Ikemen_GO -netsim "watch:lat=100,jitter=80"
+# A slow uplink, losses only on the way in, repeatable
+IKEMEN_NETSIM="out:bw=128k;udp.in:loss=5,burst=3;seed=42" ./Ikemen_GO
+```
+
+Only one of the two games needs a profile: with `lat=40` on one side, the round trip between them grows by 80 ms. To test watching, give the profile to the watcher's game (`in:`) or to the publishing player's (`out:`).
 
 ## Troubleshooting
 If you run into any issues with Ikemen Go, you can report it on our [issue tracker](https://github.com/ikemen-engine/Ikemen-GO/issues). It is recommend to read [this page](https://github.com/ikemen-engine/Ikemen-GO/blob/develop/CONTRIBUTING.md) before submitting a bug report.

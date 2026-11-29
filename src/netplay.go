@@ -452,7 +452,7 @@ func (nc *NetConnection) Accept(port int) error {
 			tempConn.Close()
 			return
 		}
-		nc.publishConn(tempConn)
+		nc.publishConn(netsimWrapConn(tempConn))
 	})
 
 	return nil
@@ -508,7 +508,7 @@ func (nc *NetConnection) Connect(server string, port int) {
 				tcpConn.Close()
 				return
 			}
-			nc.publishConn(tcpConn)
+			nc.publishConn(netsimWrapConn(tcpConn))
 			return
 		}
 	})
@@ -1307,6 +1307,7 @@ type ReplayFile struct {
 	liveStarted        bool
 	liveEnded          bool
 	liveCatchUp        bool
+	liveRebuffering    bool  // waiting for a cushion (liveRebuffer)
 	liveDelay          int32 // the live stream's delay (frames)
 	ibit               [REPLAY_NUM_INPUTS]InputBits
 	iaxes              [REPLAY_NUM_INPUTS][6]int8
@@ -1328,6 +1329,18 @@ type ReplayFile struct {
 	frameUsed bool
 	// local: the current session was played offline (ReplayStreamHeader.Local).
 	local bool
+
+	// The viewer rewound a live stream (replay_live_seek.go) and has not
+	// played back up to its cushion yet: it does not catch up by itself.
+	liveRewound bool
+	// The viewer is fast-forwarding a live stream (liveSpeedFPS), and the
+	// cushion target last logged (liveTarget): for the log.
+	liveFastForward  bool
+	liveLoggedTarget int32
+	// The viewer asked to go back to live (the watch window's live.key:
+	// liveSeekState.goLive): it plays fast (liveSpeedFPS) until it is at its
+	// cushion target, never past it, and stops there.
+	liveJump bool
 	// Why the replay stopped before its end, which the fight's end clears
 	// from sys.esc: failure, when it could not play on (liveFail), or
 	// viewerLeft, when the viewer left it (Esc). See replayStopped.
@@ -1388,6 +1401,8 @@ func OpenReplayFile(filename string) *ReplayFile {
 }
 
 func (rf *ReplayFile) Close() {
+	// A live stream's rewind lets go of its saved states with it.
+	liveSeekRelease(rf)
 	rf.liveBuffer = nil
 	if rf.file != nil {
 		rf.file.Close()
@@ -1974,6 +1989,17 @@ func (s *System) currentContentFingerprint() string {
 	// them made peers with different histories mismatch while never covering the
 	// real match. Hash the roster definition instead.
 	writeFile("select.def", s.motif.Files.Select)
+
+	// mugencompat lives in each character's and stage's own .def, which the
+	// digest does not cover, and it changes how players push and meet the
+	// screen edge, so peers must agree on it. Hash the value of every
+	// character and stage named in select.def that sets one, by its path
+	// (entries added later by local play are left out, see
+	// mugenCompatRosterFrom). Nothing is added when no entry sets one, so the
+	// digest of content that does not use the feature is unchanged.
+	if roster := s.mugenCompatRoster(); roster != "" {
+		writeField("mugencompat", roster)
+	}
 
 	// Common FightFX affect the match environment even though no character
 	// owns them: those the fight screen loads at startup, and the configured

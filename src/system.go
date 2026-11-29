@@ -341,6 +341,7 @@ type System struct {
 
 	msaa                int32
 	externalShaders     [][][]byte
+	externalShaderNames []string // path of each loaded external shader, for messages
 	windowMainIcon      []image.Image
 	frameCounter        int32
 	captureNum          int
@@ -473,41 +474,7 @@ func (s *System) init(w, h int32) *lua.LState {
 	// Loading of external shader data.
 	// We need to do this before the render initialization at "gfx.Init()"
 	if len(s.cfg.Video.ExternalShaders) > 0 {
-		// First we initialize arrays.
-		s.externalShaders = make([][][]byte, 2)
-		s.externalShaders[0] = make([][]byte, len(s.cfg.Video.ExternalShaders))
-		s.externalShaders[1] = make([][]byte, len(s.cfg.Video.ExternalShaders))
-
-		// Then we load.
-		for i, shaderLocation := range s.cfg.Video.ExternalShaders {
-			// Create names.
-			shaderLocation = strings.Replace(shaderLocation, "\\", "/", -1)
-
-			if strings.HasPrefix(renderName, "OpenGL") {
-				// Load vert shaders.
-				s.externalShaders[0][i], err = os.ReadFile(shaderLocation + ".vert")
-				if err != nil {
-					chk(err)
-				}
-
-				// Load frag shaders.
-				s.externalShaders[1][i], err = os.ReadFile(shaderLocation + ".frag")
-				if err != nil {
-					chk(err)
-				}
-			} else if strings.HasPrefix(renderName, "Vulkan") {
-				// Load spv shaders
-				s.externalShaders[0][i], err = os.ReadFile(shaderLocation + ".vert.spv")
-				if err != nil {
-					chk(err)
-				}
-
-				s.externalShaders[1][i], err = os.ReadFile(shaderLocation + ".frag.spv")
-				if err != nil {
-					chk(err)
-				}
-			}
-		}
+		s.externalShaders, s.externalShaderNames = loadExternalShaders(renderName, s.cfg.Video.ExternalShaders, logShaderWarning)
 	}
 	// PS: The "\x00" is what is know as Null Terminator.
 
@@ -1244,12 +1211,14 @@ func (s *System) drawNakamaSpectatorLoading() {
 		FillRect(s.scrrect, 0x000000, [2]int32{255, 0}, nil)
 	}
 
-	buffered, delay := int32(0), int32(0)
+	// Progress counts towards the frames the replay starts with
+	// (liveReplayReady), not the stream's whole delay.
+	buffered, need := int32(0), int32(0)
 	if s.nakama != nil {
 		buffer := s.nakama.WatchReplayBuffer()
 		buffered = buffer.BufferedThrough()
 		if header := buffer.Header(); header != nil {
-			delay = header.DelayFrames
+			need = liveReplayStartNeed(header)
 		}
 	}
 
@@ -1278,19 +1247,19 @@ func (s *System) drawNakamaSpectatorLoading() {
 			drawText(s.nakamaSpectatorLoadingText, loadingText)
 		}
 	}
-	if s.motif.NakamaInfo.Enabled && s.nakamaSpectatorLoadingProgress != nil && delay > 0 {
-		percent := int64(buffered) * 100 / int64(delay)
+	if s.motif.NakamaInfo.Enabled && s.nakamaSpectatorLoadingProgress != nil && need > 0 {
+		percent := int64(buffered) * 100 / int64(need)
 		if percent > 100 {
 			percent = 100
 		}
 		drawText(s.nakamaSpectatorLoadingProgress, fmt.Sprintf(loading.Progress.Text, percent))
 	}
-	if s.nakamaSpectatorLoadingDetail != nil && delay > 0 {
-		remaining := delay - buffered
+	if s.nakamaSpectatorLoadingDetail != nil && need > 0 {
+		remaining := need - buffered
 		if remaining < 0 {
 			remaining = 0
 		}
-		seconds := int64(remaining) / int64(replayStreamFPS)
+		seconds := (int64(remaining) + int64(replayStreamFPS) - 1) / int64(replayStreamFPS)
 		drawText(s.nakamaSpectatorLoadingDetail, fmt.Sprintf(loading.Detail.Text, seconds))
 	}
 }
@@ -1354,10 +1323,15 @@ func (s *System) update() bool {
 	}
 
 	if s.replayFile != nil {
-		// Holding a button fast-forwards; a late spectator catches up the same way.
-		// Not in the lobby's watch window: its buttons are the lobby's menus
-		// and chat.
-		if (!s.watchWindow.active && s.anyHardButton()) || s.replayFile.liveCatchingUp() {
+		// Holding a button fast-forwards a replay file. Not in the lobby's
+		// watch window (its buttons are the lobby's menus and chat). A live
+		// stream fast-forwards only full screen and only down to its cushion
+		// (liveSpeedFPS: further would run into the newest frame received
+		// and freeze), catches up when late and otherwise keeps its cushion
+		// (livePaceFPS).
+		if s.replayFile.isLiveStream() {
+			s.await(s.replayFile.liveSpeedFPS(s.liveFastForwardHeld()))
+		} else if !s.watchWindow.active && s.anyHardButton() {
 			s.await(s.gameRenderSpeed() * 4)
 		} else {
 			s.await(s.gameRenderSpeed())
@@ -3781,6 +3755,22 @@ func (s *System) holdPostMatchForDialogue() bool {
 	return false
 }
 
+// Put the fighters back on their starting positions, with no velocity, when the intros end
+// (sys.intro reaching round.ctrl_time). Normally the round call runs first and characters whose
+// intros end in the air land during it. When the round and fight calls are skipped, the
+// selfState(0) at sys.intro == 0 follows at once, and this reset is all that brings them down:
+// e.g. GokuZ2's Shenron intro ends in a jump from 155 pixels up, and state 0 has no gravity, so
+// without it he keeps rising at the jump's speed for the rest of the round.
+func (s *System) introPosReset() {
+	for _, p := range s.chars {
+		if len(p) > 0 {
+			if p[0].activelyFighting() && !p[0].asf(ASF_nointroreset) {
+				p[0].posReset()
+			}
+		}
+	}
+}
+
 // Step sys.intro timer and execute related tasks
 func (s *System) stepRoundState() {
 	// Freeze round state if round animations cannot advance
@@ -3796,13 +3786,7 @@ func (s *System) stepRoundState() {
 		}
 	} else if s.intro > 0 {
 		if s.intro == s.fightScreen.round.ctrl_time {
-			for _, p := range s.chars {
-				if len(p) > 0 {
-					if p[0].activelyFighting() && !p[0].asf(ASF_nointroreset) {
-						p[0].posReset() // Technically we don't really need this step
-					}
-				}
-			}
+			s.introPosReset()
 		}
 		s.intro--
 		if s.intro == 0 {
@@ -4522,6 +4506,12 @@ func (s *System) runMatch() (reload bool) {
 
 	// Defer resetting variables on return
 	defer func() {
+		// A watched live stream's rewind history is the match's: none is
+		// kept in the lobby until the next match.
+		liveSeekRelease(nil)
+		// So is the selected watch window: the room's cursor goes back to
+		// its menu (lobby.lua reads watchFocus).
+		s.watchWindow.focused = false
 		s.oldNextAddTime = 1
 		s.nomusic = false
 		s.allPalFX.clear()
@@ -4647,6 +4637,9 @@ func (s *System) runMatch() (reload bool) {
 		}
 		s.saveStateFlag = false
 		s.loadStateFlag = false
+		// A live stream watched full screen saves states here and rewinds
+		// to them (replay_live_seek.go).
+		s.liveSeekStep()
 
 		// A replay reads its frames of inputs, and a recorded local match
 		// keeps them, from the passes that run the match; a paused pass of a
@@ -5279,6 +5272,9 @@ type SelectChar struct {
 	scp           *SelectCharParams
 	preloadAnim   string
 	preloadSprite string
+	mugenCompat   MugenCompat // [Info] mugencompat, for the netplay content check
+	mugenParts    MugenParts  // [Info] mugencompat.parts, for the netplay content check
+	addedAs       string      // the path AddChar was given, for the netplay content check
 }
 
 func newSelectChar() *SelectChar {
@@ -5303,6 +5299,8 @@ type SelectStage struct {
 	music           Music
 	ssp             *SelectStageParams
 	preloadSprite   string
+	mugenCompat     MugenCompat // [Bound] mugencompat, for the netplay content check
+	addedAs         string      // the path AddStage was given, for the netplay content check
 }
 
 func newSelectStage() *SelectStage {
@@ -5868,6 +5866,7 @@ func (s *Select) AddChar(def string) *SelectChar {
 	parts := strings.Split(def, ",")
 	defPathFromSelect := strings.TrimSpace(parts[0])
 	defPathFromSelect = filepath.ToSlash(defPathFromSelect)
+	sc.addedAs = defPathFromSelect
 
 	// Early exits for known keywords
 	if strings.ToLower(defPathFromSelect) == "randomselect" {
@@ -5987,6 +5986,13 @@ func (s *Select) AddChar(def string) *SelectChar {
 
 		switch baseName {
 		case "info":
+			// The engine reads mugencompat from the first plain [Info] only
+			if !isLan && info {
+				sc.mugenCompat, sc.mugenParts, _ = mugenCompatSetting(isec["mugencompat"], isec["mugencompat.parts"])
+				if sc.mugenCompat == MugenCompatUnset && sc.mugenParts != 0 {
+					sc.mugenCompat = MugenCompat10
+				}
+			}
 			if (isLan && lanInfo) || (!isLan && info) {
 				if isLan {
 					lanInfo = false
@@ -6206,6 +6212,7 @@ func (s *Select) AddStage(def string) (*SelectStage, error) {
 	s.stagelist = append(s.stagelist, *newSelectStage())
 	ss := &s.stagelist[len(s.stagelist)-1]
 	ss.def = finalDefPath
+	ss.addedAs = defPathFromSelect
 
 	for lnidx < len(lines) {
 		isec, name, _ := ReadIniSection(lines, &lnidx)
@@ -6257,6 +6264,11 @@ func (s *Select) AddStage(def string) (*SelectStage, error) {
 				}
 				bgdef = false
 				spr = isec["spr"]
+			}
+
+		case "bound":
+			if !isLan && ss.mugenCompat == MugenCompatUnset {
+				ss.mugenCompat, _ = parseMugenCompat(isec["mugencompat"])
 			}
 
 		case "stageinfo":

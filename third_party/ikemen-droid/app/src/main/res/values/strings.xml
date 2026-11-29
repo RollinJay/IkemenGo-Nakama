@@ -24,4 +24,8 @@
     <string name="touch_edit_cancel">Cancel</string>
     <string name="touch_edit_save">Save</string>
     <string name="keyboard_button">Open the keyboard</string>
+    <string name="storage_access_title">Game Folder</string>
+    <string name="storage_access_msg">To find your game folder, the app needs access to your files (All files access). Or play from the app\'s own folder for now.</string>
+    <string name="storage_access_allow">Allow</string>
+    <string name="storage_access_app_folder">Use App Folder</string>
 </resources>

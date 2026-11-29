@@ -245,6 +245,22 @@ The APK is built from the `ikemen-droid` wrapper project in `third_party/ikemen-
 
 `ANDROID_APK_REPO` can name another local checkout instead, or a git URL, with the branch in `ANDROID_APK_REF`. The Docker build passes neither into its container.
 
+### Game folder on Android and iOS
+
+The Android and iOS apps find the game folder on their own when the folder has an `ikemen-game.json` at its root:
+
+```json
+{"id": "hdbz", "name": "Hyper DBZ", "build": "HDBZNakama2"}
+```
+
+`id` is required (letters, digits, `.`, `_`, `-`); `name` and `build` are optional. The desktop engine ignores the file.
+
+* **Android** asks for *All files access* once (Android 6 to 10: the storage permission), then looks in the storage's root, `Download` and `Documents` (and an SD card's root and `Download`), up to three folders down, so a zip unpacked in `Download` is found too. It uses the folder it chose last if that's still there.
+* **iOS** looks in the app's Documents folder, which the Files app shows as *On My iPhone > I.K.E.M.E.N-Go*: the folder itself or a folder up to three below it. A folder picked by hand (a saved bookmark) comes first.
+* Exactly one game folder found: the game starts in it, with no folder picker. None, or several it can't tell apart: the folder picker opens, as before. *Select Game Folder* still picks one by hand.
+
+A build can carry a default with `GAME_FOLDER_CONFIG=<file.json>`, e.g. `{"id": "hdbz", "build": "HDBZNakama2", "folders": ["HDBZNakama2"]}`: only folders whose marker has that `id`, those with that `build` first, and `folders` names accepted without a marker (when they have a `data` folder). Android gets it as `assets/game-folder.json`, iOS as `IKEMENGameFolder` in `Info.plist`. Without it any one marked folder will do. When several are found, the one whose `external/script` equals the app's wins.
+
 ---
 
 ## iOS / iPadOS (IPA, macOS only)
@@ -286,12 +302,18 @@ untouched, and leaves `bin/ios-simulator/I.K.E.M.E.N-Go.app` (unsigned, for `xcr
 
 The **iOS Simulator test** workflow (`.github/workflows/ios-simulator.yml`) builds it on a
 `macos-26` runner and runs `build/ios-simulator-test/run.sh` on a simulated iPhone, then iPad.
-Each run gives the app a test game folder (the simulator-only `IKEMEN_TEST_GAME_FOLDER` hook
-replaces the folder picker), with a test mod and the default screenpack set up like HDBZ
+Each run gives the app a test game folder (on the iPhone the simulator-only `IKEMEN_TEST_GAME_FOLDER` hook
+replaces the folder picker; the iPad, `GAME_FOLDER_MODE=auto`, finds it by its `ikemen-game.json` as a
+device would), with a test mod and the default screenpack set up like HDBZ
 (`[Touch Controls] layout = vewlix`, `panel.top = x, y, z, d`, `panel.bottom = a, b, c, w`,
-no D and W buttons, `start.slot = d`). The mod presses the screenpack's menu keys to reach
-each screen and waits for the screenshot. In Options > Input Settings it steps On-screen
-Layout through every value, then opens Edit On-screen Buttons' layout editor.
+no D and W buttons, `start.slot = d`, HDBZ's glyph token lists such as
+`glyph.m = ^TSTART, ^MENU, ^M`, those tokens in `[Glyphs]` on the default glyphs' sprites,
+and `[Select Info] menu.key = m`). The mod presses the screenpack's menu keys to reach
+each screen and waits for the screenshot. Where the engine has the select screen's Start
+pop-up, it opens it over Arcade's select screen (answering No to the CBR AI's questions) and
+leaves by Back to Main Menu; elsewhere it logs `SKIP selectpopup`. In Options > Input
+Settings it steps On-screen Layout through every value, then opens Edit On-screen Buttons'
+layout editor.
 
 * Start it from the Actions tab or with `gh workflow run ios-simulator.yml --ref <branch>`
   (dispatching needs the workflow on the default branch; until then a push of a branch
@@ -301,7 +323,7 @@ Layout through every value, then opens Edit On-screen Buttons' layout editor.
 * The run's summary lists each device's result. The `ios-simulator-<run number>` artifact
   holds, for `iphone/` and `ipad/`:
   * `screenshots/`: `01-title`, `02-touch-controls`, `03-textbox-keyboard`,
-    `04-options-onscreen-buttons`, `05-layout-default-vewlix` (the screenpack's), `06-layout-straight`,
+    `03b-select-start-popup` (with the pop-up only), `04-options-onscreen-buttons`, `05-layout-default-vewlix` (the screenpack's), `06-layout-straight`,
     `07-layout-vewlix`, `08-layout-arch`, `09-layout-staggered`, `10-layout-grid`,
     `11-layout-classic`, `12-layout-editor` and `99-last` (`missing-<step>` where a step
     never came);

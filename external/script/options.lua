@@ -1766,6 +1766,10 @@ function options.f_createMenu(tbl, bool_main)
 					fadeSkip()
 				end
 			else
+				local pathItem = main.f_menuPathItem(tbl, t)
+				if pathItem ~= nil then
+					item, cursorPosY = main.f_menuPathCursor(t, pathItem, motif.option_info)
+				end
 				cursorPosY, moveTxt, item = main.f_menuCommonCalc(t, item, cursorPosY, moveTxt, motif.option_info, motif.option_info.cursor)
 				textImgReset(motif.option_info.title.TextSpriteData)
 				textImgSetText(motif.option_info.title.TextSpriteData, tbl.title)
@@ -1789,11 +1793,24 @@ function options.f_createMenu(tbl, bool_main)
 					else
 						break
 					end
+				elseif pathItem ~= nil and options.t_itemname[t[item].itemname] ~= nil then
+					main.f_menuPathNext()
+					local ret = main.f_menuPathConfirm(motif.option_info.menu.done.key, options.t_itemname[t[item].itemname], tbl, item, cursorPosY, moveTxt)
+					if main.menuPath ~= nil then
+						print('-menu: ' .. table.concat(main.menuPath, '.') .. ' not reached, as the item before it does not open a menu')
+						main.menuPath = nil
+					end
+					if not ret then
+						break
+					end
 				elseif options.t_itemname[t[item].itemname] ~= nil then
 					if not options.t_itemname[t[item].itemname](tbl, item, cursorPosY, moveTxt) then
 						break
 					end
-				elseif getInput(-1, motif.option_info.menu.done.key) then
+				elseif pathItem ~= nil or getInput(-1, motif.option_info.menu.done.key) then
+					if pathItem ~= nil then
+						main.f_menuPathNext()
+					end
 					local f = t[item].itemname
 					if tbl.submenu[f].loop ~= nil then
 						sndPlay(motif.Snd, motif.option_info.cursor.done.snd[1], motif.option_info.cursor.done.snd[2])

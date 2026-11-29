@@ -219,6 +219,11 @@ end
 if getCommandLineValue("-udpport") ~= nil then
 	modifyGameOption('Netplay.Rollback.Port', getCommandLineValue("-udpport"))
 end
+-- -menu <path>: menu item names, one per menu level, that the menus select at
+-- startup (see main.f_menuPathItem)
+if getCommandLineValue("-menu") ~= nil then
+	main.menuPath = main.f_strsplit('%.', getCommandLineValue("-menu"))
+end
 
 -- Lua Hook System
 -- Allows hooking additional code into existing functions, from within external
@@ -617,6 +622,39 @@ replay = require('external.script.replay')
 loadDebugFont(gameOption('Debug.Font'), gameOption('Debug.FontScale'))
 
 main.t_stageDef = {['random'] = 0}
+
+-- The key main.t_stageDef files a stage under. select.def may write
+-- stages\HDBZ_chamber.def where the engine reports the file it loaded as
+-- stages/hdbz_chamber.def (an online match's stream header, a replay), so
+-- case, backslashes, a leading './', doubled slashes and a missing '.def'
+-- (addStage adds it) must not make one stage two keys.
+function main.f_stageKey(def)
+	local key = tostring(def or ''):gsub('\\', '/'):lower()
+	key = key:match('^%s*(.-)%s*$')
+	key = key:gsub('/+', '/')
+	while key:sub(1, 2) == './' do
+		key = key:sub(3)
+	end
+	if key ~= '' and key ~= 'random' and not key:match('/$') and not key:match('%.def$') and not key:match('%.zip$') then
+		key = key .. '.def'
+	end
+	return key
+end
+
+-- The stage reference already filed for def, or nil. The engine looks for a
+-- stage in the game folder, then data/, then stages/ (Select.AddStage), so a
+-- path without the folder also finds stages/<path>.
+function main.f_findStageRef(def)
+	local key = main.f_stageKey(def)
+	if key == '' then
+		return nil
+	end
+	local ref = main.t_stageDef[key]
+	if ref == nil and not key:match('^stages/') and not key:match('^/') and not key:match('^%a:') then
+		ref = main.t_stageDef['stages/' .. key]
+	end
+	return ref
+end
 main.t_charDef = {}
 main.t_selChars = {}
 main.t_selStages = {}
@@ -1506,6 +1544,13 @@ function main.f_addStage(file, hidden, line)
 		localcoord = t_info.localcoord
 	})
 	main.t_stageDef[file:lower()] = stageNo
+	main.t_stageDef[main.f_stageKey(file)] = stageNo
+	-- Also under the file the engine resolved (what sys.stage.def reports
+	-- once the stage is loaded); the first entry for a file keeps it.
+	local resolved = main.f_stageKey(t_info.def)
+	if resolved ~= '' and main.t_stageDef[resolved] == nil then
+		main.t_stageDef[resolved] = stageNo
+	end
 	--attachedchar
 	if t_info.attachedchardef ~= '' then
 		local attachedList = t_info.attachedchardef
@@ -2183,6 +2228,7 @@ start = require('external.script.start')
 options = require('external.script.options')
 menu = require('external.script.menu')
 lobby = require('external.script.lobby')
+exitconfirm = require('external.script.exitconfirm')
 
 if getCommandLineValue("-storyboard") ~= nil then
 	main.f_storyboard(getCommandLineValue("-storyboard"))
@@ -2201,6 +2247,7 @@ else
 end
 
 local function enterSyncedNetplayMenu()
+	main.f_menuPathEnd()
 	main.f_clearShuffleTables()
 	main.f_menuSnap(motif[main.group])
 	main.f_menuItemBgAnimReset(motif[main.group])
@@ -2588,6 +2635,7 @@ main.t_itemname = {
 	--REPLAY
 	['replay'] = function(t, item)
 		hook.run("main.t_itemname", t, item)
+		main.f_menuPathEnd()
 		return main.f_replay
 	end,
 	--SERVER CONNECT
@@ -2596,6 +2644,7 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverconnect or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
+		main.f_menuPathEnd()
 		if main.f_connect(gameOption('Netplay.IP.' .. t[item].itemname:gsub('^ip_', '')), t[item].displayname) then
 			if synchronize() then
 				enterSyncedNetplayMenu()
@@ -2613,6 +2662,7 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverhost or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
+		main.f_menuPathEnd()
 		if main.f_connect("", gameOption('Netplay.ListenPort')) then
 			if synchronize() then
 				enterSyncedNetplayMenu()
@@ -2626,14 +2676,17 @@ main.t_itemname = {
 	end,
 	--ONLINE QUICK MATCH (Nakama matchmaking, then the netplay menu)
 	['onlinematch'] = function(t, item)
+		main.f_menuPathEnd()
 		return online.f_menuMatch('unranked', t, item, enterSyncedNetplayMenu, showSessionWarning)
 	end,
 	--ONLINE RANKED MATCH
 	['onlineranked'] = function(t, item)
+		main.f_menuPathEnd()
 		return online.f_menuMatch('ranked', t, item, enterSyncedNetplayMenu, showSessionWarning)
 	end,
 	--ONLINE LOBBIES (lobby search, lobby settings and lobby rooms)
 	['onlinelobby'] = function(t, item)
+		main.f_menuPathEnd()
 		return lobby.f_menu(t, item)
 	end,
 	--STORY MODE ARC
@@ -2993,6 +3046,116 @@ end
 local demoFrameCounter = 0
 local introWaitCycles = 0
 
+-- Appends to list the dotted paths of the given items of a menu table and of
+-- the items of their submenus (the options menu's too).
+local function menuPathList(tbl, items, prefix, list)
+	for _, v in ipairs(items) do
+		if not v.itemname:match('^spacer%d*$') then
+			table.insert(list, prefix .. v.itemname)
+			local sub = tbl.submenu ~= nil and tbl.submenu[v.itemname] or nil
+			if v.itemname == 'options' and tbl ~= options.menu and (sub == nil or sub.items == nil or #sub.items == 0) then
+				sub = options.menu
+			end
+			if sub ~= nil and sub.items ~= nil and #sub.items > 0 then
+				menuPathList(sub, sub.items, prefix .. v.itemname .. '.', list)
+			end
+		end
+	end
+	return list
+end
+
+-- -menu <path>: returns the index in t (the visible items of menu table tbl)
+-- of the item that the path selects next, or nil. A name that this menu does
+-- not have, but one of its submenus does (only one), stands for the path to
+-- it, so that "-menu training" works whether training is in the main menu or
+-- in a submenu. An unknown name prints this menu's item paths and ends the
+-- path, leaving the player in this menu.
+function main.f_menuPathItem(tbl, t)
+	if main.menuPath == nil then
+		return nil
+	end
+	local name = main.menuPath[1]
+	for i, v in ipairs(t) do
+		if v.itemname == name and not name:match('^spacer%d*$') then
+			return i
+		end
+	end
+	local list = menuPathList(tbl, t, '', {})
+	local found = {}
+	for _, v in ipairs(list) do
+		if v:sub(-#name - 1) == '.' .. name then
+			table.insert(found, v)
+		end
+	end
+	if #found == 1 then
+		table.remove(main.menuPath, 1)
+		for i, v in ipairs(main.f_strsplit('%.', found[1])) do
+			table.insert(main.menuPath, i, v)
+		end
+		return main.f_menuPathItem(tbl, t)
+	end
+	local title = (tbl.title ~= nil and tbl.title ~= '') and tbl.title or 'this menu'
+	if #found > 1 then
+		print('-menu: "' .. name .. '" is in more than one submenu of ' .. title .. ', choose one:')
+		list = found
+	else
+		print('-menu: ' .. title .. ' has no item "' .. name .. '". Its items:')
+	end
+	for _, v in ipairs(list) do
+		print('  ' .. v)
+	end
+	main.menuPath = nil
+	return nil
+end
+
+-- -menu: returns item i and the cursor row that shows it, for menu section sec.
+function main.f_menuPathCursor(t, i, sec)
+	local m = sec.menu or sec
+	local visible = #t
+	if m.window and m.window.visibleitems ~= nil and m.window.visibleitems > 0 then
+		visible = m.window.visibleitems
+	end
+	main.menuSnap = true
+	return i, math.min(i, visible)
+end
+
+-- -menu: the item that main.f_menuPathItem returned is being selected.
+function main.f_menuPathNext()
+	table.remove(main.menuPath, 1)
+	if #main.menuPath == 0 then
+		main.menuPath = nil
+	end
+end
+
+-- -menu: ends the path before a netplay or replay session. Its menus run in
+-- input lockstep with the other game (or the recording), so a selection made
+-- here alone, with no input behind it, would put the two out of step.
+function main.f_menuPathEnd()
+	if main.menuPath ~= nil then
+		print('-menu: ' .. table.concat(main.menuPath, '.') .. ' not reached, as netplay and replay menus take no -menu path')
+		main.menuPath = nil
+	end
+end
+
+-- -menu: runs f(...) with the first getInput call that asks for keys (a
+-- screenpack's menu.done.key list) answering that they were pressed, for
+-- the options menu items that read the confirm button themselves.
+function main.f_menuPathConfirm(keys, f, ...)
+	local getInputSav = getInput
+	getInput = function(pn, ...)
+		for i = 1, select('#', ...) do
+			if select(i, ...) == keys then
+				getInput = getInputSav
+				return true
+			end
+		end
+		return getInputSav(pn, ...)
+	end
+	local ret = f(...)
+	getInput = getInputSav
+	return ret
+end
+
 -- Returns the action function name and visible items table if the given menu table has exactly one actionable entry.
 function main.f_getSingleMenuAction(tbl)
 	if tbl == nil or tbl.items == nil then
@@ -3061,7 +3224,7 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 			end
 		end
 		--more than 1 item (or newly unlocked ones), continue loop
-		if bool_main then
+		if bool_main and main.menuPath == nil then
 			if motif.files.logo.storyboard ~= '' then
 				main.f_storyboard(motif.files.logo.storyboard)
 			end
@@ -3091,6 +3254,10 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 			elseif main.menu.f ~= nil then
 				main.f_unlock(false)
 				main.menu.f()
+				if main.menuPath ~= nil then
+					print('-menu: ' .. table.concat(main.menuPath, '.') .. ' not reached, as the item before it does not open a menu')
+					main.menuPath = nil
+				end
 				main.f_default()
 				main.f_unlock(false)
 				t = main.f_hiddenItems(tbl.items)
@@ -3100,6 +3267,10 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 					main.f_demo()
 				end
 				local item_sav = item
+				local pathItem = main.f_menuPathItem(tbl, t)
+				if pathItem ~= nil then
+					item, cursorPosY = main.f_menuPathCursor(t, pathItem, motif[main.group])
+				end
 				cursorPosY, moveTxt, item = main.f_menuCommonCalc(t, item, cursorPosY, moveTxt, motif[main.group], motif[main.group].cursor)
 				textImgSetText(motif[main.group].title.TextSpriteData, tbl.title)
 				if item_sav ~= item then
@@ -3110,22 +3281,30 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 				if esc() or cancelInputTime > 0 then
 					-- Only a fresh press (or Esc) backs out or moves to Exit.
 					local fresh = esc() or cancelInputTime == 1
+					local leave = false
 					if fresh then
 						if not bool_main then
 							sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
-						elseif not esc() and t[item].itemname ~= 'exit' then
-							-- menu key moves cursor to exit without exiting the game
-							for i = 1, #t do
-								if t[i].itemname == 'exit' then
-									sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
-									item = i
-									cursorPosY = math.min(item, motif[main.group].menu.window.visibleitems)
-									if cursorPosY >= motif[main.group].menu.window.visibleitems then
-										moveTxt = (item - motif[main.group].menu.window.visibleitems) * motif[main.group].menu.item.spacing[2]
-									end
-									break
-								end
+							leave = true
+						else
+							-- Main menu (exitconfirm.lua): Back (cancel keys, Esc,
+							-- Android/iOS Back) moves the cursor to EXIT; Back on
+							-- EXIT asks before the game quits.
+							esc(false)
+							local action, exitItem = exitconfirm.f_backAction(t, item, motif[main.group].exit.confirm.enabled)
+							if action == 'move' then
+								sndPlay(motif.Snd, motif[main.group].cursor.move.snd[1], motif[main.group].cursor.move.snd[2])
+								item = exitItem
+								cursorPosY = exitconfirm.f_cursorRow(item, motif[main.group].menu.window.visibleitems)
+								-- Scrolls the list to it (forced direction 0: no move, no input read).
+								cursorPosY, moveTxt, item = main.f_menuCommonCalc(t, item, cursorPosY, moveTxt, motif[main.group], motif[main.group].cursor, 0)
+							elseif action == 'ask' then
+								leave = exitconfirm.f_ask(motif[main.group], motif[main.background])
+							else
+								leave = true
 							end
+							demoFrameCounter = 0
+							introWaitCycles = 0
 						end
 					end
 					-- If held for 30 frames or longer, show info text
@@ -3139,7 +3318,7 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 							motif.infobox.text.TextSpriteData
 						)
 					end
-					if fresh and (not bool_main or esc()) then
+					if leave then
 						break
 					end
 				elseif bool_f1 and (getKey(motif.infobox.keycode) or gameOption('Config.FirstRun')) then
@@ -3167,14 +3346,22 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 					tbl.items = main.f_editIP(item, t)
 				elseif main.f_hiscoreDisplay(t[item].itemname) then
 					demoFrameCounter = 0
-				elseif getInput(-1, motif[main.group].menu.done.key) then
+				elseif pathItem ~= nil or getInput(-1, motif[main.group].menu.done.key) then
 					demoFrameCounter = 0
+					if pathItem ~= nil then
+						main.f_menuPathNext()
+					end
 					local f = t[item].itemname
 					if f == 'back' then
 						sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
 						break
 					elseif f == 'exit' then
-						break
+						-- The main menu asks first (exitconfirm.lua); other menus
+						-- with an EXIT item (attract mode) leave as before.
+						if not bool_main or not motif[main.group].exit.confirm.enabled
+							or exitconfirm.f_ask(motif[main.group], motif[main.background]) then
+							break
+						end
 					elseif main.t_itemname[f] == nil then
 						if t_storyModeList[f] then
 							f = 'storyarc'
@@ -3187,6 +3374,15 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 							-- If so, treat that as if it was selected directly here, so fadeout uses the current menu.
 							local single_f2, single_t2 = main.f_getSingleMenuAction(tbl.submenu[f])
 							if single_f2 ~= nil then
+								-- -menu: the path may name the item that is selected here for the submenu
+								if main.menuPath ~= nil then
+									for _, v in ipairs(tbl.submenu[f].items) do
+										if v.itemname == main.menuPath[1] then
+											main.f_menuPathNext()
+											break
+										end
+									end
+								end
 								f = single_f2
 								call_t_override = single_t2
 								call_item_override = 1
@@ -3204,6 +3400,10 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 					end
 					if f ~= '' then
 						main.f_default()
+						-- -menu: the path selects for player 1, as no controller has pressed anything
+						if pathItem ~= nil and getLastInputController() == -1 then
+							setLastInputController(1)
+						end
 						if f == 'joinadd' then
 							tbl.items = main.t_itemname[f](t, item)
 						elseif main.t_itemname[f] ~= nil then
@@ -3778,6 +3978,14 @@ end
 --attract mode loop
 function main.f_attractMode()
 	setCredits(0)
+	-- -menu: straight to the menu, as after a press of start with a credit
+	if main.menuPath ~= nil then
+		clearColor(motif.attractbgdef.bgclearcolor[1], motif.attractbgdef.bgclearcolor[2], motif.attractbgdef.bgclearcolor[3])
+		bgReset(motif.attractbgdef.BGDef)
+		fadeInInit(motif.attract_mode.fadein.FadeData)
+		playBgm({source = "motif.title", interrupt = true})
+		main.menu.loop()
+	end
 	while true do --outer loop
 		local startScreen = false
 		while true do --inner loop (attract mode)

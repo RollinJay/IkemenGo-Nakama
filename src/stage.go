@@ -1110,6 +1110,7 @@ type Stage struct {
 	rightbound      float32
 	screenleft      int32
 	screenright     int32
+	mugenCompat     MugenCompat // [Bound] mugencompat: screen and stage bounds of a MUGEN version
 	zoffsetlink     int32
 	hires           bool
 	autoturn        bool
@@ -1341,6 +1342,16 @@ func loadStage(def string, maindef bool) (*Stage, error) {
 	if sec, _ := getSection("bound"); sec != nil {
 		sec.ReadI32("screenleft", &s.screenleft)
 		sec.ReadI32("screenright", &s.screenright)
+	}
+	// [Bound] mugencompat: only how the stage and camera confine players; it
+	// never switches the character push rules (see mugencompat.go). Read from
+	// the plain [Bound] only, so the game language cannot change it
+	if secList := defmap["bound"]; len(secList) > 0 {
+		if m, ok := parseMugenCompat(secList[0]["mugencompat"]); ok {
+			s.mugenCompat = m
+		} else {
+			LogMessage("Stage %v: invalid [Bound] mugencompat = %v, ignored", def, secList[0]["mugencompat"])
+		}
 	}
 
 	// PlayerInfo Group

@@ -3759,6 +3759,11 @@ func (ro *FightScreenRound) handleRoundIntro() {
 	if ro.roundDisplayPhase == 2 && sys.gsf(GSF_skipfightdisplay) {
 		ro.fightDisplayPhase = 2
 		if sys.intro > 1 {
+			// Jumping from ctrl_time straight to 1 would skip stepRoundState's intro-end position
+			// reset, which runs at sys.intro == ctrl_time, right after this. Do it here instead
+			if sys.intro == ro.ctrl_time {
+				sys.introPosReset()
+			}
 			sys.intro = 1 // Skip ctrl waiting time
 		}
 	}

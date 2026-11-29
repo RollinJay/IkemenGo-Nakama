@@ -280,6 +280,13 @@ func (c *CharCompiler) assertSpecial(is IniSection, sc *StateControllerBase) (St
 				sc.add(assertSpecial_flag, sc.i64ToExp(int64(ASF_sizepushonly)))
 			case "nodestroyself":
 				sc.add(assertSpecial_flag, sc.i64ToExp(int64(ASF_nodestroyself)))
+			case "mugencompat":
+				sc.add(assertSpecial_flag, sc.i64ToExp(int64(ASF_mugencompat)))
+			case "nomugencompat":
+				sc.add(assertSpecial_flag, sc.i64ToExp(int64(ASF_nomugencompat)))
+			case "mugencompat.tiebreak", "mugencompat.push", "mugencompat.boxes", "mugencompat.cornerpush", "mugencompat.landing":
+				p, _ := parseMugenParts(strings.TrimPrefix(strings.ToLower(data), "mugencompat."))
+				sc.add(assertSpecial_mugenparts, sc.iToExp(int32(p)))
 			// Ikemen global flags
 			case "camerafreeze":
 				sc.add(assertSpecial_flag_g, sc.i64ToExp(int64(GSF_camerafreeze)))

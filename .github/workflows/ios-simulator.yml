@@ -5,8 +5,8 @@
 # the app with a test game folder (the engine's default assets, a test mod and
 # the default screenpack with HDBZ-like [Touch Controls]), and screenshots the
 # title screen with the touch controls, a text box with the on-screen keyboard,
-# Options > Input Settings > On-screen Buttons, each On-screen Layout and the
-# layout editor. Screenshots and logs are
+# the select screen's Start pop-up (in an engine that has it), Options > Input
+# Settings > On-screen Buttons, each On-screen Layout and the layout editor. Screenshots and logs are
 # uploaded as the "ios-simulator-<run>" artifact. The job fails when the app
 # crashes or the title screen never comes up. See BUILDING.md ("iOS Simulator
 # test").
@@ -111,10 +111,14 @@ jobs:
           build/ios-simulator-test/run.sh bin/ios-simulator/I.K.E.M.E.N-Go.app \
             build/ios-sim-app/ikemen-ios/DefaultAssets iPhone ios-simulator-results/iphone
 
+      # The iPad finds its game folder by the folder's ikemen-game.json, as a
+      # device does, instead of the test hook naming it.
       - name: Test on an iPad
         id: ipad
         continue-on-error: true
         shell: bash
+        env:
+          GAME_FOLDER_MODE: auto
         run: |
           build/ios-simulator-test/run.sh bin/ios-simulator/I.K.E.M.E.N-Go.app \
             build/ios-sim-app/ikemen-ios/DefaultAssets iPad ios-simulator-results/ipad

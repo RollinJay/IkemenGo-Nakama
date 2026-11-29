@@ -41,6 +41,55 @@ static NSString * const CurrentAssetsVersion = @"3";
 // Game folder workaround shit
 static NSString * const RestartFolderPickKey = @"ShouldDisplayRestartFolderPicker";
 
+// The game folder found on its own (detectedGameFolder), as the Android app
+// does (third_party/ikemen-droid GameFolder.java). A game folder says what it is
+// with GameFolderMarkerName at its root, e.g.
+//   {"id": "hdbz", "name": "Hyper DBZ", "build": "HDBZNakama2"}
+// (id required: letters, digits, '.', '_', '-'; name and build optional). The
+// app may carry a default, the IKEMENGameFolder dictionary in Info.plist
+// (build.sh's GAME_FOLDER_CONFIG): {id, build, folders}.
+static NSString * const GameFolderMarkerName = @"ikemen-game.json";
+static NSString * const GameFolderConfigKey = @"IKEMENGameFolder";
+static const unsigned long long GameFolderMaxJSON = 64 * 1024;
+// How far below Documents a game folder may be (a zip unpacked there can put
+// it two or three down), and how many folders one search looks at, at most.
+static const NSUInteger GameFolderMaxDepth = 3;
+static const NSInteger GameFolderMaxFolders = 4000;
+
+// A trimmed, non-empty string, or nil.
+static NSString *IkemenGameString(id value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *s = [(NSString *)value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return s.length > 0 ? s : nil;
+}
+
+static BOOL IkemenValidGameId(NSString *s) {
+    if (s.length == 0 || s.length > 64) {
+        return NO;
+    }
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    return [s rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+static BOOL IkemenValidFolderName(NSString *s) {
+    return s.length > 0 && s.length <= 255
+        && [s rangeOfString:@"/"].location == NSNotFound
+        && ![s isEqualToString:@"."] && ![s isEqualToString:@".."];
+}
+
+// Where the default's folders list a name (any case), or NSNotFound.
+static NSUInteger IkemenFolderRank(NSArray<NSString *> *folders, NSString *name) {
+    for (NSUInteger i = 0; i < folders.count; i++) {
+        if ([folders[i] caseInsensitiveCompare:name] == NSOrderedSame) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
 - (void)setupControllerListening {
     // Observe when a controller connects while the app is running
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -174,6 +223,9 @@ static NSString * const RestartFolderPickKey = @"ShouldDisplayRestartFolderPicke
 
     // Must do this here (we shouldn't present the asset folder picker before the view is ready)
     if (didRestoreAssetsFolder && !shouldPickFolder) {
+        [self prepareAssetsAndRun];
+    } else if (!shouldPickFolder && [self useDetectedAssetsFolder]) {
+        // A marked game folder in the app's Documents: no picker.
         [self prepareAssetsAndRun];
     } else {
         // Reset the value now
@@ -406,6 +458,190 @@ static NSString * const RestartFolderPickKey = @"ShouldDisplayRestartFolderPicke
 #endif
 }
 
+// The game folder's marker as {id, build} (build may be @""), or nil when dir
+// has none that reads.
+- (NSDictionary<NSString *, NSString *> *)gameMarkerAtURL:(NSURL *)dir {
+    NSURL *url = [dir URLByAppendingPathComponent:GameFolderMarkerName isDirectory:NO];
+    NSDictionary<NSFileAttributeKey, id> *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
+    if (!attrs || ![attrs.fileType isEqualToString:NSFileTypeRegular] || attrs.fileSize > GameFolderMaxJSON) {
+        return nil;
+    }
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    if (!data) {
+        return nil;
+    }
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![json isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    NSString *gameId = IkemenGameString(((NSDictionary *)json)[@"id"]);
+    if (!IkemenValidGameId(gameId)) {
+        return nil;
+    }
+    NSString *build = IkemenGameString(((NSDictionary *)json)[@"build"]);
+    return @{ @"id": gameId, @"build": build ?: @"" };
+}
+
+// Adds dir to found (and its marker, or NSNull, to markers) if it's a game
+// folder: its marker reads, or folders names it and it has a data folder.
+- (BOOL)addGameFolder:(NSURL *)dir folders:(NSArray<NSString *> *)folders
+                found:(NSMutableArray<NSURL *> *)found markers:(NSMutableArray *)markers {
+    NSDictionary *marker = [self gameMarkerAtURL:dir];
+    if (!marker) {
+        BOOL isDirectory = NO;
+        NSString *dataPath = [dir URLByAppendingPathComponent:@"data" isDirectory:YES].path;
+        BOOL named = IkemenFolderRank(folders, dir.lastPathComponent) != NSNotFound
+            && [[NSFileManager defaultManager] fileExistsAtPath:dataPath isDirectory:&isDirectory] && isDirectory;
+        if (!named) {
+            return NO;
+        }
+    }
+    [found addObject:dir];
+    [markers addObject:marker ?: (id)[NSNull null]];
+    return YES;
+}
+
+// The game folders below dir, up to GameFolderMaxDepth down, by name, depth
+// first; the folders inside a game folder aren't searched, nor hidden ones.
+- (void)findGameFoldersIn:(NSURL *)dir depth:(NSUInteger)depth folders:(NSArray<NSString *> *)folders
+                    found:(NSMutableArray<NSURL *> *)found markers:(NSMutableArray *)markers
+                   budget:(NSInteger *)budget {
+    if (depth > GameFolderMaxDepth) {
+        return;
+    }
+    NSArray<NSURL *> *children = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:dir
+                                                               includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                                                                                  options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                                    error:nil];
+    children = [children sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        return [a.lastPathComponent compare:b.lastPathComponent];
+    }];
+    for (NSURL *child in children) {
+        NSNumber *isDirectory = nil;
+        if (![child getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil] || !isDirectory.boolValue) {
+            continue;
+        }
+        if (--(*budget) < 0) {
+            return;
+        }
+        if (![self addGameFolder:child folders:folders found:found markers:markers]) {
+            [self findGameFoldersIn:child depth:depth + 1 folders:folders found:found markers:markers budget:budget];
+        }
+    }
+}
+
+// The game folder, found without asking: the app's Documents (which the Files
+// app shows as On My iPhone > I.K.E.M.E.N-Go, UIFileSharingEnabled), or a folder
+// up to three below it, whose marker reads, or such a folder that the default's
+// folders name and that has a data folder. Then narrowed down, as on Android: the default's
+// id, its build, the folders whose external/script equals the app's, the
+// default's order of folder names. Each step that would leave none is skipped,
+// except the id. Returns the one folder left, or nil when none or several are.
+- (NSURL *)detectedGameFolder {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSURL *documents = [fm URLForDirectory:NSDocumentDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+    if (!documents) {
+        return nil;
+    }
+
+    NSDictionary *config = [[NSBundle mainBundle] objectForInfoDictionaryKey:GameFolderConfigKey];
+    if (![config isKindOfClass:[NSDictionary class]]) {
+        config = nil;
+    }
+    NSString *wantId = IkemenGameString(config[@"id"]);
+    if (!IkemenValidGameId(wantId)) {
+        wantId = nil;
+    }
+    NSString *wantBuild = IkemenGameString(config[@"build"]);
+    NSMutableArray<NSString *> *folders = [NSMutableArray array];
+    id listed = config[@"folders"];
+    if ([listed isKindOfClass:[NSArray class]]) {
+        for (id name in (NSArray *)listed) {
+            if ([name isKindOfClass:[NSString class]] && IkemenValidFolderName(name)) {
+                [folders addObject:name];
+            }
+        }
+    }
+
+    // Documents itself, else the folders below it, by name.
+    NSMutableArray<NSURL *> *found = [NSMutableArray array];
+    NSMutableArray *markers = [NSMutableArray array]; // a marker, or NSNull for a named folder
+    if (![self addGameFolder:documents folders:@[] found:found markers:markers]) {
+        NSInteger budget = GameFolderMaxFolders;
+        [self findGameFoldersIn:documents depth:1 folders:folders found:found markers:markers budget:&budget];
+    }
+
+    NSMutableArray<NSNumber *> *left = [NSMutableArray array];
+    for (NSUInteger i = 0; i < found.count; i++) {
+        NSDictionary *marker = markers[i] == [NSNull null] ? nil : markers[i];
+        if (!wantId || !marker || [wantId caseInsensitiveCompare:marker[@"id"]] == NSOrderedSame) {
+            [left addObject:@(i)];
+        }
+    }
+    if (left.count > 1 && wantBuild) {
+        NSMutableArray<NSNumber *> *same = [NSMutableArray array];
+        for (NSNumber *i in left) {
+            NSDictionary *marker = markers[i.unsignedIntegerValue] == [NSNull null] ? nil : markers[i.unsignedIntegerValue];
+            if (marker && [wantBuild isEqualToString:marker[@"build"]]) {
+                [same addObject:i];
+            }
+        }
+        if (same.count > 0) {
+            left = same;
+        }
+    }
+    if (left.count > 1) {
+        NSMutableArray<NSNumber *> *match = [NSMutableArray array];
+        for (NSNumber *i in left) {
+            if (![self scriptFileDiffersFromBundleAtDestinationURL:found[i.unsignedIntegerValue]]) {
+                [match addObject:i];
+            }
+        }
+        if (match.count > 0) {
+            left = match;
+        }
+    }
+    if (left.count > 1 && folders.count > 0) {
+        NSUInteger best = NSNotFound;
+        for (NSNumber *i in left) {
+            best = MIN(best, IkemenFolderRank(folders, found[i.unsignedIntegerValue].lastPathComponent));
+        }
+        if (best != NSNotFound) {
+            NSMutableArray<NSNumber *> *first = [NSMutableArray array];
+            for (NSNumber *i in left) {
+                if (IkemenFolderRank(folders, found[i.unsignedIntegerValue].lastPathComponent) == best) {
+                    [first addObject:i];
+                }
+            }
+            left = first;
+        }
+    }
+
+    NSURL *chosen = left.count == 1 ? found[left.firstObject.unsignedIntegerValue] : nil;
+    NSLog(@"[GameFolder] Found %lu marked or named folder(s) in %@: %@", (unsigned long)found.count,
+          documents.path, [[found valueForKey:@"lastPathComponent"] componentsJoinedByString:@", "]);
+    if (chosen) {
+        NSLog(@"[GameFolder] Using %@", chosen.path);
+    } else {
+        NSLog(@"[GameFolder] None to use on its own: asking the player");
+    }
+    return chosen;
+}
+
+// Plays from the folder detectedGameFolder finds, if any. It's in the app's
+// own sandbox, so it needs no security scope or bookmark, and it's looked for
+// again at every start: the app's container path can change between updates.
+- (BOOL)useDetectedAssetsFolder {
+    NSURL *folder = [self detectedGameFolder];
+    if (!folder) {
+        return NO;
+    }
+    [self stopAccessingAssetsFolder];
+    self.assetsFolderURL = folder;
+    self.securityScopeActive = NO;
+    return YES;
+}
+
 // User still didn't pick a folder? PICK FOR THEM.
 - (void)useFallbackAssetsFolder {
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -558,17 +794,37 @@ static NSString * const RestartFolderPickKey = @"ShouldDisplayRestartFolderPicke
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *folderURL = urls.firstObject;
     if (![self saveBookmarkForURL:folderURL]) {
-        [self useFallbackAssetsFolder];
+        if (folderURL && [self isInAppDocuments:folderURL]) {
+            // A folder in the app's own Documents needs no security scope.
+            self.assetsFolderURL = folderURL;
+            self.securityScopeActive = NO;
+        } else if (![self useDetectedAssetsFolder]) {
+            [self useFallbackAssetsFolder];
+        }
     }
     
     [self prepareAssetsAndRun];
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    if (!self.assetsFolderURL) {
+    // Cancelled: the folder in use before (a bookmark restored), else the one
+    // found by its marker, else the app's fallback folder.
+    if (!self.assetsFolderURL && ![self useDetectedAssetsFolder]) {
         [self useFallbackAssetsFolder];
     }
     [self prepareAssetsAndRun];
+}
+
+// Whether url is the app's Documents folder or inside it.
+- (BOOL)isInAppDocuments:(NSURL *)url {
+    NSURL *documents = [[NSFileManager defaultManager] URLForDirectory:NSDocumentDirectory inDomain:NSUserDomainMask
+                                                     appropriateForURL:nil create:NO error:nil];
+    if (!documents) {
+        return NO;
+    }
+    NSString *base = documents.URLByResolvingSymlinksInPath.path.stringByStandardizingPath;
+    NSString *path = url.URLByResolvingSymlinksInPath.path.stringByStandardizingPath;
+    return [path isEqualToString:base] || [path hasPrefix:[base stringByAppendingString:@"/"]];
 }
 
 - (BOOL)crc32ForFileURL:(NSURL *)fileURL crc:(uint32_t *)outCRC size:(unsigned long long *)outSize error:(NSError **)error {

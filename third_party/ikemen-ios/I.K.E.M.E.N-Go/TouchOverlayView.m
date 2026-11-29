@@ -35,9 +35,52 @@ static const int LayoutGrid = 1 << 14;
 // button keeps its place, and the shown ones left of it move right over the
 // gap (arrangeButtons).
 static const int GridRows[2][4] = {{7, 5, 4, 3}, {6, 2, 1, 0}};
-// The pressed and resting looks of a button, before the player's opacity.
-static const CGFloat PressedAlpha = 0.3;
-static const CGFloat RestingAlpha = 0.75;
+// A button's look, as the Android app's round_button: a grey disc, darker
+// while pressed, with a white rim 2 across at the Android buttons' size
+// (ClassicButton), all at 0x88 (53%) opacity, faded by the player's opacity.
+static const CGFloat ButtonFillGrey = 0x88 / 255.0;
+static const CGFloat ButtonPressedGrey = 0x44 / 255.0;
+static const CGFloat ButtonOpacity = 0x88 / 255.0;
+static const CGFloat ButtonRim = 2.0;
+// The classic and grid layouts as the Android app lays them out
+// (third_party/ikemen-droid's virtual_controller.xml and ControllerOverlay's
+// arrangeGrid), in points for its dp, inside the safe area as Android keeps
+// inside its padding: the d-pad 50 from the left and 55 from the bottom; the
+// attack grid, 320 by 220, 10 from the right and 55 from the bottom; the
+// analog sticks beside the d-pad (34 on) and under the grid (34 from the
+// right, overlapping it by 120); Menu and Start side by side, centred, 20
+// from the bottom, each with a margin of 5.
+static const CGFloat ClassicButton = 55;
+static const CGFloat ClassicDPad = 150;
+static const CGFloat ClassicDPadLeft = 50;
+static const CGFloat ClassicBottom = 55;
+static const CGFloat ClassicGridHeight = 220;
+static const CGFloat ClassicGridRight = 10;
+static const CGFloat ClassicStick = 125;
+static const CGFloat ClassicStickGap = 34;
+static const CGFloat ClassicStickOverlap = 120;
+static const CGFloat ClassicMenuBottom = 20;
+static const CGFloat ClassicMenuMargin = 5;
+// Each grid button's centre in the classic layout, by button index (a, b, c,
+// x, y, z, d, w), measured from the grid's top right corner, x to the left
+// and y down: the columns 57 apart (55 and a margin of 2), the top row (w, z,
+// y, x) 0, 0, 25 and 45 from the top, the bottom row (d, c, b, a) 67, 67, 87
+// and 115.
+static const CGFloat ClassicGrid[8][2] = {
+    {198.5, 142.5}, // a
+    {141.5, 114.5}, // b
+    {84.5, 94.5},   // c
+    {198.5, 72.5},  // x
+    {141.5, 52.5},  // y
+    {84.5, 27.5},   // z
+    {27.5, 94.5},   // d
+    {27.5, 27.5},   // w
+};
+// The grid layout: the buttons' gap, the rows' distance from the grid's top,
+// and Start's gap when it stands apart on the right.
+static const CGFloat GridGap = 6;
+static const CGFloat GridTop = 20;
+static const CGFloat GridStartGap = 20;
 // On a panel, Start and Menu at the top right: their size and spacing.
 static const CGFloat CornerButtonSize = 55;
 static const CGFloat CornerGap = 10;
@@ -67,6 +110,8 @@ static const CGFloat CornerMargin = 16;
 // Each button's glyph, over its background, and the title it has without one.
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIImageView *> *glyphViews;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *plainTitles;
+// The Select Game Folder button went for good (retireGameFolderButton).
+@property (nonatomic, assign) BOOL gameFolderRetired;
 @end
 
 @implementation TouchOverlayView {
@@ -101,7 +146,7 @@ static SDL_JoystickID virtualJoystickID = -1;
         btn.exclusiveTouch = NO;
         btn.userInteractionEnabled = NO;
         // A held button keeps its pressed look.
-        btn.alpha = [self buttonAlpha:[self.currentlyPressedButtons containsObject:btn]];
+        [self styleButton:btn pressed:[self.currentlyPressedButtons containsObject:btn]];
     }
     
     // Reset timer and wake the overlay up when the device rotates
@@ -112,6 +157,7 @@ static SDL_JoystickID virtualJoystickID = -1;
 
     [self applyVisibility];
     [self arrangeButtons];
+    [self placeGameFolderButton];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)coder {
@@ -151,7 +197,10 @@ static SDL_JoystickID virtualJoystickID = -1;
 
 - (void)commonInit {
     _currentlyPressedButtons = [NSMutableSet set];
-    _hitSlop = 12.0;
+    // A touch reaches this far round itself, and a button as far round its
+    // drawn edge: a finger up to 16 points off a button presses it, as the
+    // Android app's 16 dp padding (ControllerOverlay getButtonsAt).
+    _hitSlop = 8.0;
     _lastKnownSize = CGSizeZero;
     _controlsShown = YES;
     _shownButtons = AllButtons;
@@ -209,6 +258,34 @@ static SDL_JoystickID virtualJoystickID = -1;
     [self.delegate touchOverlayDidTapGameFolder:self];
 }
 
+- (void)placeGameFolderButton {
+    UIButton *folder = self.gameFolderButton;
+    if (!folder || !folder.superview) {
+        return;
+    }
+    if (self.gameFolderRetired) {
+        folder.hidden = YES;
+        return;
+    }
+    if (CGRectIsEmpty(folder.bounds)) {
+        return;
+    }
+    CGRect r = CGRectInset([self convertRect:folder.bounds fromView:folder], -4, -4);
+    BOOL covers = [self rectOverlapsControls:r];
+    for (UIView *v in self.gameFolderKeepClear) {
+        if (!covers && v != folder && [self isShown:v] && v.superview
+            && CGRectIntersectsRect(r, [self convertRect:v.bounds fromView:v])) {
+            covers = YES;
+        }
+    }
+    folder.hidden = covers;
+}
+
+- (void)retireGameFolderButton {
+    self.gameFolderRetired = YES;
+    self.gameFolderButton.hidden = YES;
+}
+
 #pragma mark - Multi-touch Behavior
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!self.userInteractionEnabled) {
@@ -221,6 +298,18 @@ static SDL_JoystickID virtualJoystickID = -1;
         }
 
         UIView *hitView = [super hitTest:point withEvent:event];
+
+        // The right stick before the buttons, as on Android (ControllerOverlay
+        // onTouchEvent), wherever the layout moved it: outside
+        // vewlixButtonView, which holds it, that view's hit test would not
+        // reach it. Not over the layout editor or the app's own buttons.
+        AnalogJoystickView *stick = self.rightJoystickView;
+        if (!self.editing && stick && [self isShown:stick]
+            && CGRectContainsPoint([self convertRect:stick.bounds fromView:stick], point)
+            && (hitView == nil || hitView == self || hitView == self.superview || hitView == self.vewlixButtonView
+                || hitView == self.contentView || [hitView isDescendantOfView:stick])) {
+            return stick;
+        }
 
         if (hitView && hitView != self && hitView != self.superview && hitView != self.vewlixButtonView && hitView != self.contentView) {
             return hitView;
@@ -274,6 +363,11 @@ static SDL_JoystickID virtualJoystickID = -1;
         if (!self.controlsShown || self.editing) {
             break;
         }
+        // A finger on a stick plays the stick alone, as on Android, even
+        // where a button reaches under it.
+        if ([touch.view isDescendantOfView:self.leftJoystickView] || [touch.view isDescendantOfView:self.rightJoystickView]) {
+            continue;
+        }
         if (touch.phase == UITouchPhaseBegan || touch.phase == UITouchPhaseMoved || touch.phase == UITouchPhaseStationary) {
             CGPoint loc = [touch locationInView:self];
             CGRect touchRect = CGRectMake(loc.x - _hitSlop, loc.y - _hitSlop, _hitSlop * 2.0, _hitSlop * 2.0);
@@ -307,13 +401,24 @@ static SDL_JoystickID virtualJoystickID = -1;
             [self.currentlyPressedButtons removeObject:btn];
         }
         
-        btn.alpha = [self buttonAlpha:isPressed];
+        [self styleButton:btn pressed:isPressed];
     }
 }
 
-// A button's look, pressed or not, faded as the player chose.
-- (CGFloat)buttonAlpha:(BOOL)pressed {
-    return (pressed ? PressedAlpha : RestingAlpha) * self.customLayout.alpha;
+// A button's look, pressed or not (the Android app's round_button), faded as
+// the player chose. The rim and the round corners scale with the button.
+- (void)styleButton:(UIButton *)btn pressed:(BOOL)pressed {
+    CGFloat width = btn.bounds.size.width;
+    btn.alpha = self.customLayout.alpha;
+    btn.backgroundColor = [UIColor colorWithWhite:(pressed ? ButtonPressedGrey : ButtonFillGrey) alpha:ButtonOpacity];
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:ButtonOpacity].CGColor;
+    // A letter, where there is no glyph, in black as Android's buttons write
+    // it (the app's Theme.NoTitleBar.Fullscreen).
+    [btn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    btn.layer.borderWidth = width > 0 ? ButtonRim * width / ClassicButton : ButtonRim;
+    if (width > 0) {
+        btn.layer.cornerRadius = width / 2.0;
+    }
 }
 
 - (void)initVirtualJoystick {
@@ -485,7 +590,7 @@ static SDL_JoystickID virtualJoystickID = -1;
 - (void)releaseAllButtons {
     for (UIButton *btn in [self.currentlyPressedButtons allObjects]) {
         [self handleButtonState:btn isPressed:NO];
-        btn.alpha = [self buttonAlpha:NO];
+        [self styleButton:btn pressed:NO];
     }
     [self.currentlyPressedButtons removeAllObjects];
 }
@@ -530,7 +635,7 @@ static SDL_JoystickID virtualJoystickID = -1;
         // Each layout keeps the player's own changes, its opacity too.
         self.customLayout = [TouchCustomLayout loadForLayout:layout];
         for (UIButton *btn in self.buttons) {
-            btn.alpha = [self buttonAlpha:[self.currentlyPressedButtons containsObject:btn]];
+            [self styleButton:btn pressed:[self.currentlyPressedButtons containsObject:btn]];
         }
     }
     for (int i = 0; i < ButtonCount; i++) {
@@ -538,7 +643,7 @@ static SDL_JoystickID virtualJoystickID = -1;
         if (btn && (set & (1 << i)) == 0 && [self.currentlyPressedButtons containsObject:btn]) {
             [self handleButtonState:btn isPressed:NO];
             [self.currentlyPressedButtons removeObject:btn];
-            btn.alpha = [self buttonAlpha:NO];
+            [self styleButton:btn pressed:NO];
         }
     }
     [self applyVisibility];
@@ -561,14 +666,6 @@ static SDL_JoystickID virtualJoystickID = -1;
     for (int i = 0; i < ButtonCount; i++) {
         [self buttonAtIndex:i].hidden = !shown || (self.shownButtons & (1 << i)) == 0;
     }
-}
-
-// Moves the button v, by a transform (Auto Layout and the xib's frames stay
-// as they are), so that its centre is at p, in vewlixButtonView's
-// coordinates.
-- (void)moveButton:(UIView *)v toGridPoint:(CGPoint)p {
-    CGPoint target = [self.vewlixButtonView convertPoint:p toView:v.superview];
-    v.transform = CGAffineTransformMakeTranslation(target.x - v.center.x, target.y - v.center.y);
 }
 
 // Element i of TouchEditNames: the d-pad, then buttons 0 to 9.
@@ -601,6 +698,9 @@ static SDL_JoystickID virtualJoystickID = -1;
         [self elementView:i].transform = CGAffineTransformIdentity;
         _placeKnown[i] = NO;
     }
+    // The sticks too, which only the classic and grid layouts place.
+    self.leftJoystickView.transform = CGAffineTransformIdentity;
+    self.rightJoystickView.transform = CGAffineTransformIdentity;
     for (int i = 0; i < GridButtons; i++) {
         if (![self buttonAtIndex:i]) {
             return; // not loaded yet
@@ -687,16 +787,10 @@ static SDL_JoystickID virtualJoystickID = -1;
             startPlaced = YES;
         }
     }
+    // The Select Game Folder button keeps clear of them
+    // (placeGameFolderButton), as on Android.
     CGFloat x = CGRectGetMaxX(area) - CornerMargin - CornerButtonSize / 2.0;
     CGFloat y = CGRectGetMinY(area) + CornerMargin + CornerButtonSize / 2.0;
-    // Below the game folder button, which shares that corner.
-    UIButton *folder = self.gameFolderButton;
-    if (folder && !folder.hidden && folder.superview) {
-        CGRect f = [self convertRect:folder.bounds fromView:folder];
-        if (CGRectGetMinX(f) < x + CornerButtonSize / 2.0) {
-            y = MAX(y, CGRectGetMaxY(f) + CornerGap + CornerButtonSize / 2.0);
-        }
-    }
     if (!startPlaced) {
         [self setPlace:1 + StartIndex centre:CGPointMake(x, y) size:CornerButtonSize];
         x -= CornerButtonSize + CornerGap;
@@ -704,29 +798,42 @@ static SDL_JoystickID virtualJoystickID = -1;
     [self setPlace:1 + MenuIndex centre:CGPointMake(x, y) size:CornerButtonSize];
 }
 
-// The classic and grid layouts: in the classic one each row's shown buttons
-// keep their order in the row's rightmost places, Start taking the place of
-// the grid button start.slot names; in the grid layout each punch sits
-// straight above its kick, with Start, in the grid, apart on the right. Start
-// and Menu close up when one of them leaves.
+// The classic and grid layouts, placed as the Android app places them
+// (ClassicGrid and the other Classic sizes above): in the classic one each
+// row's shown buttons keep their order in the row's rightmost places, Start
+// taking the place of the grid button start.slot names (ControllerOverlay
+// closeGaps); in the grid layout each punch sits straight above its kick,
+// with Start, in the grid, apart on the right (ControllerOverlay
+// arrangeGrid). Menu and Start sit side by side at the bottom, Menu on the
+// left; one alone is centred. The analog sticks go where Android's are.
 - (void)arrangeGrid {
     UIView *start = [self buttonAtIndex:StartIndex];
     UIView *menu = [self buttonAtIndex:MenuIndex];
     int slot = start ? self.startSlot : -1;
+    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    // The attack grid's top right corner, and the bottom of the d-pad and
+    // the grid.
+    CGFloat right = CGRectGetMaxX(area) - ClassicGridRight;
+    CGFloat bottom = CGRectGetMaxY(area) - ClassicBottom;
+    CGFloat top = bottom - ClassicGridHeight;
+    CGFloat dpadLeft = CGRectGetMinX(area) + ClassicDPadLeft;
+    [self setPlace:0 centre:CGPointMake(dpadLeft + ClassicDPad / 2.0, bottom - ClassicDPad / 2.0) size:ClassicDPad];
+    // Every grid button's own classic place first; the layouts move them.
+    for (int i = 0; i < GridButtons; i++) {
+        [self setPlace:1 + i centre:CGPointMake(right - ClassicGrid[i][0], top + ClassicGrid[i][1]) size:ClassicButton];
+    }
 
     if (self.gridLayout) {
-        CGFloat size = [self buttonAtIndex:0].bounds.size.width;
-        CGFloat gap = 8.0;
-        CGFloat top = CGFLOAT_MAX;
-        for (int i = 0; i < GridButtons; i++) {
-            UIView *b = [self buttonAtIndex:i];
-            top = MIN(top, b.center.y - b.bounds.size.height / 2.0);
-        }
-        CGFloat topY = top + size / 2.0, bottomY = topY + size + gap;
-        CGFloat x = self.vewlixButtonView.bounds.size.width - size / 2.0;
+        // Each column's distance from the grid's right edge, as Android's
+        // right margins.
+        CGFloat r = 0;
+        CGFloat topY = top + GridTop + ClassicButton / 2.0;
+        CGFloat bottomY = topY + ClassicButton + GridGap;
         if (slot >= 0) {
-            [self moveButton:start toGridPoint:CGPointMake(x, (topY + bottomY) / 2.0)];
-            x -= size + 20.0;
+            [self setPlace:1 + StartIndex
+                    centre:CGPointMake(right - r - ClassicButton / 2.0, topY + floor((ClassicButton + GridGap) / 2.0))
+                      size:ClassicButton];
+            r += ClassicButton + GridStartGap;
         }
         // Columns from the right: w over d (while either shows), z over c,
         // y over b, x over a.
@@ -736,34 +843,60 @@ static SDL_JoystickID virtualJoystickID = -1;
             if (c == 0 && !dw) {
                 continue;
             }
-            [self moveButton:[self buttonAtIndex:columns[c][0]] toGridPoint:CGPointMake(x, topY)];
-            [self moveButton:[self buttonAtIndex:columns[c][1]] toGridPoint:CGPointMake(x, bottomY)];
-            x -= size + gap;
+            CGFloat x = right - r - ClassicButton / 2.0;
+            [self setPlace:1 + columns[c][0] centre:CGPointMake(x, topY) size:ClassicButton];
+            [self setPlace:1 + columns[c][1] centre:CGPointMake(x, bottomY) size:ClassicButton];
+            r += ClassicButton + GridGap;
         }
     } else {
-        for (int r = 0; r < 2; r++) {
+        for (int row = 0; row < 2; row++) {
             int place = 0;
             for (int k = 0; k < 4; k++) {
-                int i = GridRows[r][k];
-                UIView *v = i == slot ? start : [self buttonAtIndex:i];
-                if (v.hidden) {
+                int i = GridRows[row][k];
+                int e = i == slot ? StartIndex : i;
+                UIView *v = [self buttonAtIndex:e];
+                if (!v || v.hidden) {
                     continue;
                 }
-                UIView *spot = [self buttonAtIndex:GridRows[r][place++]];
-                [self moveButton:v toGridPoint:spot.center];
+                int spot = GridRows[row][place++];
+                [self setPlace:1 + e centre:CGPointMake(right - ClassicGrid[spot][0], top + ClassicGrid[spot][1]) size:ClassicButton];
             }
         }
     }
 
-    // Start and Menu sit side by side: one alone moves to the middle.
-    if (start && menu) {
-        BOOL startHere = !start.hidden && slot < 0;
-        if (startHere != !menu.hidden) {
-            UIView *alone = startHere ? start : menu;
-            CGFloat mid = (start.center.x + menu.center.x) / 2.0;
-            alone.transform = CGAffineTransformMakeTranslation(mid - alone.center.x, 0);
-        }
+    // Menu and Start, centred together at the bottom; one alone in the
+    // middle.
+    BOOL startHere = start && !start.hidden && slot < 0;
+    BOOL menuHere = menu && !menu.hidden;
+    CGFloat half = startHere && menuHere ? ClassicButton / 2.0 + ClassicMenuMargin : 0;
+    CGFloat cy = CGRectGetMaxY(area) - ClassicMenuBottom - ClassicMenuMargin - ClassicButton / 2.0;
+    [self setPlace:1 + MenuIndex centre:CGPointMake(CGRectGetMidX(area) - half, cy) size:ClassicButton];
+    if (slot < 0) {
+        [self setPlace:1 + StartIndex centre:CGPointMake(CGRectGetMidX(area) + half, cy) size:ClassicButton];
     }
+
+    // The sticks: the left one beside the d-pad, level with its top; the
+    // right one under the grid's right end.
+    [self placeView:self.leftJoystickView
+             centre:CGPointMake(dpadLeft + ClassicDPad + ClassicStickGap + ClassicStick / 2.0,
+                                bottom - ClassicDPad + ClassicStick / 2.0)
+               size:ClassicStick];
+    [self placeView:self.rightJoystickView
+             centre:CGPointMake(CGRectGetMaxX(area) - ClassicStickGap - ClassicStick / 2.0,
+                                bottom - ClassicStickOverlap + ClassicStick / 2.0)
+               size:ClassicStick];
+}
+
+// Moves and scales v, by a transform from its place in the xib, so that it
+// is drawn size across with its centre at c, in this view's coordinates.
+- (void)placeView:(UIView *)v centre:(CGPoint)c size:(CGFloat)size {
+    CGFloat width = v.bounds.size.width;
+    if (!v || width <= 0) {
+        return;
+    }
+    CGPoint natural = [self naturalCentre:v];
+    CGFloat scale = size / width;
+    v.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(c.x - natural.x, c.y - natural.y), scale, scale);
 }
 
 - (void)loadGlyphsFromDirectory:(NSString *)dir {
@@ -789,14 +922,24 @@ static SDL_JoystickID virtualJoystickID = -1;
             [btn addSubview:glyph];
             self.glyphViews[key] = glyph;
         }
-        NSString *path = [dir stringByAppendingPathComponent:[GlyphNames[i] stringByAppendingString:@".png"]];
-        // Read afresh: the game rewrites the files under the same names.
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        UIImage *image = data ? [UIImage imageWithData:data] : nil;
+        UIImage *image = [self glyphNamed:GlyphNames[i] inDirectory:dir];
         glyph.image = image;
         glyph.hidden = image == nil;
         [btn setTitle:image ? @"" : self.plainTitles[key] forState:UIControlStateNormal];
     }
+    // The d-pad's direction glyphs, where the Android app's arrows show them.
+    [self.dPadView setGlyphUp:[self glyphNamed:@"up" inDirectory:dir]
+                         down:[self glyphNamed:@"down" inDirectory:dir]
+                         left:[self glyphNamed:@"left" inDirectory:dir]
+                        right:[self glyphNamed:@"right" inDirectory:dir]];
+}
+
+// The glyph image the game wrote as dir/<name>.png, or nil. Read afresh: the
+// game rewrites the files under the same names.
+- (UIImage *)glyphNamed:(NSString *)name inDirectory:(NSString *)dir {
+    NSString *path = [dir stringByAppendingPathComponent:[name stringByAppendingString:@".png"]];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    return data ? [UIImage imageWithData:data] : nil;
 }
 
 #pragma mark - Panels and the player's layout
@@ -820,7 +963,7 @@ static SDL_JoystickID virtualJoystickID = -1;
 - (void)setCustom:(TouchCustomLayout *)custom {
     self.customLayout = custom ?: [[TouchCustomLayout alloc] init];
     for (UIButton *btn in self.buttons) {
-        btn.alpha = [self buttonAlpha:[self.currentlyPressedButtons containsObject:btn]];
+        [self styleButton:btn pressed:[self.currentlyPressedButtons containsObject:btn]];
     }
     [self applyVisibility];
     [self arrangeButtons];
@@ -852,6 +995,22 @@ static SDL_JoystickID virtualJoystickID = -1;
         }
     }
     return v != nil;
+}
+
+- (BOOL)rectOverlapsControls:(CGRect)rect {
+    for (int i = 0; i < TOUCH_EDIT_ELEMENTS; i++) {
+        CGRect e = [self elementRect:i];
+        if (!CGRectIsNull(e) && CGRectIntersectsRect(e, rect)) {
+            return YES;
+        }
+    }
+    UIView *sticks[2] = {self.leftJoystickView, self.rightJoystickView};
+    for (int i = 0; i < 2; i++) {
+        if ([self isShown:sticks[i]] && CGRectIntersectsRect(rect, [self convertRect:sticks[i].bounds fromView:sticks[i]])) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (CGRect)elementRect:(int)i {

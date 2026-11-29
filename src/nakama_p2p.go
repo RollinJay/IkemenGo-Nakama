@@ -212,13 +212,16 @@ type NakamaP2P struct {
 	crypt atomic.Pointer[p2pCrypt]
 	// checks are the routes handshake packets from the peer arrived on, at
 	// most p2pMaxRoutes (see handshake).
-	checks      []*p2pCheck
-	remoteAddr  *net.UDPAddr
-	local       []P2PCandidate
-	remote      []P2PCandidate
-	selfID      string
-	peerID      string
-	purpose     string // P2PSignal.Purpose of this session's signals
+	checks     []*p2pCheck
+	remoteAddr *net.UDPAddr
+	local      []P2PCandidate
+	remote     []P2PCandidate
+	selfID     string
+	peerID     string
+	purpose    string // P2PSignal.Purpose of this session's signals
+	// sim holds the simulated-network links that shape the session's
+	// datagrams (netsim.go), nil when the simulator is off.
+	sim         atomic.Pointer[netsimPair]
 	mux         *p2pMux
 	readMu      sync.Mutex // held by whichever code is reading conn
 	ready       chan struct{}
@@ -288,7 +291,8 @@ func NewNakamaP2P(matchID string, localPort int, signal func(P2PSignal) error) (
 		relayDelay:   p2pRelayDelay,
 		confirmGrace: p2pConfirmGrace,
 	}
-	p.udp4 = &p2pUDPPath{label: "direct", conn: conn, crypt: &p.crypt}
+	p.udp4 = &p2pUDPPath{label: "direct", conn: conn, crypt: &p.crypt, sim: &p.sim}
+	p.sim.Store(netsimPairFor(netsimUDP))
 	return p, nil
 }
 
@@ -306,6 +310,13 @@ func (p *NakamaP2P) SetPurpose(purpose string) {
 	p.mu.Lock()
 	p.purpose = purpose
 	p.mu.Unlock()
+	// With a watch section, the watch pair resolves each direction on its
+	// own (netsimPairFor), a nil link there meaning unshaped.
+	if purpose == p2pPurposeWatch {
+		if pr := netsimPairFor(netsimWatchUDP); pr != nil {
+			p.sim.Store(pr)
+		}
+	}
 }
 
 // SetRelay gives the session the relay it falls back to when no UDP path
@@ -1152,7 +1163,7 @@ func (p *NakamaP2P) openIPv6() bool {
 		log.Printf("Nakama P2P: could not open an IPv6 socket: %v", err)
 		return false
 	}
-	path := &p2pUDPPath{label: "ipv6", conn: conn, crypt: &p.crypt}
+	path := &p2pUDPPath{label: "ipv6", conn: conn, crypt: &p.crypt, sim: &p.sim}
 	port = conn.LocalAddr().(*net.UDPAddr).Port
 	p.mu.Lock()
 	if p.conn == nil {
@@ -1351,6 +1362,11 @@ func (p *NakamaP2P) joinUDPRelay(ur p2pUDPRelayer, peerID string) bool {
 		setCrypt(*atomic.Pointer[p2pCrypt])
 	}); ok {
 		u.setCrypt(&p.crypt)
+	}
+	if u, ok := path.(interface {
+		setSim(*atomic.Pointer[netsimPair])
+	}); ok {
+		u.setSim(&p.sim)
 	}
 	routeMu.Lock()
 	route = p2pRoute{path: path, addr: p2pUDPRelayRouteAddr(path, peerID)}
@@ -1619,6 +1635,21 @@ func (p *NakamaP2P) openDatagram(sealed []byte) ([]byte, bool) {
 // mux: the mux's once the session is ready, the handshake's before. It
 // reports whether the session is ready.
 func (p *NakamaP2P) receive(sealed []byte, from p2pRoute) bool {
+	// The simulated network delays or drops what came (netsim.go); the
+	// websocket relay's datagrams were shaped as websocket messages.
+	if pr := p.sim.Load(); pr != nil && pr.in != nil {
+		if _, ws := from.path.(*p2pRelayPath); !ws {
+			pr.in.submit(append([]byte(nil), sealed...), func(b []byte) { p.receiveNow(b, from) })
+			p.mu.Lock()
+			ready := p.mux != nil
+			p.mu.Unlock()
+			return ready
+		}
+	}
+	return p.receiveNow(sealed, from)
+}
+
+func (p *NakamaP2P) receiveNow(sealed []byte, from p2pRoute) bool {
 	data, ok := p.openDatagram(sealed)
 	p.mu.Lock()
 	m := p.mux
@@ -1753,6 +1784,7 @@ func (p *NakamaP2P) verify(route p2pRoute) bool {
 		unverified: p.recheck,
 		switched:   p.onSwitch,
 		lost:       p.onLost,
+		sim:        &p.sim,
 	})
 	if p.muxProbe > 0 {
 		m.probeInterval = p.muxProbe
@@ -1901,6 +1933,9 @@ func (p *NakamaP2P) State() string {
 func (p *NakamaP2P) Close() {
 	p.closeOnce.Do(func() {
 		close(p.closed)
+		// What the simulated network still holds of what the session sent
+		// (its farewells) goes out before the sockets close (netsim.go).
+		netsimOut(&p.sim).drain()
 		p.mu.Lock()
 		conn, conn6, relay, udpRelay, portMap := p.conn, p.conn6, p.relay, p.udpRelay, p.portMap
 		p.conn, p.conn6, p.relay, p.udpRelay, p.portMap = nil, nil, nil, nil, nil
