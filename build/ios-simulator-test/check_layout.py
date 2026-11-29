@@ -32,6 +32,12 @@ STICK_GAP = 34.0
 # file: RelativeLayout adds the grid's bottom margin (55), so its top is 120
 # above the screen's bottom, and it is fitted into those 120.
 RIGHT_STICK = 120.0
+# Where Android draws its base (two thirds of the view, 80 across, centred):
+# its right edge 34 + (125 - 80) / 2 from the screen's right, its bottom
+# (120 - 80) / 2 from the screen's bottom. The iOS app keeps the base (not
+# the whole view) out of the safe area.
+RIGHT_BASE_RIGHT = STICK_GAP + (STICK - RIGHT_STICK * 2 / 3) / 2
+RIGHT_BASE_BOTTOM = (RIGHT_STICK - RIGHT_STICK * 2 / 3) / 2
 MENU_BOTTOM = 20.0 + 5.0
 MENU_MARGIN = 5.0
 # Each attack button's centre in the classic layout, from the grid's top
@@ -92,7 +98,8 @@ def places(w, h, safe, shown, slot, grid):
     if start_here:
         out['start'] = (mid + half, cy, BUTTON)
     out['lstick'] = (dleft + DPAD + STICK_GAP + STICK / 2, bottom - DPAD + STICK / 2, STICK)
-    out['rstick'] = (w - edge(STICK_GAP, right_in) - STICK / 2, h - edge(0, bottom_in) - RIGHT_STICK / 2, RIGHT_STICK)
+    base = RIGHT_STICK / 3
+    out['rstick'] = (w - edge(RIGHT_BASE_RIGHT, right_in) - base, h - edge(RIGHT_BASE_BOTTOM, bottom_in) - base, RIGHT_STICK)
     return out
 
 

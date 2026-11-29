@@ -67,6 +67,11 @@ static const CGFloat ClassicStickGap = 34;
 // bottom right corner, not under the attack buttons, in every screenshot of
 // the Android app. Here it is 120 square, centred where Android's is.
 static const CGFloat ClassicRightStick = 120;
+// Where Android draws that stick's base (80 across, centred in its view):
+// its right edge 56.5 from the screen's right (34 + (125 - 80) / 2), its
+// bottom 20 from the screen's bottom ((120 - 80) / 2).
+static const CGFloat ClassicRightBaseRight = 56.5;
+static const CGFloat ClassicRightBaseBottom = 20;
 static const CGFloat ClassicMenuBottom = 20;
 static const CGFloat ClassicMenuMargin = 5;
 // Each grid button's centre in the classic layout, by button index (a, b, c,
@@ -937,17 +942,24 @@ static SDL_JoystickID virtualJoystickID = -1;
     }
 
     // The sticks: the left one beside the d-pad, level with its top; the
-    // right one in the bottom right corner (ClassicRightStick), its bottom at
-    // the screen's (here, at the safe area's). Each takes touches across its
-    // whole view but draws only its middle two thirds (AnalogJoystickView),
-    // as on Android.
+    // right one in the bottom right corner (ClassicRightStick). Each takes
+    // touches across its whole view but draws only its middle two thirds
+    // (AnalogJoystickView), as on Android. The right one's drawn base is
+    // where Android draws it, or at the safe area's edge
+    // (ClassicRightBaseRight/Bottom, EdgeDistance); its view reaches past
+    // that by a sixth, toward the screen's edges, as Android's does. Keeping
+    // the whole view inside the safe area instead lifted it into the attack
+    // buttons' reach on an iPad (its top 20 higher than Android's, over the
+    // bottom of MK) and put its base 28 further in than Android's on an
+    // iPhone.
     [self placeView:self.leftJoystickView
              centre:CGPointMake(dpadLeft + ClassicDPad + ClassicStickGap + ClassicStick / 2.0,
                                 bottom - ClassicDPad + ClassicStick / 2.0)
                size:ClassicStick];
+    CGFloat baseRadius = ClassicRightStick / 3.0;
     [self placeView:self.rightJoystickView
-             centre:CGPointMake(CGRectGetMaxX(screen) - EdgeDistance(ClassicStickGap, in.right) - ClassicStick / 2.0,
-                                CGRectGetMaxY(screen) - EdgeDistance(0, in.bottom) - ClassicRightStick / 2.0)
+             centre:CGPointMake(CGRectGetMaxX(screen) - EdgeDistance(ClassicRightBaseRight, in.right) - baseRadius,
+                                CGRectGetMaxY(screen) - EdgeDistance(ClassicRightBaseBottom, in.bottom) - baseRadius)
                size:ClassicRightStick];
 }
 
