@@ -14,6 +14,10 @@ in (as the iOS app does), and reports any element more than half a point
 off. buttons and start-slot are the test screenpack's [Touch Controls]
 buttons and start.slot (default: a,b,c,x,y,z,s,m and d, as run.sh writes).
 
+Lines before the first line of another layout are the app's startup
+default, drawn before the game sent the screenpack's buttons and layout,
+and are skipped.
+
 Exit status: 0 when every classic and grid line matched (or there were
 none: then it says so), 1 otherwise.
 """
@@ -124,12 +128,19 @@ def main():
     slot = (sys.argv[3] if len(sys.argv) > 3 else 'd') or None
     # The last line for each layout and screen: the game sends its button
     # set and the layout one after the other, so a layout's first lines can
-    # still show the previous set.
+    # still show the previous set. Lines before the first one of another
+    # layout are skipped: the app draws its own default (classic, every
+    # button) at startup, before the game has sent the screenpack's buttons
+    # and layout (the test screenpack's is vewlix).
     last = {}
+    started = False
     with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
         for line in f:
             p = parse(line)
-            if p and p[0] in ('classic', 'grid'):
+            if not p:
+                continue
+            started = started or p[0] not in ('classic', 'grid')
+            if started and p[0] in ('classic', 'grid'):
                 last[p[:4]] = p[4]
     checked, bad = 0, 0
     for (layout, w, h, safe), drawn in last.items():
@@ -152,7 +163,7 @@ def main():
         else:
             print('ok %s: as on Android' % desc)
     if checked == 0:
-        print('no classic or grid layout lines in the log')
+        print('no classic or grid layout lines in the log (after the game sent its layout)')
         return 0
     return 1 if bad else 0
 
