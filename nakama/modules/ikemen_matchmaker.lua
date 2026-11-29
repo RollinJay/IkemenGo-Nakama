@@ -26,6 +26,14 @@ local match_rules = require("ikemen_match_rules")
 -- ranked session always puts the server's rules in the session. Unranked
 -- tickets get the default set fields, so that casual players are not split
 -- by the ranked settings of their games.
+--
+-- Unranked tickets may carry the player's quick match rules (qm_* numeric
+-- properties, qm_client, qm_rules, and query clauses that keep away tickets
+-- with other values: src/netplay_quickmatch.go); they pass through
+-- untouched, so that players meet only players whose rules agree. A ticket
+-- of an older game (no qm_client) gets a clause that keeps away tickets
+-- with rules (qm_rules), which it would not play by. Ranked tickets lose
+-- them: a ranked set is played by the server's rules.
 
 -- The Elo window of ranked tickets. The ratings themselves, and the rating
 -- a new player starts with, are ikemen_rating.lua's.
@@ -52,6 +60,27 @@ local function without_ranked_clauses(query)
     return query
 end
 
+-- The query without its quick match clauses (properties.qm_*, with or
+-- without + or -).
+local function without_quick_match_clauses(query)
+    query = tostring(query or "")
+    query = query:gsub("[%+%-]?properties%.qm_[%w_]+:%S*", "")
+    query = query:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    return query
+end
+
+-- A ranked ticket without quick match rules.
+local function strip_quick_match(add)
+    for _, props in ipairs({ add.string_properties, add.numeric_properties }) do
+        for key in pairs(props) do
+            if string.sub(key, 1, 3) == "qm_" then
+                props[key] = nil
+            end
+        end
+    end
+    add.query = without_quick_match_clauses(add.query)
+end
+
 -- The ticket's ranked properties: the server's rules for ranked tickets,
 -- the default set fields for the others.
 local function set_rule_properties(context, add)
@@ -67,8 +96,16 @@ local function set_rule_properties(context, add)
         props.ranked_best_of = tostring(match_rules.DEFAULT.best_of)
         props.ranked_switch_sides = "false"
         props.ranked_winner_keeps_selection = "false"
+        if props.qm_client == nil then
+            -- An older game, which would host a quick match by its own
+            -- options: kept away from players who chose rules (qm_rules).
+            -- Their own query asks for qm_client, but Nakama may check only
+            -- the older game's query (matchmaker.rev_precision false).
+            add.query = (add.query == "" and "" or add.query .. " ") .. "-properties.qm_rules:1"
+        end
         return
     end
+    strip_quick_match(add)
     local rules = match_rules.ranked(context, props.game)
     for key, value in pairs(match_rules.ticket_properties(rules)) do
         props[key] = value

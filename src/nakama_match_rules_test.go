@@ -124,7 +124,7 @@ check(add.string_properties.ranked_best_of == "5" and add.string_properties.rank
 
 -- Unranked: the default set fields, no rules, no generation; the casual
 -- pool is not split by players' ranked options.
-add = ticket({ mode = "unranked", game = "g", ranked_best_of = "9", ranked_switch_sides = "true", ranked_client = "2" },
+add = ticket({ mode = "unranked", game = "g", ranked_best_of = "9", ranked_switch_sides = "true", ranked_client = "2", qm_client = "1" },
     "+properties.game:g +properties.mode:unranked +properties.ranked_best_of:9 +properties.ranked_switch_sides:true")
 p = add.string_properties
 check(p.ranked_best_of == "3" and p.ranked_switch_sides == "false" and p.ranked_rules == nil and p.ranked_gen == nil, "unranked properties")

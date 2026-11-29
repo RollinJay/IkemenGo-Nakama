@@ -173,6 +173,9 @@ type NakamaPairing struct {
 	MatchID    string
 	PeerUserID string
 	Host       bool
+	// Rules are a quick match's rules, from the two matched tickets
+	// (quickMatchRulesOf): nil for a ranked session and a lobby pairing.
+	Rules *NetplayMatchRules
 }
 
 type NakamaMatchData struct {
@@ -200,6 +203,10 @@ type NakamaMatchmakerRequest struct {
 	RankedBestOf               int
 	RankedSwitchSides          bool
 	RankedWinnerKeepsSelection bool
+	// QuickMatchRules are the player's casual rules for an unranked search
+	// (netplay_quickmatch.go); a rule not set is Any. Ranked tickets carry
+	// the server's rules instead.
+	QuickMatchRules NetplayMatchRules
 }
 
 type NakamaLobbyConfig struct {
@@ -899,7 +906,7 @@ func matchmakerPairing(m *NakamaMatchmakerMatched) *NakamaPairing {
 		return nil
 	}
 	selfSession := m.Self.Presence.SessionID
-	pairing := &NakamaPairing{MatchID: m.MatchID, Host: m.Users[0].Presence.SessionID == selfSession}
+	pairing := &NakamaPairing{MatchID: m.MatchID, Host: m.Users[0].Presence.SessionID == selfSession, Rules: quickMatchRulesOf(m)}
 	for _, u := range m.Users {
 		if u.Presence.SessionID != selfSession {
 			pairing.PeerUserID = u.Presence.UserID
@@ -1152,6 +1159,21 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 	// Not in the query: a server with ikemen_match_rules.lua pairs ranked
 	// tickets by it (ranked_gen), an older one ignores it.
 	stringsProps["ranked_client"] = rankedClientGeneration
+	if req.Mode != "ranked" {
+		// The player's quick match rules (netplay_quickmatch.go); qm_client
+		// says this game plays by them, and is in the query only of a
+		// ticket with rules, which qm_rules marks (a server with
+		// ikemen_matchmaker.lua keeps older games away from it).
+		stringsProps["qm_client"] = quickMatchClientVersion
+		props, query := quickMatchTicket(req.QuickMatchRules)
+		for key, value := range props {
+			numericProps[key] = value
+		}
+		if len(props) > 0 {
+			stringsProps["qm_rules"] = quickMatchClientVersion
+		}
+		queryParts = append(queryParts, query...)
+	}
 	if err := n.sendEnvelope("matchmaker_add", map[string]any{
 		"query":              strings.Join(queryParts, " "),
 		"min_count":          req.MinCount,

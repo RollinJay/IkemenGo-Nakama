@@ -4972,6 +4972,7 @@ func systemScriptInit(l *lua.LState) {
 		}{
 			{"browser.menu.itemname.", []string{"lobby_info", "browser", "menu"}},
 			{"settings.menu.itemname.", []string{"lobby_info", "settings", "menu"}},
+			{"matchsettings.menu.itemname.", []string{"lobby_info", "matchsettings", "menu"}},
 			{"room.menu.itemname.", []string{"lobby_info", "room", "menu"}},
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
 		} {

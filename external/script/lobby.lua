@@ -114,6 +114,29 @@ lobby.session = L
 -- ---------------------------------------------------------------------------
 -- Helpers
 
+-- Where the player's lobby choices are kept: WATCH AUTO / OFF and the match
+-- settings' last rules.
+lobby.prefsPath = 'save/lobby.json'
+local prefs = nil
+
+local function loadPrefs()
+	if prefs == nil then
+		prefs = {}
+		local ok, t = pcall(jsonDecode, lobby.prefsPath)
+		if ok and type(t) == 'table' then
+			prefs = t
+		end
+	end
+	return prefs
+end
+
+local function savePrefs()
+	local ok, err = pcall(jsonEncode, loadPrefs(), lobby.prefsPath)
+	if not ok then
+		print('Lobby: ' .. tostring(err))
+	end
+end
+
 -- Screenpack texts write a line break as \n, which the engine decodes when it
 -- draws a text. The lobby draws its texts as given (drawText), so that a "\n"
 -- a player types in a name, lobby name or chat message stays two characters
@@ -995,28 +1018,22 @@ local function cycle(name, s, dir)
 	return true
 end
 
--- Lobby settings. mode is 'create' or 'edit'. Returns the chosen settings,
--- or nil when cancelled. tick() runs every frame (the room keeps playing)
--- and may return true to close the screen.
-function lobby.f_settings(mode, current, tick)
+-- A settings screen (lobby settings, match settings): menu (a menu of
+-- [Lobby Info], drawn in settings.menu's style), o.value(name) the value
+-- shown beside an item, changed with left/right (o.cycle(name, dir), true
+-- when it changed) or with confirm. o.select(name) handles confirm first:
+-- 'done' or 'back' close the screen (it returns true, or nil), 'edited'
+-- (after a text entry) rebuilds the menu; nil leaves the press to o.cycle.
+-- o.include(name) and o.display(name, text) filter and rename items. tick()
+-- runs every frame and may return true to close the screen (nil). Drawn
+-- with settings.*: panels, title (o.title) and info (o.info(name)).
+local function settingsScreen(menu, o)
 	local si = info().settings
-	local menu = si.menu
-	local s = copy(current)
-	local v = info().valuename or {}
 	local m = newMenu(menu)
 	local function rebuild()
-		setMenuItems(m, menuItems(menu, function(name)
-			if name == 'maxgames' then
-				return s.format == 'winner_stays_on'
-			end
-			return true
-		end, function(name, text)
-			if name == 'confirm' and mode == 'edit' and (v.apply or '') ~= '' then
-				return v.apply
-			end
-		end))
+		setMenuItems(m, menuItems(menu, o.include, o.display))
 		for _, it in ipairs(m.items) do
-			it.vardisplay = settingValue(it.itemname, s)
+			it.vardisplay = o.value(it.itemname)
 		end
 	end
 	rebuild()
@@ -1024,7 +1041,7 @@ function lobby.f_settings(mode, current, tick)
 	local guard = lobby.inputGuardFrames
 	resetKey()
 	while true do
-		if tick ~= nil and tick() then
+		if o.tick ~= nil and o.tick() then
 			return nil
 		end
 		local name = m.items[m.item] and m.items[m.item].itemname or ''
@@ -1041,29 +1058,22 @@ function lobby.f_settings(mode, current, tick)
 		elseif addPressed or subtractPressed then
 			-- getInput consumes a press, so each key is read once per frame.
 			local dir = addPressed and 1 or -1
-			if cycle(name, s, dir) then
+			if o.cycle(name, dir) then
 				snd(info().cursor.move.snd)
 				rebuild()
 			end
 		elseif pressed(menu.done.key) then
-			if name == 'confirm' then
+			local r = o.select(name)
+			if r == 'done' then
 				snd(info().cursor.done.snd)
-				if s.name == nil or s.name == '' then
-					s.name = myName()
-				end
-				return s
-			elseif name == 'back' then
+				return true
+			elseif r == 'back' then
 				snd(info().cancel.snd)
 				return nil
-			elseif name == 'name' or name == 'comment' then
-				snd(info().cursor.done.snd)
-				local text = lobby.f_input(name, s[name], name == 'name' and 24 or 40, tick)
-				if text ~= nil then
-					s[name] = text
-				end
+			elseif r == 'edited' then
 				rebuild()
 				guard = lobby.inputGuardFrames
-			elseif cycle(name, s, 1) then
+			elseif o.cycle(name, 1) then
 				snd(info().cursor.move.snd)
 				rebuild()
 			end
@@ -1072,13 +1082,278 @@ function lobby.f_settings(mode, current, tick)
 		end
 		drawBackground()
 		drawPanels(si.panel)
-		drawText(si.title, si.title.text ~= nil and si.title.text[mode] or '')
+		drawText(si.title, o.title or '')
 		menuDraw(m)
-		local infoText = si.info.text ~= nil and si.info.text[m.items[m.item] and m.items[m.item].itemname or ''] or ''
-		drawText(si.info, infoText)
+		drawText(si.info, o.info(m.items[m.item] and m.items[m.item].itemname or '') or '')
 		drawForeground()
 		refresh()
 	end
+end
+
+-- Lobby settings. mode is 'create' or 'edit'. Returns the chosen settings,
+-- or nil when cancelled. tick() runs every frame (the room keeps playing)
+-- and may return true to close the screen.
+function lobby.f_settings(mode, current, tick)
+	local si = info().settings
+	local s = copy(current)
+	local v = info().valuename or {}
+	local done = settingsScreen(si.menu, {
+		title = si.title.text ~= nil and si.title.text[mode] or '',
+		tick = tick,
+		include = function(name)
+			if name == 'maxgames' then
+				return s.format == 'winner_stays_on'
+			end
+			return true
+		end,
+		display = function(name, text)
+			if name == 'confirm' and mode == 'edit' and (v.apply or '') ~= '' then
+				return v.apply
+			end
+		end,
+		value = function(name)
+			return settingValue(name, s)
+		end,
+		cycle = function(name, dir)
+			return cycle(name, s, dir)
+		end,
+		select = function(name)
+			if name == 'confirm' then
+				if s.name == nil or s.name == '' then
+					s.name = myName()
+				end
+				return 'done'
+			elseif name == 'back' then
+				return 'back'
+			elseif name == 'name' or name == 'comment' then
+				snd(info().cursor.done.snd)
+				local text = lobby.f_input(name, s[name], name == 'name' and 24 or 40, tick)
+				if text ~= nil then
+					s[name] = text
+				end
+				return 'edited'
+			end
+			return nil
+		end,
+		info = function(name)
+			return si.info.text ~= nil and si.info.text[name] or ''
+		end,
+	})
+	if done then
+		return s
+	end
+	return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Match settings: the casual rules of a P2P game this player hosts, or of a
+-- quick match search (nakama/README.md, Quick match rules). The rules are
+-- those of NetplayMatchRules (src/netplay_rules.go), by their keys.
+
+-- Menu item -> rule key, and the values each rule offers after its first,
+-- not-set value (DEFAULT on the host's screen, ANY on the quick match's).
+lobby.matchRuleItems = {
+	rounds = 'rounds', time = 'time', life = 'life', speed = 'game_speed',
+	draws = 'max_draw_games', autoguard = 'auto_guard',
+	guardbreak = 'guard_break', dizzy = 'dizzy', redlife = 'red_life',
+}
+lobby.matchChoices = {
+	rounds = {1, 2, 3, 4, 5},
+	time = {30, 45, 60, 90, 99, -1},
+	life = {50, 75, 100, 125, 150, 200},
+	game_speed = {-3, -2, -1, 0, 1, 2, 3},
+	max_draw_games = {0, 1, 2, 3},
+	auto_guard = {false, true},
+	guard_break = {false, true},
+	dizzy = {false, true},
+	red_life = {false, true},
+}
+
+-- The rules from t that are rules (by key) with a value of the right kind;
+-- anything else is dropped (a hand-edited save/lobby.json).
+function lobby.f_cleanRules(t)
+	local out = {}
+	if type(t) ~= 'table' then
+		return out
+	end
+	for _, key in pairs(lobby.matchRuleItems) do
+		local v = t[key]
+		local list = lobby.matchChoices[key]
+		if type(list[1]) == 'boolean' then
+			if type(v) == 'boolean' then
+				out[key] = v
+			end
+		elseif type(v) == 'number' then
+			out[key] = v
+		end
+	end
+	return out
+end
+
+-- Changes rule key of rules by dir steps: not set, then the choices in
+-- order, round again. A value not among the choices (from the command line
+-- or a save) moves to the choice after it.
+function lobby.f_cycleRule(rules, key, dir)
+	local list = lobby.matchChoices[key]
+	if list == nil then
+		return false
+	end
+	-- The value's place: 0 when not set, i for choice i, i - 0.5 just before
+	-- the first larger choice i (past the end when there is none).
+	local pos = 0
+	local v = rules[key]
+	if v ~= nil then
+		pos = #list + 0.5
+		for i, c in ipairs(list) do
+			if c == v then
+				pos = i
+				break
+			end
+		end
+		if pos > #list and type(v) == 'number' then
+			for i, c in ipairs(list) do
+				if c > v then
+					pos = i - 0.5
+					break
+				end
+			end
+		end
+	end
+	local index
+	if dir > 0 then
+		index = math.floor(pos) + 1
+	else
+		index = math.ceil(pos) - 1
+	end
+	index = index % (#list + 1)
+	if index == 0 then
+		rules[key] = nil
+	else
+		rules[key] = list[index]
+	end
+	return true
+end
+
+-- A rule's value as the screen shows it.
+function lobby.f_ruleText(key, value)
+	local v = info().valuename or {}
+	if value == nil then
+		return ''
+	elseif type(value) == 'boolean' then
+		return value and (v.on or 'ON') or (v.off or 'OFF')
+	elseif key == 'time' then
+		if value < 0 then
+			return v.infinite
+		end
+		return fmt(v.time, value)
+	elseif key == 'life' then
+		return fmt(v.life or '%d%%', value)
+	elseif key == 'game_speed' then
+		if value > 0 then
+			return fmt(v.fast or 'FAST %d', value)
+		elseif value < 0 then
+			return fmt(v.slow or 'SLOW %d', -value)
+		end
+		return v.normal or 'NORMAL'
+	elseif key == 'max_draw_games' then
+		return fmt(v.draws or '%d', value)
+	end
+	return fmt(v.rounds or '%d', value)
+end
+
+-- The match settings' last choices, by mode ('host', 'quickmatch'): kept for
+-- the session and in save/lobby.json.
+function lobby.f_lastMatchRules(mode)
+	local p = loadPrefs()
+	return lobby.f_cleanRules(type(p.match_rules) == 'table' and p.match_rules[mode] or nil)
+end
+
+function lobby.f_saveMatchRules(mode, rules)
+	local p = loadPrefs()
+	if type(p.match_rules) ~= 'table' then
+		p.match_rules = {}
+	end
+	p.match_rules[mode] = lobby.f_cleanRules(rules)
+	savePrefs()
+end
+
+-- True when the screenpack shows the match settings (it has the confirm
+-- item; an empty matchsettings.menu.itemname.confirm turns them off).
+function lobby.f_matchSettingsShown()
+	local ms = info() ~= nil and info().matchsettings or nil
+	return ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
+		and info().settings ~= nil and info().settings.menu ~= nil
+end
+
+-- The match settings screen: mode is 'host' (a P2P game this player hosts:
+-- not set is the host's own options) or 'quickmatch' (a quick match search:
+-- not set is Any). Returns the chosen rules ({rounds = 2, ...}, the rules
+-- set), or nil when the player went back. Without the screen (turned off by
+-- the screenpack) returns {} at once: the host's options, Any.
+function lobby.f_matchSettings(mode)
+	if not lobby.f_matchSettingsShown() then
+		return {}
+	end
+	local si = info().settings
+	local ms = info().matchsettings
+	local v = info().valuename or {}
+	-- The lobby settings' menu (fonts, positions, cursor, keys) with the
+	-- match settings' items.
+	local menu = copy(si.menu)
+	menu.itemname = ms.menu.itemname
+	menu.itemname_order = ms.menu.itemname_order
+	local rules = lobby.f_lastMatchRules(mode)
+	local own = lobby.f_hostRules()
+	local function unset(key)
+		if mode == 'host' then
+			local text = lobby.f_ruleText(key, own[key])
+			if text ~= '' and (v.defaultvalue or '') ~= '' then
+				return fmt(v.defaultvalue, text)
+			end
+			return v.default or 'DEFAULT'
+		end
+		return v.any or 'ANY'
+	end
+	local done = settingsScreen(menu, {
+		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text[mode] or '',
+		value = function(name)
+			local key = lobby.matchRuleItems[name]
+			if key == nil then
+				return nil
+			elseif rules[key] == nil then
+				return unset(key)
+			end
+			return lobby.f_ruleText(key, rules[key])
+		end,
+		cycle = function(name, dir)
+			local key = lobby.matchRuleItems[name]
+			return key ~= nil and lobby.f_cycleRule(rules, key, dir)
+		end,
+		select = function(name)
+			if name == 'confirm' then
+				return 'done'
+			elseif name == 'back' then
+				return 'back'
+			end
+			return nil
+		end,
+		info = function(name)
+			local t = ms.info ~= nil and ms.info.text or {}
+			local text = t[name] or ''
+			local extra = lobby.matchRuleItems[name] ~= nil and t[mode == 'host' and 'default' or 'any'] or ''
+			if text ~= '' and extra ~= '' then
+				return text .. '\n' .. extra
+			end
+			return text .. extra
+		end,
+	})
+	esc(false)
+	resetKey()
+	if not done then
+		return nil
+	end
+	lobby.f_saveMatchRules(mode, rules)
+	return lobby.f_cleanRules(rules)
 end
 
 -- ---------------------------------------------------------------------------
@@ -2380,21 +2655,6 @@ end
 -- rs.request and ends the watch (stopWatching), and the room loop runs it
 -- once launchFight has returned.
 
--- Where WATCH AUTO / OFF is kept.
-lobby.prefsPath = 'save/lobby.json'
-local prefs = nil
-
-local function loadPrefs()
-	if prefs == nil then
-		prefs = {}
-		local ok, t = pcall(jsonDecode, lobby.prefsPath)
-		if ok and type(t) == 'table' then
-			prefs = t
-		end
-	end
-	return prefs
-end
-
 -- True when matches are watched automatically (WATCH AUTO, the default).
 function lobby.f_autoWatch()
 	return loadPrefs().autowatch ~= 'off'
@@ -2402,10 +2662,7 @@ end
 
 function lobby.f_setAutoWatch(on)
 	loadPrefs().autowatch = on and 'auto' or 'off'
-	local ok, err = pcall(jsonEncode, prefs, lobby.prefsPath)
-	if not ok then
-		print('Lobby: ' .. tostring(err))
-	end
+	savePrefs()
 end
 
 -- The match window in [Lobby Info] coordinates (x, y, width, height), or

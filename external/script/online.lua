@@ -242,14 +242,22 @@ end
 
 -- Queues for a 1v1 match ('unranked' or 'ranked') and waits until the
 -- matchmaker has paired this client and it has joined the pairing's match.
-function online.f_findMatch(mode, interactive)
+-- rules: the quick match rules of an unranked search ({rounds = 2, ...};
+-- a rule left out is Any), which the ticket carries: the matchmaker pairs
+-- only players whose rules agree (src/netplay_quickmatch.go).
+function online.f_findMatch(mode, interactive, rules)
 	online.f_leave()
 	nakama.clearError()
 	searchMode = mode or 'unranked'
 	if searchMode == 'ranked' then
 		requestRating()
 	end
-	local ok = pcall(nakama.matchmake, mode or 'unranked')
+	local ok
+	if searchMode ~= 'ranked' and type(rules) == 'table' and next(rules) ~= nil then
+		ok = pcall(nakama.matchmake, searchMode, {rules = rules})
+	else
+		ok = pcall(nakama.matchmake, searchMode)
+	end
 	if not ok then
 		return false
 	end
@@ -335,12 +343,14 @@ end
 -- Matchmaking through to a connected netplay session. Returns true, or false
 -- and a reason key: 'service', 'match', 'p2p', 'p2p_old', 'session_failed'
 -- or 'cancel'.
-function online.f_connect(mode, interactive)
+-- rules are the player's quick match rules (an unranked search only:
+-- lobby.f_matchSettings, or the command line's -rounds, -time and -draws).
+function online.f_connect(mode, interactive, rules)
 	online.matchMode = mode
 	if not online.f_ensureConnected(interactive) then
 		return false, 'service'
 	end
-	local found, r = online.f_findMatch(mode, interactive)
+	local found, r = online.f_findMatch(mode, interactive, rules)
 	if not found then
 		return false, r == 'cancel' and 'cancel' or 'match'
 	end
@@ -755,16 +765,43 @@ function online.f_clearMatchContext()
 	end
 end
 
+-- The rules a matchmade session is played by, for setNetplayMatchRules
+-- before synchronize(): a quick match's, from both players' tickets
+-- (status().match_rules; an empty table plays by the host's options).
+-- fallback is used when the pairing has none (a ranked session, whose
+-- server rules apply anyway).
+function online.f_sessionRules(fallback)
+	local r = status().match_rules
+	if type(r) == 'table' then
+		return r
+	end
+	return fallback or {}
+end
+
 -- Title menu item: matchmaking, then the same netplay menu Host Game and
 -- Join Game lead to. enterMenu and showWarning are main.lua's local helpers.
+-- A quick match ('unranked') first shows the match settings
+-- (lobby.f_matchSettings): the rules the player searches with; going back
+-- from them returns to the menu. A ranked match plays by the server's rules.
 function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 	main.f_waitForPreloads(true)
 	local doneSnd = motif[main.group].cursor.done.snd[t[item].itemname] or motif[main.group].cursor.done.snd.default
 	sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 	hook.run("main.t_itemname", t, item)
-	local ok, reason = online.f_connect(mode, true)
+	local rules = nil
+	if mode ~= 'ranked' and lobby ~= nil and lobby.f_matchSettings ~= nil and not main.f_menuPathSelected(t[item].itemname) then
+		rules = lobby.f_matchSettings('quickmatch')
+		if rules == nil then
+			esc(false)
+			return nil
+		end
+	end
+	local ok, reason = online.f_connect(mode, true, rules)
 	if ok then
 		online.f_setMatchNames()
+		if mode ~= 'ranked' and setNetplayMatchRules ~= nil then
+			setNetplayMatchRules(online.f_sessionRules(), 'quick match')
+		end
 		if synchronize() then
 			enterMenu()
 		end

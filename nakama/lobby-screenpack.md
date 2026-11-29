@@ -90,6 +90,25 @@ Lobby settings creates a lobby (title `settings.title.text.create`) or, for the 
 
 The host opens this screen from the room menu while no match is being played or shown and, in the tournament formats, while no tournament is running. The room keeps running behind it: the screen closes by itself when this player's match starts or the room closes.
 
+### Match settings
+
+The match settings screen comes before a quick match search (title menu item `onlinematch`, title `matchsettings.title.text.quickmatch`) and before hosting a host/join netplay game (`serverhost`, title `matchsettings.title.text.host`): the casual rules both players play by. It is not a lobby screen, but it is drawn in the lobby settings' style, with `settings.panel`, the fonts and positions of `settings.title`, `settings.menu` and `settings.info`, and `settings.menu`'s cursor and keys; only its texts are its own (`matchsettings.*`). A screenpack that styles lobby settings styles this screen too.
+
+| Item | Rule | Values offered |
+|---|---|---|
+| `rounds` | Rounds to win a match | Not set, 1 to 5 |
+| `time` | Round time in seconds | Not set, 30, 45, 60, 90, 99, no limit |
+| `life` | Life in percent | Not set, 50, 75, 100, 125, 150, 200 |
+| `speed` | Game speed | Not set, slow 3 to fast 3 |
+| `draws` | Draw games before a match ends in a draw | Not set, 0 to 3 |
+| `autoguard`, `guardbreak`, `dizzy`, `redlife` | The game options of those names | Not set, off, on |
+| `confirm` | Starts: hosts the game, or searches | |
+| `back` | Back to the title menu | |
+
+On the host's screen "not set" is **Default**, the host's own option, shown as `valuename.defaultvalue` (`DEFAULT (%s)`, with the option's value). On the quick match's it is **Any** (`valuename.any`): the player meets players whatever their value, and plays theirs (a rule both players leave at Any uses the host's option); players with different values never meet (see [README.md, Quick match rules](README.md#quick-match-rules)). The line at the bottom is `matchsettings.info.text.<item>`, with `matchsettings.info.text.default` (host) or `matchsettings.info.text.any` (quick match) under a rule's text. The screen remembers the last choices of each in `save/lobby.json`. Ranked matches have no screen (the server's rules apply), nor has joining a host/join game (the host decides), nor the command line (`-ip`, `-nakama-match` and a `-menu` path that ends on either item start at once).
+
+An empty name hides an item. An empty `matchsettings.menu.itemname.confirm` turns the screen off: both items then start at once, with the host's options, as before the screen. The value lists come from `lobby.matchChoices` (see [Script hooks and tunables](#script-hooks-and-tunables)).
+
 ### Lobby room
 
 The room shows:
@@ -217,6 +236,8 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `apply` | The confirm item while editing an existing lobby. |
 | `off` | Spectators off. |
 | `size`, `maxgames`, `rounds`, `time`, `interval`, `watch` | Setting values (%d). |
+| `on`, `off`, `life` (%d), `normal`, `slow` (%d), `fast` (%d), `draws` (%d) | Match settings values: on/off rules, life in percent, game speed, draw games. |
+| `defaultvalue` | A match setting left to the host's own option, with its value (%s). |
 | `streak_rule` (%d), `rounds_rule` (%d), `time_rule` (%d), `infinite_rule`, `single_rule`, `random_rule`, `private_rule`, `nowatch_rule`, `separator` | Parts of the rules summary. |
 
 The rules summary is the format's name (with `streak_rule` added for winner stays), followed by `rounds_rule` when rounds are set, `time_rule` or `infinite_rule` when the round time is set, and `single_rule`, `random_rule`, `private_rule` and `nowatch_rule` (spectators off) when those settings apply. The room header joins the parts with `separator` and a space (for example `WINNER STAYS (3), FIRST TO 2, 99 SEC`); the lobby search details put each part on its own line. `separator` and a space also join the names in `room.status.text.finishedtie`.
@@ -258,6 +279,15 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 | `settings.title.text.create`, `settings.title.text.edit` | text map | Title when creating and when editing. |
 | `settings.menu` | menu | Items as listed under [Lobby settings](#lobby-settings); `item.value` shows each value; `add.key` and `subtract.key` change it. |
 | `settings.info.text.<item>` | text map | Description of the highlighted item. |
+
+### Match settings
+
+| Key | Type | Meaning |
+|---|---|---|
+| `matchsettings.title.text.host`, `matchsettings.title.text.quickmatch` | text | Title before hosting and before a quick match search, drawn with `settings.title`'s font. |
+| `matchsettings.menu.itemname.<item>` | | Items as listed under [Match settings](#match-settings), in the lobby settings' menu style (`settings.menu`). An empty `confirm` turns the screen off. |
+| `matchsettings.info.text.<item>` | | Description of the highlighted item, drawn with `settings.info`'s font. |
+| `matchsettings.info.text.default`, `matchsettings.info.text.any` | | Under a rule's description: what not set means on the host's screen and on the quick match's. |
 
 ### Lobby room: header and menus
 
@@ -467,6 +497,7 @@ room.slot.ping.level.4.spr = 720, 4
 | Field | Default | Meaning |
 |---|---|---|
 | `lobby.choices.<item>` | see [Lobby settings](#lobby-settings) | Values offered for each settings item. The server accepts size 2–8, max games 1–99, rounds 0–9, round time 10–999 seconds (0 default, -1 no limit), interval 3–30 seconds and spectators 0–10 seconds (0 off). |
+| `lobby.matchChoices.<rule>` | see [Match settings](#match-settings) | Values offered for each match settings rule after not set (by rule key: `rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`); `lobby.matchRuleItems` maps the items to the keys. The game clamps values as the ranked rules are (rounds 1–10, time 10–999 or -1, life 10–300, speed -9–9, draws -1–10). |
 | `lobby.defaultSettings` | queue, 8 players, spectators 3 seconds | Settings a new lobby starts from. After the first lobby, lobby settings starts from the last settings used. |
 | `lobby.requestFrames` | 720 | Frames to wait for the server before giving up. |
 | `lobby.pingInterval` | 180 | Frames between round-trip measurements. |

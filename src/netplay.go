@@ -2292,6 +2292,13 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 			s.sessionWarning = "The other game does not play by the server's ranked rules:\n" + strings.Join(diff, "\n")
 			rankedRulesErr = Error(s.sessionWarning)
 		}
+	} else if !rules.Empty() {
+		// A casual session's rules (a quick match's, a lobby's) that the
+		// host does not apply: an older host plays by its own options, as
+		// both games then do. For the log only.
+		if diff := rules.differences(&s.cfg, hostPayload.Host); len(diff) > 0 {
+			log.Printf("Netplay sync config: the host does not apply the %s rules (an older game?): %s", rulesSource, strings.Join(diff, ", "))
+		}
 	}
 
 	guestPayload := SyncHandshake{

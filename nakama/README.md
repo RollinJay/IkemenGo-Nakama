@@ -210,6 +210,12 @@ nakama.on("notification", function(event, data) end)
 
 nakama.matchmake("ranked", 1000, 100)
 nakama.matchmake("unranked")
+-- A quick match with the player's rules (each optional; a rule left out is
+-- Any): see Quick match rules. Ranked searches ignore them.
+nakama.matchmake("unranked", {rules = {rounds = 2, time = -1, auto_guard = false}})
+-- nakama.status().match_rules: once a quick match is paired, the rules the
+-- session plays by, from both players' tickets (an empty table: the host's
+-- own options). nil for a ranked session and a lobby pairing.
 
 -- Lobbies: the settings, state, events and commands are described under Lobbies.
 nakama.createLobby({
@@ -417,6 +423,20 @@ The router is asked with PCP and NAT-PMP first, and with UPnP only when neither 
 2. When the matchmaker pairs the player, the engine joins the pairing's match. Both players start `nakama.startP2P` and wait for the handshake.
 3. `nakama.enterNetPlay()` starts the netplay session over the P2P socket. The first user in the matchmaker's result hosts; Nakama sends the same order to both players.
 4. From `connected()` on, the flow is the one Host Game and Join Game use: `synchronize()`, then the netplay menu. When the session ends, the player leaves the match and the P2P socket closes.
+
+### Quick match rules
+
+Before a quick match search (the `onlinematch` menu item), the match settings screen asks the player for the rules they want to play by: rounds to win, round time, life, game speed, draw games, auto-guard, guard break, dizzy and red life (the screen is described in [lobby-screenpack.md, Match settings](lobby-screenpack.md#match-settings)). Each rule is **Any** (the default) or a value. The screen remembers the last choices (`save/lobby.json`). Ranked searches have no such screen: ranked play follows the server's rules (see [Ranked rules](#ranked-rules)). The command line's `-nakama-match unranked` uses `-rounds`, `-time` and `-draws` as the player's rules, without the screen.
+
+How the rules find players who agree, and reach both games:
+
+1. The ticket carries each rule the player set as a numeric property, `qm_<rule>` (`qm_rounds`, `qm_time`, `qm_life`, `qm_game_speed`, `qm_max_draw_games`, `qm_auto_guard`, `qm_guard_break`, `qm_dizzy`, `qm_red_life`; on/off as 1 or 0; values clamped as the ranked rules are), and its query keeps away tickets with another value of that rule: `-properties.qm_rounds:<2 -properties.qm_rounds:>2`. A ticket without the property (Any, or an older game) is not kept away, so a player with Any meets players with any values. Two tickets with different values each keep the other away, so they never meet, whichever ticket's query Nakama checks (its `matchmaker.rev_precision` is false by default, which may check only one).
+2. Every ticket of this game carries `qm_client = 1` (it plays by these rules); a ticket with rules also carries `qm_rules = 1` and asks for `+properties.qm_client:1`. As an older game's query accepts any ticket, the `MatchmakerAdd` hook adds `-properties.qm_rules:1` to the query of a ticket without `qm_client`, so an older game, which would host by its own options, does not meet a player who chose rules. It passes the `qm_*` properties and clauses of unranked tickets on untouched, and takes them out of ranked tickets.
+3. When two tickets are matched, both games work out the session's rules from them (`quickMatchRulesOf` in `src/netplay_quickmatch.go`): a rule one player set is played by that value, a rule both left at Any by the host's own option. Should two different values ever meet, the first ticket's value wins (its player hosts). `nakama.status().match_rules` gives the result, and `online.lua` hands it to `setNetplayMatchRules(rules, 'quick match')` before `synchronize()`, so the host sends the rules in place of its options and both games play by them. A guest whose host does not apply them (an older game) logs it and plays by the host's settings.
+
+On an older server (without this hook), tickets keep their `qm_*` properties and clauses, so players with different values still never meet; a player with rules may then meet an older game, which hosts by its own options when it is the first player. An older game on a new server meets players with Any only.
+
+The old host/join P2P has the same screen before hosting (the `serverhost` menu item), where each rule is **Default** (the host's own option) or a value; the host's choices go through `setNetplayMatchRules(rules, 'host menu')` and both players play by them. Joining has no screen: the host decides. `-ip` on the command line keeps using `-rounds`, `-time` and `-draws`.
 
 ### Netcode
 

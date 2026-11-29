@@ -244,6 +244,18 @@ func nakamaScriptInit(l *lua.LState) {
 			l.RaiseError("nakama is not connected")
 		}
 		mode := optionalLuaString(l, 1, "unranked")
+		// nakama.matchmake(mode, {rules = {...}}): the second argument may
+		// instead be a table of options. rules are the player's quick match
+		// rules (netplay_quickmatch.go: {rounds, time, life, game_speed,
+		// max_draw_games, auto_guard, guard_break, dizzy, red_life}, each
+		// optional, a rule left out is Any); an unranked search only.
+		var quickRules NetplayMatchRules
+		if opts, ok := l.Get(2).(*lua.LTable); ok {
+			if t, ok := opts.RawGetString("rules").(*lua.LTable); ok && mode != "ranked" {
+				quickRules = netplayMatchRulesFromLua(t)
+			}
+			l.Replace(2, lua.LNil)
+		}
 		// The ranked rules are the server's (it writes them into the
 		// ticket); the player's Netplay.Ranked options no longer choose
 		// them. The defaults keep the ticket as an older server expects.
@@ -259,6 +271,7 @@ func nakamaScriptInit(l *lua.LState) {
 			RankedBestOf:               3,
 			RankedSwitchSides:          false,
 			RankedWinnerKeepsSelection: false,
+			QuickMatchRules:            quickRules,
 		}
 		if err := sys.nakama.Matchmake(req); err != nil {
 			l.RaiseError(err.Error())
@@ -389,6 +402,11 @@ func nakamaScriptInit(l *lua.LState) {
 		if st.Pairing != nil {
 			t.RawSetString("host", lua.LBool(st.Pairing.Host))
 			t.RawSetString("peer", lua.LString(st.Pairing.PeerUserID))
+			// match_rules: a quick match's rules, from both players'
+			// tickets (an empty table: the host's own options).
+			if st.Pairing.Rules != nil {
+				t.RawSetString("match_rules", netplayMatchRulesTable(l, *st.Pairing.Rules))
+			}
 		}
 		if st.LastError != "" {
 			t.RawSetString("error", lua.LString(st.LastError))

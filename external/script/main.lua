@@ -1207,8 +1207,10 @@ function main.f_commandLine()
 		end
 		refresh()
 	elseif flags['-nakama-match'] ~= nil then
-		-- Same as -ip, with the opponent found by Nakama matchmaking.
-		local ok, reason = online.f_connect(flags['-nakama-match'], false)
+		-- Same as -ip, with the opponent found by Nakama matchmaking. In a
+		-- quick match the flags are the player's rules: the ticket carries
+		-- them, and the session plays by both players' (online.f_sessionRules).
+		local ok, reason = online.f_connect(flags['-nakama-match'], false, flagRules())
 		if not ok then
 			print('Online match failed: ' .. online.f_reasonText(reason))
 			online.f_leave()
@@ -1217,7 +1219,7 @@ function main.f_commandLine()
 		online.f_setMatchNames()
 		refresh()
 		if setNetplayMatchRules ~= nil then
-			setNetplayMatchRules(flagRules(), 'command line')
+			setNetplayMatchRules(online.f_sessionRules(flagRules()), 'command line')
 		end
 		if not synchronize() then
 			replayStop()
@@ -2704,13 +2706,28 @@ main.t_itemname = {
 		return nil
 	end,
 	--SERVER HOST
+	-- The match settings come first (lobby.f_matchSettings): the rules both
+	-- players play by, each the host's own option unless changed. Back
+	-- returns to the menu. Joining has no such screen: the host's rules
+	-- apply.
 	['serverhost'] = function(t, item)
 		main.f_waitForPreloads(true)
 		local doneSnd = motif[main.group].cursor.done.snd.serverhost or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
+		local rules = {}
+		if not main.f_menuPathSelected(t[item].itemname) then
+			rules = lobby.f_matchSettings('host')
+			if rules == nil then
+				esc(false)
+				return nil
+			end
+		end
 		main.f_menuPathEnd()
 		if main.f_connect("", gameOption('Netplay.ListenPort')) then
+			if setNetplayMatchRules ~= nil then
+				setNetplayMatchRules(rules, 'host menu')
+			end
 			if synchronize() then
 				enterSyncedNetplayMenu()
 			end
@@ -3170,10 +3187,20 @@ end
 
 -- -menu: the item that main.f_menuPathItem returned is being selected.
 function main.f_menuPathNext()
-	table.remove(main.menuPath, 1)
+	local name = table.remove(main.menuPath, 1)
 	if #main.menuPath == 0 then
 		main.menuPath = nil
+		main.menuPathLast = name
 	end
+end
+
+-- -menu: true when the path's last item selected the item itemname. An item
+-- that would ask the player something first (the match settings of
+-- serverhost and onlinematch) starts at once instead. Answers once.
+function main.f_menuPathSelected(itemname)
+	local last = main.menuPathLast
+	main.menuPathLast = nil
+	return last ~= nil and itemname ~= nil and last:lower() == tostring(itemname):lower()
 end
 
 -- -menu: ends the path before a netplay or replay session. Its menus run in

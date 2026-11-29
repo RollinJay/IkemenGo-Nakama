@@ -94,6 +94,32 @@ type LobbySettingsProperties struct {
 	Info TextMapProperties `ini:"info"` // text.<item>: description of the highlighted item
 }
 
+// LobbyMatchSettingsProperties is the match settings screen shown before
+// hosting a P2P game (serverhost) and before a quick match search
+// (onlinematch): external/script/lobby.lua, lobby.f_matchSettings. It is
+// drawn in the lobby settings' style (settings.panel, settings.title's font,
+// settings.menu's fonts, positions, cursor and keys, settings.info's font);
+// only its texts are its own.
+type LobbyMatchSettingsProperties struct {
+	// text.host, text.quickmatch: the title of each screen.
+	Title struct {
+		Text map[string]string `ini:"text"`
+	} `ini:"title"`
+	// Menu items: rounds, time, life, speed, draws, autoguard, guardbreak,
+	// dizzy, redlife, confirm, back. Order and hiding follow the INI; an
+	// empty itemname.confirm turns the screen off (hosting and searching
+	// start at once, with the host's options and Any rules, as before).
+	Menu struct {
+		Itemname map[string]string `ini:"itemname"`
+	} `ini:"menu"`
+	// text.<item>: description of the highlighted item. Under a rule's text
+	// comes what its first value means: text.default on the host's screen,
+	// text.any on the quick match's.
+	Info struct {
+		Text map[string]string `ini:"text"`
+	} `ini:"info"`
+}
+
 type LobbyPingProperties struct {
 	// thresholds: the highest round trip (ms) that still shows 4, 3, 2 and 1
 	// bars; slower connections show 0 bars.
@@ -346,5 +372,7 @@ type LobbyInfoProperties struct {
 	Message  map[string]string       `ini:"message"`
 	Browser  LobbyBrowserProperties  `ini:"browser"`
 	Settings LobbySettingsProperties `ini:"settings"`
-	Room     LobbyRoomProperties     `ini:"room"`
+	// matchsettings: before a P2P host or a quick match search.
+	MatchSettings LobbyMatchSettingsProperties `ini:"matchsettings"`
+	Room          LobbyRoomProperties          `ini:"room"`
 }
