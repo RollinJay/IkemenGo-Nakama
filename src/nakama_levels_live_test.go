@@ -111,8 +111,14 @@ func signedDigits(v float64) string {
 // computes them.
 func eloAfter(w, l float64) (float64, float64) {
 	ew := 1 / (1 + math.Pow(10, (l-w)/400))
-	el := 1 - ew
-	return w + 32*(1-ew), l + 32*(0-el)
+	gain := 32 * (1 - ew)
+	loss := gain
+	if w < l {
+		// An upset: the loser loses the regular amount, K / 2, at most
+		// (ikemen_rating.lua, upset_loss "regular").
+		loss = math.Min(loss, 16)
+	}
+	return w + gain, l - loss
 }
 
 // num reads a JSON number: float64 (json.Unmarshal) or json.Number (the

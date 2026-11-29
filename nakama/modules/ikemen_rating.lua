@@ -111,19 +111,58 @@ local levels = require("ikemen_levels")
 -- with 3 INVALID_ARGUMENT.
 
 -- The Elo settings of each game: the rating a new player starts with, the
--- K-factor and the scale. The matchmaker reads the ratings with these too.
+-- K-factor, the scale and how much an upset costs the favourite. The
+-- matchmaker reads the ratings with these too. A game's entry takes what it
+-- leaves out from DEFAULTS.
+--
+-- upset_loss: what the loser of an upset loses (the winner was rated lower
+-- than the loser before the set). The winner always gains the Elo amount,
+-- K * (1 - expected score), which is large for a big upset (up to K).
+--   "regular"  the loser loses only the regular amount, what a loss between
+--              two equally rated players costs (K / 2), when the Elo amount
+--              is larger; so beating a much stronger player earns a lot,
+--              and the stronger player loses no more than any loss costs.
+--   "elo"      classic, symmetric Elo: the loser loses what the winner gains.
+-- Sets the favourite wins (and sets between equal ratings) are plain Elo
+-- either way.
 local DEFAULTS = {
     initial_rating = 1000,
     k_factor = 32,
     rating_scale = 400,
+    upset_loss = "regular",
 }
 
 local GAME_CONFIG = {
-    -- ["my_game"] = { initial_rating = 1000, k_factor = 32, rating_scale = 400 },
+    -- ["my_game"] = { initial_rating = 1000, k_factor = 32, rating_scale = 400, upset_loss = "elo" },
 }
 
 local function config_for(game)
-    return GAME_CONFIG[game] or DEFAULTS
+    local entry = GAME_CONFIG[game]
+    if entry == nil then
+        return DEFAULTS
+    end
+    local cfg = {}
+    for k, v in pairs(DEFAULTS) do
+        cfg[k] = v
+    end
+    for k, v in pairs(entry) do
+        cfg[k] = v
+    end
+    return cfg
+end
+
+-- The rating changes of a set: winner (rated w) beat loser (rated l). Returns
+-- the winner's gain and the loser's loss (both at least 0), by cfg (above).
+local function rating_changes(cfg, w, l)
+    local k = cfg.k_factor
+    local expected_w = 1 / (1 + math.pow(10, (l - w) / cfg.rating_scale))
+    local gain = k * (1 - expected_w)
+    local loss = gain
+    if w < l and cfg.upset_loss ~= "elo" then
+        -- An upset: the regular amount, K / 2, at most.
+        loss = math.min(loss, k / 2)
+    end
+    return gain, loss
 end
 
 local function rating_key(game)
@@ -449,10 +488,9 @@ local function settle_set(context, value, version, winner_id, by)
         local l, l_version = read_rating(loser_id, game)
         local w_before = { rating = w.rating, wins = w.wins, losses = w.losses, games = w.games }
         local l_before = { rating = l.rating, wins = l.wins, losses = l.losses, games = l.games }
-        local expected_w = 1 / (1 + math.pow(10, (l.rating - w.rating) / cfg.rating_scale))
-        local expected_l = 1 - expected_w
-        w.rating = w.rating + cfg.k_factor * (1 - expected_w)
-        l.rating = l.rating + cfg.k_factor * (0 - expected_l)
+        local gain, loss = rating_changes(cfg, w.rating, l.rating)
+        w.rating = w.rating + gain
+        l.rating = l.rating - loss
         w.games, l.games = w.games + 1, l.games + 1
         w.wins, l.losses = w.wins + 1, l.losses + 1
 
@@ -811,7 +849,9 @@ nk.register_rpc(get_rating, "ikemen_get_rating")
 nk.register_rpc(leaderboard, "ikemen_leaderboard")
 
 return {
+    GAME_CONFIG = GAME_CONFIG,
     config_for = config_for,
+    rating_changes = rating_changes,
     read_rating = read_rating,
     level_of = level_of,
     level_fields = level_fields,
