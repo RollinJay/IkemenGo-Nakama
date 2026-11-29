@@ -205,3 +205,65 @@ menu.itemname.exit = EXIT
 		t.Error("an empty name does not hide it")
 	}
 }
+
+// HDBZNakama2's Online Mode: the classic P2P items in a submenu of their own,
+// one level deeper than the default screenpack has them. No default item
+// comes back at the top level (serverhost, serverjoin and their submenu's
+// items are named), and serverjoin's items keep their order with Back last,
+// where main.lua adds the known IP addresses (a key ending in
+// _serverjoin_back, at any depth).
+func TestTitleMenuNestedClassicP2P(t *testing.T) {
+	user := collectMenuOrderEntries(menuOrderINI(t, `[Title Info]
+menu.itemname.menunetwork = "Online Mode"
+menu.itemname.menunetwork.onlinematch = "NAKAMA QUICK MATCH"
+menu.itemname.menunetwork.onlineranked = "NAKAMA RANKED MATCH"
+menu.itemname.menunetwork.onlinelobby = "NAKAMA LOBBIES"
+menu.itemname.menunetwork.onlinerankings = "RANKINGS"
+menu.itemname.menunetwork.classicp2p = "CLASSIC P2P"
+menu.itemname.menunetwork.classicp2p.serverhost = "HOST P2P GAME"
+menu.itemname.menunetwork.classicp2p.serverjoin = "JOIN P2P GAME"
+menu.itemname.menunetwork.classicp2p.back = "BACK"
+menu.itemname.menunetwork.netplaysettings = "ONLINE SETTINGS"
+menu.itemname.menunetwork.replay =
+menu.itemname.menunetwork.back = "BACK"
+menu.itemname.menunetwork.classicp2p.serverjoin.joinadd = "NEW OPPONENT"
+menu.itemname.menunetwork.classicp2p.serverjoin.back = "BACK"
+menu.itemname.options = "OPTIONS"
+`), "Title Info", "menu.itemname.")
+	defs := collectMenuOrderEntries(menuOrderINI(t, `[Title Info]
+menu.itemname.arcade = ARCADE
+menu.itemname.menunetwork = NETWORK
+menu.itemname.menunetwork.serverhost = HOST GAME
+menu.itemname.menunetwork.serverjoin = JOIN GAME
+menu.itemname.menunetwork.netplaysettings = NETPLAY SETTINGS
+menu.itemname.menunetwork.back = BACK
+menu.itemname.menunetwork.serverjoin.joinadd = NEW ADDRESS
+menu.itemname.menunetwork.serverjoin.back = BACK
+`), "Title Info", "menu.itemname.")
+	final, _ := menuItemOrder(user, defs)
+	for _, c := range []struct {
+		parent string
+		want   []string
+	}{
+		{"menunetwork", []string{"onlinematch", "onlineranked", "onlinelobby", "onlinerankings", "classicp2p", "netplaysettings", "back"}},
+		{"menunetwork_classicp2p", []string{"serverhost", "serverjoin", "back"}},
+		{"menunetwork_classicp2p_serverjoin", []string{"joinadd", "back"}},
+	} {
+		if got := menuChildren(final, c.parent); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.parent, got, c.want)
+		}
+	}
+	for _, v := range final {
+		if v == "menunetwork_serverhost" || v == "menunetwork_serverjoin" || strings.HasPrefix(v, "menunetwork_serverjoin_") {
+			t.Errorf("a default item came back at the top level: %s (%v)", v, final)
+		}
+	}
+	// Submenus come before their items, so that main.f_start has made the
+	// classicp2p submenu before it adds serverhost to it.
+	idx := slices.Index(final, "menunetwork_classicp2p")
+	for _, k := range []string{"menunetwork_classicp2p_serverhost", "menunetwork_classicp2p_serverjoin_joinadd", "menunetwork_classicp2p_serverjoin_back"} {
+		if i := slices.Index(final, k); i < 0 || i < idx {
+			t.Errorf("%s at %d, its submenu at %d", k, i, idx)
+		}
+	}
+}
