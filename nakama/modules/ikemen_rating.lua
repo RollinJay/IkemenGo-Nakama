@@ -253,8 +253,8 @@ local function sync_entry(user_id, username, game, record)
 end
 
 -- A player's entry on the game's leaderboard, with its rank (Nakama ranks
--- every entry with a number of its own: by score, then subscore, then the
--- earlier write), or nil when they have none.
+-- every entry with a number of its own: by score, then subscore, then its
+-- own order), or nil when they have none.
 local function owner_entry(user_id, game)
     local id = leaderboard_id(game)
     if user_id == nil or user_id == "" or #nk.leaderboards_get_id({ id }) == 0 then
