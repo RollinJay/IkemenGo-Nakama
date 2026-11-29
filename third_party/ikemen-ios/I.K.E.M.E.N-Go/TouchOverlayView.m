@@ -44,12 +44,14 @@ static const CGFloat ButtonOpacity = 0x88 / 255.0;
 static const CGFloat ButtonRim = 2.0;
 // The classic and grid layouts as the Android app lays them out
 // (third_party/ikemen-droid's virtual_controller.xml and ControllerOverlay's
-// arrangeGrid), in points for its dp, inside the safe area as Android keeps
-// inside its padding: the d-pad 50 from the left and 55 from the bottom; the
-// attack grid, 320 by 220, 10 from the right and 55 from the bottom; the
-// analog sticks beside the d-pad (34 on) and under the grid (34 from the
-// right, overlapping it by 120); Menu and Start side by side, centred, 20
-// from the bottom, each with a margin of 5.
+// arrangeGrid), in points for its dp: the d-pad 50 from the left and 55 from
+// the bottom; the attack grid, 320 by 220, 10 from the right and 55 from the
+// bottom; the left analog stick beside the d-pad (34 on), level with its
+// top; the right one 34 from the right at the very bottom (below); Menu and
+// Start side by side, centred, 20 from the bottom, each with a margin of 5.
+// Android measures these from the screen's edges (the game is immersive, so
+// its overlay has no padding); here each is that far from its edge, or at
+// the safe area's edge where that is further in (EdgeDistance).
 static const CGFloat ClassicButton = 55;
 static const CGFloat ClassicDPad = 150;
 static const CGFloat ClassicDPadLeft = 50;
@@ -58,7 +60,18 @@ static const CGFloat ClassicGridHeight = 220;
 static const CGFloat ClassicGridRight = 10;
 static const CGFloat ClassicStick = 125;
 static const CGFloat ClassicStickGap = 34;
-static const CGFloat ClassicStickOverlap = 120;
+// The right stick: the layout file puts it below the grid with a top margin
+// of -120, but RelativeLayout adds the grid's bottom margin (55) to that,
+// which leaves its top 120 above the screen's bottom, and then fits it into
+// those 120 (a stick 125 wide, 120 high, its base 80 across). It sits at the
+// bottom right corner, not under the attack buttons, in every screenshot of
+// the Android app. Here it is 120 square, centred where Android's is.
+static const CGFloat ClassicRightStick = 120;
+// Where Android draws that stick's base (80 across, centred in its view):
+// its right edge 56.5 from the screen's right (34 + (125 - 80) / 2), its
+// bottom 20 from the screen's bottom ((120 - 80) / 2).
+static const CGFloat ClassicRightBaseRight = 56.5;
+static const CGFloat ClassicRightBaseBottom = 20;
 static const CGFloat ClassicMenuBottom = 20;
 static const CGFloat ClassicMenuMargin = 5;
 // Each grid button's centre in the classic layout, by button index (a, b, c,
@@ -81,6 +94,16 @@ static const CGFloat ClassicGrid[8][2] = {
 static const CGFloat GridGap = 6;
 static const CGFloat GridTop = 20;
 static const CGFloat GridStartGap = 20;
+// How far in from a screen edge an element goes that the Android app puts
+// distance from it: as far as on Android, but never into the safe area
+// there (the Dynamic Island or the notch, the rounded corners, the home
+// indicator). Adding the safe area to Android's distances instead put the
+// classic layout's d-pad 112 points from an iPhone's left edge and 76 from
+// its bottom, where Android has it 50 and 55 from the corner.
+static CGFloat EdgeDistance(CGFloat distance, CGFloat inset) {
+    return MAX(distance, inset);
+}
+
 // On a panel, Start and Menu at the top right: their size and spacing.
 static const CGFloat CornerButtonSize = 55;
 static const CGFloat CornerGap = 10;
@@ -727,7 +750,39 @@ static SDL_JoystickID virtualJoystickID = -1;
         [self setPlace:i centre:CGPointMake(c.x + v.transform.tx, c.y + v.transform.ty) size:v.bounds.size.width];
     }
     [self applyCustom];
+#if TARGET_OS_SIMULATOR
+    [self logPlaces];
+#endif
 }
+
+#if TARGET_OS_SIMULATOR
+// Test hook, iOS Simulator builds only: logs where each element is drawn
+// (centre and width, in points, "-" for hidden), whenever that changes, as
+// "[TouchLayout] ..." for build/ios-simulator-test, which checks the
+// classic and grid layouts' numbers against the Android app's.
+- (void)logPlaces {
+    static NSString *last;
+    UIEdgeInsets in = self.safeAreaInsets;
+    NSMutableString *line = [NSMutableString stringWithFormat:@"[TouchLayout] layout=%@ screen=%.0fx%.0f safe=%.0f,%.0f,%.0f,%.0f",
+                             TouchLayoutName(self.layout), self.bounds.size.width, self.bounds.size.height,
+                             in.top, in.left, in.bottom, in.right];
+    static NSString * const names[] = {@"dpad", @"a", @"b", @"c", @"x", @"y", @"z", @"d", @"w", @"start", @"menu", @"lstick", @"rstick"};
+    for (int i = 0; i < TOUCH_EDIT_ELEMENTS + 2; i++) {
+        UIView *v = i < TOUCH_EDIT_ELEMENTS ? [self elementView:i]
+                  : (i == TOUCH_EDIT_ELEMENTS ? self.leftJoystickView : self.rightJoystickView);
+        if (![self isShown:v]) {
+            [line appendFormat:@" %@=-", names[i]];
+            continue;
+        }
+        CGRect r = [self convertRect:v.bounds fromView:v];
+        [line appendFormat:@" %@=%.1f,%.1f,%.1f", names[i], CGRectGetMidX(r), CGRectGetMidY(r), r.size.width];
+    }
+    if (![line isEqualToString:last]) {
+        last = [line copy];
+        NSLog(@"%@", line);
+    }
+}
+#endif
 
 // Moves and scales each element to its place, or the player's.
 - (void)applyCustom {
@@ -768,11 +823,19 @@ static SDL_JoystickID virtualJoystickID = -1;
                        t > b ? (t + b) / 2.0 : MIN(MAX(c.y, t), b));
 }
 
-// An arcade panel (TouchPanelPlace) in the safe area: the d-pad where the
-// stick is, each attack button in its place on the panel (panelMap), Start
-// in its hidden button's place or, with Menu, in the top right corner.
+// An arcade panel (TouchPanelPlace): the d-pad where the stick is, each
+// attack button in its place on the panel (panelMap), Start in its hidden
+// button's place or, with Menu, in the top right corner.
 - (void)placePanel {
-    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    // TouchPanelPlace keeps a margin (TOUCH_PANEL_MARGIN, 16) inside the
+    // area it gets, as Android does inside the screen: the area reaches past
+    // the safe area by up to that much, so that the panel's edges are 16
+    // from the screen's as on Android, or at the safe area's (EdgeDistance).
+    UIEdgeInsets in = self.safeAreaInsets;
+    CGFloat m = TOUCH_PANEL_MARGIN;
+    UIEdgeInsets reach = UIEdgeInsetsMake(EdgeDistance(m, in.top) - m, EdgeDistance(m, in.left) - m,
+                                          EdgeDistance(m, in.bottom) - m, EdgeDistance(m, in.right) - m);
+    CGRect area = UIEdgeInsetsInsetRect(self.bounds, reach);
     TouchPanelPlacement placement = TouchPanelPlace(self.layout, area);
     [self setPlace:0 centre:placement.dpadCentre size:placement.dpad];
     BOOL startPlaced = NO;
@@ -811,12 +874,15 @@ static SDL_JoystickID virtualJoystickID = -1;
     UIView *menu = [self buttonAtIndex:MenuIndex];
     int slot = start ? self.startSlot : -1;
     CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    UIEdgeInsets in = self.safeAreaInsets;
+    CGRect screen = self.bounds;
     // The attack grid's top right corner, and the bottom of the d-pad and
-    // the grid.
-    CGFloat right = CGRectGetMaxX(area) - ClassicGridRight;
-    CGFloat bottom = CGRectGetMaxY(area) - ClassicBottom;
+    // the grid, each as far from the screen's edges as on Android
+    // (EdgeDistance).
+    CGFloat right = CGRectGetMaxX(screen) - EdgeDistance(ClassicGridRight, in.right);
+    CGFloat bottom = CGRectGetMaxY(screen) - EdgeDistance(ClassicBottom, in.bottom);
     CGFloat top = bottom - ClassicGridHeight;
-    CGFloat dpadLeft = CGRectGetMinX(area) + ClassicDPadLeft;
+    CGFloat dpadLeft = CGRectGetMinX(screen) + EdgeDistance(ClassicDPadLeft, in.left);
     [self setPlace:0 centre:CGPointMake(dpadLeft + ClassicDPad / 2.0, bottom - ClassicDPad / 2.0) size:ClassicDPad];
     // Every grid button's own classic place first; the layouts move them.
     for (int i = 0; i < GridButtons; i++) {
@@ -869,22 +935,32 @@ static SDL_JoystickID virtualJoystickID = -1;
     BOOL startHere = start && !start.hidden && slot < 0;
     BOOL menuHere = menu && !menu.hidden;
     CGFloat half = startHere && menuHere ? ClassicButton / 2.0 + ClassicMenuMargin : 0;
-    CGFloat cy = CGRectGetMaxY(area) - ClassicMenuBottom - ClassicMenuMargin - ClassicButton / 2.0;
+    CGFloat cy = CGRectGetMaxY(screen) - EdgeDistance(ClassicMenuBottom + ClassicMenuMargin, in.bottom) - ClassicButton / 2.0;
     [self setPlace:1 + MenuIndex centre:CGPointMake(CGRectGetMidX(area) - half, cy) size:ClassicButton];
     if (slot < 0) {
         [self setPlace:1 + StartIndex centre:CGPointMake(CGRectGetMidX(area) + half, cy) size:ClassicButton];
     }
 
     // The sticks: the left one beside the d-pad, level with its top; the
-    // right one under the grid's right end.
+    // right one in the bottom right corner (ClassicRightStick). Each takes
+    // touches across its whole view but draws only its middle two thirds
+    // (AnalogJoystickView), as on Android. The right one's drawn base is
+    // where Android draws it, or at the safe area's edge
+    // (ClassicRightBaseRight/Bottom, EdgeDistance); its view reaches past
+    // that by a sixth, toward the screen's edges, as Android's does. Keeping
+    // the whole view inside the safe area instead lifted it into the attack
+    // buttons' reach on an iPad (its top 20 higher than Android's, over the
+    // bottom of MK) and put its base 28 further in than Android's on an
+    // iPhone.
     [self placeView:self.leftJoystickView
              centre:CGPointMake(dpadLeft + ClassicDPad + ClassicStickGap + ClassicStick / 2.0,
                                 bottom - ClassicDPad + ClassicStick / 2.0)
                size:ClassicStick];
+    CGFloat baseRadius = ClassicRightStick / 3.0;
     [self placeView:self.rightJoystickView
-             centre:CGPointMake(CGRectGetMaxX(area) - ClassicStickGap - ClassicStick / 2.0,
-                                bottom - ClassicStickOverlap + ClassicStick / 2.0)
-               size:ClassicStick];
+             centre:CGPointMake(CGRectGetMaxX(screen) - EdgeDistance(ClassicRightBaseRight, in.right) - baseRadius,
+                                CGRectGetMaxY(screen) - EdgeDistance(ClassicRightBaseBottom, in.bottom) - baseRadius)
+               size:ClassicRightStick];
 }
 
 // Moves and scales v, by a transform from its place in the xib, so that it

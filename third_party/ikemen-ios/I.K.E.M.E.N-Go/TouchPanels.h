@@ -71,6 +71,9 @@ CGFloat TouchPanelScale(CGSize size);
 // stick's row shared and the lower of them a margin from the bottom.
 TouchPanelPlacement TouchPanelPlace(int layout, CGRect area);
 
+// That margin, in points, kept inside the area on every side.
+#define TOUCH_PANEL_MARGIN 16
+
 // The panel's coordinates in mm (8 x {x, y}), or NULL for another layout.
 const CGFloat (*TouchPanelMillimetres(int layout))[2];
 

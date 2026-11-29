@@ -10,7 +10,14 @@
 #                       (build/ios-sim-app/ikemen-ios/DefaultAssets)
 #   device              iPhone or iPad: the newest available simulator of that kind
 #                       on the newest iOS runtime
-#   out-dir             screenshots/, logs/ and result.txt go here
+#   out-dir             screenshots/, logs/ and result.txt go here (an iPhone's
+#                       screenshots also upright in screenshots/upright/, and
+#                       logs/touch-layout*.txt: where each on-screen element was
+#                       drawn, the classic and grid layouts checked against
+#                       Android's by check_layout.py; the app's lines are read
+#                       from its stderr, game-stderr.txt, first, then from the
+#                       unified log: app-log.txt, read after the run, and
+#                       device-log.txt, streamed during it)
 #
 # The app gets a fresh test game folder in its Documents (IKEMEN_TEST_GAME_FOLDER,
 # a test hook that only simulator builds have) holding only the test's files:
@@ -153,12 +160,22 @@ printf '[Config]\nMotif = data/ikemen1/system_ci.def\nFirstRun = 0\n' > "$game/s
 printf '{"id": "ios-ci", "name": "iOS Simulator test"}\n' > "$game/ikemen-game.json"
 
 # --- Launch ---
-# The app's unified log (NSLog) for the whole run.
+# The app's unified log for the whole run. The app's own lines (NSLog: the
+# [GameFolder] and [TouchLayout] lines the checks below look for) also go to its
+# stderr (game-stderr.txt), which is where the checks read them first: a stream
+# can attach a second or more after it says it started, and the app logs its
+# game folder within a second of launch. The stream, and the unified log read
+# again after the run (app-log.txt), are the fallbacks.
 xcrun simctl spawn "$udid" log stream --style compact --level debug \
 	--predicate "process == \"$executable\"" > "$out/logs/device-log.txt" 2>&1 &
 log_pid=$!
 started="$(date +%s)"
 touch "$out/logs/.started" # crash reports newer than this are this run's
+# Wait for the stream to say it started (its "Filtering the log data" line).
+for _ in $(seq 1 15); do
+	grep -q 'Filtering the log data' "$out/logs/device-log.txt" 2>/dev/null && break
+	sleep 1
+done
 sleep 2
 
 folder_env=(SIMCTL_CHILD_IKEMEN_TEST_GAME_FOLDER="$game")
@@ -220,14 +237,7 @@ case $? in
 	1) gh_error "no title screen within $title_timeout s"; shot 01-no-title; failed=1 ;;
 	2) gh_error "the app exited before the title screen"; crashed=1; failed=1 ;;
 esac
-if [[ "$folder_mode" == auto ]]; then
-	if grep -q '\[GameFolder\] Using .*ci-game' "$out/logs/device-log.txt"; then
-		note "game folder found by its marker"
-	else
-		gh_error "the app did not find the game folder by its marker"
-		failed=1
-	fi
-fi
+# (GAME_FOLDER_MODE=auto's folder check is after the run, once all the logs are in.)
 
 # Text box with the on-screen keyboard, the select screen's Start pop-up
 # (where the engine has it), then Options > Input Settings >
@@ -284,6 +294,58 @@ shot 99-last
 xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
 sleep 2
 kill "$log_pid" 2>/dev/null || true
+
+# Runs a command for at most $1 seconds (macOS has no timeout(1)).
+with_limit() {
+	local limit="$1" p t=0
+	shift
+	"$@" &
+	p=$!
+	while kill -0 "$p" 2>/dev/null; do
+		if (( t >= limit )); then
+			kill "$p" 2>/dev/null
+			wait "$p" 2>/dev/null
+			return 124
+		fi
+		sleep 1
+		t=$((t + 1))
+	done
+	wait "$p"
+}
+# The app's tagged lines ("[GameFolder] ...", "[TouchLayout] ...") from the
+# unified log, read back after the run: these do not depend on when a stream
+# attached. From a minute before the launch, in the simulator's local time
+# (the Mac's).
+since="$(python3 -c 'import sys, time; print(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(sys.argv[1]))))' "$((started - 60))")"
+with_limit 180 xcrun simctl spawn "$udid" log show --style compact --info --debug --start "$since" \
+	--predicate "process == \"$executable\" AND eventMessage BEGINSWITH \"[\"" \
+	> "$out/logs/app-log.txt" 2>&1 \
+	|| echo "log show: exit $? (app-log.txt may be incomplete)" >> "$out/logs/app-log.txt"
+
+# The first of the app's logs with a line matching the extended regex $1: its
+# path in app_log_file, its name in app_log_source. 1 when none has one.
+app_log_sources=("$out/logs/game-stderr.txt" "$out/logs/app-log.txt" "$out/logs/device-log.txt")
+app_log_file=""
+app_log_source=""
+app_log_find() {
+	local f
+	app_log_file=""
+	app_log_source=""
+	for f in "${app_log_sources[@]}"; do
+		if [[ -s "$f" ]] && grep -Eq -- "$1" "$f"; then
+			app_log_file="$f"
+			app_log_source="$(basename "$f")"
+			return 0
+		fi
+	done
+	return 1
+}
+# The app's lines matching $1, from the match to the end of the line, from
+# the first log that has any (app_log_find; call it in this shell, not in
+# $(...), for app_log_source).
+app_lines() {
+	app_log_find "$1" && grep -Eo -- "$1.*" "$app_log_file"
+}
 cp "$game/ci/steps.log" "$out/logs/steps.txt" 2>/dev/null || true
 cp "$game/save/config.ini" "$out/logs/config.ini" 2>/dev/null || true
 cp "$game/data/ikemen1/system_ci.def" "$out/logs/system_ci.def" 2>/dev/null || true
@@ -297,6 +359,67 @@ if compgen -G "$out/logs/crash-reports/*" >/dev/null; then
 	failed=1
 fi
 grep -h '^FAIL' "$game/ci/steps.log" 2>/dev/null | while read -r line; do gh_warning "mod: $line"; done
+
+# GAME_FOLDER_MODE=auto: did the app find the test folder by its marker? The
+# app's "[GameFolder] Using <path>" line says so; failing that, the game side:
+# the engine's "sys.baseDir is: <path>" (stderr), or the test mod's steps.log
+# in the test folder, which the mod writes by a path relative to the folder
+# the game runs from (and the mod is only in the test folder). A failure only
+# on evidence: the app chose another folder or asked the player, or the game
+# never ran from the test folder.
+if [[ "$folder_mode" == auto ]]; then
+	chosen=""
+	folder_re='\[GameFolder\] (Using|None to use)'
+	app_log_find "$folder_re" && chosen="$(grep -Eo -- "$folder_re.*" "$app_log_file" | tail -n 1)"
+	if [[ "$chosen" == *"Using "*"/ci-game" ]]; then
+		note "game folder found by its marker ([GameFolder] in $app_log_source)"
+	elif [[ -n "$chosen" ]]; then
+		gh_error "the app did not find the game folder by its marker: $chosen ($app_log_source)"
+		failed=1
+	elif grep -Eq 'sys\.baseDir is: .*/ci-game/?$' "$out/logs/game-stderr.txt" 2>/dev/null; then
+		gh_warning "no [GameFolder] line in the app's logs, but the engine ran from the test folder (sys.baseDir in game-stderr.txt): found by its marker"
+	elif grep -q '^LOADED' "$game/ci/steps.log" 2>/dev/null; then
+		gh_warning "no [GameFolder] line in the app's logs, but the test mod ran from the test folder (its ci/steps.log): found by its marker"
+	else
+		gh_error "the app did not find the game folder by its marker: no [GameFolder] line in its logs, and the game never ran from the test folder"
+		failed=1
+	fi
+fi
+
+# Where the app drew each on-screen element in each layout (a simulator-only
+# log, TouchOverlayView logPlaces), and the classic and grid layouts checked
+# against the Android app's places (check_layout.py).
+app_lines '\[TouchLayout\]' > "$out/logs/touch-layout.txt" || true
+if [[ -s "$out/logs/touch-layout.txt" ]]; then
+	if python3 "$here/check_layout.py" "$out/logs/touch-layout.txt" > "$out/logs/touch-layout-check.txt" 2>&1; then
+		checked="$(grep -c '^ok' "$out/logs/touch-layout-check.txt")"
+		if (( checked > 0 )); then
+			note "classic and grid layouts: as on Android ($checked checked, [TouchLayout] in $app_log_source)"
+		else
+			gh_warning "no classic or grid layout to check ([TouchLayout] in $app_log_source): $(head -n 1 "$out/logs/touch-layout-check.txt")"
+		fi
+	else
+		gh_warning "classic or grid layout differs from Android's: $(grep -m1 MISMATCH "$out/logs/touch-layout-check.txt")"
+	fi
+else
+	gh_warning "no [TouchLayout] lines in the app's logs (game-stderr.txt, app-log.txt, device-log.txt)"
+fi
+
+# The simulator screenshots the screen as it is mounted: an iPhone running
+# the game in landscape comes out on its side. Upright copies for looking at.
+if [[ "$kind" == iPhone ]]; then
+	mkdir -p "$out/screenshots/upright"
+	for f in "$out/screenshots"/*.png; do
+		[[ -e "$f" ]] || continue
+		h="$(sips -g pixelHeight "$f" 2>/dev/null | awk '/pixelHeight/{print $2}')"
+		w="$(sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/{print $2}')"
+		if [[ -n "$w" && -n "$h" ]] && (( h > w )); then
+			sips --rotate 270 "$f" --out "$out/screenshots/upright/$(basename "$f")" >/dev/null 2>&1 || true
+		else
+			cp "$f" "$out/screenshots/upright/" 2>/dev/null || true
+		fi
+	done
+fi
 
 xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 note "result: $([[ $failed == 0 ]] && echo pass || echo FAIL)"
