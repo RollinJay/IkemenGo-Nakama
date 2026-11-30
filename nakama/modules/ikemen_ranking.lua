@@ -1077,7 +1077,12 @@ local function merge(cfg, entry, source)
                 if f.name == "points" then
                     -- A points object turns points on, with the defaults
                     -- for the fields it does not give.
-                    cfg.points = cfg.points or copy(M.POINTS_DEFAULTS)
+                    if cfg.points == nil then
+                        cfg.points = copy(M.POINTS_DEFAULTS)
+                        for _, sub in ipairs(f.fields) do
+                            cfg.sources["points." .. sub.name] = "the points defaults"
+                        end
+                    end
                     cfg.sources.points = source
                 end
                 for _, sub in ipairs(f.fields) do

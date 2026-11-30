@@ -62,7 +62,8 @@ func TestPointsProblems(t *testing.T) {
 	m := rankingLua(t, map[string]string{"IKEMEN_RANKING": `{"default": {"preset": "ladder_points", "points": {"win": 2000, "flor": 5}},
 		"games": {"nopoints": {"preset": "classic_elo", "rank_by": "points"},
 		          "floor": {"points": {"start": 50, "floor": 80}},
-		          "bad": {"preset": "classic_elo", "points": 5}}}`})
+		          "bad": {"preset": "classic_elo", "points": 5},
+		          "classic": {"preset": "classic_elo", "points": {"loss": -1}}}}`})
 	m.run(t, `
 local c = ranking.resolve(ctx_of("a"), "g")
 check(c.points.win == 20, "win out of range: the preset's %s", c.points.win)
@@ -77,6 +78,7 @@ check(c.points == nil, "points 5 turns nothing on")
 		`IKEMEN_RANKING: default.points.win: 2000 is more than 1000; using 20 (from the preset ladder_points)`,
 		`IKEMEN_RANKING: default.points.flor: unknown field (did you mean floor?); left out`,
 		`IKEMEN_RANKING: games["bad"].points: 5 is not an object (or false for none); left out`,
+		`IKEMEN_RANKING: games["classic"].points.loss: -1 is less than 0; using 10 (from the points defaults)`,
 		`game "nopoints": rank_by "points" needs a points object; ranked by rating`,
 		`game "floor": points.floor 80 is more than points.start 50; using 50`,
 	} {
