@@ -315,11 +315,10 @@ end
 -- placement is not hidden), so that they come after every placed player
 -- and take no rank from them.
 local function entry_score(record, cfg, now)
-    if cfg ~= nil and ranking.placing(cfg, record) then
-        return 0
+    if cfg ~= nil then
+        return ranking.entry_score(cfg, record, now)
     end
-    local score = cfg ~= nil and ranking.score(cfg, record, now) or record.rating
-    return math.max(0, math.floor(score * 1000 + 0.5))
+    return math.max(0, math.floor(record.rating * 1000 + 0.5))
 end
 
 -- Writes a player's entry on the game's leaderboard from their rating
@@ -1415,6 +1414,138 @@ local function ranking_info(context, payload)
     return encode(ranking.info(cfg, holds), { "tiers", "titles", "divisions" })
 end
 
+-- ikemen_ranking_preview: {game, ranking} -> what the game's leaderboard
+-- would show under other ranking settings, for the server's runner before
+-- they restart with them. The http_key only (a player's session gets 7
+-- PERMISSION_DENIED); it writes nothing. ranking is the proposed
+-- IKEMEN_RANKING value, as text or as an object; an object without default
+-- or games is one entry, the default, as in a -server profile; "" is no
+-- IKEMEN_RANKING. The server's other runtime.env values (IKEMEN_LEVELS)
+-- stay as they are. The answer: {game, problems, summary, summary_before,
+-- warnings, before, after, tiers_before, tiers_after, placing_before,
+-- placing_after, listed_before, listed_after, scanned, more}: problems and
+-- summary are what the server would log with the proposed value
+-- (summary_before: with its own), warnings what changes the meaning of the
+-- stored numbers (stored ratings are never converted: such a change goes
+-- with a reset of the game's ranked data), before and after the top
+-- PREVIEW_TOP players now and with the proposed value ({rank, user_id,
+-- name, score, level_text, tier, tier_key, title, wins, losses, games}),
+-- tiers_* the players in each tier (by key), placing_* those placing,
+-- listed_* those on the leaderboard, scanned the game's rating records
+-- read (at most PREVIEW_MAX; more: there were more).
+local PREVIEW_MAX = 2000
+local PREVIEW_PAGE = 100
+local PREVIEW_PAGES = 100
+local PREVIEW_TOP = 20
+
+local function ranking_preview(context, payload)
+    if context.user_id ~= nil and context.user_id ~= "" then
+        error({ "ikemen_ranking_preview needs the server's http_key", 7 })
+    end
+    local data = decode(payload)
+    local game = tostring(data.game or "")
+    if game == "" then
+        error({ "game is required", 3 })
+    end
+    if #game > ranking.GAME_ID_MAX then
+        error({ string.format("a game id has at most %d bytes", ranking.GAME_ID_MAX), 3 })
+    end
+    local proposed = data.ranking
+    if type(proposed) == "table" then
+        proposed = nk.json_encode(proposed)
+    elseif type(proposed) ~= "string" then
+        error({ 'ranking is required: the proposed IKEMEN_RANKING value ("" for none)', 3 })
+    end
+    proposed = ranking.whole_value(proposed)
+    local env = {}
+    for k, v in pairs((context and context.env) or {}) do
+        env[k] = v
+    end
+    env.IKEMEN_RANKING = proposed ~= "" and proposed or nil
+    local before = ranking.resolve(context, game)
+    local after = ranking.resolve({ env = env }, game)
+    local problems, summary = ranking.check(env, true)
+    local _, summary_before = ranking.check((context and context.env) or {}, true)
+    local now = ranked.now()
+
+    -- The game's rating records, from storage (every player's, those with
+    -- no leaderboard entry too).
+    local records, cursor, pages, more = {}, "", 0, false
+    repeat
+        local objects, next_cursor = nk.storage_list(nil, "ikemen_rating", PREVIEW_PAGE, cursor)
+        pages = pages + 1
+        for _, o in ipairs(objects or {}) do
+            if o.key == rating_key(game) and type(o.value) == "table" and type(o.user_id) == "string" then
+                if #records >= PREVIEW_MAX then
+                    more = true
+                    break
+                end
+                local record = snapshot(o.value)
+                record.rating = tonumber(record.rating) or before.rating.initial_rating
+                record.wins = tonumber(record.wins) or 0
+                record.losses = tonumber(record.losses) or 0
+                record.games = tonumber(record.games) or 0
+                records[#records + 1] = { user_id = o.user_id, record = record }
+            end
+        end
+        cursor = next_cursor or ""
+    until cursor == "" or more or pages >= PREVIEW_PAGES
+    if cursor ~= "" then
+        more = true
+    end
+
+    local rows_before, counts_before = ranking.preview_board(before, records, now, PREVIEW_TOP)
+    local rows_after, counts_after = ranking.preview_board(after, records, now, PREVIEW_TOP)
+    local ids, seen = {}, {}
+    for _, list in ipairs({ rows_before, rows_after }) do
+        for _, r in ipairs(list) do
+            if not seen[r.user_id] then
+                seen[r.user_id] = true
+                ids[#ids + 1] = r.user_id
+            end
+        end
+    end
+    local names = {}
+    if #ids > 0 then
+        local ok, users = pcall(nk.users_get_id, ids)
+        if ok and type(users) == "table" then
+            for _, u in ipairs(users) do
+                names[u.user_id] = online_name(u)
+            end
+        end
+    end
+    for _, list in ipairs({ rows_before, rows_after }) do
+        for _, r in ipairs(list) do
+            r.name = names[r.user_id] or ""
+        end
+    end
+    local warnings = {}
+    if #records > 0 then
+        for _, change in ipairs(ranking.base_changes(before, after)) do
+            warnings[#warnings + 1] = string.format("%s: stored ratings keep their numbers, so reset the game's ranked data " ..
+                "together with this change (hosting.md, Set up your ranking)", change)
+        end
+    end
+    nk.logger_info(string.format("ikemen ranking: preview for %s: %d rating records read%s", game, #records, more and " (more not read)" or ""))
+    return encode({
+        game = game,
+        problems = problems,
+        summary = summary,
+        summary_before = summary_before,
+        warnings = warnings,
+        before = rows_before,
+        after = rows_after,
+        tiers_before = counts_before.tiers,
+        tiers_after = counts_after.tiers,
+        placing_before = counts_before.placing,
+        placing_after = counts_after.placing,
+        listed_before = counts_before.listed,
+        listed_after = counts_after.listed,
+        scanned = #records,
+        more = more,
+    }, { "problems", "summary", "summary_before", "warnings", "before", "after" })
+end
+
 -- What the matchmaker writes into a ranked ticket for the screen that
 -- shows the opponent once found (never in the query): rank_name (the
 -- player's online name), rank_level and rank_label, rank_title (the title
@@ -1483,6 +1614,7 @@ nk.register_rpc(submit_result, "ikemen_submit_result")
 nk.register_rpc(get_rating, "ikemen_get_rating")
 nk.register_rpc(leaderboard, "ikemen_leaderboard")
 nk.register_rpc(ranking_info, "ikemen_ranking_info")
+nk.register_rpc(ranking_preview, "ikemen_ranking_preview")
 
 return {
     DEFAULTS = DEFAULTS,

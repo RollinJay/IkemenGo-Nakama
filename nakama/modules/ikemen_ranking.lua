@@ -364,6 +364,137 @@ for _, c in ipairs(M.TITLE_CONDITIONS) do
     CONDITION_INDEX[c.name] = c
 end
 
+-- For the control windows' forms (-server-describe-ranking): a short label
+-- for each field and, for a field that matters to one system only, which
+-- ("elo", "glicko2" or "points": a points object). Validation ignores
+-- these.
+local FORM = {
+    preset = { "Preset" },
+    rating = { "Rating" },
+    ["rating.system"] = { "Rating system" },
+    ["rating.initial_rating"] = { "Start rating" },
+    ["rating.rating_scale"] = { "Rating scale" },
+    ["rating.k_factor"] = { "K-factor", "elo" },
+    ["rating.upset_loss"] = { "Upset loss", "elo" },
+    ["rating.provisional_sets"] = { "Provisional sets", "elo" },
+    ["rating.provisional_k_factor"] = { "Provisional K-factor", "elo" },
+    ["rating.floor"] = { "Rating floor" },
+    ["rating.max_change"] = { "Most change a set" },
+    ["rating.rd_initial"] = { "Start RD", "glicko2" },
+    ["rating.rd_min"] = { "Lowest RD", "glicko2" },
+    ["rating.rd_max"] = { "Highest RD", "glicko2" },
+    ["rating.volatility"] = { "Start volatility", "glicko2" },
+    ["rating.tau"] = { "Tau", "glicko2" },
+    ["rating.rating_period_days"] = { "RD growth period (days)", "glicko2" },
+    points = { "Ladder points", "points" },
+    ["points.start"] = { "Start points", "points" },
+    ["points.win"] = { "Points a win", "points" },
+    ["points.loss"] = { "Points a loss", "points" },
+    ["points.upset_bonus_per_100"] = { "Upset bonus per 100", "points" },
+    ["points.upset_bonus_max"] = { "Most upset bonus", "points" },
+    ["points.floor"] = { "Points floor", "points" },
+    rank_by = { "Ranked by" },
+    conservative_factor = { "Conservative factor", "glicko2" },
+    levels = { "Levels" },
+    ["levels.label"] = { "Label" },
+    ["levels.start"] = { "Start level" },
+    ["levels.top"] = { "Top level" },
+    ["levels.span"] = { "Span" },
+    placement = { "Placement" },
+    ["placement.sets"] = { "Placement sets" },
+    ["placement.label"] = { "Placement label" },
+    ["placement.hidden"] = { "Hidden while placing" },
+    leaderboard = { "Leaderboard" },
+    ["leaderboard.active_days"] = { "Active within (days)" },
+    ["leaderboard.max_rd"] = { "Highest RD listed", "glicko2" },
+    ["leaderboard.sweep_minutes"] = { "Sweep every (minutes)" },
+    tiers = { "Tiers" },
+    titles = { "Titles" },
+    show_tier_as_title = { "Tier as title" },
+    upset_margin = { "Upset margin" },
+    matching = { "Matching" },
+    ["matching.near_range"] = { "Near range" },
+    ["matching.open"] = { "Open searches" },
+    ["matching.max_old_range"] = { "Older games' widest range" },
+    ["matching.widen_by_rd"] = { "Widen by RD", "glicko2" },
+    ["matching.max_near_range"] = { "Widest near range", "glicko2" },
+    ["repeat"] = { "Repeat opponents" },
+    ["repeat.free_sets"] = { "Free sets" },
+    ["repeat.window_hours"] = { "Window (hours)" },
+    ["repeat.factor"] = { "Factor" },
+    ["repeat.min_weight"] = { "Least weight" },
+}
+
+local function form_fields(list, prefix)
+    for _, f in ipairs(list) do
+        local path = prefix .. f.name
+        local form = FORM[path]
+        if form ~= nil then
+            f.label, f.only = form[1], form[2]
+        end
+        if f.fields ~= nil then
+            form_fields(f.fields, path .. ".")
+        end
+    end
+end
+form_fields(M.SCHEMA, "")
+
+-- A schema field as -server-describe-ranking gives it: name, kind, label,
+-- help, min, max, values, only and fields (no index).
+local function described_field(f)
+    local out = { name = f.name, kind = f.kind, label = f.label, help = f.help, min = f.min, max = f.max, only = f.only }
+    if f.values ~= nil then
+        out.values = copy(f.values)
+    end
+    if f.fields ~= nil then
+        out.fields = {}
+        for _, e in ipairs(f.fields) do
+            out.fields[#out.fields + 1] = described_field(e)
+        end
+    end
+    return out
+end
+
+-- Everything the control windows build their ranking forms from
+-- (Ikemen_GO -server-describe-ranking prints it as JSON): the schema, the
+-- presets with their names, the title conditions, the tier presets and
+-- the limits. So the windows' ranges are the modules' own.
+function M.describe_data()
+    local schema = {}
+    for _, f in ipairs(M.SCHEMA) do
+        schema[#schema + 1] = described_field(f)
+    end
+    local conditions = {}
+    for _, c in ipairs(M.TITLE_CONDITIONS) do
+        conditions[#conditions + 1] = { name = c.name, kind = c.kind, min = c.min, max = c.max, live = c.live or false }
+    end
+    return {
+        version = 1,
+        schema = schema,
+        preset_order = copy(M.PRESET_ORDER),
+        preset_names = copy(M.PRESET_NAMES),
+        presets = copy(M.PRESETS),
+        title_conditions = conditions,
+        title_fields = copy(TITLE_OTHER),
+        tier_preset_order = copy(M.TIER_PRESET_ORDER),
+        tier_presets = copy(M.TIER_PRESETS),
+        tier_defaults = copy(M.TIER_DEFAULTS),
+        tier_fields = copy(M.TIER_FIELDS),
+        tier_item_fields = copy(M.TIER_ITEM_FIELDS),
+        limits = {
+            game_id = M.GAME_ID_MAX,
+            titles = M.TITLES_MAX,
+            title_top = M.TITLE_TOP_MAX,
+            key = M.KEY_MAX,
+            description = M.DESCRIPTION_MAX,
+            tiers = M.TIERS_MAX,
+            announce = M.ANNOUNCE_MAX,
+            divisions = M.DIVISIONS_MAX,
+            placement_sets = M.PLACEMENT_SETS_MAX,
+        },
+    }
+end
+
 -- ---------------------------------------------------------------------------
 -- Texts
 
@@ -2772,6 +2903,138 @@ function M.check(env, with_levels)
         lines[#lines + 1] = line(string.format("game %q", id), id)
     end
     return problems, lines
+end
+
+-- ---------------------------------------------------------------------------
+-- Previews (ikemen_ranking_preview): what a game's leaderboard would show
+-- under other settings, from the stored rating records, writing nothing.
+
+-- A player's leaderboard score at now: their score (M.score) times 1000,
+-- rounded, at least 0; 0 while placing (listed when placement is not
+-- hidden), so that they come after every placed player.
+function M.entry_score(cfg, record, now)
+    if M.placing(cfg, record) then
+        return 0
+    end
+    return math.max(0, math.floor(M.score(cfg, record, now) * 1000 + 0.5))
+end
+
+-- A proposed ranking value as IKEMEN_RANKING takes it: an object with
+-- default or games is the whole value, any other object one entry, the
+-- default (as a -server profile's ranking). Anything else stays as it is
+-- (the check says what is wrong with it).
+function M.whole_value(text)
+    text = tostring(text or "")
+    if not string.find(text, "%S") then
+        return ""
+    end
+    local ok, value = pcall(nk.json_decode, text)
+    if not ok or not is_object(value) or value.default ~= nil or value.games ~= nil then
+        return text
+    end
+    return '{"default":' .. text .. "}"
+end
+
+-- A game's board under cfg at now, from stored records (a list of
+-- {user_id, record}, each record with rating, wins, losses and games):
+-- the players listed (M.listed) in leaderboard order (score, then wins,
+-- then user id), each {rank, user_id, score, level_text, tier, tier_key,
+-- title, wins, losses, games}, at most top of them; and the counts:
+-- tiers ({[tier key] = players}), placing, listed. Every record with a set
+-- counts in tiers and placing, listed or not (an unlisted player has no
+-- rank, so no apex tier).
+function M.preview_board(cfg, records, now, top)
+    local listed = {}
+    local counts = { tiers = {}, placing = 0, listed = 0 }
+    for _, r in ipairs(records) do
+        local rec = r.record
+        if (tonumber(rec.games) or 0) >= 1 then
+            if M.listed(cfg, rec, now) then
+                listed[#listed + 1] = { r = r, entry = M.entry_score(cfg, rec, now), wins = math.max(0, math.floor(tonumber(rec.wins) or 0)) }
+            else
+                local view = M.tier_view(cfg, rec, nil)
+                if view ~= nil and view.placing then
+                    counts.placing = counts.placing + 1
+                elseif view ~= nil then
+                    counts.tiers[view.key] = (counts.tiers[view.key] or 0) + 1
+                end
+            end
+        end
+    end
+    table.sort(listed, function(a, b)
+        if a.entry ~= b.entry then
+            return a.entry > b.entry
+        end
+        if a.wins ~= b.wins then
+            return a.wins > b.wins
+        end
+        return tostring(a.r.user_id) < tostring(b.r.user_id)
+    end)
+    counts.listed = #listed
+    local rows = {}
+    for i, e in ipairs(listed) do
+        local rec = e.r.record
+        local view = M.tier_view(cfg, rec, i)
+        if view ~= nil and view.placing then
+            counts.placing = counts.placing + 1
+        elseif view ~= nil then
+            counts.tiers[view.key] = (counts.tiers[view.key] or 0) + 1
+        end
+        if i <= top then
+            local score = M.score(cfg, rec, now)
+            local row = {
+                rank = i,
+                user_id = e.r.user_id,
+                score = M.round6(score),
+                level_text = levels.format(M.level_of(cfg, score)),
+                wins = tonumber(rec.wins) or 0,
+                losses = tonumber(rec.losses) or 0,
+                games = tonumber(rec.games) or 0,
+            }
+            if view ~= nil and view.placing then
+                local p = view.placement
+                row.tier = string.format("%s %d/%d", p.label, p.played, p.needed)
+            elseif view ~= nil then
+                row.tier, row.tier_key = view.name, view.key
+            end
+            if #cfg.titles > 0 then
+                local held = M.titles_held(cfg, M.facts(cfg, rec, i, now, view))
+                row.title = held[1] and held[1].name or nil
+            end
+            if row.title == nil and cfg.show_tier_as_title and view ~= nil and not view.placing then
+                row.title = view.name
+            end
+            rows[#rows + 1] = row
+        end
+    end
+    return rows, counts
+end
+
+-- What changes the meaning of stored numbers between two settings of a
+-- game (texts, maybe none): the rating system, initial_rating,
+-- rating_scale, ladder points turned on or off, points.start. Stored
+-- ratings are never converted, so such a change on a server with stored
+-- ratings goes with a reset of the game's ranked data.
+function M.base_changes(before, after)
+    local out = {}
+    local a, b = before.rating, after.rating
+    if a.system ~= b.system then
+        out[#out + 1] = string.format("the rating system changes (%s to %s)", a.system, b.system)
+    end
+    if a.initial_rating ~= b.initial_rating then
+        out[#out + 1] = string.format("initial_rating changes (%s to %s)", number_text(a.initial_rating), number_text(b.initial_rating))
+    end
+    if a.rating_scale ~= b.rating_scale then
+        out[#out + 1] = string.format("rating_scale changes (%s to %s)", number_text(a.rating_scale), number_text(b.rating_scale))
+    end
+    if before.points == nil and after.points ~= nil then
+        out[#out + 1] = "ladder points are turned on"
+    elseif before.points ~= nil and after.points == nil then
+        out[#out + 1] = "ladder points are turned off"
+    elseif before.points ~= nil and before.points.start ~= after.points.start then
+        out[#out + 1] = string.format("points.start changes (%s to %s)", number_text(before.points.start), number_text(after.points.start))
+    end
+    return out
 end
 
 -- When the server starts: what is wrong with the settings (warnings), then
