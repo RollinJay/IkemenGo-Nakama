@@ -450,11 +450,13 @@ The old host/join P2P has the same screen before hosting (the `serverhost` menu 
 
 Before a ranked search (the `onlineranked` menu item), the same screen asks one thing, **Matching**: **Near my level** (the default) or **Open**. The screen remembers the choice (`save/lobby.json`, `ranked_matching`); a screenpack without the screen's `matching` or `confirm` item, `-menu` and `-nakama-match ranked` search near. The game puts the choice in its ticket's `elo_scope` string property, `near` or `open` (`nakama.matchmake('ranked', {matching = 'open'})`), outside the ticket's query.
 
-The server decides what it means (`before_matchmaker_add` in `ikemen_matchmaker.lua`, with `GAME_CONFIG` there per game):
+The server decides what it means (`before_matchmaker_add` in `ikemen_matchmaker.lua`), by the game's ranking settings (`matching`, see [Matching windows](#matching-windows)):
 
-- **Near** pairs the player with players whose Elo is at most `elo_range` from theirs: 200 by default, wide enough that the players of a small server find each other, close enough for fair sets (200 apart, the favourite is expected to win 76% of sets). The ticket's own `elo_range` is ignored.
-- **Open** has no level limit, unless the game's entry says `open_matching = false`: then open searches are near searches.
-- A ticket without `elo_scope` (an older game) keeps the window it asks for, its `elo_range` (100 from older games) clamped to `max_elo_range` (1000), as before.
+- **Near** pairs the player with players whose rating is at most `matching.near_range` from theirs: 200 by default, wide enough that the players of a small server find each other, close enough for fair sets (200 apart, the favourite is expected to win 76% of sets). The ticket's own `elo_range` is ignored. Under Glicko-2 with `matching.widen_by_rd` (the `glicko2` preset), the window is the player's rating deviation when that is wider, up to `matching.max_near_range` (600): a new player (RD 350) searches 350 either way.
+- **Open** has no level limit, unless `matching.open` is `false`: then open searches are near searches.
+- A ticket without `elo_scope` (an older game) keeps the window it asks for, its `elo_range` (100 from older games) clamped to `matching.max_old_range` (1000), as before.
+
+The window is always on the matchmaking rating (`rating` in the record), never on the score the leaderboard sorts by.
 
 The window is mutual whichever ticket's query Nakama checks (`matchmaker.rev_precision` false, its default, checks only one): the hook writes every ranked ticket's window into its numeric properties `elo_lo` and `elo_hi` (open: 0 to 1,000,000,000; Elo below 0 counts as 0) and gives it a query that asks for an opponent whose Elo is in its window and whose window holds its own Elo:
 
@@ -585,7 +587,7 @@ The answer is `{accepted, settled, status, match_id}`, with, once the set is set
 
 A claim sent again with the same winner is answered as the first was. When both claims name the same winner, the set settles: one storage transaction writes a settlement marker (`ikemen_settlement/<set ID>`, only if it does not exist yet), both players' new Elo ratings and the set's record, so claims sent at the same time, or a claim and a moderator's settlement at the same time, change the ratings once. Then the server writes both players' entries on the game's leaderboard and sends each player a notification with their level before and after the set (see [Levels](#levels)); neither can undo the settlement, and their failures are logged. When the claims differ, the set is disputed, and both players are told so. The second claim is due within `IKEMEN_RANKED_CLAIM_MINUTES` (15 by default) of the set's end; the server checks this when it next reads the set (for a claim or for the moderators' list), and a set whose session never reported its end (the server stopped meanwhile) times out 24 hours after it was created.
 
-The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400, unless the server's ranking settings say otherwise (see [Ranking settings](#ranking-settings); the matchmaker reads the ratings with the same settings). By default they are classic Elo: the winner of a set gains K × (1 − the winner's expected score), 16 between equal players and more the stronger the loser was (up to 32), and the loser loses the same amount. For example 1000 beating 1600: +31.0 and −31.0; 1200 beating 1000: +7.7 and −7.7. The points on the ladder stay the same.
+The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400, unless the server's ranking settings say otherwise (see [Ranking settings](#ranking-settings); the matchmaker reads the ratings with the same settings). By default they are classic Elo: the winner of a set gains K × (1 − the winner's expected score), 16 between equal players and more the stronger the loser was (up to 32), and the loser loses the same amount. For example 1000 beating 1600: +31.0 and −31.0; 1200 beating 1000: +7.7 and −7.7. The points on the ladder stay the same. A server can run Glicko-2 instead, where each player also has a rating deviation (see [Glicko-2](#glicko-2)), and can make repeat sets against one opponent count less (see [Repeat opponents](#repeat-opponents)).
 
 **The upset rule.** A server's runner can turn it on with `IKEMEN_RANKING`, the preset `elo_upset_rule` (see [Ranking settings](#ranking-settings)), for every game or for some. The winner still gains the Elo amount. But the loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger. Sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (classic Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So beating a much stronger player earns a lot, and a strong player who meets an open searcher risks no more than any loss. What the rule does to the ratings over time: every upset creates K × (½ − the winner's expected score) points (up to 16) that no one loses. When players win as often as their ratings predict, the underdog of a pairing breaks even on average, while the favourite gains 1.6 to 2 points a set at 100 to 250 apart (1.2 at 400, 0.5 at 600). So ratings, and above all the top of the ladder, slowly rise. Two players who take turns winning (each win then an upset) both gain, about 0.7 points a set together; moderators who see such a pair can void their sets. Turning the rule off again keeps the ratings as they are: it only changes the sets settled after the next start.
 
@@ -672,8 +674,9 @@ Every record of the ranked sets is system-owned, with read and write permission 
 | `ikemen_ranked_replays` | `<set ID>:<user ID>` | A player's replay of the set: the stream messages as they came, the size, whether it is complete, and when it expires. |
 | `ikemen_ranked_replay_expiry` | The expiry time (Unix seconds, 12 digits), `:`, a hash of the replay's key | When each replay expires, oldest first. |
 | `ikemen_settlement` | The set ID | The settlement marker: the set's players, game and winner. |
-| `ikemen_rating` | The game | A player's rating: owned by the player, who can read it but not write it (written by the server). It holds `rating`, `wins`, `losses` and `games`, and the accomplishment stats (see [Accomplishment stats](#accomplishment-stats)): `streak`, `best_streak`, `peak`, `peak_rating`, `upset_wins`, `best_upset`, `opponents`, `first_set`, `last_set`, `earned` and `v` (2), and in a game with tiers the player's step (see [Tiers](#tiers)): `tier` (`"<tier key>:<division from 0>"`), `tier_cfg` (the tiers' fingerprint), `tier_hold` (the sets count until which a promotion is protected) and `tier_best` (the key of the best tier reached). The server keeps fields it does not know. |
-| `ikemen_rating_pairs` | A hash of the game and the pair's two user IDs | Two players' sets against each other: `game`, `players`, `sets`, `window_start`, `window_sets` (sets within 24 hours of the window's start) and `last_at`. It is written in the settlement's storage transaction; its first set counts a new opponent for both players. |
+| `ikemen_rating` | The game | A player's rating: owned by the player, who can read it but not write it (written by the server). It holds `rating`, `wins`, `losses` and `games`, and the accomplishment stats (see [Accomplishment stats](#accomplishment-stats)): `streak`, `best_streak`, `peak`, `peak_rating`, `upset_wins`, `best_upset`, `opponents`, `first_set`, `last_set`, `earned` and `v` (2), under Glicko-2 `rd` and `vol` (the rating deviation and the volatility, see [Glicko-2](#glicko-2)), and in a game with tiers the player's step (see [Tiers](#tiers)): `tier` (`"<tier key>:<division from 0>"`), `tier_cfg` (the tiers' fingerprint), `tier_hold` (the sets count until which a promotion is protected) and `tier_best` (the key of the best tier reached). The server keeps fields it does not know. |
+| `ikemen_rating_pairs` | A hash of the game and the pair's two user IDs | Two players' sets against each other: `game`, `players`, `sets`, `window_start`, `window_sets` (sets within `repeat.window_hours`, 24 by default, of the window's start, see [Repeat opponents](#repeat-opponents)) and `last_at`. It is written in the settlement's storage transaction; its first set counts a new opponent for both players. |
+| `ikemen_ranking_state` | The game | Where the game's leaderboard sweep is (`sweep_cursor`, `""` between rounds) and when the last round ended (`sweep_at`); only in a game with the conservative score or the leaderboard's time limits (see [The score and the leaderboard](#the-score-and-the-leaderboard)). |
 
 ### Moderator RPCs
 
@@ -690,7 +693,7 @@ With `unwrap`, the request body is the payload and the answer is the RPC's JSON 
 - `status`: `disputed` (the default), `open`, `settled`, `void` or `all`. `limit`: 1 to 100 sets (20 by default). `cursor`: the `cursor` of the previous answer, for the next page; it is `""` after the last page. A page can hold fewer than `limit` sets before the last page (one call reads at most 50 pages of the index).
 - `match_id`, a set ID: the list holds that set alone (or nothing), whatever its status unless `status` is given.
 - A set whose second claim is overdue is marked disputed (`claim_timeout`) or void when the list reads it (see [Claims and ratings](#claims-and-ratings)); its players are told of a dispute then (see [Levels](#levels)).
-- Newest first. Each set: `match_id` (the set ID, which the other RPCs take), `session` (the session's match ID), `set` (its number in the session), `game`, `build`, `best_of`, `rules` (the match rules, left out for a set an older matchmaker recorded), `status`, `reason`, `players` (`[{user_id, username, rating, level, level_text, result}]`, in the matchmaker's order, with each player's current rating and level, their tier block in a game with tiers (see [Where players see them](#where-players-see-them); without apex tiers, which need the rank), and, once the set has settled, `result`: the player's result in the set as the record kept it, `{won, label, rating_before, rating, level_before, level_before_text, level, level_text, change, change_text}`, plus `titles_earned`, `tier`, `tier_key`, `tier_before`, `promoted`, `demoted` and `placed` when they apply, see [Claims and ratings](#claims-and-ratings)), `label` (the name of the game's level), `claims` (`[{user_id, winner, at}]`), `left_early` (user IDs), `replays` (`[{user_id, bytes, complete}]`), `played`, `created`, `ended`, `decided` (when the status last changed), `winner`, `settled_by` and `note`. Times are Unix times in seconds; `ended`, `decided`, `winner` and `settled_by` are left out until they apply.
+- Newest first. Each set: `match_id` (the set ID, which the other RPCs take), `session` (the session's match ID), `set` (its number in the session), `game`, `build`, `best_of`, `rules` (the match rules, left out for a set an older matchmaker recorded), `status`, `reason`, `players` (`[{user_id, username, rating, level, level_text, result}]`, in the matchmaker's order, with each player's current rating and level, their tier block in a game with tiers (see [Where players see them](#where-players-see-them); without apex tiers, which need the rank), and, once the set has settled, `result`: the player's result in the set as the record kept it, `{won, label, rating_before, rating, level_before, level_before_text, level, level_text, change, change_text}`, plus `titles_earned`, `tier`, `tier_key`, `tier_before`, `promoted`, `demoted`, `placed`, `weight` and `system` when they apply, see [Claims and ratings](#claims-and-ratings); under Glicko-2 also each player's `rd`), `label` (the name of the game's level), `pair` (the two players' `{sets, window_sets, window_start}`: their settled sets in the game, and those in the current repeat window, see [Repeat opponents](#repeat-opponents); left out before their first settled set), `claims` (`[{user_id, winner, at}]`), `left_early` (user IDs), `replays` (`[{user_id, bytes, complete}]`), `played`, `created`, `ended`, `decided` (when the status last changed), `winner`, `settled_by` and `note`. Times are Unix times in seconds; `ended`, `decided`, `winner` and `settled_by` are left out until they apply.
 
 **`ikemen_ranked_replay`** `{match_id, user_id}` → `{file_name, replay, user_id, complete, matches, bytes}`
 
@@ -717,6 +720,8 @@ jq -r .replay answer.json | base64 -d > "save/replays/$(jq -r .file_name answer.
 
 The server's runner sets how each game's ranked ratings work, without editing the modules. Players cannot change any of it. The settings are `IKEMEN_RANKING` in Nakama's `runtime.env`, read by `ikemen_ranking.lua`. An entry picks a base (a preset), tunes it, and names the levels, tiers and titles players see. Without settings, the server runs classic Elo, shows the plain ratings and gives no tiers, placement or titles.
 
+The bases are classic Elo, Elo with the upset rule and Glicko-2. Glicko-2 is implemented from Mark E. Glickman's public description of it ("Example of the Glicko-2 system"); TrueSkill is not used.
+
 The value is a JSON object: `default`, the entry of every game, and `games`, entries by game ID (as a server profile names it, 1 to 114 bytes).
 
 ```json
@@ -742,20 +747,21 @@ A single quote inside the value is written twice, as YAML requires. `Ikemen_GO -
 |---|---|
 | `classic_elo` | The default. Classic, symmetric Elo: start 1000, K 32, scale 400; the loser loses what the winner gains. Plain levels labelled `Rating`. No tiers, no placement, no titles. |
 | `elo_upset_rule` | `classic_elo` with the upset rule (`rating.upset_loss` `"regular"`): the loser of an upset loses at most K / 2 (see [Claims and ratings](#claims-and-ratings)). |
+| `glicko2` | Glicko-2 (see [Glicko-2](#glicko-2)): RD 350 for a new player, 30 to 350, volatility 0.06, tau 0.5, RD growing every 7 idle days. 5 hidden placement sets. The near window widened by RD, up to 600. Repeat sets against one opponent count less after 3 within 24 hours (see [Repeat opponents](#repeat-opponents)). |
 
 ### How settings combine
 
 1. **Preset.** A game entry uses its own `preset`, else the default's, else `classic_elo`.
 2. **Starting point.** A game entry without its own preset starts from the finished default. A game entry with its own preset skips `IKEMEN_RANKING`'s default and starts from that preset, with `GAME_CONFIG` and `IKEMEN_LEVELS` still under it (see the layers below).
-3. **Fields.** `rating`, `levels` and `placement` merge field by field. `titles` and `tiers` replace whole: `"titles": []` gives no titles, `"tiers": false` no tiers. Other values replace.
+3. **Fields.** `rating`, `levels`, `placement`, `leaderboard`, `matching` and `repeat` merge field by field. `titles` and `tiers` replace whole: `"titles": []` gives no titles, `"tiers": false` no tiers. Other values replace.
 4. **Levels.** `levels.start` and `levels.top` go together. With neither, levels are the plain ratings.
 
-Two older settings sit under `IKEMEN_RANKING`: `GAME_CONFIG` in `ikemen_rating.lua` (the `rating` fields of a game, edited in the file) and `IKEMEN_LEVELS` (label, start, top and titles, see [Level settings](#level-settings)). The layers, lowest first:
+Two older settings sit under `IKEMEN_RANKING`: `GAME_CONFIG` in `ikemen_rating.lua` (the `rating` fields of a game) and in `ikemen_matchmaker.lua` (a game's matching windows, by their older names: `elo_range` for `matching.near_range`, `max_elo_range` for `matching.max_old_range`, `open_matching` for `matching.open`), both edited in the file, and `IKEMEN_LEVELS` (label, start, top and titles, see [Level settings](#level-settings)). The layers, lowest first:
 
 | # | Layer |
 |---|---|
 | 1 | The preset. |
-| 2 | `GAME_CONFIG` in `ikemen_rating.lua`, for the game. |
+| 2 | `GAME_CONFIG` in `ikemen_rating.lua` and in `ikemen_matchmaker.lua`, for the game. |
 | 3 | `IKEMEN_LEVELS`. |
 | 4 | `IKEMEN_RANKING`'s `default`, skipped when the game's entry names its own preset. |
 | 5 | `IKEMEN_RANKING`'s entry for the game. |
@@ -768,8 +774,8 @@ Every field is optional.
 
 | Field | Values | In `classic_elo` |
 |---|---|---|
-| `preset` | `classic_elo`, `elo_upset_rule` | |
-| `rating.system` | `elo` | `elo` |
+| `preset` | `classic_elo`, `elo_upset_rule`, `glicko2` | |
+| `rating.system` | `elo` or `glicko2`. Either way `rating` is on the Elo scale that starts at `initial_rating`. | `elo` |
 | `rating.initial_rating` | 0–10000: a new player's rating | 1000 |
 | `rating.rating_scale` | 100–2000: the Elo scale | 400 |
 | `rating.k_factor` | 1–200: the most one set can move a rating | 32 |
@@ -778,6 +784,17 @@ Every field is optional.
 | `rating.provisional_k_factor` | 1–200 | 48 |
 | `rating.floor` | 0 to `initial_rating`: no loss takes a rating below it | none |
 | `rating.max_change` | 1 or more: the most one set adds or takes | none |
+| `rating.rd_initial` | 30–500: a new player's rating deviation (Glicko-2) | 350 |
+| `rating.rd_min` | 10 to `rd_initial`: the lowest RD | 30 |
+| `rating.rd_max` | `rd_initial` to 500: the highest RD, idle growth included | 350 |
+| `rating.volatility` | 0.01–0.2: a new player's volatility (σ) | 0.06 |
+| `rating.tau` | 0.2–1.2: how fast the volatility can change (τ) | 0.5 |
+| `rating.rating_period_days` | 0–365: an idle player's RD grows once per this many days (0: never) | 7 |
+| `rank_by` | `rating`, or `conservative`: the rating less `conservative_factor` RDs (Glicko-2). The score the leaderboard sorts by, and levels and tiers come from (see [The score and the leaderboard](#the-score-and-the-leaderboard)). | `rating` |
+| `conservative_factor` | 0–3 | 2 |
+| `leaderboard.active_days` | 1–3650: listed only while the latest ranked set settled within this many days | none |
+| `leaderboard.max_rd` | 30–500: listed only while RD, idle growth included, is at most this (Glicko-2) | none |
+| `leaderboard.sweep_minutes` | 5–1440: how often the leaderboard is checked for players who stopped being listed, or whose conservative score changed | 60 |
 | `levels.label` | 1–32 characters, none of them a control character: the name of the number | `Rating` |
 | `levels.start`, `levels.top` | Both or neither: `start` at least 1, `top` more than `start` and at most 9000000000000000 | none (plain) |
 | `levels.span` | 1–100000: the rating distance from `start` to `top` | 1000 |
@@ -788,8 +805,17 @@ Every field is optional.
 | `titles` | Up to 32 titles, hardest first (see [Titles](#titles)) | `[]` |
 | `show_tier_as_title` | `true`: a player who holds no title has their tier as their `title`, so older games, which show titles but not tiers, show tiers too | `false` |
 | `upset_margin` | 0–2000: how far below the loser a winner must have been for the set to count in `upset_wins` | 100 |
+| `matching.near_range` | 0–2000: a near search pairs players at most this far apart (see [Matching windows](#matching-windows)) | 200 |
+| `matching.open` | `false`: open searches are near searches | `true` |
+| `matching.max_old_range` | 0–100000: the widest window an older game (no scope) may ask for | 1000 |
+| `matching.widen_by_rd` | `true`: the near window is the player's RD when that is wider (Glicko-2) | `false` |
+| `matching.max_near_range` | `near_range` to 5000: the widest near window with `widen_by_rd` | 600 |
+| `repeat.free_sets` | 0–20: sets against the same opponent within `window_hours` that count fully (0: no limit; see [Repeat opponents](#repeat-opponents)) | 0 |
+| `repeat.window_hours` | 1–720 | 24 |
+| `repeat.factor` | 0–1: each set over `free_sets` counts this many times the one before | 0.5 |
+| `repeat.min_weight` | 0.01–1: the least a set counts | 0.1 |
 
-The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. So does a `titles` value that is not a list or has more than 32 titles, and a `tiers` object whose list cannot work (see [Tiers](#tiers)). An invalid title is left out alone, and so is a title whose `min_tier` names no tier of the game. A field of an entry put at the top of `IKEMEN_RANKING` is left out, and the log says to put it under `default`. The server logs each problem when it starts, with what it used instead, then one line per game:
+The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. So does a `titles` value that is not a list or has more than 32 titles, and a `tiers` object whose list cannot work (see [Tiers](#tiers)). An invalid title is left out alone, and so is a title whose `min_tier` names no tier of the game. A field of an entry put at the top of `IKEMEN_RANKING` is left out, and the log says to put it under `default`. Values that do not fit together fall back, with the reason in the log: `rank_by` `conservative`, `leaderboard.max_rd` or `matching.widen_by_rd` without Glicko-2; `upset_loss` `regular` with Glicko-2 (it has no upset rule); `rd_min` above `rd_initial`, or `rd_max` below it (both become `rd_initial`); `max_near_range` below `near_range`; a `floor` above `initial_rating`. The server logs each problem when it starts, with what it used instead, then one line per game:
 
 ```text
 ikemen ranking: IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out
@@ -815,13 +841,15 @@ R_W' = R_W + gain
 R_L' = R_L − loss, but not below floor (a rating already below the floor does not drop)
 ```
 
-With the defaults this is classic Elo: equal players ±16; 1000 beating 1600, +31.02 and −31.02 (the upset rule: −16).
+With the defaults this is classic Elo: equal players ±16; 1000 beating 1600, +31.02 and −31.02 (the upset rule: −16). A set against a repeat opponent that counts less (weight w below 1, see [Repeat opponents](#repeat-opponents)) uses w × K for both players (and w × K / 2 for the upset rule): equal players with w 0.5, ±8.
 
-Levels (see [The formula](#the-formula)):
+Glicko-2 is in [Glicko-2](#glicko-2).
+
+Levels (see [The formula](#the-formula)) come from the score: the rating, or with `rank_by` `conservative` the rating less `conservative_factor` RDs:
 
 ```text
-level = start × (top ÷ start) ^ ((rating − initial_rating) ÷ span)
-plain levels: level = rating − initial_rating + 1000, rounded
+level = start × (top ÷ start) ^ ((score − initial_rating) ÷ span)
+plain levels: level = score − initial_rating + 1000, rounded
 ```
 
 ### Accomplishment stats
@@ -840,6 +868,8 @@ Every settled set updates both players' stats, whatever the settings. So titles 
 | `earned` | The keys of the kept titles the player earned. |
 
 Stats start with the first set settled by these modules: an older record has 0, and its rating as its peak.
+
+A set against a repeat opponent that counted less (see [Repeat opponents](#repeat-opponents)) counts in `wins`, `losses` and `games`, but leaves the winner's `streak`, a win streak of the loser's, `upset_wins`, `best_upset` and the peaks as they were. A loss streak still grows.
 
 ### Titles
 
@@ -935,6 +965,56 @@ The answers carry a player's tier as a block (see [Where players see them](#wher
 
 With `placement.sets`, a new player is *placing* until they have played that many ranked sets. Meanwhile they have no tier and no title, `ikemen_get_rating` has no `rank`, and with `placement.hidden` (the default) they get no leaderboard entry. With `placement.hidden` `false` they are listed after every placed player (their entry's score is 0), so they take no rank from placed players, and `top` titles and apex tiers count only placed players. The answers carry `placement`: `{label, played, needed}`. The set that ends placement places the player in the tier their rating reaches (`placed` in its result). Ratings change from the first set as usual.
 
+### Glicko-2
+
+With `rating.system` `glicko2` (the `glicko2` preset), each player has a rating, a rating deviation (RD: how sure the server is of the rating) and a volatility (σ: how much the player's results vary). A new player has RD 350, so their first sets move them fast; RD shrinks as they play, and grows again while they are idle. The rating stays on the Elo scale that starts at `initial_rating`, so levels, tiers, matching and older readers see the same kind of number. The record keeps RD and σ as `rd` and `vol` (see [Storage](#storage)).
+
+Each ranked set is one rating period for both players (Glickman's steps 1 to 8, with one game), and both are updated from their values before the set:
+
+```text
+c   = rating_scale / ln 10                          (173.7178 at 400)
+n   = whole rating periods since the player's last set (rating_period_days; 0: no growth)
+mu  = (rating − initial_rating) / c
+phi = min(√((RD / c)² + n × σ²), rd_max / c)         (the opponent's likewise: mu_j, phi_j)
+g   = 1 / √(1 + 3 phi_j² / π²)
+E   = 1 / (1 + exp(−g (mu − mu_j)))
+v   = 1 / (w × g² × E × (1 − E))                    (w: the set's repeat weight, 1 unless it counts less)
+Δ   = v × w × g × (s − E)                           (s: 1 for the winner, 0 for the loser)
+σ'  : Glickman's step 5, the Illinois iteration, to 0.000001, at most 100 steps
+phi* = √(phi² + σ'²);   phi' = 1 / √(1 / phi*² + 1 / v);   mu' = mu + phi'² × w × g × (s − E)
+rating' = initial_rating + c × mu';   RD' = c × phi' (rd_min to rd_max);   then max_change and floor
+```
+
+The new rating, RD and σ are stored rounded to 0.000001, and the volatility step always stops within 100 steps, so every server works a set out the same way. Two new players' first set: 1162.31 and 837.69, RD 290.32 each. 1000 (RD 80) beating 1200 (RD 80): 1026.36 and 1173.64, RD 79.20 each. Four idle periods take RD 80 to 82.67. The answers carry RD rounded to 0.01 (`rd`, with idle growth in `ikemen_get_rating`).
+
+### Repeat opponents
+
+Win trading with a friend, or farming one weak player, is limited by `repeat`: after `free_sets` sets against the same opponent within a window of `window_hours`, each further set counts less. The window starts at the pair's first set after the previous window ended. The pair object (see [Storage](#storage)) counts the sets.
+
+```text
+n = the pair's sets in the window, this one included
+w = 1                                          when free_sets is 0 or n ≤ free_sets
+w = max(min_weight, factor ^ (n − free_sets))   otherwise
+```
+
+With `free_sets` 3 and `factor` 0.5 (the `glicko2` preset): sets 1 to 3 count fully, the 4th half, the 5th a quarter, then 0.125, then 0.1 for every later set, until the window ends. It is off in `classic_elo` and `elo_upset_rule`. A set that counts less still settles as usual. Its answers say so: `weight` in the notification, in the claim's `result`, in the set's record and in the moderators' list, which also shows each pair's counts (`pair`). IKEMEN GO shows "Repeat opponent: smaller change" on the screen after the set.
+
+### The score and the leaderboard
+
+The score is what the leaderboard sorts by and what levels and tiers by `score` come from: the rating, or with `rank_by` `conservative` (Glicko-2) the rating less `conservative_factor` RDs, with idle growth. A new player's conservative score is 1000 − 2 × 350 = 300, so players climb as the server grows sure of them, and idle players sink. The matchmaker always uses the rating.
+
+A player is listed on the leaderboard while all of these hold:
+
+- they have played a ranked set, and are not placing under hidden placement;
+- `leaderboard.active_days` is not set, or their latest ranked set settled within that many days;
+- `leaderboard.max_rd` is not set, or their RD, idle growth included, is at most that.
+
+The conservative score and these time limits change with time alone. So in such a game the server sweeps the leaderboard now and then: when `ikemen_leaderboard` (its first page) or `ikemen_get_rating` is called, and `leaderboard.sweep_minutes` have passed since the last sweep ended, it checks up to 200 entries a call, from where the last call stopped. An entry outside the time limits is removed, and one whose score changed is written again. `ikemen_get_rating` also removes the caller's own entry when they are outside the limits. A player who comes back is listed again by their next set. The game's `ikemen_ranking_state` object keeps where the sweep is, and a call claims each batch with a versioned write, so two calls never sweep the same entries. Classic games never sweep.
+
+### Matching windows
+
+`matching` sets the ranked search windows (see [Ranked matching scope](#ranked-matching-scope)): `near_range` for near searches; `open` `false` to turn open searches into near ones; `max_old_range` for older games, which send their own window; and, under Glicko-2, `widen_by_rd`, which widens a player's near window to their RD, up to `max_near_range`. The window stays mutual: two players meet only when each one's rating is inside the other's window.
+
 ### Examples
 
 **Nothing set** is the same as `{"default":{"preset":"classic_elo"}}`.
@@ -994,11 +1074,33 @@ ikemen ranking: default: classic Elo (start 1000, K 32, scale 400); levels: the 
 
 With HDBZ's levels these start at ratings 1000, 1207.2, 1405.4, 1603.6, 1801.8 and 2000. A tier by level starts at the rating from which the level shown is `min`. Under the upset rule, ratings drift up slowly, so more players reach fixed thresholds over time; apex tiers (`top`) do not drift.
 
+**Glicko-2 with metal tiers and accomplishment titles.** New players play 5 hidden placement sets. Players whose RD goes over 150 (players who have not settled in, or who stopped playing for a long time) leave the leaderboard until their next set:
+
+```json
+{"default": {"preset": "glicko2",
+  "tiers": {"preset": "metals"},
+  "leaderboard": {"max_rd": 150},
+  "titles": [{"name": "Champion", "top": 1},
+             {"name": "Unstoppable", "min_best_streak": 10, "keep": true},
+             {"name": "Veteran", "min_sets": 200, "min_opponents": 25, "keep": true}]}}
+```
+
+```text
+ikemen ranking: default: Glicko-2 (start 1000, scale 400, RD 350 for a new player, 30 to 350, volatility 0.06, tau 0.5, RD grows every 7 idle days); levels: the ratings, labelled "Rating"; listed while RD is at most 150; matching: near 200, widened by RD up to 600, open on; repeat limit: 3 sets against one opponent within 24 hours count fully, then each 0.5 times the one before (at least 0.1); tiers by score: Bronze, Silver 1,000, Gold 1,100, Platinum 1,200, Diamond 1,325, Master 1,475; 3 divisions, demotion buffer 25, 2 sets kept after a promotion; placement: 5 sets (not on the leaderboard meanwhile); titles: "Champion" (top 1), "Unstoppable" (a best streak of 10, kept), "Veteran" (200 sets and 25 opponents, kept)
+```
+
+**Glicko-2 ranked by the conservative score**, for a ladder that rewards playing often:
+
+```json
+{"default": {"preset": "glicko2", "rank_by": "conservative", "leaderboard": {"active_days": 30}}}
+```
+
 **Different settings per game:**
 
 ```json
 {"default": {"preset": "classic_elo"},
- "games": {"my_game": {"preset": "elo_upset_rule", "titles": [{"name": "Veteran", "min_sets": 200, "keep": true}]}}}
+ "games": {"my_game": {"preset": "elo_upset_rule", "titles": [{"name": "Veteran", "min_sets": 200, "keep": true}]},
+           "my_glicko_game": {"preset": "glicko2"}}}
 ```
 
 ### Checking settings
@@ -1012,14 +1114,16 @@ Ikemen_GO -server-check-ranking ranking.yml
 ### What changing settings does
 
 - Nakama reads `runtime.env` when it starts, so a change takes a restart.
-- Ratings are never worked out again from past sets. K, the upset rule, the provisional settings, the floor and `max_change` change only the sets settled after the restart.
+- Ratings are never worked out again from past sets. K, the upset rule, the provisional settings, the floor, `max_change`, τ, the repeat limit and the matching windows change only what happens after the restart.
+- `rank_by`, `conservative_factor` and the leaderboard's time limits change the scores and who is listed: each entry is written again at the player's next set or `ikemen_get_rating`, or by the sweep. Until then the RANKINGS list can be mixed.
 - Levels, labels and titles are worked out when an answer is made, so they change at once, for everyone. So are apex tiers. Other tiers are kept in each record: changed tiers give each player the step their rating reaches, at their next answer, without the buffer (with `tier_floor`, not below their best tier).
 - Turning placement on does not hide players who already have entries. A player with fewer sets than `placement.sets` is placing again until they reach it.
-- `initial_rating` and `rating_scale` change what a stored rating means, and so does a change of system. On a server with stored ratings, change them together with a reset of the game's ranked data. Stop the server, then in its database (`psql`, or `cockroach sql`), for the game `my_game`:
+- `initial_rating` and `rating_scale` change what a stored rating means, and so does a change of system (from Elo to Glicko-2, or back). On a server with stored ratings, change them together with a reset of the game's ranked data. Stop the server, then in its database (`psql`, or `cockroach sql`), for the game `my_game`:
 
   ```sql
   DELETE FROM storage WHERE collection = 'ikemen_rating' AND key = 'my_game';
   DELETE FROM storage WHERE collection = 'ikemen_rating_pairs' AND value->>'game' = 'my_game';
+  DELETE FROM storage WHERE collection = 'ikemen_ranking_state' AND key = 'my_game';
   DELETE FROM leaderboard_record WHERE leaderboard_id = 'ikemen_rating.my_game';
   ```
 
@@ -1122,16 +1226,16 @@ Every answer below that carries a player's level also carries `title`, the title
 
 These answers carry the levels:
 
-- **`ikemen_get_rating`** `{game}` → `{rating, games, wins, losses, level, level_text, label, title, system, rank_by, stats, titles_held, rank, tier block, placement}`: the caller's Elo `rating`, the ranked sets they played, won and lost, their `level` as a number and as text, and the `label` of the game's number. `system` is `elo` and `rank_by` `rating`. `stats` is `{streak, best_streak, peak_level, peak_level_text, upset_wins, best_upset, opponents, last_set}` (see [Accomplishment stats](#accomplishment-stats); `best_upset` rounded, `last_set` left out before the first set). `titles_held` lists every title the caller holds, in list order, on a server whose settings give the game titles. `rank` is the caller's leaderboard rank, when they have an entry and are not placing. In a game with tiers, the answer has the caller's tier block (`tier`, `tier_key`, `tier_index`, `division`, `tier_progress`, `tier_at_risk`, `next_tier`, `next_tier_level_text`, `next_tier_value`, see [Tiers](#tiers)), or `placement` (`{label, played, needed}`) while the caller is placing. A player without a rating has the rating new players start with. It stores the kept titles the caller meets and has not earned yet (titles added to the settings later). When the caller has played a ranked set and their leaderboard entry is missing or older than their rating (a rating from before the leaderboards, a write that failed, or the first version's metadata), it writes the entry. A payload without `game` is refused with code 3.
-- The answer to a claim, once the set is settled, with the caller's level before and after the set (see [Claims and ratings](#claims-and-ratings)), and `title`, the caller's title now. The answer to the claim that settled the set also has, in its `result`, what the notification has beyond the kept result (see [Notifications](#notifications)): `title_before`, `title`, the tier block, `tier_before`, `promoted`, `demoted`, `placed`, `tier_announce`, `placement`, `streak`, `new_best_streak` and `new_peak`, each when it applies, exactly as the notification has them. A `result` has `titles_earned` too when the set earned the caller kept titles. The answer to a claim sent again has the result kept with the set: its `tier`, `tier_before`, `promoted`, `demoted` and `placed` are the stored steps, without apex tiers.
-- The moderators' list of sets, with each player's current level (and tier), and their levels before and after a settled set (see [Moderator RPCs](#moderator-rpcs)).
+- **`ikemen_get_rating`** `{game}` → `{rating, games, wins, losses, level, level_text, label, title, system, rank_by, stats, titles_held, rank, tier block, placement}`: the caller's Elo `rating`, the ranked sets they played, won and lost, their `level` as a number and as text, and the `label` of the game's number. `system` is `elo` or `glicko2`, and `rank_by` `rating` or `conservative`. Under Glicko-2, `rd` is the caller's RD with idle growth, rounded to 0.01. With `rank_by` `conservative`, `score` is the caller's score (the level comes from it). `stats` is `{streak, best_streak, peak_level, peak_level_text, upset_wins, best_upset, opponents, last_set}` (see [Accomplishment stats](#accomplishment-stats); `best_upset` rounded, `last_set` left out before the first set). `titles_held` lists every title the caller holds, in list order, on a server whose settings give the game titles. `rank` is the caller's leaderboard rank, when they have an entry and are not placing. In a game with tiers, the answer has the caller's tier block (`tier`, `tier_key`, `tier_index`, `division`, `tier_progress`, `tier_at_risk`, `next_tier`, `next_tier_level_text`, `next_tier_value`, see [Tiers](#tiers)), or `placement` (`{label, played, needed}`) while the caller is placing. A player without a rating has the rating new players start with. It stores the kept titles the caller meets and has not earned yet (titles added to the settings later). When the caller has played a ranked set and their leaderboard entry is missing or older than their rating (a rating from before the leaderboards, a write that failed, or the first version's metadata), it writes the entry. A payload without `game` is refused with code 3.
+- The answer to a claim, once the set is settled, with the caller's level before and after the set (see [Claims and ratings](#claims-and-ratings)), and `title`, the caller's title now. The answer to the claim that settled the set also has, in its `result`, what the notification has beyond the kept result (see [Notifications](#notifications)): `title_before`, `title`, the tier block, `tier_before`, `promoted`, `demoted`, `placed`, `tier_announce`, `placement`, `streak`, `new_best_streak`, `new_peak` and `rd`, each when it applies, exactly as the notification has them. A `result` has `titles_earned` too when the set earned the caller kept titles, `weight` when the set counted less (see [Repeat opponents](#repeat-opponents)), and `system` (`glicko2`) under Glicko-2. The answer to a claim sent again has the result kept with the set: its `tier`, `tier_before`, `promoted`, `demoted` and `placed` are the stored steps, without apex tiers.
+- The moderators' list of sets, with each player's current level (and tier, and RD under Glicko-2), and their levels before and after a settled set (see [Moderator RPCs](#moderator-rpcs)).
 - **`ikemen_ranking_info`**, how ranking works in the game (see [How ranking works](#how-ranking-works)).
 
 ### Leaderboards
 
-Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, created when the game's first ranked set settles. It is authoritative: only the server writes it, and Nakama refuses players' writes and deletes (code 7). A player's record has their rating times 1000, rounded to a whole number (at least 0; 0 while they are placing), as its score and the sets they won as its subscore, highest score first, so that the order follows the levels, which come from the exact rating; its metadata (`v` 2) holds the rating itself, `wins`, `losses`, `games`, the stats (`peak`, `streak`, `best_streak`, `upset_wins`, `best_upset`, `opponents`, `last_set`, and `earned` when the player has kept titles) and the tier step (`tier`, `tier_cfg`), so the rows' titles and tiers need no other read. A placing player gets no entry while placement is hidden (see [Placement](#placement)). When a set settles, the server writes both players' records. A player whose rating dates from before the leaderboards appears after their next set, or when their game next asks for their rating (`ikemen_get_rating`, which IKEMEN GO calls when the player queues for a ranked match); the same call rewrites an entry with the first version's metadata. Levels and titles are computed when the leaderboard is read.
+Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, created when the game's first ranked set settles. It is authoritative: only the server writes it, and Nakama refuses players' writes and deletes (code 7). A player's record has their score (the rating, or the conservative score, see [The score and the leaderboard](#the-score-and-the-leaderboard)) times 1000, rounded to a whole number (at least 0; 0 while they are placing), as its score and the sets they won as its subscore, highest score first, so that the order follows the levels, which come from the exact rating; its metadata (`v` 2) holds the rating itself, `wins`, `losses`, `games`, the stats (`peak`, `streak`, `best_streak`, `upset_wins`, `best_upset`, `opponents`, `last_set`, and `earned` when the player has kept titles), under Glicko-2 `rd` and `vol`, and the tier step (`tier`, `tier_cfg`), so the rows' levels, titles and tiers need no other read. A placing player gets no entry while placement is hidden (see [Placement](#placement)), nor does a player outside the leaderboard's time limits (see [The score and the leaderboard](#the-score-and-the-leaderboard)). When a set settles, the server writes both players' records. A player whose rating dates from before the leaderboards appears after their next set, or when their game next asks for their rating (`ikemen_get_rating`, which IKEMEN GO calls when the player queues for a ranked match); the same call rewrites an entry with the first version's metadata. Levels and titles are computed when the leaderboard is read.
 
-**`ikemen_leaderboard`** `{game, limit, cursor}` → `{label, records, cursor, mine, tiers, placement}`
+**`ikemen_leaderboard`** `{game, limit, cursor}` → `{label, records, cursor, mine, tiers, placement, system, rank_by}`
 
 Called with a player's session, or server to server with the runtime HTTP key, like the [moderator RPCs](#moderator-rpcs).
 
@@ -1140,6 +1244,7 @@ Called with a player's session, or server to server with the runtime HTTP key, l
 - `mine`: the caller's own record, with its rank, whichever page is asked for; left out when the caller has no record, or the call has no player's session.
 - In a game with tiers: `tiers` is `true`, each record has `tier`, `tier_key`, `tier_index` and `division`, and `mine` has the whole tier block (see [Tiers](#tiers)). A record of a placing player (placement not hidden) has `placement` instead.
 - `placement` (`{label, played, needed}`): the caller is placing.
+- `system` and `rank_by`, in a game that is not classic Elo ranked by rating.
 - `label`: the name of the game's number. A game none of whose sets has settled has no records.
 - Errors: code 3 `INVALID_ARGUMENT` for no `game`, a game ID over 114 bytes, or a `limit` out of range.
 
@@ -1159,7 +1264,7 @@ When a set settles, by its players' claims or by a moderator, the server sends e
 
 | Subject | Code | Content |
 |---|---|---|
-| `ikemen_ranked_settled` | 4101 | `match_id` (the set ID), `session` (the session's match ID), `set` (its number in the session), `game`, `won` (whether this player won the set), `settled_by` (`players` or `moderator`), `label`, `rating_before`, `rating`, `level_before`, `level_before_text`, `level`, `level_text`, `change` (`level` − `level_before`), `change_text` (with its sign: `+1,839`, `-1,527`, `+0`), `wins` and `losses` (the player's sets, this one included), and on a server with titles `title_before` and `title`: the title the player held just before the set's leaderboard entries were written, and the one they hold after (each left out when none). A `title` that differs from `title_before` is newly earned; IKEMEN GO shows "New title: God of Destruction!". `titles_earned` (only when there are any): the names of the kept titles this set earned the player. In a game with tiers: the tier block after the set (see [Tiers](#tiers)), `tier_before`, and `promoted`, `demoted` or `placed` (`true`, when the tier went up, went down, or placement ended), with apex tiers worked out from the ranks before and after; `tier_announce`, the tier's `announce` text, on a promotion into a tier that has one. While the player is placing: `placement` (`{label, played, needed}`). `streak` (2 or more wins in a row, and `new_best_streak` when it is the player's best) and `new_peak` (a win that took the player above their peak), only when they apply. |
+| `ikemen_ranked_settled` | 4101 | `match_id` (the set ID), `session` (the session's match ID), `set` (its number in the session), `game`, `won` (whether this player won the set), `settled_by` (`players` or `moderator`), `label`, `rating_before`, `rating`, `level_before`, `level_before_text`, `level`, `level_text`, `change` (`level` − `level_before`), `change_text` (with its sign: `+1,839`, `-1,527`, `+0`), `wins` and `losses` (the player's sets, this one included), and on a server with titles `title_before` and `title`: the title the player held just before the set's leaderboard entries were written, and the one they hold after (each left out when none). A `title` that differs from `title_before` is newly earned; IKEMEN GO shows "New title: God of Destruction!". `titles_earned` (only when there are any): the names of the kept titles this set earned the player. In a game with tiers: the tier block after the set (see [Tiers](#tiers)), `tier_before`, and `promoted`, `demoted` or `placed` (`true`, when the tier went up, went down, or placement ended), with apex tiers worked out from the ranks before and after; `tier_announce`, the tier's `announce` text, on a promotion into a tier that has one. While the player is placing: `placement` (`{label, played, needed}`). `streak` (2 or more wins in a row, and `new_best_streak` when it is the player's best) and `new_peak` (a win that took the player above their peak), only when they apply. `weight` (below 1) when the set counted less (see [Repeat opponents](#repeat-opponents)); such a set has no `streak`, `new_best_streak` or `new_peak`. Under Glicko-2, `rd`: the player's RD after the set, rounded to 0.01. |
 | `ikemen_ranked_disputed` | 4102 | `match_id`, `session`, `set`, `game` and `reason`: `claims_disagree` or `replay_hash_disagree` (the claims disagree), or `claim_timeout` (the second claim did not come in time, which the server finds when it next reads the set, see [Claims and ratings](#claims-and-ratings)). |
 
 For example, the winner of a first set between two new players, on a server with the settings above:
@@ -1174,14 +1279,15 @@ The leaderboard entries and the notifications follow the settlement's storage tr
 
 ### How ranking works
 
-**`ikemen_ranking_info`** `{game}` → `{system, system_name, rank_by, label, placement, levels, tiers, titles, matching}`: what players may know of the game's ranking settings, for a screen that explains them. Called with a player's session, or with the runtime HTTP key.
+**`ikemen_ranking_info`** `{game}` → `{system, system_name, rank_by, label, placement, levels, tiers, titles, matching, repeat}`: what players may know of the game's ranking settings, for a screen that explains them. Called with a player's session, or with the runtime HTTP key.
 
-- `system` (`elo`), `system_name` (`classic Elo`, `Elo with the upset rule`), `rank_by` (`rating`) and `label`.
+- `system` (`elo`, `glicko2`), `system_name` (`classic Elo`, `Elo with the upset rule`, `Glicko-2`), `rank_by` (`rating`, `conservative`) and `label`.
 - `placement`: `{sets, label, hidden}`.
 - `levels`: `start_text`, the level of a new player, and `top_text` with exponential levels.
 - `tiers`: `[{key, name, index, divisions, min_value, min_level_text, top, min_sets}]`, lowest first; `divisions` lists the division names of a tier that has more than one; the floor tier has no `min_value`; `top` only on apex tiers.
 - `titles`: `[{key, name, text, keep}]`; `text` is the title's `description`, or its conditions in English (`Top 10 and 100 wins`). Hidden titles are left out unless the caller holds them.
-- `matching`: `{near_range, open}`, the matchmaker's near window and whether open searches are allowed.
+- `matching`: `{near_range, open}`, the matchmaker's near window and whether open searches are allowed, and `max_near_range` when the window widens with RD.
+- `repeat`: `{free_sets, window_hours}`, when repeat sets against one opponent count less.
 - K and the other numbers of the rating system are not in it. A missing `game`, or one over 114 bytes, is refused with code 3. An older server has no such RPC: games then hide the screen that shows it.
 
 ```json
@@ -1662,7 +1768,7 @@ Ikemen_GO -server -server-config save/server.json
 | `mfa_key` | `mfa.storage_encryption_key`, and the console's | A random key. |
 | `nakama_modules` | `runtime.path` | `nakama/modules`, this fork's server modules; a relative path starts in Nakama's working directory (`working_dir`, or the game's folder). |
 | `ranked_best_of`, `ranked_switch_sides`, `winner_keeps_selection`, `ranked_rules` | `runtime.env` `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)) | The set length (3, the wizard asks), side switching and winner-keeps-selection, and `ranked_rules`: an object with the match rules (`rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`, each optional, the built-in value when left out; the wizard asks for `rounds` and `time`, 0 leaving them out). Values out of range are clamped when the profile loads. |
-| `ranking` | `runtime.env` `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)) | The ranking settings: one entry, such as `{"preset": "elo_upset_rule"}`, for every game, or a whole value, `{"default": ..., "games": {...}}` (an object with `default` or `games` is a whole value). The wizard asks for the preset (`classic_elo` or `elo_upset_rule`), keeping the entry's other fields; titles and tuning are edited in the profile. Left out: no `IKEMEN_RANKING`, so classic Elo, unless your own Nakama configuration file sets it. |
+| `ranking` | `runtime.env` `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)) | The ranking settings: one entry, such as `{"preset": "elo_upset_rule"}`, for every game, or a whole value, `{"default": ..., "games": {...}}` (an object with `default` or `games` is a whole value). The wizard asks for the preset (`classic_elo`, `elo_upset_rule` or `glicko2`), keeping the entry's other fields; titles and tuning are edited in the profile. Left out: no `IKEMEN_RANKING`, so classic Elo, unless your own Nakama configuration file sets it. |
 
 `-server` checks the profile's `ranking` with the modules' own validator before it starts Nakama, with the `IKEMEN_*` values of the profile's own Nakama settings file (`nakama_config`), and prints each game's settings and any problem (problems are warnings: the server still starts, leaving out what is wrong). Nakama's log has the settings in effect. `Ikemen_GO -server-check-ranking [file]` runs the same check alone, on the profile or on another file (see [Checking settings](#checking-settings)).
 
