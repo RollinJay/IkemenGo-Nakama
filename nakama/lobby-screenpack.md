@@ -422,6 +422,37 @@ The RANKINGS screen (title menu item `onlinerankings`, see [README.md, Rankings]
 | `rankings.mine.header` | text | A heading for the player's own row, relative to `rankings.mine.pos`. Not shown by default. |
 | `rankings.mine.empty` | text | Shown in place of the row when the player has no ranked set, relative to `rankings.mine.pos`. |
 
+In a game with tiers (the server's ranking settings, see [README.md, Tiers](README.md#tiers)) the screen also draws these. Nothing of them shows in a game without tiers, so a screenpack without them looks the same as before.
+
+| Key | Type | Description |
+|---|---|---|
+| `rankings.list.tier` | text | The player's tier (%s: `Gold II`), or the placement text of a placing player (`Placement 1/3`). The default puts it under the level. |
+| `rankings.list.tier.icon.<tier key>` | sprite | A sprite or animation per tier, by the tier's `key` (`rankings.list.tier.icon.gold.spr = 9000, 2`), relative to the row. No icons by default. |
+| `rankings.list.header.tier` | text | Drawn in place of `header.level` in a game with tiers (%s: the server's name for the number). Default `%s / TIER`. |
+| `rankings.mine.next` | text | The player's next tier (%s, %s: its name and the level it starts at), in screen coordinates. Default `NEXT: %s AT %s`, top right. |
+| `rankings.mine.progress` | text | How far the player is from the next tier (%d: percent), in screen coordinates. |
+| `rankings.mine.placement` | text | Shown in place of `rankings.mine.empty` while the player is placing (%s, %d, %d: the label, sets played, sets needed), relative to `rankings.mine.pos`. |
+
+HOW RANKING WORKS is a panel over the list with the game's placement, tiers and titles, from the server's `ikemen_ranking_info` (see [README.md, How ranking works](README.md#how-ranking-works)). On a server without it, its hint does not show and its key does nothing. The key opens and closes it; while it is open, the list's page keys scroll it, and confirm and cancel close it.
+
+| Key | Type | Description |
+|---|---|---|
+| `rankings.info.key` | | Keys that open and close the panel (default `s`, the start button). It is checked before the confirm keys, so a key in both opens the panel. |
+| `rankings.info.hint` | text | A line about the key, in screen coordinates, once the server has answered. Default `START: HOW RANKING WORKS`. |
+| `rankings.info.panel.<name>` | box | Boxes drawn behind the panel, in name order, in screen coordinates. |
+| `rankings.info.title` | text | The panel's title, in screen coordinates. |
+| `rankings.info.pos`, `rankings.info.spacing` | | The first line, and the step from one line to the next. |
+| `rankings.info.visibleitems` | | Lines shown at a time (default 16). |
+| `rankings.info.placement` | text | The placement line (%s, %d: label, sets). |
+| `rankings.info.tiers.header`, `rankings.info.titles.header` | text | Headings before the tiers and the titles. |
+| `rankings.info.floor` | text | The lowest tier (%s: its name). |
+| `rankings.info.tier` | text | A tier (%s, %s: its name, the level it starts at). |
+| `rankings.info.apex` | text | A tier for the top players (%s, %s, %d: name, level, the rank needed). |
+| `rankings.info.titleitem` | text | A title (%s, %s: its name, its conditions or description). Long lines are cut at the right edge. |
+| `rankings.info.empty` | text | Shown when the game has no placement, tiers or titles. |
+
+The texts of the ranked search, found and result screens are `online.text` entries in `external/script/online.lua` (see [README.md, The screen after a ranked set](README.md#the-screen-after-a-ranked-set)), which a module can replace; those for tiers are `searching_tier`, `searching_placement`, `found_ranked`, `found_retry`, `ranked_placed`, `ranked_promoted`, `ranked_demoted`, `ranked_placement`, `ranked_title_earned`, `ranked_streak` and `ranked_damped`.
+
 ## Background, music and related screens
 
 - `[LobbyBgDef]` is the background of all lobby screens, and of the RANKINGS screen. A screenpack without it gets its `[OptionBgDef]`, or its title background when that is missing too.
