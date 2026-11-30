@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,7 +33,7 @@ func TestNormalizeServerConfig(t *testing.T) {
 }
 
 func TestServerWizardWritesJSON(t *testing.T) {
-	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\nglicko\nelo_upset_rule\nqueue\n3\n\nlogs/server.log\n")
+	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\nglicko\nelo_upset_rule\ngold\nmetals\nPower level\n5 3\n9001 1e9\nqueue\n3\n\nlogs/server.log\n")
 	var out bytes.Buffer
 	path := t.TempDir() + "/server.json"
 	old := sys.baseDir
@@ -51,12 +53,16 @@ func TestServerWizardWritesJSON(t *testing.T) {
 		t.Fatalf("unexpected cfg %+v", cfg)
 	}
 	// The ranked rules the wizard asks for.
-	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || rankingEnv(cfg) != `{"default":{"preset":"elo_upset_rule"}}` || cfg.DefaultLobbyMode != "queue" || cfg.LogFile != "logs/server.log" {
+	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || rankingEnv(cfg) != `{"default":{"levels":{"label":"Power level","start":9001,"top":1000000000},"preset":"elo_upset_rule","tiers":{"preset":"metals"}}}` || cfg.DefaultLobbyMode != "queue" || cfg.LogFile != "logs/server.log" {
 		t.Fatalf("ranked rules: best of %d, %s, ranking %s; lobby mode %q; log %q", cfg.RankedBestOf, cfg.RankedRules, cfg.Ranking, cfg.DefaultLobbyMode, cfg.LogFile)
 	}
 	// A preset the wizard does not know is asked again.
 	if !strings.Contains(out.String(), `"glicko" is not a preset: classic_elo, elo_upset_rule, glicko2, ladder_points`) {
 		t.Fatalf("no answer about a wrong preset: %s", out.String())
+	}
+	// So are tiers and levels it does not take.
+	if !strings.Contains(out.String(), `"gold" is not one of: none, metals`) || !strings.Contains(out.String(), "give two numbers, the start at least 1") {
+		t.Fatalf("no answer about wrong tiers or levels: %s", out.String())
 	}
 	// A server key typed in stays, but the wizard warns about Nakama's own.
 	if !strings.Contains(out.String(), `WARNING: server_key in `+resolveServerPath(path)+` is Nakama's default, "defaultkey"`) {
@@ -588,14 +594,14 @@ func TestServerCheckRanking(t *testing.T) {
 	}
 	profile := write("server.json", `{"version": 1, "nakama_modules": `+strconv.Quote(modules)+`, "ranking": {"preset": "elo_upset_rule", "rating": {"k_factor": 500}}}`)
 	var out bytes.Buffer
-	if code := runRankingCheck(profile, profile, &out); code != 1 ||
+	if code := runRankingCheck(profile, profile, "", &out); code != 1 ||
 		!strings.Contains(out.String(), `WARNING: ikemen ranking: IKEMEN_RANKING: default.rating.k_factor: 500 is more than 200; using 32 (from the preset elo_upset_rule)`) ||
 		!strings.Contains(out.String(), "ikemen ranking: default: Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400)") {
 		t.Fatalf("profile: %d\n%s", code, out.String())
 	}
 	out.Reset()
 	good := write("ranking.json", `{"default": {"preset": "classic_elo"}, "games": {"g": {"titles": [{"name": "Veteran", "min_sets": 100, "keep": true}]}}}`)
-	if code := runRankingCheck(good, profile, &out); code != 0 || !strings.Contains(out.String(), `ikemen ranking: game "g": classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; titles: "Veteran" (100 sets, kept)`) ||
+	if code := runRankingCheck(good, profile, "", &out); code != 0 || !strings.Contains(out.String(), `ikemen ranking: game "g": classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; titles: "Veteran" (100 sets, kept)`) ||
 		!strings.Contains(out.String(), "No problems.") {
 		t.Fatalf("value: %d\n%s", code, out.String())
 	}
@@ -603,18 +609,18 @@ func TestServerCheckRanking(t *testing.T) {
 	yml := write("ranking.yml", "runtime:\n  env:\n"+
 		`    - 'IKEMEN_RANKING={"default":{"preset":"elo_upset_rule","levels":{"label":"Saiyan''s power"}}}'`+"\n"+
 		`    - "IKEMEN_LEVELS={\"default\":{\"start\":9001,\"top\":10}}"`+"\n")
-	if code := runRankingCheck(yml, profile, &out); code != 1 ||
+	if code := runRankingCheck(yml, profile, "", &out); code != 1 ||
 		!strings.Contains(out.String(), `WARNING: ikemen ranking: IKEMEN_LEVELS is not valid (default: top must be more than start): it is left out`) ||
 		!strings.Contains(out.String(), `labelled "Saiyan's power"`) {
 		t.Fatalf("yml: %d\n%s", code, out.String())
 	}
 	out.Reset()
-	if code := runRankingCheck(write("entry.json", `{"ratng": {}}`), profile, &out); code != 1 || !strings.Contains(out.String(), "did you mean rating?") {
+	if code := runRankingCheck(write("entry.json", `{"ratng": {}}`), profile, "", &out); code != 1 || !strings.Contains(out.String(), "did you mean rating?") {
 		t.Fatalf("entry: %d\n%s", code, out.String())
 	}
 	out.Reset()
 	stray := write("stray.json", `{"default": {"preset": "elo_upset_rule"}, "game": {"x": {}}}`)
-	if code := runRankingCheck(stray, profile, &out); code != 1 ||
+	if code := runRankingCheck(stray, profile, "", &out); code != 1 ||
 		!strings.Contains(out.String(), `WARNING: ikemen ranking: IKEMEN_RANKING: game: unknown field (did you mean games?) (it has default and games); left out`) ||
 		!strings.Contains(out.String(), "ikemen ranking: default: Elo with the upset rule") {
 		t.Fatalf("stray key: %d\n%s", code, out.String())
@@ -625,7 +631,7 @@ func TestServerCheckRanking(t *testing.T) {
 	write("host.yml", "runtime:\n  env:\n"+
 		`    - 'IKEMEN_LEVELS={"default":{"label":"Power level","start":9001,"top":1000000000,"titles":[{"name":"God of Destruction","top":10,"min_wins":100}]}}'`+"\n")
 	hosted := write("hosted.json", `{"version": 1, "nakama_modules": `+strconv.Quote(modules)+`, "nakama_config": `+strconv.Quote(filepath.Join(dir, "host.yml"))+`, "ranking": {"preset": "elo_upset_rule"}}`)
-	if code := runRankingCheck(hosted, hosted, &out); code != 0 ||
+	if code := runRankingCheck(hosted, hosted, "", &out); code != 0 ||
 		!strings.Contains(out.String(), `levels: Power level 9,001 at rating 1000 to 1,000,000,000 at 2000; titles: "God of Destruction" (top 10 and 100 wins)`) {
 		t.Fatalf("host settings: %d\n%s", code, out.String())
 	}
@@ -639,12 +645,12 @@ func TestServerCheckRanking(t *testing.T) {
 		t.Fatalf("-server check: %s", out.String())
 	}
 	out.Reset()
-	if code := runRankingCheck(filepath.Join(dir, "missing.json"), profile, &out); code != 2 {
+	if code := runRankingCheck(filepath.Join(dir, "missing.json"), profile, "", &out); code != 2 {
 		t.Fatalf("missing: %d\n%s", code, out.String())
 	}
 	out.Reset()
 	old := write("old.json", `{"version": 1, "nakama_modules": `+strconv.Quote(dir)+`}`)
-	if code := runRankingCheck(old, old, &out); code != 2 || !strings.Contains(out.String(), "has no ikemen_ranking.lua") {
+	if code := runRankingCheck(old, old, "", &out); code != 2 || !strings.Contains(out.String(), "has no ikemen_ranking.lua") {
 		t.Fatalf("old modules: %d\n%s", code, out.String())
 	}
 }
@@ -706,12 +712,12 @@ func TestPrintableNakamaArgs(t *testing.T) {
 		"-session.encryption_key", "sessionsecret",
 	}
 	got := strings.Join(printableNakamaArgs(args), " ")
-	for _, secret := range []string{"dbpassword", "httpsecret", "consolesecret", "sessionsecret"} {
+	for _, secret := range []string{"dbpassword", "serverkey", "httpsecret", "consolesecret", "sessionsecret"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("%q shows %q", got, secret)
 		}
 	}
-	for _, shown := range []string{"--database.address nakama:xxxxx@127.0.0.1:5432/nakama", "--socket.server_key serverkey", "--config /srv/save/server-nakama.yml"} {
+	for _, shown := range []string{"--database.address nakama:xxxxx@127.0.0.1:5432/nakama", "--socket.server_key (hidden)", "--config /srv/save/server-nakama.yml"} {
 		if !strings.Contains(got, shown) {
 			t.Errorf("%q does not show %q", got, shown)
 		}
@@ -821,5 +827,169 @@ func TestRunNakamaServerStartsNakama(t *testing.T) {
 	}
 	if _, err := os.Stat(database); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("%s stayed after the profile dropped its database (%v)", database, err)
+	}
+}
+
+// The wizard's ranking questions: the preset, the tiers (none or the metal
+// tiers, metals_points under ladder_points) and the levels; Enter keeps
+// what the profile has, custom tiers included.
+func TestServerWizardRankingQuestions(t *testing.T) {
+	ask := func(raw, answers string) (string, string) {
+		t.Helper()
+		in := bufio.NewReader(strings.NewReader(answers))
+		var out bytes.Buffer
+		r := json.RawMessage(raw)
+		var err error
+		if r, err = promptRankingPreset(in, &out, r); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = promptRankingTiers(in, &out, r); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = promptRankingLevels(in, &out, r); err != nil {
+			t.Fatal(err)
+		}
+		return rankingEnvFromJSON(r), out.String()
+	}
+	for _, c := range []struct{ raw, answers, want string }{
+		// Enter everywhere: nothing set stays nothing set.
+		{"", "", ""},
+		{`{"preset":"glicko2"}`, "", `{"default":{"preset":"glicko2"}}`},
+		// Glicko-2 with the metal tiers, plain levels.
+		{"", "glicko2\nmetals\n\n\n", `{"default":{"preset":"glicko2","tiers":{"preset":"metals"}}}`},
+		// Ladder points have the metals_points tiers: metals keeps them,
+		// none turns them off.
+		{"", "ladder_points\nmetals\n\n\n", `{"default":{"preset":"ladder_points"}}`},
+		{"", "ladder_points\nnone\n\n\n", `{"default":{"preset":"ladder_points","tiers":false}}`},
+		// Points on another preset get the points tiers.
+		{`{"preset":"classic_elo","points":{},"rank_by":"points"}`, "\nmetals\n\n\n", `{"default":{"points":{},"preset":"classic_elo","rank_by":"points","tiers":{"preset":"metals_points"}}}`},
+		// Custom tiers stay on Enter; none removes them.
+		{`{"default":{"tiers":{"list":[{"key":"a","name":"A"}]}},"games":{"g":{}}}`, "\n\n\n\n", `{"default":{"tiers":{"list":[{"key":"a","name":"A"}]}},"games":{"g":{}}}`},
+		{`{"default":{"tiers":{"preset":"metals"}}}`, "\nnone\n\n\n", `{"default":{}}`},
+		// Levels: a label, start and top; none clears them.
+		{"", "elo_upset_rule\nnone\nPower level\n9001 1000000000\n", `{"default":{"levels":{"label":"Power level","start":9001,"top":1000000000},"preset":"elo_upset_rule"}}`},
+		{`{"levels":{"label":"Power level","start":9001,"top":1e9}}`, "\n\n\nnone\n", `{"default":{"levels":{"label":"Power level"}}}`},
+	} {
+		got, out := ask(c.raw, c.answers)
+		if got != c.want {
+			t.Errorf("ranking %s with answers %q: %s, want %s\n%s", c.raw, c.answers, got, c.want, out)
+		}
+	}
+	// The question shows the profile's custom tiers as a choice.
+	if _, out := ask(`{"tiers":{"by":"rating","list":[{"key":"a","name":"A"}]}}`, ""); !strings.Contains(out, "custom: the profile's own") {
+		t.Errorf("custom tiers not offered: %s", out)
+	}
+}
+
+// -server-modules picks the modules the check uses over the profile's, and
+// -server-describe-ranking prints the schema, the presets and the tier
+// presets of the modules, with empty lists as lists.
+func TestRankingModulesAndDescribe(t *testing.T) {
+	dir := t.TempDir()
+	modules, _ := filepath.Abs(filepath.Join("..", "nakama", "modules"))
+	old := filepath.Join(dir, "server.json")
+	if err := os.WriteFile(old, []byte(`{"version": 1, "nakama_modules": `+strconv.Quote(dir)+`}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	value := filepath.Join(dir, "ranking.json")
+	if err := os.WriteFile(value, []byte(`{"default": {"preset": "glicko2"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := runRankingCheck(value, old, "", &out); code != 2 {
+		t.Fatalf("the profile's modules are old: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	if code := runRankingCheck(value, old, modules, &out); code != 0 || !strings.Contains(out.String(), "checked with the modules in "+modules) ||
+		!strings.Contains(out.String(), "ikemen ranking: default: Glicko-2") {
+		t.Fatalf("-server-modules: %d\n%s", code, out.String())
+	}
+
+	var errOut bytes.Buffer
+	out.Reset()
+	if code := runRankingDescribe("", old, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "has no ikemen_ranking.lua") {
+		t.Fatalf("describe with old modules: %d %s", code, errOut.String())
+	}
+	out.Reset()
+	if code := runRankingDescribe(modules, old, &out, &errOut); code != 0 {
+		t.Fatalf("describe: %d %s", code, errOut.String())
+	}
+	var d struct {
+		Version     int                       `json:"version"`
+		PresetOrder []string                  `json:"preset_order"`
+		PresetNames map[string]string         `json:"preset_names"`
+		Presets     map[string]map[string]any `json:"presets"`
+		Schema      []struct {
+			Name   string `json:"name"`
+			Kind   string `json:"kind"`
+			Label  string `json:"label"`
+			Fields []struct {
+				Name  string   `json:"name"`
+				Kind  string   `json:"kind"`
+				Label string   `json:"label"`
+				Min   *float64 `json:"min"`
+				Max   *float64 `json:"max"`
+				Only  string   `json:"only"`
+			} `json:"fields"`
+		} `json:"schema"`
+		TitleConditions []struct {
+			Name string `json:"name"`
+			Live bool   `json:"live"`
+		} `json:"title_conditions"`
+		TierPresets map[string]struct {
+			List []map[string]any `json:"list"`
+		} `json:"tier_presets"`
+		Limits map[string]float64 `json:"limits"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &d); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out.String())
+	}
+	if d.Version != 1 || strings.Join(d.PresetOrder, ",") != "classic_elo,elo_upset_rule,glicko2,ladder_points" || d.PresetNames["glicko2"] != "Glicko-2" {
+		t.Fatalf("presets: %+v %+v", d.PresetOrder, d.PresetNames)
+	}
+	if titles, ok := d.Presets["classic_elo"]["titles"].([]any); !ok || len(titles) != 0 {
+		t.Errorf("classic_elo titles %#v, want []", d.Presets["classic_elo"]["titles"])
+	}
+	if rating, _ := d.Presets["elo_upset_rule"]["rating"].(map[string]any); rating["upset_loss"] != "regular" || rating["k_factor"] != 32.0 {
+		t.Errorf("elo_upset_rule rating %v", rating)
+	}
+	if len(d.TierPresets["metals"].List) != 6 || len(d.TierPresets["metals_points"].List) != 5 {
+		t.Errorf("tier presets %+v", d.TierPresets)
+	}
+	found := map[string]string{}
+	for _, f := range d.Schema {
+		if f.Label == "" {
+			t.Errorf("field %s has no label", f.Name)
+		}
+		for _, e := range f.Fields {
+			if e.Label == "" {
+				t.Errorf("field %s.%s has no label", f.Name, e.Name)
+			}
+			if e.Min != nil && e.Max != nil {
+				found[f.Name+"."+e.Name] = fmt.Sprintf("%s %v-%v %s", e.Kind, *e.Min, *e.Max, e.Only)
+			}
+		}
+	}
+	for path, want := range map[string]string{
+		"rating.k_factor":    "number 1-200 elo",
+		"rating.tau":         "number 0.2-1.2 glicko2",
+		"points.win":         "whole 0-1000 points",
+		"placement.sets":     "whole 0-50 ",
+		"repeat.free_sets":   "whole 0-20 ",
+		"leaderboard.max_rd": "number 30-500 glicko2",
+	} {
+		if found[path] != want {
+			t.Errorf("%s: %q, want %q", path, found[path], want)
+		}
+	}
+	live := map[string]bool{}
+	for _, c := range d.TitleConditions {
+		live[c.Name] = c.Live
+	}
+	if len(live) != 13 || !live["top"] || live["min_wins"] || !live["min_tier"] {
+		t.Errorf("title conditions %v", live)
+	}
+	if d.Limits["titles"] != 32 || d.Limits["game_id"] != 114 {
+		t.Errorf("limits %v", d.Limits)
 	}
 }

@@ -131,16 +131,12 @@ func luacheckNakama(logs *[]string) lua.LGFunction {
 // problems (each a warning) and the settings of each game, as the server
 // logs them (without the "ikemen ranking: " prefix).
 func checkRankingSettings(modulesDir string, env map[string]string) (problems, lines []string, err error) {
-	if _, err := os.Stat(filepath.Join(modulesDir, "ikemen_ranking.lua")); err != nil {
-		return nil, nil, fmt.Errorf("%s has no ikemen_ranking.lua: these server modules are older than the ranking settings", modulesDir)
-	}
-	l := lua.NewState()
-	defer l.Close()
 	var logs []string
-	l.PreloadModule("nakama", luacheckNakama(&logs))
-	if err := l.DoString(fmt.Sprintf("package.path = %q", filepath.ToSlash(filepath.Join(modulesDir, "?.lua")))); err != nil {
+	l, err := rankingModulesState(modulesDir, &logs)
+	if err != nil {
 		return nil, nil, err
 	}
+	defer l.Close()
 	envTable := l.NewTable()
 	for k, v := range env {
 		if v != "" {
@@ -277,9 +273,10 @@ func profileModulesDir(cfg IkemenServerConfig) string {
 
 // runRankingCheck is -server-check-ranking: target is the file to check
 // ("" or "true": the profile of -server-config, save/server.json by
-// default). Returns the exit status: 0 when the settings have no problems,
-// 1 when they have, 2 when they cannot be checked.
-func runRankingCheck(target, profilePath string, out io.Writer) int {
+// default), with the server modules in modulesDir (-server-modules; "": the
+// profile's). Returns the exit status: 0 when the settings have no
+// problems, 1 when they have, 2 when they cannot be checked.
+func runRankingCheck(target, profilePath, modulesDir string, out io.Writer) int {
 	var env map[string]string
 	var cfg *IkemenServerConfig
 	var err error
@@ -309,6 +306,8 @@ func runRankingCheck(target, profilePath string, out io.Writer) int {
 	}
 	modules := ""
 	switch {
+	case modulesDir != "":
+		modules = absServerPath(modulesDir)
 	case cfg != nil:
 		modules = profileModulesDir(*cfg)
 	default:
@@ -342,4 +341,99 @@ func runRankingCheck(target, profilePath string, out io.Writer) int {
 	}
 	fmt.Fprintln(out, "No problems.")
 	return 0
+}
+
+// rankingModulesState loads ikemen_ranking.lua (and ikemen_levels.lua,
+// which it requires) from modulesDir into a new Lua state with the
+// stand-in runtime module. The caller closes it.
+func rankingModulesState(modulesDir string, logs *[]string) (*lua.LState, error) {
+	if _, err := os.Stat(filepath.Join(modulesDir, "ikemen_ranking.lua")); err != nil {
+		return nil, fmt.Errorf("%s has no ikemen_ranking.lua: these server modules are older than the ranking settings", modulesDir)
+	}
+	l := lua.NewState()
+	l.PreloadModule("nakama", luacheckNakama(logs))
+	if err := l.DoString(fmt.Sprintf("package.path = %q", filepath.ToSlash(filepath.Join(modulesDir, "?.lua")))); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+// describeListKeys are the fields of -server-describe-ranking's JSON that
+// are lists even when empty (Lua has one kind of table for both).
+var describeListKeys = map[string]bool{"titles": true, "values": true, "fields": true, "list": true, "division_names": true}
+
+// describeLists turns the empty objects of describeListKeys fields into
+// empty lists, through the whole value.
+func describeLists(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, e := range v {
+			if m, ok := e.(map[string]any); ok && len(m) == 0 && describeListKeys[k] {
+				v[k] = []any{}
+				continue
+			}
+			v[k] = describeLists(e)
+		}
+	case []any:
+		for i, e := range v {
+			v[i] = describeLists(e)
+		}
+	}
+	return v
+}
+
+// describeRanking is what ikemen_ranking.lua in modulesDir tells about its
+// settings (describe_data): the schema with each field's type, range,
+// label and help, the presets, the title conditions, the tier presets and
+// the limits, as indented JSON. The control windows build their ranking
+// forms from it, so their ranges are the modules' own.
+func describeRanking(modulesDir string) ([]byte, error) {
+	var logs []string
+	l, err := rankingModulesState(modulesDir, &logs)
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	if err := l.DoString(`describe_out = require("ikemen_ranking").describe_data()`); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(describeLists(luaToGo(l.GetGlobal("describe_out"))), "", "  ")
+}
+
+// runRankingDescribe is -server-describe-ranking: it prints describeRanking
+// for the server modules in modulesDir (the flag's own value or
+// -server-modules; "": those of the profile of -server-config, else the
+// default modules). Returns the exit status: 0, or 2 when the modules
+// cannot tell.
+func runRankingDescribe(modulesDir, profilePath string, out, errOut io.Writer) int {
+	modules := ""
+	switch {
+	case modulesDir != "":
+		modules = absServerPath(modulesDir)
+	default:
+		if c, err := readIkemenServerConfig(profilePath); err == nil {
+			modules = profileModulesDir(c)
+		} else {
+			modules = profileModulesDir(IkemenServerConfig{})
+		}
+	}
+	data, err := describeRanking(modules)
+	if err != nil {
+		fmt.Fprintln(errOut, "ranking describe:", err)
+		return 2
+	}
+	out.Write(append(data, '\n'))
+	return 0
+}
+
+// serverModulesFlag is -server-modules: the server modules folder the
+// ranking check and describe use in place of the profile's ("" when not
+// given).
+func serverModulesFlag() string {
+	v := strings.TrimSpace(sys.cmdFlags["-server-modules"])
+	if v == "true" {
+		return ""
+	}
+	return v
 }

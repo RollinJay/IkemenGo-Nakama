@@ -488,6 +488,12 @@ func runServerWizard(in io.Reader, out io.Writer, path string) error {
 	if cfg.Ranking, err = promptRankingPreset(reader, out, cfg.Ranking); err != nil {
 		return err
 	}
+	if cfg.Ranking, err = promptRankingTiers(reader, out, cfg.Ranking); err != nil {
+		return err
+	}
+	if cfg.Ranking, err = promptRankingLevels(reader, out, cfg.Ranking); err != nil {
+		return err
+	}
 	if cfg.DefaultLobbyMode, err = promptLine(reader, out, "Default lobby mode", cfg.DefaultLobbyMode); err != nil {
 		return err
 	}
@@ -724,6 +730,172 @@ func promptRankingPreset(in *bufio.Reader, out io.Writer, raw json.RawMessage) (
 	}
 }
 
+// rankingDefaultEntry is the entry for every game of a profile's ranking:
+// the entry itself, or the default of a whole value (made when missing).
+// obj is the whole ranking, to marshal back once entry is changed.
+func rankingDefaultEntry(raw json.RawMessage) (obj, entry map[string]any, err error) {
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, nil, fmt.Errorf("ranking is not a JSON object: %w", err)
+		}
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	if !rankingIsWhole(obj) {
+		return obj, obj, nil
+	}
+	entry, _ = obj["default"].(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
+		obj["default"] = entry
+	}
+	return obj, entry, nil
+}
+
+// rankingTiersChoice is what the wizard calls an entry's tiers: none,
+// metals (the metals tier preset, or metals_points for a game ranked by
+// points), or custom (tiers of the profile's own). preset is the entry's
+// preset.
+func rankingTiersChoice(entry map[string]any, preset string) string {
+	switch t := entry["tiers"].(type) {
+	case nil:
+		if preset == "ladder_points" {
+			return "metals"
+		}
+		return "none"
+	case bool:
+		return "none"
+	case map[string]any:
+		if p, _ := t["preset"].(string); (p == "metals" || p == "metals_points") && len(t) == 1 {
+			return "metals"
+		}
+		return "custom"
+	}
+	return "custom"
+}
+
+// promptRankingTiers asks whether every game has tiers: none, or the metal
+// tiers (Bronze to Master, or under ladder_points the preset's
+// metals_points); Enter keeps the profile's, custom ones included.
+func promptRankingTiers(in *bufio.Reader, out io.Writer, raw json.RawMessage) (json.RawMessage, error) {
+	obj, entry, err := rankingDefaultEntry(raw)
+	if err != nil {
+		return raw, err
+	}
+	preset := rankingPreset(raw)
+	byPoints := preset == "ladder_points" || entry["rank_by"] == "points"
+	current := rankingTiersChoice(entry, preset)
+	choices := "none, metals"
+	if current == "custom" {
+		choices += ", custom: the profile's own"
+	}
+	for {
+		answer, err := promptLine(in, out, "Ranking tiers ("+choices+"; metals: Bronze, Silver, Gold, Platinum, Diamond and Master with divisions, by points under ladder_points)", current)
+		if err != nil {
+			return raw, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == current {
+			return raw, nil
+		}
+		switch answer {
+		case "none":
+			if preset == "ladder_points" {
+				entry["tiers"] = false
+			} else {
+				delete(entry, "tiers")
+			}
+		case "metals":
+			switch {
+			case preset == "ladder_points":
+				delete(entry, "tiers")
+			case byPoints:
+				entry["tiers"] = map[string]any{"preset": "metals_points"}
+			default:
+				entry["tiers"] = map[string]any{"preset": "metals"}
+			}
+		default:
+			fmt.Fprintf(out, "  %q is not one of: %s\n", answer, choices)
+			continue
+		}
+		return json.Marshal(obj)
+	}
+}
+
+// promptRankingLevels asks for the levels players see: the label, and the
+// level of a new player with the level 1000 rating points above it (start
+// and top, "9001 1e9"; none: the plain ratings). Enter keeps each.
+func promptRankingLevels(in *bufio.Reader, out io.Writer, raw json.RawMessage) (json.RawMessage, error) {
+	obj, entry, err := rankingDefaultEntry(raw)
+	if err != nil {
+		return raw, err
+	}
+	lv, _ := entry["levels"].(map[string]any)
+	if lv == nil {
+		lv = map[string]any{}
+	}
+	changed := false
+	label, _ := lv["label"].(string)
+	shownLabel := label
+	if shownLabel == "" {
+		shownLabel = "Rating"
+		if rankingPreset(raw) == "ladder_points" {
+			shownLabel = "LP"
+		}
+	}
+	answer, err := promptLine(in, out, "Level label (what players see next to their level, such as Power level)", shownLabel)
+	if err != nil {
+		return raw, err
+	}
+	if answer = strings.TrimSpace(answer); answer != shownLabel && answer != "" {
+		lv["label"] = answer
+		changed = true
+	}
+	shownRange := "none"
+	start, okStart := lv["start"].(float64)
+	top, okTop := lv["top"].(float64)
+	if okStart && okTop {
+		shownRange = strconv.FormatFloat(start, 'g', -1, 64) + " " + strconv.FormatFloat(top, 'g', -1, 64)
+	}
+	for {
+		answer, err := promptLine(in, out, "Level of a new player and level at 1000 rating points more, such as 9001 1e9 (none: levels are the ratings)", shownRange)
+		if err != nil {
+			return raw, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == shownRange {
+			break
+		}
+		if answer == "none" {
+			delete(lv, "start")
+			delete(lv, "top")
+			changed = true
+			break
+		}
+		parts := strings.Fields(answer)
+		if len(parts) == 2 {
+			a, errA := strconv.ParseFloat(parts[0], 64)
+			b, errB := strconv.ParseFloat(parts[1], 64)
+			if errA == nil && errB == nil && a >= 1 && b > a && b <= 9e15 {
+				lv["start"], lv["top"] = a, b
+				changed = true
+				break
+			}
+		}
+		fmt.Fprintln(out, "  give two numbers, the start at least 1 and the top above it (at most 9e15), or none")
+	}
+	if !changed {
+		return raw, nil
+	}
+	if len(lv) == 0 {
+		delete(entry, "levels")
+	} else {
+		entry["levels"] = lv
+	}
+	return json.Marshal(obj)
+}
+
 // yamlQuote quotes s for a YAML file. A JSON string is a YAML double-quoted
 // scalar with the same escapes, but YAML refuses a few characters that JSON
 // leaves as they are (DEL, the C1 controls and the noncharacters U+FFFE and
@@ -810,13 +982,14 @@ func redactDatabaseAddress(address string) string {
 
 // printableNakamaArgs are Nakama's arguments for the line -server prints,
 // without the secrets that extra_args may set, a database's password among
-// them.
+// them. The server key is hidden too: games carry it, but a log or a
+// screenshot of the console need not.
 func printableNakamaArgs(args []string) []string {
 	hide := func(flag, value string) string {
 		switch strings.TrimLeft(flag, "-") {
 		case "database.address":
 			return redactDatabaseAddress(value)
-		case "runtime.http_key", "session.encryption_key", "session.refresh_encryption_key", "console.password",
+		case "socket.server_key", "runtime.http_key", "session.encryption_key", "session.refresh_encryption_key", "console.password",
 			"console.signing_key", "mfa.storage_encryption_key", "console.mfa.storage_encryption_key":
 			return "(hidden)"
 		}
