@@ -345,8 +345,12 @@ func runRankingCheck(target, profilePath, modulesDir string, out io.Writer) int 
 
 // rankingModulesState loads ikemen_ranking.lua (and ikemen_levels.lua,
 // which it requires) from modulesDir into a new Lua state with the
-// stand-in runtime module. The caller closes it.
+// stand-in runtime module. The caller closes it. A missing folder is told
+// apart from older modules (a folder without ikemen_ranking.lua).
 func rankingModulesState(modulesDir string, logs *[]string) (*lua.LState, error) {
+	if fi, err := os.Stat(modulesDir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("%s: no such folder (give the folder your server's modules are in)", modulesDir)
+	}
 	if _, err := os.Stat(filepath.Join(modulesDir, "ikemen_ranking.lua")); err != nil {
 		return nil, fmt.Errorf("%s has no ikemen_ranking.lua: these server modules are older than the ranking settings", modulesDir)
 	}

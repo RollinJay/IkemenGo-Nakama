@@ -910,6 +910,18 @@ func TestRankingModulesAndDescribe(t *testing.T) {
 	if code := runRankingDescribe("", old, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "has no ikemen_ranking.lua") {
 		t.Fatalf("describe with old modules: %d %s", code, errOut.String())
 	}
+	// A folder that does not exist is not called older modules.
+	missing := filepath.Join(t.TempDir(), "nonexist")
+	out.Reset()
+	if code := runRankingCheck(value, old, missing, &out); code != 2 || !strings.Contains(out.String(), "no such folder") || strings.Contains(out.String(), "are older") {
+		t.Fatalf("-server-modules missing: %d\n%s", code, out.String())
+	}
+	errOut.Reset()
+	out.Reset()
+	if code := runRankingDescribe(missing, old, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "no such folder") {
+		t.Fatalf("describe, missing folder: %d %s", code, errOut.String())
+	}
+	errOut.Reset()
 	out.Reset()
 	if code := runRankingDescribe(modules, old, &out, &errOut); code != 0 {
 		t.Fatalf("describe: %d %s", code, errOut.String())
