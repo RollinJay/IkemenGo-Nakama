@@ -47,7 +47,24 @@ check(tuned.points.win == 25 and tuned.points.loss == 12 and tuned.points.upset_
 -- its own preset.
 local split = '{"default":{"preset":"ladder_points"},"games":{"off":{"points":false},"elo":{"preset":"classic_elo"}}}'
 local off = cfg_of(split, "off")
-check(off.points == nil and off.rank_by == "rating" and #off.notes == 1 and off.notes[1] == 'rank_by "points" needs a points object; ranked by rating', "off %s", nk.json_encode(off.notes))
+-- false also drops what the preset gives only for points: rank_by points,
+-- the LP label and the metals_points tiers, named in one note.
+local off_note = 'points false also leaves out the ladder_points preset\'s rank_by "points" (ranked by rating), the label "LP" and the metals_points tiers'
+check(off.points == nil and off.rank_by == "rating" and off.levels.label == "Rating" and off.tiers == nil and off.tier_data == nil and #off.notes == 1 and off.notes[1] == off_note, "off %s", nk.json_encode(off.notes))
+local own_off = cfg_of('{"default":{"preset":"ladder_points","points":false}}')
+check(own_off.points == nil and own_off.rank_by == "rating" and own_off.levels.label == "Rating" and own_off.tiers == nil and own_off.notes[1] == off_note, "preset with false %s", nk.json_encode(own_off.notes))
+-- What the entry sets itself stays: its own tiers and label.
+local kept = cfg_of('{"default":{"preset":"ladder_points","points":false,"tiers":{"preset":"metals"},"levels":{"label":"Ki"}}}')
+check(kept.rank_by == "rating" and kept.levels.label == "Ki" and kept.tiers.list[2].min == 1000 and #kept.notes == 1 and kept.notes[1] == 'points false also leaves out the ladder_points preset\'s rank_by "points" (ranked by rating)', "kept %s", nk.json_encode(kept.notes))
+-- An IKEMEN_LEVELS that names no label for the game keeps LP (its parser
+-- fills in "Rating"); a label of its own replaces it.
+local function with_levels(lv, game) return ranking.resolve({ env = { IKEMEN_RANKING = '{"default":{"preset":"ladder_points"}}', IKEMEN_LEVELS = lv } }, game or "g") end
+local other = with_levels('{"games":{"other":{"start":100,"top":10000,"label":"Rank"}}}')
+check(other.levels.label == "LP" and other.sources["levels.label"] == "the preset ladder_points", "IKEMEN_LEVELS of another game: %s from %s", other.levels.label, tostring(other.sources["levels.label"]))
+check(with_levels('{"games":{"g":{"start":100,"top":10000}}}').levels.label == "LP", "IKEMEN_LEVELS without a label")
+check(with_levels('{"games":{"g":{"start":100,"top":10000,"label":"Rank"}}}').levels.label == "Rank", "IKEMEN_LEVELS label")
+local score = ranking.resolve({ env = { IKEMEN_RANKING = '{"default":{"preset":"glicko2","rank_by":"conservative"}}', IKEMEN_LEVELS = '{"games":{"other":{"label":"Rank"}}}' } }, "g")
+check(score.levels.label == "Score", "Score with IKEMEN_LEVELS of another game: %s", score.levels.label)
 check(cfg_of(split, "elo").points == nil and cfg_of(split, "elo").rank_by == "rating" and #cfg_of(split, "elo").notes == 0, "elo")
 -- Classic ranked by points with no label: LP; a label given is kept.
 local named = cfg_of('{"default":{"points":{},"rank_by":"points"}}')

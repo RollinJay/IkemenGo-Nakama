@@ -8,7 +8,10 @@ package main
 //   ladder  liveRankingLadder: the ladder_points preset (20 points a win,
 //           10 a loss, an upset bonus, the metals_points tiers with their
 //           floors, 3 listed placement sets, 3 free sets a day against
-//           one opponent), matched by a hidden classic Elo.
+//           one opponent), matched by a hidden classic Elo; the game
+//           lp-off turns points off with false. The server's Nakama
+//           settings file also sets liveLadderLevels, an IKEMEN_LEVELS for
+//           another game only, which must leave the LP label alone.
 //
 // Ratings are seeded with the players' own storage writes, which a scratch
 // server without the storage guard allows (as TestNakamaLive_RankedScope).
@@ -18,7 +21,9 @@ import (
 	"time"
 )
 
-const liveRankingLadder = `{"default":{"preset":"ladder_points"}}`
+const liveRankingLadder = `{"default":{"preset":"ladder_points"},"games":{"lp-off":{"points":false}}}`
+
+const liveLadderLevels = `{"games":{"lp-other":{"start":100,"top":10000,"label":"Rank"}}}`
 
 // The ladder: a first set gives the winner 20 points and the loser none
 // (the floor), while the hidden rating moves ±16; placing players are
@@ -159,4 +164,31 @@ func TestNakamaLive_LadderMatchesByRating(t *testing.T) {
 		t.Fatalf("ticket properties: %v", props)
 	}
 	t.Logf("met at rating %v with points 0 and 500; ticket level %v %v", props["elo"], props["rank_label"], props["rank_level"])
+}
+
+// "points": false under the ladder_points default: the game lp-off is
+// plain classic Elo, ranked and levelled by the rating, labelled "Rating",
+// with no tiers; the log names what false left out of the preset.
+func TestNakamaLive_LadderOff(t *testing.T) {
+	rankingModeOnly(t, "ladder")
+	game := "lp-off"
+	a, recA := liveClient(t)
+	b, recB := liveClient(t)
+	_, na, nb := liveSet(t, a, b, recA, recB, game, true)
+	if na["points"] != nil || na["label"] != "Rating" || num(na["rating"]) != 1016 || na["level_text"] != "1,016" || na["tier"] != nil ||
+		num(nb["rating"]) != 984 || nb["tier"] != nil {
+		t.Fatalf("set: %v / %v", na, nb)
+	}
+	t.Logf("set: %v %v / %v, tier %v", na["label"], na["level_text"], nb["level_text"], na["tier"])
+	r := ratingOf(t, a, game)
+	if r["rank_by"] != "rating" || r["label"] != "Rating" || r["points"] != nil || r["tier"] != nil {
+		t.Fatalf("get_rating: %v", r)
+	}
+	info := rankingInfoOf(t, a, game)
+	if info["rank_by"] != "rating" || info["points"] != nil || len(listOf(info["tiers"])) != 0 || info["system_name"] == "ladder points" {
+		t.Fatalf("ranking info: %v", info)
+	}
+	rankingLogHas(t,
+		`ikemen ranking: game "lp-off": points false also leaves out the ladder_points preset's rank_by "points" (ranked by rating), the label "LP" and the metals_points tiers`,
+		`ikemen ranking: game "lp-off": classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; repeat limit: 3 sets against one opponent within 24 hours count fully, then each 0.5 times the one before (at least 0.1); placement: 3 sets (on the leaderboard); no titles`)
 }

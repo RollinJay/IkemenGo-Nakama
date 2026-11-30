@@ -1176,11 +1176,11 @@ local function build(env, game)
     if lv ~= nil then
         local entry = (game ~= nil and lv.games[game]) or lv.default
         legacy = {}
-        if entry.label ~= nil then
+        -- The parser fills in the default label for an entry that names
+        -- none; only a label of its own replaces the preset's ("LP").
+        if entry.label ~= nil and entry.label ~= levels.DEFAULT_LABEL then
             put(cfg, "levels.label", entry.label, "IKEMEN_LEVELS")
-            if entry.label ~= levels.DEFAULT_LABEL then
-                legacy["levels.label"] = entry.label
-            end
+            legacy["levels.label"] = entry.label
         end
         if entry.start ~= nil then
             put(cfg, "levels.start", entry.start, "IKEMEN_LEVELS")
@@ -1242,6 +1242,32 @@ local function build(env, game)
         cfg.notes[#cfg.notes + 1] = string.format("points.floor %s is more than points.start %s; using %s",
             number_text(pts.floor), number_text(pts.start), number_text(pts.start))
         pts.floor = pts.start
+    end
+    -- "points": false under the ladder_points preset also turns off what
+    -- the preset gives only for points: rank_by points, the LP label and
+    -- the metals_points tiers (what an entry sets itself stays).
+    if pts == nil and preset == "ladder_points" then
+        local off = {}
+        if cfg.rank_by == "points" and cfg.sources.rank_by == preset_source then
+            cfg.rank_by = "rating"
+            cfg.sources.rank_by = cfg.sources.points
+            off[#off + 1] = 'rank_by "points" (ranked by rating)'
+        end
+        if cfg.levels.label == M.POINTS_LABEL and cfg.sources["levels.label"] == preset_source then
+            cfg.levels.label = levels.DEFAULT_LABEL
+            cfg.sources["levels.label"] = cfg.sources.points
+            off[#off + 1] = string.format("the label %q", M.POINTS_LABEL)
+        end
+        if cfg.tiers ~= nil and cfg.sources.tiers == preset_source then
+            cfg.tiers = nil
+            cfg.sources.tiers = cfg.sources.points
+            off[#off + 1] = "the metals_points tiers"
+        end
+        if #off > 0 then
+            local last = table.remove(off)
+            local text = #off > 0 and table.concat(off, ", ") .. " and " .. last or last
+            cfg.notes[#cfg.notes + 1] = "points false also leaves out the ladder_points preset's " .. text
+        end
     end
     if cfg.rank_by == "points" and pts == nil then
         cfg.notes[#cfg.notes + 1] = 'rank_by "points" needs a points object; ranked by rating'
