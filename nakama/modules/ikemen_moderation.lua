@@ -17,8 +17,12 @@ local rating = require("ikemen_rating")
 --   current rating, level and level_text and, once the set has settled,
 --   their result in it (result: won, rating_before, rating, level_before,
 --   level_before_text, level, level_text, change, change_text and label,
---   as the record kept them; ikemen_rating.lua), and the set with its
---   game's label (ikemen_levels.lua). Newest first; cursor is ""
+--   as the record kept them, and weight when a repeat opponent's set
+--   counted less; ikemen_rating.lua), and the set with its game's label
+--   (ikemen_levels.lua) and its two players' pair counts (pair: {sets,
+--   window_sets, window_start}: every settled set of theirs in the game,
+--   and those in the current repeat window; left out before they settled
+--   one). Newest first; cursor is ""
 --   after the last page (a page can hold fewer than limit sets: one call
 --   reads at most 50 pages of the index). With match_id (a set id), the list
 --   holds that set alone, whatever its status unless status is given. A set
@@ -80,33 +84,50 @@ local function decode(payload)
 end
 
 -- Adds each player's current rating, level and level_text (and tier block,
--- in a game with tiers), the texts of their result in the set, and the
--- game's label, to the sets of a list (public_set records). One storage
--- read.
+-- in a game with tiers, and RD under Glicko-2), the texts of their result
+-- in the set, and the game's label and the players' pair counts, to the
+-- sets of a list (public_set records). One storage read.
 local function add_levels(context, sets)
     local reads = {}
-    for _, set in ipairs(sets) do
+    local pair_keys = {}
+    for i, set in ipairs(sets) do
         for _, p in ipairs(set.players) do
             if p.user_id ~= nil and p.user_id ~= "" and set.game ~= "" then
                 reads[#reads + 1] = { collection = "ikemen_rating", key = set.game, user_id = p.user_id }
             end
         end
+        local a, b = set.players[1], set.players[2]
+        if a ~= nil and b ~= nil and type(a.user_id) == "string" and type(b.user_id) == "string" and a.user_id ~= "" and b.user_id ~= "" then
+            pair_keys[i] = rating.pair_key(set.game, a.user_id, b.user_id)
+            reads[#reads + 1] = { collection = "ikemen_rating_pairs", key = pair_keys[i] }
+        end
     end
-    local found = {}
+    local found, pairs_found = {}, {}
     if #reads > 0 then
         for _, o in ipairs(nk.storage_read(reads)) do
-            if type(o.value) == "table" and tonumber(o.value.rating) ~= nil then
+            if o.collection == "ikemen_rating_pairs" then
+                if type(o.value) == "table" then
+                    pairs_found[o.key] = o.value
+                end
+            elseif type(o.value) == "table" and tonumber(o.value.rating) ~= nil then
                 found[o.key .. "\n" .. o.user_id] = o.value
             end
         end
     end
-    for _, set in ipairs(sets) do
+    for i, set in ipairs(sets) do
         local initial = rating.config_for(set.game, context).initial_rating
+        local pair = pair_keys[i] and pairs_found[pair_keys[i]]
+        if pair ~= nil then
+            set.pair = { sets = tonumber(pair.sets) or 0, window_sets = tonumber(pair.window_sets) or 0, window_start = tonumber(pair.window_start) }
+        end
         for _, p in ipairs(set.players) do
             local record = found[tostring(set.game) .. "\n" .. tostring(p.user_id)]
             p.rating = record and tonumber(record.rating) or initial
-            local level = rating.level_fields(context, set.game, p.rating, {})
+            local level = rating.level_fields(context, set.game, rating.score_of(context, set.game, record or { rating = p.rating }), {})
             p.level, p.level_text = level.level, level.level_text
+            if record ~= nil and tonumber(record.rd) ~= nil and rating.config_for(set.game, context).system == "glicko2" then
+                p.rd = math.floor(tonumber(record.rd) * 100 + 0.5) / 100
+            end
             -- The player's tier now (in a game with tiers; apex tiers,
             -- which need the rank, are not shown here).
             rating.tier_fields(context, set.game, record or { rating = p.rating, games = 0 }, p)

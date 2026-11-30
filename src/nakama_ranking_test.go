@@ -189,7 +189,7 @@ func TestRankingProblems(t *testing.T) {
 		many[i] = `{"name": "T` + strings.Repeat("x", i%3) + `", "min_sets": 1, "key": "t` + string(rune('a'+i%26)) + string(rune('a'+i/26)) + `"}`
 	}
 	m := rankingLua(t, map[string]string{"IKEMEN_RANKING": `{
-		"default": {"ratng": {}, "preset": "glicko9", "rating": {"k_factor": 24, "k_facter": 3, "floor": 1500, "system": "glicko2", "provisional_sets": 2.5},
+		"default": {"ratng": {}, "preset": "glicko9", "rating": {"k_factor": 24, "k_facter": 3, "floor": 1500, "system": "glicko3", "provisional_sets": 2.5},
 		            "levels": {"label": "", "start": 5}, "upset_margin": -1,
 		            "titles": [{"name": "Kept top", "top": 3, "keep": true},
 		                       {"name": "Rate", "min_win_rate": 60},
@@ -213,9 +213,9 @@ check(#h.titles == 1 and h.titles[1].name == "Good" and #i.titles == 1 and i.tit
 `)
 	for _, want := range []string{
 		`IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out`,
-		`IKEMEN_RANKING: default.preset: "glicko9" is not one of classic_elo, elo_upset_rule; using "classic_elo" (from the preset classic_elo)`,
+		`IKEMEN_RANKING: default.preset: "glicko9" is not one of classic_elo, elo_upset_rule, glicko2; using "classic_elo" (from the preset classic_elo)`,
 		`IKEMEN_RANKING: default.rating.k_facter: unknown field (did you mean k_factor?); left out`,
-		`IKEMEN_RANKING: default.rating.system: "glicko2" is not one of elo; using "elo" (from the preset classic_elo)`,
+		`IKEMEN_RANKING: default.rating.system: "glicko3" is not one of elo, glicko2; using "elo" (from the preset classic_elo)`,
 		`IKEMEN_RANKING: default.rating.provisional_sets: 2.5 is not a whole number; using 0 (from the preset classic_elo)`,
 		`IKEMEN_RANKING: default.levels.label: "" must be text of 1 to 32 characters, none of them a control character; using "Rating" (from the preset classic_elo)`,
 		`IKEMEN_RANKING: default.levels: start and top go together, as numbers, top more than start; both left out (levels are the ratings, from the preset classic_elo)`,

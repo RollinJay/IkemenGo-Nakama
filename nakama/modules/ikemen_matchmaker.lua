@@ -1,7 +1,5 @@
 local nk = require("nakama")
-local ranked = require("ikemen_ranked")
-local rating = require("ikemen_rating")
-local match_rules = require("ikemen_match_rules")
+local ranking = require("ikemen_ranking")
 
 -- IKEMEN GO ranked/unranked matchmaking.
 --
@@ -39,11 +37,16 @@ local match_rules = require("ikemen_match_rules")
 -- may pair them with: players near their level ("near") or any ranked
 -- player ("open"). The game says so in the ticket's elo_scope string
 -- property (src/nakama_client.go; not in its query). The server decides
--- what it means: near is the game's elo_range below (the ticket's own
--- elo_range is ignored), open has no level limit unless the game's config
--- turns open matching off (open_matching = false: open searches are near
--- ones). A ticket without elo_scope (an older game) keeps the window it
--- asks for, its elo_range clamped to max_elo_range, as before.
+-- what it means, by the game's ranking settings (ikemen_ranking.lua,
+-- IKEMEN_RANKING's matching): near is matching.near_range (the ticket's own
+-- elo_range is ignored), widened to the player's Glicko-2 RD (idle growth
+-- included) up to matching.max_near_range when matching.widen_by_rd is on;
+-- open has no level limit unless matching.open is false (then open
+-- searches are near ones). A ticket without elo_scope (an older game)
+-- keeps the window it asks for, its elo_range clamped to
+-- matching.max_old_range, as before. The window is always on the
+-- matchmaking rating (the record's rating), never on the score the
+-- leaderboard sorts by.
 --
 -- The window is MUTUAL, whichever ticket's query Nakama checks
 -- (matchmaker.rev_precision false checks only one): every ranked ticket
@@ -65,50 +68,30 @@ local match_rules = require("ikemen_match_rules")
 -- (ikemen_rating.lua, ticket_rank). They are not in the query, so they
 -- change no pairing.
 
--- The Elo window of ranked tickets. The ratings themselves, and the rating
--- a new player starts with, are ikemen_rating.lua's. A game's entry takes
--- what it leaves out from DEFAULTS.
---   elo_range      the near window: opponents at most this far from the
---                  player's Elo (200: wide enough that a small server's
---                  players find each other, close enough for fair sets;
---                  at 200 apart the favourite is expected to win 76%).
---   max_elo_range  the widest window an older game (no elo_scope) may ask
---                  for with its elo_range.
---   open_matching  false: open searches are near searches.
-local DEFAULTS = {
-    elo_range = 200,
-    max_elo_range = 1000,
-    open_matching = true,
-}
-
+-- The Elo windows of ranked tickets are the ranking settings' (matching:
+-- near_range 200 by default, wide enough that a small server's players
+-- find each other, close enough for fair sets: at 200 apart the favourite
+-- is expected to win 76%). GAME_CONFIG is an older, lower layer for a
+-- game's windows, by their older names (IKEMEN_RANKING wins over it):
+--   elo_range      matching.near_range
+--   max_elo_range  matching.max_old_range
+--   open_matching  matching.open
+-- It goes to ikemen_ranking.lua before ikemen_rating.lua loads, so that the
+-- settings made when the modules load have it.
 local GAME_CONFIG = {
     -- Example:
     -- ["my_game"] = { elo_range = 100, max_elo_range = 400, open_matching = false },
 }
+ranking.use_matching_game_config(GAME_CONFIG)
+
+local ranked = require("ikemen_ranked")
+local rating = require("ikemen_rating")
+local match_rules = require("ikemen_match_rules")
 
 -- The window of an open search: every Elo a player can have (ratings are
 -- clamped to at least 0 for matching).
 local OPEN_LO = 0
 local OPEN_HI = 1000000000
-
-local function config_for(game)
-    local entry = GAME_CONFIG[game]
-    if entry == nil then
-        return DEFAULTS
-    end
-    local cfg = {}
-    for k, v in pairs(DEFAULTS) do
-        cfg[k] = v
-    end
-    for k, v in pairs(entry) do
-        cfg[k] = v
-    end
-    return cfg
-end
-
--- ikemen_ranking_info shows the near window and whether open searches
--- are allowed.
-require("ikemen_ranking").use_matching_config(config_for)
 
 -- The query without its ranked_* clauses (a game puts each of its string
 -- properties in its query as +properties.<key>:<value>).
@@ -194,25 +177,31 @@ local function before_matchmaker_add(context, envelope)
     end
 
     local game = tostring(add.string_properties.game or "")
-    local cfg = config_for(game)
+    local cfg = ranking.resolve(context, game)
+    local m = cfg.matching
     local record = rating.read_rating(context.user_id, game, context)
     local elo = math.floor(record.rating + 0.5)
     if elo < 0 then elo = 0 end
     local scope = add.string_properties.elo_scope
     local lo, hi, range
-    if scope == "open" and cfg.open_matching ~= false then
+    if scope == "open" and m.open ~= false then
         scope = "open"
         lo, hi, range = OPEN_LO, OPEN_HI, -1
     else
         if scope ~= nil then
             -- near, open on a game without open matching, or a value this
-            -- server does not know: the game's window.
+            -- server does not know: the game's window, widened by the
+            -- player's RD when the settings say so.
             scope = "near"
-            range = math.floor(tonumber(cfg.elo_range) or DEFAULTS.elo_range)
+            range = m.near_range
+            if m.widen_by_rd then
+                local rd = math.floor(ranking.rd_now(cfg, record) + 0.5)
+                range = math.min(m.max_near_range, math.max(m.near_range, rd))
+            end
         else
             -- An older game: the window it asks for, as before.
-            range = math.floor(tonumber(add.numeric_properties.elo_range) or cfg.elo_range)
-            if range > cfg.max_elo_range then range = cfg.max_elo_range end
+            range = math.floor(tonumber(add.numeric_properties.elo_range) or m.near_range)
+            if range > m.max_old_range then range = m.max_old_range end
         end
         if range < 0 then range = 0 end
         lo, hi = elo - range, elo + range

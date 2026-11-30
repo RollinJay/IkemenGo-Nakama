@@ -16,7 +16,9 @@ local levels = require("ikemen_levels")
 --    "titles": [{"name": "God of Destruction", "top": 10, "min_wins": 100}],
 --    "tiers": {"preset": "metals"},
 --    "placement": {"sets": 5},
---    "upset_margin": 100}
+--    "upset_margin": 100,
+--    "matching": {"near_range": 200},
+--    "repeat": {"free_sets": 3}}
 --
 -- How a game's settings are made, lowest layer first:
 --   1. the preset: the game entry's own, else default's, else classic_elo;
@@ -24,19 +26,24 @@ local levels = require("ikemen_levels")
 --   3. IKEMEN_LEVELS (ikemen_levels.lua): the label, start, top and titles;
 --   4. IKEMEN_RANKING's default, unless the game entry names its own preset;
 --   5. IKEMEN_RANKING's entry for the game.
--- Objects (rating, levels, placement) merge field by field; titles and
--- tiers replace whole ([] gives no titles, false no tiers); levels.start
--- and levels.top go together.
+-- Objects (rating, levels, placement, leaderboard, matching, repeat) merge
+-- field by field; titles and tiers replace whole ([] gives no titles,
+-- false no tiers); levels.start and levels.top go together. The
+-- matchmaker's GAME_CONFIG (ikemen_matchmaker.lua) goes to matching, in
+-- layer 2 too.
 --
 -- Validation is lenient and never stops the server: a field that is not
 -- valid is left out, so the layer below decides it, and the server logs
 -- why when it starts. A title that is not valid is left out alone. The
 -- server also logs one line per game with the settings in effect.
 --
--- This module registers nothing. It holds the settings, the Elo maths, the
--- levels made from a rating, the players' accomplishment stats, the tiers
--- (skill classes with divisions, kept with hysteresis), placement and the
--- titles. ikemen_rating.lua stores the ratings and uses it.
+-- This module registers nothing. It holds the settings, the Elo and
+-- Glicko-2 maths, the repeat-opponent weight, the score players are ranked
+-- by and the levels made from it, who is listed on the leaderboard, the
+-- players' accomplishment stats, the tiers (skill classes with divisions,
+-- kept with hysteresis), placement and the titles. ikemen_rating.lua
+-- stores the ratings and uses it; ikemen_matchmaker.lua reads the matching
+-- windows from it.
 
 local M = {}
 
@@ -50,9 +57,14 @@ M.ANNOUNCE_MAX = 64
 M.DIVISIONS_MAX = 5
 M.DIVISION_NAME_MAX = 16
 M.PLACEMENT_SETS_MAX = 50
--- The pair window: sets against the same opponent within this many hours
--- count in one window (kept in the pair object for later use).
+-- The pair window of the classic presets: sets against the same opponent
+-- within this many hours count in one window (repeat.window_hours).
 M.PAIR_WINDOW_HOURS = 24
+-- The Glicko-2 volatility solve: it stops when the bracket is narrower
+-- than this, or after GLICKO2_ITERATIONS steps (a fixed limit, so a set
+-- always takes the same work).
+M.GLICKO2_EPSILON = 0.000001
+M.GLICKO2_ITERATIONS = 100
 
 local MAX_LEVEL = levels.MAX
 local WHOLE = 4503599627370496
@@ -71,10 +83,11 @@ local function copy(v)
     return out
 end
 
-M.PRESET_ORDER = { "classic_elo", "elo_upset_rule" }
+M.PRESET_ORDER = { "classic_elo", "elo_upset_rule", "glicko2" }
 
 M.PRESETS = {
-    -- Classic, symmetric Elo: the loser loses what the winner gains.
+    -- Classic, symmetric Elo: the loser loses what the winner gains. The
+    -- Glicko-2 fields are its values for an entry that turns Glicko-2 on.
     classic_elo = {
         rating = {
             system = "elo",
@@ -84,20 +97,41 @@ M.PRESETS = {
             upset_loss = "elo",
             provisional_sets = 0,
             provisional_k_factor = 48,
+            rd_initial = 350,
+            rd_min = 30,
+            rd_max = 350,
+            volatility = 0.06,
+            tau = 0.5,
+            rating_period_days = 7,
         },
+        rank_by = "rating",
+        conservative_factor = 2,
         levels = { label = levels.DEFAULT_LABEL, span = 1000 },
         placement = { sets = 0, label = "Placement", hidden = true },
+        leaderboard = { sweep_minutes = 60 },
         titles = {},
         show_tier_as_title = false,
         upset_margin = 100,
+        matching = { near_range = 200, open = true, max_old_range = 1000, widen_by_rd = false, max_near_range = 600 },
+        ["repeat"] = { free_sets = 0, window_hours = M.PAIR_WINDOW_HOURS, factor = 0.5, min_weight = 0.1 },
     },
 }
 M.PRESETS.elo_upset_rule = copy(M.PRESETS.classic_elo)
 M.PRESETS.elo_upset_rule.rating.upset_loss = "regular"
+-- Glicko-2: a rating deviation (RD) per player, which shrinks as they play
+-- and grows while they are idle, so new and returning players move fast;
+-- five hidden placement sets; the near window widened by the player's RD;
+-- and repeat sets against one opponent counting less after three a day.
+M.PRESETS.glicko2 = copy(M.PRESETS.classic_elo)
+M.PRESETS.glicko2.rating.system = "glicko2"
+M.PRESETS.glicko2.placement.sets = 5
+M.PRESETS.glicko2.matching.widen_by_rd = true
+M.PRESETS.glicko2["repeat"].free_sets = 3
 
 M.PRESET_NAMES = {
     classic_elo = "classic Elo",
     elo_upset_rule = "Elo with the upset rule",
+    glicko2 = "Glicko-2",
 }
 
 -- Tier presets: "tiers": {"preset": "metals"}. The tiers object's own
@@ -155,11 +189,11 @@ local function field(name, kind, opts)
 end
 
 M.SCHEMA = {
-    field("preset", "enum", { values = M.PRESET_ORDER, help = "The base values: classic_elo or elo_upset_rule." }),
+    field("preset", "enum", { values = M.PRESET_ORDER, help = "The base values: classic_elo, elo_upset_rule or glicko2." }),
     field("rating", "object", {
         help = "How a ranked set changes the ratings.",
         fields = {
-            field("system", "enum", { values = { "elo" }, help = "The rating system: elo." }),
+            field("system", "enum", { values = { "elo", "glicko2" }, help = "The rating system: elo or glicko2. Either way, rating is on the Elo scale that starts at initial_rating." }),
             field("initial_rating", "number", { min = 0, max = 10000, help = "The rating a new player starts with." }),
             field("rating_scale", "number", { min = 100, max = 2000, help = "The Elo scale: a player this far above another is expected to win 10 times out of 11." }),
             field("k_factor", "number", { min = 1, max = 200, help = "The Elo K-factor: the most a set can change a rating." }),
@@ -168,8 +202,16 @@ M.SCHEMA = {
             field("provisional_k_factor", "number", { min = 1, max = 200, help = "The K-factor of a player's first provisional_sets sets." }),
             field("floor", "number", { min = 0, max = 10000, help = "No loss takes a rating below it (at most initial_rating)." }),
             field("max_change", "number", { min = 1, max = 10000, help = "The most one set can add to or take from a rating." }),
+            field("rd_initial", "number", { min = 30, max = 500, help = "Glicko-2: a new player's rating deviation (RD)." }),
+            field("rd_min", "number", { min = 10, max = 500, help = "Glicko-2: the lowest RD (at most rd_initial)." }),
+            field("rd_max", "number", { min = 30, max = 500, help = "Glicko-2: the highest RD, idle growth included (at least rd_initial)." }),
+            field("volatility", "number", { min = 0.01, max = 0.2, help = "Glicko-2: a new player's volatility (sigma)." }),
+            field("tau", "number", { min = 0.2, max = 1.2, help = "Glicko-2: how fast the volatility can change (tau)." }),
+            field("rating_period_days", "number", { min = 0, max = 365, help = "Glicko-2: an idle player's RD grows once per this many days (0: never)." }),
         },
     }),
+    field("rank_by", "enum", { values = { "rating", "conservative" }, help = "The score the leaderboard sorts by and levels and tiers come from: rating, or conservative (rating less conservative_factor times RD; glicko2)." }),
+    field("conservative_factor", "number", { min = 0, max = 3, help = "rank_by conservative: how many RDs below the rating the score is." }),
     field("levels", "object", {
         help = "The number players see for their rating.",
         fields = {
@@ -187,10 +229,37 @@ M.SCHEMA = {
             field("hidden", "bool", { help = "true: placing players get no leaderboard entry." }),
         },
     }),
+    field("leaderboard", "object", {
+        help = "Who is listed on the leaderboard.",
+        fields = {
+            field("active_days", "whole", { min = 1, max = 3650, help = "Listed only while the player's latest ranked set settled within this many days." }),
+            field("max_rd", "number", { min = 30, max = 500, help = "Glicko-2: listed only while the player's RD, idle growth included, is at most this." }),
+            field("sweep_minutes", "whole", { min = 5, max = 1440, help = "How often the leaderboard is checked for players who stopped being listed, or whose conservative score changed." }),
+        },
+    }),
     field("tiers", "tiers", { help = "Skill tiers with divisions (Gold II), lowest first; false: none." }),
     field("titles", "titles", { help = "Titles for accomplishments (up to 32, hardest first)." }),
     field("show_tier_as_title", "bool", { help = "true: a player who holds no title has their tier as their title (older games show it)." }),
     field("upset_margin", "number", { min = 0, max = 2000, help = "How far below the loser a winner must have been for the set to count as an upset win." }),
+    field("matching", "object", {
+        help = "The ranked search windows.",
+        fields = {
+            field("near_range", "whole", { min = 0, max = 2000, help = "A near search pairs players at most this far apart in rating." }),
+            field("open", "bool", { help = "false: open searches are near searches." }),
+            field("max_old_range", "whole", { min = 0, max = 100000, help = "The widest window an older game (one that sends no scope) may ask for." }),
+            field("widen_by_rd", "bool", { help = "Glicko-2: a near window is the player's RD when that is wider than near_range, up to max_near_range." }),
+            field("max_near_range", "whole", { min = 0, max = 5000, help = "widen_by_rd: the widest near window (at least near_range)." }),
+        },
+    }),
+    field("repeat", "object", {
+        help = "Repeat sets against the same opponent counting less.",
+        fields = {
+            field("free_sets", "whole", { min = 0, max = 20, help = "Sets against the same opponent within window_hours that count fully (0: no limit)." }),
+            field("window_hours", "number", { min = 1, max = 720, help = "The window: it starts at a pair's first set after the previous window ended." }),
+            field("factor", "number", { min = 0, max = 1, help = "Each set over free_sets counts this many times the one before." }),
+            field("min_weight", "number", { min = 0.01, max = 1, help = "The least a set counts." }),
+        },
+    }),
 }
 
 -- Title fields: whole numbers unless said otherwise.
@@ -865,6 +934,18 @@ function M.rating_game_config()
     return rating_game_config
 end
 
+-- ikemen_matchmaker.lua's GAME_CONFIG (matching fields per game, by its
+-- older names: elo_range, max_elo_range, open_matching), which it hands
+-- over when it loads, before it loads ikemen_rating.lua.
+local matching_game_config = {}
+
+function M.use_matching_game_config(t)
+    matching_game_config = t or {}
+end
+
+-- The matchmaker's older names of the matching fields.
+local MATCHING_OLD_NAMES = { elo_range = "near_range", max_elo_range = "max_old_range", open_matching = "open" }
+
 local function env_of(context)
     return (context and context.env) or {}
 end
@@ -982,6 +1063,25 @@ local function build(env, game)
         end
     end
 
+    -- 2. GAME_CONFIG of ikemen_matchmaker.lua.
+    coded = game ~= nil and matching_game_config[game] or nil
+    if type(coded) == "table" then
+        for _, k in ipairs(sorted_keys(coded)) do
+            local name = MATCHING_OLD_NAMES[k] or k
+            local spec = SCHEMA_INDEX.matching.index[name]
+            if spec == nil then
+                cfg.notes[#cfg.notes + 1] = string.format("the matchmaker's GAME_CONFIG[%q].%s: unknown field; left out", game, k)
+            else
+                local v, err = check_value(spec, coded[k])
+                if v == nil then
+                    cfg.notes[#cfg.notes + 1] = string.format("the matchmaker's GAME_CONFIG[%q].%s: %s; left out", game, k, err)
+                else
+                    put(cfg, "matching." .. name, v, "the matchmaker's GAME_CONFIG")
+                end
+            end
+        end
+    end
+
     -- 3. IKEMEN_LEVELS.
     local legacy = nil
     local lv = legacy_levels(env.IKEMEN_LEVELS)
@@ -1021,6 +1121,39 @@ local function build(env, game)
         r.floor = nil
     end
     cfg.levels.span = cfg.levels.span or 1000
+    local glicko = r.system == "glicko2"
+    if r.rd_min > r.rd_initial then
+        cfg.notes[#cfg.notes + 1] = string.format("rating.rd_min %s is more than rd_initial %s; using %s",
+            number_text(r.rd_min), number_text(r.rd_initial), number_text(r.rd_initial))
+        r.rd_min = r.rd_initial
+    end
+    if r.rd_max < r.rd_initial then
+        cfg.notes[#cfg.notes + 1] = string.format("rating.rd_max %s is less than rd_initial %s; using %s",
+            number_text(r.rd_max), number_text(r.rd_initial), number_text(r.rd_initial))
+        r.rd_max = r.rd_initial
+    end
+    if glicko and r.upset_loss == "regular" then
+        cfg.notes[#cfg.notes + 1] = 'rating.upset_loss "regular" is for the elo system; glicko2 has no upset rule'
+        r.upset_loss = "elo"
+    end
+    if not glicko and cfg.rank_by == "conservative" then
+        cfg.notes[#cfg.notes + 1] = 'rank_by "conservative" needs rating.system glicko2; ranked by rating'
+        cfg.rank_by = "rating"
+    end
+    if not glicko and cfg.leaderboard.max_rd ~= nil then
+        cfg.notes[#cfg.notes + 1] = "leaderboard.max_rd needs rating.system glicko2; no RD limit"
+        cfg.leaderboard.max_rd = nil
+    end
+    local m = cfg.matching
+    if not glicko and m.widen_by_rd then
+        cfg.notes[#cfg.notes + 1] = "matching.widen_by_rd needs rating.system glicko2; not widened"
+        m.widen_by_rd = false
+    end
+    if m.max_near_range < m.near_range then
+        cfg.notes[#cfg.notes + 1] = string.format("matching.max_near_range %s is less than near_range %s; using %s",
+            number_text(m.max_near_range), number_text(m.near_range), number_text(m.near_range))
+        m.max_near_range = m.near_range
+    end
 
     -- IKEMEN_LEVELS values that IKEMEN_RANKING overrides with others.
     if legacy ~= nil then
@@ -1134,7 +1267,7 @@ function M.resolve(context, game)
         if cfg ~= nil then
             return cfg
         end
-        if rating_game_config[game] == nil then
+        if rating_game_config[game] == nil and matching_game_config[game] == nil then
             return p.default
         end
     end
@@ -1146,8 +1279,10 @@ end
 
 -- The Elo changes of a set: a winner rated w (with gw sets played before
 -- it) beat a loser rated l (gl sets): the winner's gain and the loser's
--- loss, both at least 0, by r (a resolved rating object).
-function M.elo_changes(r, w, l, gw, gl)
+-- loss, both at least 0, by r (a resolved rating object). weight (1 when
+-- nil) is the set's repeat weight: a set against a repeat opponent counts
+-- less (M.repeat_weight).
+function M.elo_changes(r, w, l, gw, gl, weight)
     local provisional = tonumber(r.provisional_sets) or 0
     local kw, kl = r.k_factor, r.k_factor
     if provisional > 0 then
@@ -1157,6 +1292,10 @@ function M.elo_changes(r, w, l, gw, gl)
         if (tonumber(gl) or 0) < provisional then
             kl = r.provisional_k_factor
         end
+    end
+    weight = tonumber(weight) or 1
+    if weight ~= 1 then
+        kw, kl = weight * kw, weight * kl
     end
     local expected_w = 1 / (1 + math.pow(10, (l - w) / r.rating_scale))
     local gain = kw * (1 - expected_w)
@@ -1183,11 +1322,210 @@ function M.after_loss(r, rating, loss)
 end
 
 -- ---------------------------------------------------------------------------
+-- Glicko-2
+--
+-- From Glickman's public description of Glicko-2 ("Example of the
+-- Glicko-2 system", Mark E. Glickman), with one ranked set per rating
+-- period, and each result weighted by the set's repeat weight w (a set
+-- with w 0.5 carries half the information of a full one). A player's
+-- rating is kept on the Elo scale, R = initial_rating + c * mu with c =
+-- rating_scale / ln 10, so that levels, tiers, matching and older readers
+-- see the same kind of number under every system; their rating deviation
+-- (RD = c * phi) and volatility (sigma) are kept next to it, as rd and vol.
+
+local function now_or(now)
+    return tonumber(now) or math.floor(nk.time() / 1000)
+end
+M.now = now_or
+
+local function round6(v)
+    return math.floor(v * 1000000 + 0.5) / 1000000
+end
+M.round6 = round6
+
+-- The Glicko-2 scale constant c of a rating object (173.7178 at scale 400).
+local function g2_scale(r)
+    return r.rating_scale / math.log(10)
+end
+
+-- How many whole rating periods a player has been idle at now (0: none, or
+-- no period, or no set played yet).
+function M.idle_periods(r, record, now)
+    local days = tonumber(r.rating_period_days) or 0
+    local last = tonumber(record and record.last_set)
+    if days <= 0 or last == nil then
+        return 0
+    end
+    local n = math.floor((now_or(now) - last) / (days * 86400))
+    return math.max(0, n)
+end
+
+-- A player's phi (RD / c) and sigma at now: their stored RD (rd_initial
+-- for a player who has none) grown by their idle periods, at most rd_max.
+local function g2_state(r, record, now)
+    local c = g2_scale(r)
+    local rd = tonumber(record and record.rd) or r.rd_initial
+    local sigma = tonumber(record and record.vol) or r.volatility
+    local phi = rd / c
+    local n = M.idle_periods(r, record, now)
+    if n > 0 then
+        phi = math.sqrt(phi * phi + n * sigma * sigma)
+    end
+    phi = math.min(phi, r.rd_max / c)
+    local mu = ((tonumber(record and record.rating) or r.initial_rating) - r.initial_rating) / c
+    return mu, phi, sigma
+end
+
+-- A player's RD at now (cfg: a game's settings), idle growth included.
+function M.rd_now(cfg, record, now)
+    local _, phi = g2_state(cfg.rating, record, now)
+    return phi * g2_scale(cfg.rating)
+end
+
+-- One Glicko-2 rating period of a player at mu, phi, sigma (the Glicko-2
+-- scale) with results: a list of {mu, phi, s, w} (the opponent's mu and
+-- phi, the score 1 or 0, and the weight, 1 when nil), and tau. Returns the
+-- player's new mu, phi and sigma (phi before any rd_min / rd_max clamp),
+-- and the number of steps the volatility took.
+-- The volatility comes from the Illinois iteration of Glickman's step 5,
+-- stopped after GLICKO2_ITERATIONS steps at most.
+function M.glicko2_period(tau, mu, phi, sigma, results)
+    local v_inv, sum = 0, 0
+    for _, o in ipairs(results) do
+        local w = tonumber(o.w) or 1
+        local g = 1 / math.sqrt(1 + 3 * o.phi * o.phi / (math.pi * math.pi))
+        local e = 1 / (1 + math.exp(-g * (mu - o.mu)))
+        v_inv = v_inv + w * g * g * e * (1 - e)
+        sum = sum + w * g * (o.s - e)
+    end
+    local v = 1 / v_inv
+    local delta = v * sum
+    local phi2 = phi * phi
+    local a = math.log(sigma * sigma)
+    local function f(x)
+        local ex = math.exp(x)
+        local d = phi2 + v + ex
+        return ex * (delta * delta - phi2 - v - ex) / (2 * d * d) - (x - a) / (tau * tau)
+    end
+    local A = a
+    local B
+    if delta * delta > phi2 + v then
+        B = math.log(delta * delta - phi2 - v)
+    else
+        local k = 1
+        while k < M.GLICKO2_ITERATIONS and f(a - k * tau) < 0 do
+            k = k + 1
+        end
+        B = a - k * tau
+    end
+    local fA, fB = f(A), f(B)
+    local i = 0
+    while math.abs(B - A) > M.GLICKO2_EPSILON and i < M.GLICKO2_ITERATIONS and fB ~= fA do
+        local C = A + (A - B) * fA / (fB - fA)
+        local fC = f(C)
+        if fC * fB <= 0 then
+            A = B
+            fA = fB
+        else
+            fA = fA / 2
+        end
+        B = C
+        fB = fC
+        i = i + 1
+    end
+    local sigma_new = math.exp(A / 2)
+    local phi_star = math.sqrt(phi2 + sigma_new * sigma_new)
+    local phi_new = 1 / math.sqrt(1 / (phi_star * phi_star) + 1 / v)
+    local mu_new = mu + phi_new * phi_new * sum
+    return mu_new, phi_new, sigma_new, i
+end
+
+-- The Glicko-2 update of a ranked set at now: winner w beat loser l (their
+-- records before it), the set's repeat weight weight (1 when nil). Both are
+-- updated from their values before the set, each with their idle RD
+-- growth. Returns each player's new {rating, rd, vol}, rounded to 1e-6,
+-- with rating.max_change and rating.floor applied to the rating's change.
+function M.glicko2_changes(cfg, w, l, now, weight)
+    local r = cfg.rating
+    local c = g2_scale(r)
+    weight = tonumber(weight) or 1
+    local wmu, wphi, wsigma = g2_state(r, w, now)
+    local lmu, lphi, lsigma = g2_state(r, l, now)
+    local function after(mu, phi, sigma, omu, ophi, s, before)
+        local mu2, phi2, sigma2 = M.glicko2_period(r.tau, mu, phi, sigma, { { mu = omu, phi = ophi, s = s, w = weight } })
+        local rating = r.initial_rating + c * mu2
+        local change = rating - before
+        if r.max_change ~= nil then
+            change = math.max(-r.max_change, math.min(r.max_change, change))
+        end
+        if change < 0 then
+            rating = M.after_loss(r, before, -change)
+        else
+            rating = before + change
+        end
+        local rd = math.max(r.rd_min, math.min(r.rd_max, c * phi2))
+        return { rating = round6(rating), rd = round6(rd), vol = round6(sigma2) }
+    end
+    local wr = tonumber(w and w.rating) or r.initial_rating
+    local lr = tonumber(l and l.rating) or r.initial_rating
+    return after(wmu, wphi, wsigma, lmu, lphi, 1, wr), after(lmu, lphi, lsigma, wmu, wphi, 0, lr)
+end
+
+-- ---------------------------------------------------------------------------
+-- Repeat opponents
+
+-- The weight of a set that is the n-th of its pair within the current
+-- window (counting it): 1 for the first repeat.free_sets of them (or with
+-- free_sets 0: no limit), then factor ^ (n - free_sets), at least
+-- min_weight.
+function M.repeat_weight(cfg, n)
+    local rp = cfg["repeat"]
+    n = tonumber(n) or 1
+    if rp == nil or rp.free_sets <= 0 or n <= rp.free_sets then
+        return 1
+    end
+    return math.max(rp.min_weight, round6(math.pow(rp.factor, n - rp.free_sets)))
+end
+
+-- ---------------------------------------------------------------------------
 -- Score and levels
 
--- The score a player is ranked and levelled by: their rating.
-function M.score(cfg, record)
-    return tonumber(record and record.rating) or cfg.rating.initial_rating
+-- The score a player is ranked, levelled and tiered by: their rating; with
+-- rank_by conservative, their rating less conservative_factor times their
+-- RD at now (idle growth included).
+function M.score(cfg, record, now)
+    local rating = tonumber(record and record.rating) or cfg.rating.initial_rating
+    if cfg.rank_by == "conservative" then
+        return rating - cfg.conservative_factor * M.rd_now(cfg, record, now)
+    end
+    return rating
+end
+
+-- Whether a game's score or listing changes with time alone: the
+-- conservative score (idle RD growth), leaderboard.active_days or
+-- leaderboard.max_rd. Their leaderboard entries are swept now and then.
+function M.time_dependent(cfg)
+    local lb = cfg.leaderboard
+    return cfg.rank_by == "conservative" or lb.active_days ~= nil or lb.max_rd ~= nil
+end
+
+-- Whether a player passes the leaderboard's time limits at now: a ranked
+-- set within leaderboard.active_days, and an RD (idle growth included) of
+-- at most leaderboard.max_rd. Returns true, or false and why ("idle" or
+-- "rd").
+function M.active(cfg, record, now)
+    local lb = cfg.leaderboard
+    now = now_or(now)
+    if lb.active_days ~= nil then
+        local last = tonumber(record and record.last_set)
+        if last == nil or now - last > lb.active_days * 86400 then
+            return false, "idle"
+        end
+    end
+    if lb.max_rd ~= nil and M.rd_now(cfg, record, now) > lb.max_rd then
+        return false, "rd"
+    end
+    return true
 end
 
 -- The level of a score: ikemen_levels.lua's formula, measured from the
@@ -1227,13 +1565,17 @@ function M.placement_of(cfg, record)
     }
 end
 
--- Whether a player has a leaderboard entry: one ranked set or more, and
--- not placing under hidden placement.
-function M.listed(cfg, record)
+-- Whether a player has a leaderboard entry at now: one ranked set or more,
+-- not placing under hidden placement, and within the leaderboard's time
+-- limits (M.active).
+function M.listed(cfg, record, now)
     if (tonumber(record and record.games) or 0) < 1 then
         return false
     end
-    return not (M.placing(cfg, record) and cfg.placement.hidden)
+    if M.placing(cfg, record) and cfg.placement.hidden then
+        return false
+    end
+    return (M.active(cfg, record, now))
 end
 
 -- ---------------------------------------------------------------------------
@@ -1376,10 +1718,6 @@ function M.tier_data(cfg)
     end
     local hash = string.sub(nk.sha256_hash(canonical(basis)), 1, 8)
     return { hash = hash, steps = steps, apex = apex, index = index, step_of = step_of, first_step = first_step }
-end
-
-local function round6(v)
-    return math.floor(v * 1000000 + 0.5) / 1000000
 end
 
 -- The level text of a step's (or apex tier's) floor.
@@ -1625,11 +1963,11 @@ M.STATS = { "streak", "best_streak", "upset_wins", "best_upset", "opponents" }
 
 -- Fills the stats a record lacks (a record from before them): 0, and the
 -- peak its rating now.
-function M.fill_stats(cfg, record)
+function M.fill_stats(cfg, record, now)
     for _, k in ipairs(M.STATS) do
         record[k] = tonumber(record[k]) or 0
     end
-    local score = M.score(cfg, record)
+    local score = M.score(cfg, record, now)
     record.peak = math.max(tonumber(record.peak) or score, score)
     record.peak_rating = math.max(tonumber(record.peak_rating) or record.rating, record.rating, cfg.rating.initial_rating)
     if type(record.earned) ~= "table" then
@@ -1640,20 +1978,34 @@ end
 
 -- After a set: winner w and loser l (records with the new ratings and
 -- counts), wb and lb their records before it; new_pair when the two had not
--- met before; now in Unix seconds.
-function M.update_stats(cfg, w, l, wb, lb, new_pair, now)
-    M.fill_stats(cfg, wb)
-    M.fill_stats(cfg, lb)
+-- met before; now in Unix seconds; weight the set's repeat weight (1 when
+-- nil). A set that counted less (weight below 1) still counts in wins,
+-- losses and games, but leaves the winner's streak, a win streak of the
+-- loser's, the upsets and the peaks as they were (a loss streak still
+-- grows).
+function M.update_stats(cfg, w, l, wb, lb, new_pair, now, weight)
+    M.fill_stats(cfg, wb, now)
+    M.fill_stats(cfg, lb, now)
     for _, k in ipairs(M.STATS) do
         w[k], l[k] = wb[k], lb[k]
     end
-    w.streak = math.max(wb.streak, 0) + 1
-    l.streak = math.min(lb.streak, 0) - 1
+    local damped = (tonumber(weight) or 1) < 1
+    if damped then
+        w.streak = wb.streak
+        l.streak = lb.streak > 0 and lb.streak or lb.streak - 1
+    else
+        w.streak = math.max(wb.streak, 0) + 1
+        l.streak = math.min(lb.streak, 0) - 1
+    end
     w.best_streak = math.max(wb.best_streak, w.streak)
     for _, pair in ipairs({ { w, wb }, { l, lb } }) do
         local rec, before = pair[1], pair[2]
-        rec.peak = math.max(before.peak, M.score(cfg, rec))
-        rec.peak_rating = math.max(before.peak_rating, rec.rating)
+        if damped then
+            rec.peak, rec.peak_rating = before.peak, before.peak_rating
+        else
+            rec.peak = math.max(before.peak, M.score(cfg, rec, now))
+            rec.peak_rating = math.max(before.peak_rating, rec.rating)
+        end
         if new_pair then
             rec.opponents = before.opponents + 1
         end
@@ -1664,7 +2016,7 @@ function M.update_stats(cfg, w, l, wb, lb, new_pair, now)
         rec.v = 2
     end
     local gap = lb.rating - wb.rating
-    if gap > 0 then
+    if gap > 0 and not damped then
         w.best_upset = math.max(wb.best_upset, gap)
         if gap >= cfg.upset_margin then
             w.upset_wins = wb.upset_wins + 1
@@ -1681,7 +2033,7 @@ end
 -- here when not given).
 function M.facts(cfg, record, rank, now, view)
     record = record or {}
-    local score = M.score(cfg, record)
+    local score = M.score(cfg, record, now)
     local f = {
         rank = tonumber(rank),
         wins = tonumber(record.wins) or 0,
@@ -1812,23 +2164,25 @@ end
 -- ---------------------------------------------------------------------------
 -- How ranking works, for players (ikemen_ranking_info)
 
--- The matchmaker's window settings of a game (ikemen_matchmaker.lua hands
--- over its config_for when it loads; set once, never changed after).
-local matching_config = nil
-
-function M.use_matching_config(fn)
-    matching_config = fn
+-- The name of a game's rating system, for players: "classic Elo", "Elo
+-- with the upset rule" or "Glicko-2".
+function M.system_name(cfg)
+    if cfg.rating.system == "glicko2" then
+        return M.PRESET_NAMES.glicko2
+    end
+    return cfg.rating.upset_loss == "regular" and M.PRESET_NAMES.elo_upset_rule or M.PRESET_NAMES.classic_elo
 end
 
 -- The ranking settings of a game as players may see them: {system,
--- system_name, rank_by, label, placement, levels, tiers, titles}. Hidden
--- titles are left out unless holds (a set of title keys) has them.
-function M.info(cfg, holds, game)
+-- system_name, rank_by, label, placement, levels, tiers, titles, matching},
+-- and with repeat damping repeat {free_sets, window_hours}. Hidden titles
+-- are left out unless holds (a set of title keys) has them.
+function M.info(cfg, holds)
     holds = holds or {}
     local out = {
         system = cfg.rating.system,
-        system_name = cfg.rating.upset_loss == "regular" and M.PRESET_NAMES.elo_upset_rule or M.PRESET_NAMES.classic_elo,
-        rank_by = "rating",
+        system_name = M.system_name(cfg),
+        rank_by = cfg.rank_by,
         label = cfg.levels.label,
         placement = { sets = cfg.placement.sets, label = cfg.placement.label, hidden = cfg.placement.hidden },
         levels = { start_text = levels.format(M.level_of(cfg, cfg.rating.initial_rating)) },
@@ -1869,11 +2223,12 @@ function M.info(cfg, holds, game)
             out.tiers[#out.tiers + 1] = entry
         end
     end
-    if matching_config ~= nil then
-        local ok, m = pcall(matching_config, game)
-        if ok and type(m) == "table" then
-            out.matching = { near_range = m.elo_range, open = m.open_matching ~= false }
-        end
+    out.matching = { near_range = cfg.matching.near_range, open = cfg.matching.open }
+    if cfg.matching.widen_by_rd then
+        out.matching.max_near_range = cfg.matching.max_near_range
+    end
+    if cfg["repeat"].free_sets > 0 then
+        out["repeat"] = { free_sets = cfg["repeat"].free_sets, window_hours = cfg["repeat"].window_hours }
     end
     for _, t in ipairs(cfg.titles) do
         if not t.hidden or holds[t.key] then
@@ -1894,6 +2249,23 @@ end
 
 local function describe_rating(cfg)
     local r = cfg.rating
+    if r.system == "glicko2" then
+        local inner = string.format("start %s, scale %s, RD %s for a new player, %s to %s, volatility %s, tau %s",
+            number_text(r.initial_rating), number_text(r.rating_scale), number_text(r.rd_initial), number_text(r.rd_min),
+            number_text(r.rd_max), number_text(r.volatility), number_text(r.tau))
+        if r.rating_period_days > 0 then
+            inner = inner .. string.format(", RD grows every %s idle %s", number_text(r.rating_period_days), r.rating_period_days == 1 and "day" or "days")
+        else
+            inner = inner .. ", RD does not grow while idle"
+        end
+        if r.floor ~= nil then
+            inner = inner .. ", floor " .. number_text(r.floor)
+        end
+        if r.max_change ~= nil then
+            inner = inner .. ", at most " .. number_text(r.max_change) .. " a set"
+        end
+        return "Glicko-2 (" .. inner .. ")"
+    end
     local inner = string.format("start %s, K %s, scale %s", number_text(r.initial_rating), number_text(r.k_factor), number_text(r.rating_scale))
     if r.provisional_sets > 0 then
         inner = inner .. string.format(", K %s for a player's first %d sets", number_text(r.provisional_k_factor), r.provisional_sets)
@@ -1971,9 +2343,49 @@ local function describe_tiers(cfg)
     return text
 end
 
+-- The parts of the log line for the score, the leaderboard's limits, the
+-- matching windows and repeat damping, each only when it is not the
+-- classic one.
+local function describe_ranking(cfg)
+    local parts = {}
+    if cfg.rank_by == "conservative" then
+        parts[#parts + 1] = string.format("ranked by rating less %s RD", number_text(cfg.conservative_factor))
+    end
+    local lb = cfg.leaderboard
+    if lb.active_days ~= nil then
+        parts[#parts + 1] = string.format("listed after a set within %s %s", grouped(lb.active_days), lb.active_days == 1 and "day" or "days")
+    end
+    if lb.max_rd ~= nil then
+        parts[#parts + 1] = "listed while RD is at most " .. number_text(lb.max_rd)
+    end
+    local m = cfg.matching
+    local classic = M.PRESETS.classic_elo.matching
+    if m.near_range ~= classic.near_range or m.open ~= classic.open or m.max_old_range ~= classic.max_old_range or m.widen_by_rd then
+        local text = "matching: near " .. number_text(m.near_range)
+        if m.widen_by_rd then
+            text = text .. ", widened by RD up to " .. number_text(m.max_near_range)
+        end
+        text = text .. (m.open and ", open on" or ", open off")
+        if m.max_old_range ~= classic.max_old_range then
+            text = text .. ", older games at most " .. number_text(m.max_old_range)
+        end
+        parts[#parts + 1] = text
+    end
+    local rp = cfg["repeat"]
+    if rp.free_sets > 0 then
+        parts[#parts + 1] = string.format("repeat limit: %d %s against one opponent within %s hours %s fully, then each %s times the one before (at least %s)",
+            rp.free_sets, rp.free_sets == 1 and "set" or "sets", number_text(rp.window_hours), rp.free_sets == 1 and "counts" or "count",
+            number_text(rp.factor), number_text(rp.min_weight))
+    end
+    return parts
+end
+
 -- A game's settings in one line (after "default: " or `game "id": `).
 function M.describe(cfg)
     local text = describe_rating(cfg) .. "; " .. describe_levels(cfg)
+    for _, part in ipairs(describe_ranking(cfg)) do
+        text = text .. "; " .. part
+    end
     if cfg.tiers ~= nil then
         text = text .. "; " .. describe_tiers(cfg)
     end
@@ -2004,6 +2416,7 @@ named_games = function(env)
     local s = settings_of(env.IKEMEN_RANKING)
     for id in pairs(s.games) do add(id) end
     for id in pairs(rating_game_config) do add(id) end
+    for id in pairs(matching_game_config) do add(id) end
     local lv = legacy_levels(env.IKEMEN_LEVELS)
     if lv ~= nil then
         for id in pairs(lv.games) do add(id) end

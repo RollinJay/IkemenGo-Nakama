@@ -55,7 +55,7 @@ func TestServerWizardWritesJSON(t *testing.T) {
 		t.Fatalf("ranked rules: best of %d, %s, ranking %s; lobby mode %q; log %q", cfg.RankedBestOf, cfg.RankedRules, cfg.Ranking, cfg.DefaultLobbyMode, cfg.LogFile)
 	}
 	// A preset the wizard does not know is asked again.
-	if !strings.Contains(out.String(), `"glicko" is not a preset: classic_elo, elo_upset_rule`) {
+	if !strings.Contains(out.String(), `"glicko" is not a preset: classic_elo, elo_upset_rule, glicko2`) {
 		t.Fatalf("no answer about a wrong preset: %s", out.String())
 	}
 	// A server key typed in stays, but the wizard warns about Nakama's own.

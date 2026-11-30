@@ -315,7 +315,7 @@ function M.public_set(value)
             if type(kept.titles_earned) == "table" then
                 result.titles_earned = kept.titles_earned
             end
-            for _, k in ipairs({ "tier", "tier_key", "tier_before" }) do
+            for _, k in ipairs({ "tier", "tier_key", "tier_before", "system" }) do
                 if type(kept[k]) == "string" then
                     result[k] = kept[k]
                 end
@@ -324,6 +324,10 @@ function M.public_set(value)
                 if kept[k] == true then
                     result[k] = true
                 end
+            end
+            -- A set against a repeat opponent that counted less.
+            if tonumber(kept.weight) ~= nil then
+                result.weight = tonumber(kept.weight)
             end
         end
         local c = value.claims[p.user_id]
