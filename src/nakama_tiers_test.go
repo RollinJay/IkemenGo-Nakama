@@ -142,6 +142,81 @@ check(r.tier == "Legend" and r.rank == 1 and r.next_tier == nil, "get_rating %s"
 `)
 }
 
+// The answer to the claim that settles a set has the notification's tier
+// fields, apex tiers included, and not the kept steps' flags: b is Legend
+// (the top 1) before and after the set that promotes its kept step from
+// Diamond I to Master.
+func TestTiersApexAnswer(t *testing.T) {
+	m := rankingLua(t, map[string]string{"IKEMEN_RANKING": `{"default": {"tiers": {"preset": "metals", "list": [
+		{"key": "bronze", "name": "Bronze"}, {"key": "silver", "name": "Silver", "min": 1000},
+		{"key": "gold", "name": "Gold", "min": 1100}, {"key": "platinum", "name": "Platinum", "min": 1200},
+		{"key": "diamond", "name": "Diamond", "min": 1325}, {"key": "master", "name": "Master", "min": 1475, "min_sets": 40},
+		{"key": "legend", "name": "Legend", "min": 1475, "top": 1}]}}}`})
+	m.run(t, `
+local hash = ranking.resolve(ctx_of("x"), "hdbz").tier_data.hash
+nk.leaderboard_create()
+seed("hdbz", "a", { rating = 1300, wins = 5, losses = 5, games = 10 })
+seed("hdbz", "b", { rating = 1480, wins = 39, losses = 0, games = 39, tier = "diamond:2", tier_cfg = hash })
+nk.leaderboard_record_write("ikemen_rating.hdbz", "a", "a", 1300000, 5, { v = 2, rating = 1300, wins = 5, losses = 5, games = 10 })
+nk.leaderboard_record_write("ikemen_rating.hdbz", "b", "b", 1480000, 39, { v = 2, rating = 1480, wins = 39, losses = 0, games = 39, tier = "diamond:2", tier_cfg = hash })
+local answer = play("hdbz", "a", "b", "b")
+local nb = note_of("b")
+check(nb.tier == "Legend" and nb.tier_before == "Legend" and nb.promoted == nil, "note %s", nk.json_encode(nb))
+local set = store["ikemen_ranked_sets/set-hdbz-1/"].value
+check(set.results.b.tier == "Master" and set.results.b.promoted == true, "kept %s", nk.json_encode(set.results.b))
+local r = answer.result
+check(r.tier == "Legend" and r.tier_before == "Legend" and r.promoted == nil and r.demoted == nil and r.tier_key == "legend", "answer %s", nk.json_encode(r))
+`)
+}
+
+// tier_floor keeps tier_best when the tiers change (any edit changes their
+// fingerprint): the step worked out again is not below it, in the view and
+// after a set, won or lost, and a loss never moves a player up.
+func TestTiersFloorChanged(t *testing.T) {
+	m := rankingLua(t, map[string]string{"IKEMEN_RANKING": `{"default": {"tiers": {"preset": "metals", "tier_floor": true}}}`})
+	m.run(t, `
+local cfg = ranking.resolve(ctx_of("x"), nil)
+local function before()
+    return { rating = 1010, games = 10, tier = "silver:0", tier_cfg = "deadbeef", tier_best = "diamond" }
+end
+check(ranking.tier_view(cfg, before()).name == "Diamond III", "view %s", ranking.tier_view(cfg, before()).name)
+for _, rating in ipairs({ 960, 1040 }) do
+    local after = before()
+    after.rating, after.games = rating, 11
+    local change = ranking.update_tier(cfg, after, before())
+    check(after.tier == "diamond:0" and after.tier_cfg == cfg.tier_data.hash and not change.promoted and not change.demoted,
+        "%s: %s %s", rating, tostring(after.tier), nk.json_encode(change))
+end
+-- Without tier_floor, the same record is worked out from its rating.
+local plain = ranking.resolve({ env = { IKEMEN_RANKING = '{"default":{"tiers":{"preset":"metals"}}}' } }, nil)
+check(ranking.tier_view(plain, before()).name == "Silver III", "no floor")
+`)
+}
+
+// With placement.hidden false, placing players are listed after every
+// placed player, so they take no rank from them: q (10 sets) is ranked 1
+// and holds Champion though p, still placing, has a higher rating.
+func TestTiersPlacingRank(t *testing.T) {
+	m := rankingLua(t, map[string]string{"IKEMEN_RANKING": `{"default": {"placement": {"sets": 3, "hidden": false},
+		"titles": [{"name": "Champion", "top": 1}]}}`})
+	m.run(t, `
+seed("g", "p", { rating = 1031, wins = 2, losses = 0, games = 2 })
+seed("g", "q", { rating = 1020, wins = 6, losses = 4, games = 10 })
+local rp = decode(rpcs.ikemen_get_rating(ctx_of("p"), '{"game":"g"}'))
+local rq = decode(rpcs.ikemen_get_rating(ctx_of("q"), '{"game":"g"}'))
+check(rp.rank == nil and rp.placement.played == 2 and rp.title == nil, "p %s", nk.json_encode(rp))
+check(rq.rank == 1 and rq.title == "Champion", "q %s", nk.json_encode(rq))
+check(board.entries.p.score == 0 and board.entries.p.metadata.rating == 1031, "p's entry %s", nk.json_encode(board.entries.p))
+local lb = decode(rpcs.ikemen_leaderboard(ctx_of("p"), '{"game":"g"}'))
+check(lb.records[1].user_id == "q" and lb.records[1].title == "Champion" and lb.records[2].user_id == "p"
+    and lb.records[2].placement.played == 2 and lb.records[2].level_text == "1,031", "rows %s", nk.json_encode(lb.records))
+-- Placement ends: p's entry gets its rating as its score.
+seed("g", "p", { rating = 1031, wins = 3, losses = 0, games = 3 })
+decode(rpcs.ikemen_get_rating(ctx_of("p"), '{"game":"g"}'))
+check(board.entries.p.score == 1031000, "placed %s", nk.json_encode(board.entries.p))
+`)
+}
+
 // Placement: no tier, no title and no leaderboard entry while placing;
 // placed (with the tier) on the set that ends it.
 func TestTiersPlacement(t *testing.T) {
@@ -270,6 +345,8 @@ func TestTiersProblems(t *testing.T) {
 			"dup": {"tiers": {"list": [{"key": "a", "name": "A"}, {"key": "a", "name": "B", "min": 1100}]}},
 			"format": {"tiers": {"preset": "metals", "name_format": "{division}"}},
 			"apex": {"tiers": {"list": [{"key": "a", "name": "A", "top": 3}, {"key": "b", "name": "B", "min": 1100}]}},
+			"apexmid": {"tiers": {"list": [{"key": "b", "name": "B"}, {"key": "s", "name": "S", "min": 1000},
+				{"key": "l", "name": "L", "min": 1000, "top": 10}, {"key": "g", "name": "G", "min": 1100}]}},
 			"floor": {"tiers": {"list": [{"key": "a", "name": "A", "min": 900}]}},
 			"preset": {"tiers": {"preset": "wood"}},
 			"off": {"tiers": false},
@@ -277,7 +354,7 @@ func TestTiersProblems(t *testing.T) {
 	m.run(t, `
 local d = ranking.resolve(ctx_of("x"), nil)
 check(d.tiers.divisions == 3 and d.tiers.demotion_buffer == 25 and #d.titles == 1 and d.titles[1].name == "Gold", "default %s", nk.json_encode(d.titles))
-for _, g in ipairs({ "order", "dup", "format", "apex", "floor", "preset" }) do
+for _, g in ipairs({ "order", "dup", "format", "apex", "apexmid", "floor", "preset" }) do
     local c = ranking.resolve(ctx_of("x"), g)
     check(c.tiers ~= nil and c.tiers.divisions == 3, "%s falls back to the default's tiers", g)
 end
@@ -294,6 +371,7 @@ check(#ranking.resolve(ctx_of("x"), "off").titles == 0, "off has no tier for min
 		`IKEMEN_RANKING: games["dup"].tiers: list[2]: key "a" is already the key of another tier; the tiers are left out`,
 		`IKEMEN_RANKING: games["format"].tiers: name_format "{division}" must contain {tier} (and may contain {division}), at most 32 characters; the tiers are left out`,
 		`IKEMEN_RANKING: games["apex"].tiers: list[1] ("A"): the first tier is the floor: it cannot have top; the tiers are left out`,
+		`IKEMEN_RANKING: games["apexmid"].tiers: list[4] ("G"): a tier without top comes after a tier with top: apex tiers come last; the tiers are left out`,
 		`IKEMEN_RANKING: games["floor"].tiers: list[1] ("A"): the first tier is the floor: it has no min; the tiers are left out`,
 		`IKEMEN_RANKING: games["preset"].tiers: preset: "wood" is not one of metals; the tiers are left out`,
 		`ikemen ranking: default: titles[2] ("Typo"): min_tier "gld" names no tier of this game; that title is left out`,

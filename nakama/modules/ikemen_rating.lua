@@ -283,17 +283,22 @@ local function entry_metadata(record)
 end
 
 -- The leaderboard score of a rating record: its rating times 1000,
--- rounded, at least 0.
-local function entry_score(record)
+-- rounded, at least 0; 0 for a player who is placing (listed when
+-- placement is not hidden; cfg: the game's settings), so that they come
+-- after every placed player and take no rank from them.
+local function entry_score(record, cfg)
+    if cfg ~= nil and ranking.placing(cfg, record) then
+        return 0
+    end
     return math.max(0, math.floor(record.rating * 1000 + 0.5))
 end
 
 -- Writes a player's entry on the game's leaderboard from their rating
 -- record. Raises an error when it cannot.
-local function write_entry(user_id, username, game, record)
+local function write_entry(user_id, username, game, record, cfg)
     local id = leaderboard_id(game)
     local function write()
-        nk.leaderboard_record_write(id, user_id, username or "", entry_score(record),
+        nk.leaderboard_record_write(id, user_id, username or "", entry_score(record, cfg),
             math.max(0, math.floor(record.wins)), entry_metadata(record))
     end
     -- No table of the leaderboards made: Nakama shares the modules' tables
@@ -312,7 +317,8 @@ end
 
 -- Writes the entry of a player who has played a ranked set from their
 -- rating record when the entry is missing, or older than the record (it
--- counts fewer sets or kept titles, or has the first version's metadata):
+-- counts fewer sets or kept titles, has the first version's metadata, or
+-- another score for as many sets, as when placement settings changed):
 -- a rating from before the leaderboards, a write that failed, or a
 -- settlement that committed before another one of the player's. A player
 -- who is placing, when placing players are hidden (cfg, the game's
@@ -334,8 +340,9 @@ local function sync_entry(user_id, username, game, record, cfg)
     local metadata = existing and type(existing.metadata) == "table" and existing.metadata or {}
     local games = tonumber(metadata.games) or 0
     if existing == nil or games < record.games or
-        (games == record.games and ((tonumber(metadata.v) or 1) < 2 or count(metadata.earned) < count(record.earned))) then
-        write_entry(user_id, username, game, record)
+        (games == record.games and ((tonumber(metadata.v) or 1) < 2 or count(metadata.earned) < count(record.earned)
+            or tonumber(existing.score) ~= entry_score(record, cfg))) then
+        write_entry(user_id, username, game, record, cfg)
         return true, existing
     end
     return false, existing or false
@@ -915,10 +922,10 @@ local function submit_result(context, payload)
                 if mine ~= nil then
                     answer.title = mine.title
                     if answer.result ~= nil then
+                        -- Every field, nil ones too: the kept steps' flags
+                        -- give way to the notification's (apex tiers).
                         for _, k in ipairs(EXTRA_FIELDS) do
-                            if mine[k] ~= nil then
-                                answer.result[k] = mine[k]
-                            end
+                            answer.result[k] = mine[k]
                         end
                     end
                 end
@@ -985,7 +992,7 @@ local function get_rating(context, payload)
             end
         end
         local ok, written, entry = pcall(sync_entry, context.user_id, context.username, game, record, cfg)
-        if not ok or (written and not (type(entry) == "table" and tonumber(entry.score) == entry_score(record)
+        if not ok or (written and not (type(entry) == "table" and tonumber(entry.score) == entry_score(record, cfg)
             and tonumber(entry.subscore) == math.max(0, math.floor(record.wins)))) then
             -- The rank is read again: the entry's place may have changed.
             entry = nil

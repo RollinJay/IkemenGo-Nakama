@@ -699,7 +699,7 @@ local function check_tiers(where, raw, problems)
             return invalid(string.format("list has %d tiers, at most %d", #list, M.TIERS_MAX))
         end
         local clean, keys = {}, {}
-        local last_min, last_plain = nil, nil
+        local last_min, last_plain, apex_seen = nil, nil, false
         for i, t in ipairs(list) do
             local tier, err = check_tier(i, t)
             if tier == nil then
@@ -710,6 +710,14 @@ local function check_tiers(where, raw, problems)
                 return invalid(string.format("list[%d]: key %q is already the key of another tier", i, tier.key))
             end
             keys[tier.key] = true
+            -- An apex tier shows in place of the step a player holds, so a
+            -- tier after it would be shown as the lower apex tier.
+            if tier.top == nil and apex_seen then
+                return invalid(string.format("list[%d] (%q): a tier without top comes after a tier with top: apex tiers come last", i, tier.name))
+            end
+            if tier.top ~= nil then
+                apex_seen = true
+            end
             if tier.min ~= nil then
                 if last_min ~= nil and tier.min < last_min then
                     return invalid(string.format("list[%d] (%q): min %s is less than the tier before it: tiers go lowest first", i, tier.name, number_text(tier.min)))
@@ -1244,7 +1252,8 @@ end
 --     the value has reached (with tier_floor, not below the lowest step of
 --     the best tier reached, tier_best).
 -- A record without a step for these tiers (a new player, tiers changed)
--- gets the step its value reaches. Tiers with top (apex tiers) are worked
+-- gets the step its value reaches (with tier_floor, not below the lowest
+-- step of tier_best, which changed tiers keep while the key is there). Tiers with top (apex tiers) are worked
 -- out when an answer is made: the player's leaderboard rank must be top
 -- or better too.
 
@@ -1409,6 +1418,30 @@ local function stored_step(td, record)
     return td.step_of[record.tier]
 end
 
+-- The lowest step tier_floor allows a record (the first step of the best
+-- tier it reached, tier_best), or nil.
+local function floor_step(cfg, td, record)
+    if cfg.tiers.tier_floor and type(record.tier_best) == "string" then
+        return td.first_step[record.tier_best]
+    end
+    return nil
+end
+
+-- The step of a record: the one kept for these tiers, else the one its
+-- value x reaches with g sets, not below floor_step.
+local function record_step(cfg, td, record, x, g)
+    local s = stored_step(td, record)
+    if s ~= nil then
+        return s
+    end
+    s = raw_step(td, x, g)
+    local lowest = floor_step(cfg, td, record)
+    if lowest ~= nil and s < lowest then
+        s = lowest
+    end
+    return s
+end
+
 -- A player's tier now, from their record and their leaderboard rank (nil:
 -- none or not read; apex tiers need it): nil when the game has no tiers;
 -- {placing = true, placement} while placing; else {step, tier_index, key,
@@ -1425,7 +1458,7 @@ function M.tier_view(cfg, record, rank)
     end
     local x = M.tier_value(cfg, record)
     local g = tonumber(record.games) or 0
-    local s = stored_step(td, record) or raw_step(td, x, g)
+    local s = record_step(cfg, td, record, x, g)
     local st = td.steps[s]
     local v = {
         step = s,
@@ -1514,7 +1547,7 @@ function M.update_tier(cfg, after, before)
     local g = tonumber(after.games) or 0
     local s0 = nil
     if not M.placing(cfg, before) then
-        s0 = stored_step(td, before) or raw_step(td, M.tier_value(cfg, before), tonumber(before.games) or 0)
+        s0 = record_step(cfg, td, before, M.tier_value(cfg, before), tonumber(before.games) or 0)
     end
     local hold = nil
     if before.tier_cfg == td.hash then
@@ -1540,11 +1573,10 @@ function M.update_tier(cfg, after, before)
                 break
             end
         end
-        if t.tier_floor and type(before.tier_best) == "string" then
-            local lowest = td.first_step[before.tier_best]
-            if lowest ~= nil and s < lowest then
-                s = lowest
-            end
+        -- Never above s0: a demotion does not move a player up.
+        local lowest = floor_step(cfg, td, before)
+        if lowest ~= nil and s < lowest then
+            s = math.min(lowest, s0)
         end
         if s < s0 then
             change.demoted = true
