@@ -46,8 +46,12 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 	a, recA := liveClient(t)
 	b, recB := liveClient(t)
 	c, recC := liveClient(t)
+	d, recD := liveClient(t)
+	// Two pairs of new players: every set is between players of the same
+	// rating, so they meet whatever the matching windows.
 	liveSet(t, a, b, recA, recB, game, true)
-	liveSet(t, a, c, recA, recC, game, true)
+	liveSet(t, c, d, recC, recD, game, true)
+	players := []*NakamaClient{a, b, c, d}
 
 	// A player's session is refused; so is a payload without ranking.
 	if _, err := a.CallRPC(context.Background(), "ikemen_ranking_preview", map[string]any{"game": game, "ranking": ""}); err == nil {
@@ -62,7 +66,7 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 	}
 
 	ratingsBefore := map[string]float64{}
-	for _, p := range []*NakamaClient{a, b, c} {
+	for _, p := range players {
 		ratingsBefore[p.Session().UserID] = num(ratingOf(t, p, game)["rating"])
 	}
 	board := leaderboardOf(t, a, map[string]any{"game": game})
@@ -73,12 +77,12 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 		t.Fatalf("preview: %v", err)
 	}
 	t.Logf("preview: scanned %v, warnings %v, problems %v", out["scanned"], out["warnings"], out["problems"])
-	if num(out["scanned"]) != 3 || out["more"] != false || out["game"] != game {
+	if num(out["scanned"]) != 4 || out["more"] != false || out["game"] != game {
 		t.Fatalf("scanned %v more %v", out["scanned"], out["more"])
 	}
 	before, _ := out["before"].([]any)
 	after, _ := out["after"].([]any)
-	if len(before) != len(records) || len(after) != 3 {
+	if len(before) != len(records) || len(after) != 4 {
 		t.Fatalf("before %d rows (leaderboard %d), after %d", len(before), len(records), len(after))
 	}
 	// Before is the leaderboard: the same order, names, levels and titles.
@@ -90,14 +94,19 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 		}
 	}
 	// After: Glicko-2 reads the stored ratings as they are; metal tiers by
-	// score (Silver from 1000).
+	// score (Silver from 1000, Gold from 1100, ...).
 	tiers, _ := out["tiers_after"].(map[string]any)
 	wantTiers := map[string]float64{}
 	for _, r := range after {
 		row := r.(map[string]any)
 		want := "bronze"
-		if ratingsBefore[row["user_id"].(string)] >= 1000 {
-			want = "silver"
+		for _, tier := range []struct {
+			key string
+			min float64
+		}{{"silver", 1000}, {"gold", 1100}, {"platinum", 1200}, {"diamond", 1325}, {"master", 1475}} {
+			if ratingsBefore[row["user_id"].(string)] >= tier.min {
+				want = tier.key
+			}
 		}
 		if row["tier_key"] != want || math.Abs(num(row["score"])-ratingsBefore[row["user_id"].(string)]) > 1e-5 {
 			t.Fatalf("after row %v: want %s, rating %v", row, want, ratingsBefore[row["user_id"].(string)])
@@ -128,7 +137,7 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 	}
 
 	// Nothing changed: the ratings and the leaderboard are as they were.
-	for _, p := range []*NakamaClient{a, b, c} {
+	for _, p := range players {
 		if r := num(ratingOf(t, p, game)["rating"]); r != ratingsBefore[p.Session().UserID] {
 			t.Fatalf("a rating changed: %v, was %v", r, ratingsBefore[p.Session().UserID])
 		}
@@ -139,7 +148,7 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 	}
 	if path := os.Getenv("NAKAMA_LOG"); path != "" {
 		log, _ := os.ReadFile(path)
-		if !strings.Contains(string(log), "ikemen ranking: preview for "+game+": 3 rating records read") {
+		if !strings.Contains(string(log), "ikemen ranking: preview for "+game+": 4 rating records read") {
 			t.Errorf("the log has no preview line for %s", game)
 		}
 	}

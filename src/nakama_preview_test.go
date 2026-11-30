@@ -163,9 +163,12 @@ func TestRankingPreviewMatchesLeaderboard(t *testing.T) {
 	m := loadPreviewLua(t)
 	m.run(t, `
 store["ikemen_rating/hdbz/newbie"] = nil
+-- Two more players with p05's rating and wins: ties go by user id, as on the board.
+player("p05a", 1950, 100)
+player("p05b", 1950, 100)
 local a = preview({ game = "hdbz", ranking = '{"default":{"preset":"elo_upset_rule"}}' })
 local lb = decode(rpcs.ikemen_leaderboard(admin(), '{"game":"hdbz","limit":20}'))
-check(#lb.records == 12 and #a.before == 12 and #a.after == 12, "%d records, %d rows", #lb.records, #a.before)
+check(#lb.records == 14 and #a.before == 14 and #a.after == 14, "%d records, %d rows", #lb.records, #a.before)
 for i, r in ipairs(lb.records) do
     for _, row in ipairs({ a.before[i], a.after[i] }) do
         check(row.rank == r.rank and row.user_id == r.user_id and row.name == r.name and row.level_text == r.level_text

@@ -2938,7 +2938,7 @@ end
 -- A game's board under cfg at now, from stored records (a list of
 -- {user_id, record}, each record with rating, wins, losses and games):
 -- the players listed (M.listed) in leaderboard order (score, then wins,
--- then user id), each {rank, user_id, score, level_text, tier, tier_key,
+-- then the higher user id), each {rank, user_id, score, level_text, tier, tier_key,
 -- title, wins, losses, games}, at most top of them; and the counts:
 -- tiers ({[tier key] = players}), placing, listed. Every record with a set
 -- counts in tiers and placing, listed or not (an unlisted player has no
@@ -2968,7 +2968,9 @@ function M.preview_board(cfg, records, now, top)
         if a.wins ~= b.wins then
             return a.wins > b.wins
         end
-        return tostring(a.r.user_id) < tostring(b.r.user_id)
+        -- Equal scores and wins: the higher user id first, as Nakama
+        -- orders such leaderboard records.
+        return tostring(a.r.user_id) > tostring(b.r.user_id)
     end)
     counts.listed = #listed
     local rows = {}
