@@ -437,12 +437,19 @@ type LobbyRankingsProperties struct {
 		Titles struct {
 			Header TextProperties `ini:"header"`
 		} `ini:"titles"`
-		Placement TextProperties `ini:"placement"`
-		Floor     TextProperties `ini:"floor"`
-		Tier      TextProperties `ini:"tier"`
-		Apex      TextProperties `ini:"apex"`
-		TitleItem TextProperties `ini:"titleitem"`
-		Empty     TextProperties `ini:"empty"`
+		// The rating system (%s: its name; Glicko-2, or a game not ranked
+		// by its rating), the conservative score, and repeat opponents
+		// (%d: free sets, %s: their window in hours): lines a classic
+		// game does not show.
+		System       TextProperties `ini:"system"`
+		Conservative TextProperties `ini:"conservative"`
+		Repeat       TextProperties `ini:"repeat"`
+		Placement    TextProperties `ini:"placement"`
+		Floor        TextProperties `ini:"floor"`
+		Tier         TextProperties `ini:"tier"`
+		Apex         TextProperties `ini:"apex"`
+		TitleItem    TextProperties `ini:"titleitem"`
+		Empty        TextProperties `ini:"empty"`
 	} `ini:"info"`
 }
 

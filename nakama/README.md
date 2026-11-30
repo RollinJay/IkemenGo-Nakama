@@ -1307,7 +1307,7 @@ menu.itemname.menunetwork.onlineranked = RANKED MATCH (ONLINE)
 menu.itemname.menunetwork.onlinerankings = RANKINGS
 ```
 
-In a game with tiers, each row also has the player's tier, under the level, and the screen shows the player's next tier and how far they are from it. A placing player sees `Placement 1/3` in place of their row. On a server with `ikemen_ranking_info` (see [How ranking works](#how-ranking-works)), the screen's info key (Start by default) opens HOW RANKING WORKS over the list: placement, the tiers with the levels they start at, and the titles with their conditions; the page keys scroll it, and the same key, confirm or cancel close it.
+In a game with tiers, each row also has the player's tier, under the level, and the screen shows the player's next tier and how far they are from it. A placing player sees `Placement 1/3` in place of their row. On a server with `ikemen_ranking_info` (see [How ranking works](#how-ranking-works)), the screen's info key (Start by default) opens HOW RANKING WORKS over the list: the rating system (for Glicko-2, or a game ranked by the conservative score), the repeat limit, placement, the tiers with the levels they start at, and the titles with their conditions; the page keys scroll it, and the same key, confirm or cancel close it.
 
 The screen is drawn from `[Lobby Info]`'s `rankings.*` keys, with the lobby's fonts, fades, sounds and background (see [lobby-screenpack.md, Rankings](lobby-screenpack.md#rankings)).
 

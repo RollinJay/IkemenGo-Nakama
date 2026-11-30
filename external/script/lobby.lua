@@ -3889,13 +3889,26 @@ end
 
 -- The lines of the HOW RANKING WORKS panel from an ikemen_ranking_info
 -- answer (nakama.getRankingInfo): each {kind, args}, kind the element of
--- rankings.info that draws it (placement, tiersheader, floor, tier, apex,
--- titlesheader, titleitem) and args its values. Empty for a game with
--- neither placement, tiers nor titles.
+-- rankings.info that draws it (system, conservative, repeat, placement,
+-- tiersheader, floor, tier, apex, titlesheader, titleitem) and args its
+-- values. The system line comes for Glicko-2 or a game not ranked by its
+-- rating, the repeat line when repeat opponents count less. Empty for a
+-- classic game with neither placement, tiers nor titles.
 function lobby.f_rankingInfoLines(payload)
 	local lines = {}
 	if type(payload) ~= 'table' then
 		return lines
+	end
+	local rankBy = payload.rank_by or 'rating'
+	if (payload.system ~= nil and payload.system ~= 'elo') or rankBy ~= 'rating' then
+		table.insert(lines, {kind = 'system', args = {tostring(payload.system_name or payload.system or '')}})
+		if rankBy == 'conservative' then
+			table.insert(lines, {kind = 'conservative', args = {}})
+		end
+	end
+	local rp = payload['repeat']
+	if type(rp) == 'table' and (tonumber(rp.free_sets) or 0) > 0 then
+		table.insert(lines, {kind = 'repeat', args = {tonumber(rp.free_sets), tostring(rp.window_hours or '')}})
 	end
 	local p = payload.placement
 	if type(p) == 'table' and (tonumber(p.sets) or 0) > 0 then
@@ -3961,7 +3974,7 @@ local function drawRankingInfo(ri, lines, top)
 		return
 	end
 	local els = {
-		placement = ii.placement, tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier,
+		system = ii.system, conservative = ii.conservative, ['repeat'] = ii['repeat'], placement = ii.placement, tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier,
 		apex = ii.apex, titlesheader = ii.titles and ii.titles.header, titleitem = ii.titleitem,
 	}
 	local n = math.max(1, ii.visibleitems or 16)

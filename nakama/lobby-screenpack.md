@@ -443,6 +443,9 @@ HOW RANKING WORKS is a panel over the list with the game's placement, tiers and 
 | `rankings.info.title` | text | The panel's title, in screen coordinates. |
 | `rankings.info.pos`, `rankings.info.spacing` | | The first line, and the step from one line to the next. |
 | `rankings.info.visibleitems` | | Lines shown at a time (default 16). |
+| `rankings.info.system` | text | The rating system (%s: its name, such as `Glicko-2`), shown for Glicko-2 or a game ranked by the conservative score. Default `RATING: %s`. |
+| `rankings.info.conservative` | text | Shown under the system line when the game ranks by the conservative score. Default `RANKED BY RATING LESS ITS UNCERTAINTY`. |
+| `rankings.info.repeat` | text | Shown when repeat sets against one opponent count less (%d, %s: the sets that count fully, the window in hours). Default `SAME OPPONENT: %d SETS IN %s HOURS COUNT FULLY`. |
 | `rankings.info.placement` | text | The placement line (%s, %d: label, sets). |
 | `rankings.info.tiers.header`, `rankings.info.titles.header` | text | Headings before the tiers and the titles. |
 | `rankings.info.floor` | text | The lowest tier (%s: its name). |

@@ -132,6 +132,15 @@ for _, x in ipairs(lines) do kinds[#kinds + 1] = x.kind end
 check(table.concat(kinds, ",") == "placement,tiersheader,floor,tier,apex,titlesheader,titleitem", "kinds %s", table.concat(kinds, ","))
 check(lines[5].args[1] == "Legend" and lines[5].args[2] == "1,475" and lines[5].args[3] == 10 and lines[7].args[2] == "Top 10 and 100 wins", "args")
 check(#lobby.f_rankingInfoLines({placement = {sets = 0}, tiers = {}, titles = {}}) == 0 and #lobby.f_rankingInfoLines(nil) == 0, "nothing")
+check(#lobby.f_rankingInfoLines({system = "elo", system_name = "classic Elo", rank_by = "rating", placement = {sets = 0}, tiers = {}, titles = {}}) == 0, "classic: nothing")
+-- Glicko-2: the system, the conservative score and repeat opponents.
+local g = lobby.f_rankingInfoLines({system = "glicko2", system_name = "Glicko-2", rank_by = "conservative", ["repeat"] = {free_sets = 3, window_hours = 24},
+	placement = {sets = 5, label = "Placement"}, tiers = {}, titles = {}})
+kinds = {}
+for _, x in ipairs(g) do kinds[#kinds + 1] = x.kind end
+check(table.concat(kinds, ",") == "system,conservative,repeat,placement" and g[1].args[1] == "Glicko-2" and g[3].args[1] == 3 and g[3].args[2] == "24", "glicko2 %s", table.concat(kinds, ","))
+local r = lobby.f_rankingInfoLines({system = "elo", system_name = "classic Elo", rank_by = "rating", ["repeat"] = {free_sets = 2, window_hours = 12.5}})
+check(#r == 1 and r[1].kind == "repeat" and r[1].args[2] == "12.5", "an Elo game with a repeat limit")
 `)
 }
 
@@ -154,6 +163,9 @@ func TestDefaultMotifRankingTiers(t *testing.T) {
 	if len(i.Key) != 1 || i.Key[0] != "s" || i.Title.Text != "HOW RANKING WORKS" || i.Tier.Text != "%s  FROM %s" || i.TitleItem.Text != "%s: %s" ||
 		i.VisibleItems != 16 || i.Panel["a"] == nil || !i.Panel["a"].Visible || i.Hint.Text == "" {
 		t.Errorf("info %+v", i)
+	}
+	if i.System.Text != "RATING: %s" || i.Conservative.Text == "" || i.Repeat.Text != "SAME OPPONENT: %d SETS IN %s HOURS COUNT FULLY" {
+		t.Errorf("system %+v, conservative %+v, repeat %+v", i.System, i.Conservative, i.Repeat)
 	}
 	// The panel's lines fit above the player's row.
 	if bottom := i.Pos[1] + float32(i.VisibleItems-1)*i.Spacing[1]; bottom > r.Mine.Pos[1]-12 {
