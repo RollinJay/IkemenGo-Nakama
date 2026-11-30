@@ -754,7 +754,7 @@ A single quote inside the value is written twice, as YAML requires. `Ikemen_GO -
 
 1. **Preset.** A game entry uses its own `preset`, else the default's, else `classic_elo`.
 2. **Starting point.** A game entry without its own preset starts from the finished default. A game entry with its own preset skips `IKEMEN_RANKING`'s default and starts from that preset, with `GAME_CONFIG` and `IKEMEN_LEVELS` still under it (see the layers below).
-3. **Fields.** `rating`, `points`, `levels`, `placement`, `leaderboard`, `matching` and `repeat` merge field by field. `titles` and `tiers` replace whole: `"titles": []` gives no titles, `"tiers": false` no tiers. `"points": false` gives no points. Other values replace.
+3. **Fields.** `rating`, `points`, `levels`, `placement`, `leaderboard`, `matching` and `repeat` merge field by field. `titles` and `tiers` replace whole: `"titles": []` gives no titles, `"tiers": false` no tiers. `"points": false` gives no points; under the `ladder_points` preset it also drops what the preset gives only for points (`rank_by` `points`, the `LP` label and the `metals_points` tiers, unless the entry sets them itself), and the log names each one. To take a game off a `ladder_points` default without that warning, give it another preset, such as `{"preset": "classic_elo"}`. Other values replace.
 4. **Levels.** `levels.start` and `levels.top` go together. With neither, levels are the plain ratings.
 
 Two older settings sit under `IKEMEN_RANKING`: `GAME_CONFIG` in `ikemen_rating.lua` (the `rating` fields of a game) and in `ikemen_matchmaker.lua` (a game's matching windows, by their older names: `elo_range` for `matching.near_range`, `max_elo_range` for `matching.max_old_range`, `open_matching` for `matching.open`), both edited in the file, and `IKEMEN_LEVELS` (label, start, top and titles, see [Level settings](#level-settings)). The layers, lowest first:
@@ -763,7 +763,7 @@ Two older settings sit under `IKEMEN_RANKING`: `GAME_CONFIG` in `ikemen_rating.l
 |---|---|
 | 1 | The preset. |
 | 2 | `GAME_CONFIG` in `ikemen_rating.lua` and in `ikemen_matchmaker.lua`, for the game. |
-| 3 | `IKEMEN_LEVELS`. |
+| 3 | `IKEMEN_LEVELS`. Its label counts only when the game's entry (or its `default`) names one other than `Rating`, so a preset's own label (`LP`) and the `Score` label stay. |
 | 4 | `IKEMEN_RANKING`'s `default`, skipped when the game's entry names its own preset. |
 | 5 | `IKEMEN_RANKING`'s entry for the game. |
 
