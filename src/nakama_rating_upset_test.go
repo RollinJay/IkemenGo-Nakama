@@ -3,7 +3,7 @@ package main
 // The rating changes of a ranked set (nakama/modules/ikemen_rating.lua), run
 // with gopher-lua on the stand-ins of nakama_titles_test.go. By default they
 // are classic Elo: the loser loses what the winner gains. With the upset
-// rule (upset_loss "regular", which IKEMEN_RATING or GAME_CONFIG turns on)
+// rule (upset_loss "regular", which IKEMEN_RANKING or GAME_CONFIG turns on)
 // the winner of a set gains the Elo amount, and the loser of an upset (rated
 // higher before the set) loses at most the regular amount, K / 2.
 
@@ -167,49 +167,59 @@ function settle_upset(game, want_loser, by)
 end
 `
 
-// IKEMEN_RATING turns the upset rule on for every game, without editing the
-// modules; the server logs it when it starts.
+// IKEMEN_RANKING's preset elo_upset_rule turns the upset rule on for every
+// game, without editing the modules; the server logs it when it starts.
 func TestRatingSettingsDefault(t *testing.T) {
-	m := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"upset_loss": "regular"}}`)
+	m := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"preset": "elo_upset_rule"}}`)
 	m.run(t, settleUpsetLua)
 	m.run(t, `
 local cfg = rating.config_for("hdbz", ctx_of("x"))
 check(cfg.upset_loss == "regular" and cfg.k_factor == 32, "env default: %s", nk.json_encode(cfg))
--- Without a context, the modules' own settings (callers without one read
--- only initial_rating).
+-- Without a context, the built-in settings.
 check(rating.config_for("hdbz").upset_loss == "elo", "no context")
 settle_upset("hdbz", 1584)
 settle_upset("another", 1584)
 -- A moderator's settlement goes through the same code, with its context.
 settle_upset("hdbz", 1584, "moderator")
--- IKEMEN_RATING wins over GAME_CONFIG.
+-- GAME_CONFIG is a layer above the preset...
 rating.GAME_CONFIG.coded = { upset_loss = "elo", k_factor = 16 }
 local c = rating.config_for("coded", ctx_of("x"))
-check(c.upset_loss == "regular" and c.k_factor == 16, "env over GAME_CONFIG: %s", nk.json_encode(c))
+check(c.upset_loss == "elo" and c.k_factor == 16, "GAME_CONFIG over the preset: %s", nk.json_encode(c))
 `)
-	if m.logged("logger_info", `ikemen rating: ratings: upset rule (the favourite loses at most K / 2)`) != 1 {
+	if m.logged("logger_info", `ikemen ranking: default: Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400); levels: Power level 9,001 at rating 1000 to 1,000,000,000 at 2000; no titles`) != 1 {
 		t.Errorf("logs %q: want the settings once", m.logs)
 	}
-	if m.logged("logger_warn", "IKEMEN_RATING") != 0 {
+	if m.logged("logger_warn", "ikemen ranking") != 0 {
 		t.Errorf("warnings for a valid value: %q", m.logs)
 	}
+
+	// ...and below IKEMEN_RANKING's own fields.
+	over := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"rating": {"upset_loss": "regular"}}}`)
+	over.run(t, settleUpsetLua)
+	over.run(t, `
+rating.GAME_CONFIG.coded = { upset_loss = "elo", k_factor = 16 }
+local c = rating.config_for("coded", ctx_of("x"))
+check(c.upset_loss == "regular" and c.k_factor == 16, "IKEMEN_RANKING over GAME_CONFIG: %s", nk.json_encode(c))
+settle_upset("hdbz", 1584)
+`)
 }
 
-// A game's entry of IKEMEN_RATING turns the rule on for that game only, or
+// A game's entry of IKEMEN_RANKING turns the rule on for that game only, or
 // off for one game of a server that has it on.
 func TestRatingSettingsPerGame(t *testing.T) {
-	m := loadRatingLuaWith(t, plainPowerLevels, `{"games": {"hdbz": {"upset_loss": "regular"}}}`)
+	m := loadRatingLuaWith(t, plainPowerLevels, `{"games": {"hdbz": {"preset": "elo_upset_rule"}}}`)
 	m.run(t, settleUpsetLua)
 	m.run(t, `
 settle_upset("hdbz", 1584)
 settle_upset("other", 1568.98)
 check(rating.config_for("other", ctx_of("x")).upset_loss == "elo", "other game")
 `)
-	if m.logged("logger_info", `ikemen rating: ratings: classic Elo; game "hdbz": upset rule`) != 1 {
+	if m.logged("logger_info", `ikemen ranking: default: classic Elo (start 1000, K 32, scale 400)`) != 1 ||
+		m.logged("logger_info", `ikemen ranking: game "hdbz": Elo with the upset rule`) != 1 {
 		t.Errorf("logs %q", m.logs)
 	}
 
-	off := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"upset_loss": "regular"}, "games": {"plain": {"upset_loss": "elo"}, "same": {}}}`)
+	off := loadRatingLuaWith(t, plainPowerLevels, `{"default": {"preset": "elo_upset_rule"}, "games": {"plain": {"preset": "classic_elo"}, "same": {}}}`)
 	off.run(t, settleUpsetLua)
 	off.run(t, `
 settle_upset("hdbz", 1584)
@@ -217,16 +227,16 @@ settle_upset("plain", 1568.98)
 -- An empty entry takes default's.
 settle_upset("same", 1584)
 `)
-	if off.logged("logger_info", `ikemen rating: ratings: upset rule (the favourite loses at most K / 2); game "plain": classic Elo; game "same": upset rule`) != 1 {
+	if off.logged("logger_info", `ikemen ranking: game "plain": classic Elo`) != 1 || off.logged("logger_info", `ikemen ranking: game "same": Elo with the upset rule`) != 1 {
 		t.Errorf("logs %q", off.logs)
 	}
 }
 
 // Values that are not valid are logged and left out: the rest of the value
-// still counts, and what is left out takes the modules' own settings.
+// still counts, and what is left out takes the layer below.
 func TestRatingSettingsBadValues(t *testing.T) {
 	m := loadRatingLuaWith(t, plainPowerLevels,
-		`{"default": {"upset_loss": "maybe", "k_factor": 10}, "games": {"hdbz": {"upset_loss": "regular"}, "num": {"upset_loss": 1}}, "extra": true}`)
+		`{"default": {"rating": {"upset_loss": "maybe", "k_factor": 500}}, "games": {"hdbz": {"rating": {"upset_loss": "regular"}}, "num": {"rating": {"upset_loss": 1}}}, "extra": true}`)
 	m.run(t, settleUpsetLua)
 	m.run(t, `
 local cfg = rating.config_for("other", ctx_of("x"))
@@ -236,10 +246,10 @@ settle_upset("num", 1568.98)
 settle_upset("other", 1568.98)
 `)
 	for _, want := range []string{
-		`IKEMEN_RATING: default.upset_loss: maybe is not a value of it (elo or regular)`,
-		`IKEMEN_RATING: default has an unknown field k_factor (it has upset_loss)`,
-		`IKEMEN_RATING: games["num"].upset_loss: 1 is not a value of it`,
-		`IKEMEN_RATING: unknown field extra (it has default and games)`,
+		`IKEMEN_RANKING: default.rating.upset_loss: "maybe" is not one of elo, regular; using "elo" (from the preset classic_elo)`,
+		`IKEMEN_RANKING: default.rating.k_factor: 500 is more than 200; using 32 (from the preset classic_elo)`,
+		`IKEMEN_RANKING: games["num"].rating.upset_loss: 1 is not one of elo, regular; using "elo" (from the preset classic_elo)`,
+		`IKEMEN_RANKING: extra: unknown field (it has default and games); left out`,
 	} {
 		if m.logged("logger_warn", want) != 1 {
 			t.Errorf("no warning %q: %q", want, m.logs)
@@ -250,21 +260,30 @@ settle_upset("other", 1568.98)
 		bad := loadRatingLuaWith(t, plainPowerLevels, text)
 		bad.run(t, settleUpsetLua)
 		bad.run(t, `settle_upset("hdbz", 1568.98)`)
-		if bad.logged("logger_warn", "IKEMEN_RATING: it is not a JSON object") != 1 {
+		if bad.logged("logger_warn", "IKEMEN_RANKING: it is not a JSON object; the built-in settings apply") != 1 {
 			t.Errorf("%s: logs %q", text, bad.logs)
 		}
-		if bad.logged("logger_info", "ikemen rating: ratings: classic Elo") != 1 {
+		if bad.logged("logger_info", "ikemen ranking: default: classic Elo") != 1 {
 			t.Errorf("%s: logs %q", text, bad.logs)
 		}
 	}
 
-	// parse_settings itself: a game id too long, games not an object.
+	// A game id too long, games not an object.
 	m.run(t, `
-local s, problems = rating.parse_settings('{"games": {"`+strings.Repeat("g", 115)+`": {"upset_loss": "regular"}}}')
-check(next(s.games) == nil and #problems == 1 and problems[1]:find("is not a game id", 1, true), "long id: %s", nk.json_encode(problems))
-s, problems = rating.parse_settings('{"games": 3}')
-check(next(s.games) == nil and #problems == 1 and problems[1] == "games must be an object", "games: %s", nk.json_encode(problems))
-s, problems = rating.parse_settings('')
-check(next(s.default) == nil and #problems == 0, "empty")
+local ranking = require("ikemen_ranking")
+local s, problems = ranking.parse('{"games": {"`+strings.Repeat("g", 115)+`": {"preset": "elo_upset_rule"}}}')
+check(next(s.games) == nil and #problems == 1 and problems[1].text:find("is not a game id", 1, true), "long id: %s", nk.json_encode(problems))
+s, problems = ranking.parse('{"games": 3}')
+check(next(s.games) == nil and #problems == 1 and problems[1].text == "must be an object; left out", "games: %s", nk.json_encode(problems))
+s, problems = ranking.parse('')
+check(next(s.default) == nil and #problems == 0 and not s.set, "empty")
 `)
+
+	// IKEMEN_RATING is no longer read: it is named in a warning.
+	old := loadRatingLuaEnv(t, map[string]string{"IKEMEN_LEVELS": plainPowerLevels, "IKEMEN_RATING": `{"default": {"upset_loss": "regular"}}`})
+	old.run(t, settleUpsetLua)
+	old.run(t, `settle_upset("hdbz", 1568.98)`)
+	if old.logged("logger_warn", "ikemen ranking: IKEMEN_RATING is no longer read") != 1 {
+		t.Errorf("IKEMEN_RATING: logs %q", old.logs)
+	}
 }

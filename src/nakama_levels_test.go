@@ -45,32 +45,6 @@ func groupedDigits(v float64) string {
 	return sign + strings.Join(parts, ",")
 }
 
-func jsonToLua(l *lua.LState, v any) lua.LValue {
-	switch v := v.(type) {
-	case nil:
-		return lua.LNil
-	case bool:
-		return lua.LBool(v)
-	case float64:
-		return lua.LNumber(v)
-	case string:
-		return lua.LString(v)
-	case []any:
-		t := l.NewTable()
-		for _, e := range v {
-			t.Append(jsonToLua(l, e))
-		}
-		return t
-	case map[string]any:
-		t := l.NewTable()
-		for k, e := range v {
-			t.RawSetString(k, jsonToLua(l, e))
-		}
-		return t
-	}
-	return lua.LNil
-}
-
 type levelsModule struct {
 	l    *lua.LState
 	mod  *lua.LTable

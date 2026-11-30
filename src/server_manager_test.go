@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,7 @@ func TestNormalizeServerConfig(t *testing.T) {
 }
 
 func TestServerWizardWritesJSON(t *testing.T) {
-	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\ny\nqueue\n3\n\nlogs/server.log\n")
+	input := strings.NewReader("Test Server\nmy_game\n./nakama/nakama\n./nakama/config.yml\n.\n0.0.0.0\nserver.example.com\ndefaultkey\ny\n7350\n7349\n7351\ny\ny\ny\ny\ny\n5\ny\ny\n3\n-1\nglicko\nelo_upset_rule\nqueue\n3\n\nlogs/server.log\n")
 	var out bytes.Buffer
 	path := t.TempDir() + "/server.json"
 	old := sys.baseDir
@@ -50,8 +51,12 @@ func TestServerWizardWritesJSON(t *testing.T) {
 		t.Fatalf("unexpected cfg %+v", cfg)
 	}
 	// The ranked rules the wizard asks for.
-	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || !cfg.RankedUpsetRule || cfg.DefaultLobbyMode != "queue" || cfg.LogFile != "logs/server.log" {
-		t.Fatalf("ranked rules: best of %d, %s, upset rule %v; lobby mode %q; log %q", cfg.RankedBestOf, cfg.RankedRules, cfg.RankedUpsetRule, cfg.DefaultLobbyMode, cfg.LogFile)
+	if cfg.RankedBestOf != 5 || cfg.RankedRules.String() != "rounds=3 time=-1" || rankingEnv(cfg) != `{"default":{"preset":"elo_upset_rule"}}` || cfg.DefaultLobbyMode != "queue" || cfg.LogFile != "logs/server.log" {
+		t.Fatalf("ranked rules: best of %d, %s, ranking %s; lobby mode %q; log %q", cfg.RankedBestOf, cfg.RankedRules, cfg.Ranking, cfg.DefaultLobbyMode, cfg.LogFile)
+	}
+	// A preset the wizard does not know is asked again.
+	if !strings.Contains(out.String(), `"glicko" is not a preset: classic_elo, elo_upset_rule`) {
+		t.Fatalf("no answer about a wrong preset: %s", out.String())
 	}
 	// A server key typed in stays, but the wizard warns about Nakama's own.
 	if !strings.Contains(out.String(), `WARNING: server_key in `+resolveServerPath(path)+` is Nakama's default, "defaultkey"`) {
@@ -503,23 +508,37 @@ console:
 	}
 }
 
-// The upset rule of a profile goes to the modules as IKEMEN_RATING, after
-// the ranked rules; without it, the file has no IKEMEN_RATING and the
-// modules' own setting (classic Elo) or the host's own file decides.
-func TestNakamaServerYAMLUpsetRule(t *testing.T) {
+// The ranking settings of a profile go to the modules as IKEMEN_RANKING,
+// after the ranked rules: one entry as the default, a whole value as it is;
+// without them, the file has no IKEMEN_RANKING and the modules' built-in
+// settings (classic Elo) or the host's own file decide.
+func TestNakamaServerYAMLRanking(t *testing.T) {
 	cfg := testServerConfig()
-	if got := string(nakamaServerYAML(cfg, "modules")); strings.Contains(got, "IKEMEN_RATING") {
-		t.Fatalf("IKEMEN_RATING without the upset rule:\n%s", got)
+	if got := string(nakamaServerYAML(cfg, "modules")); strings.Contains(got, "IKEMEN_RANKING") || strings.Contains(got, "IKEMEN_RATING") {
+		t.Fatalf("IKEMEN_RANKING without ranking:\n%s", got)
 	}
-	cfg.RankedUpsetRule = true
+	cfg.Ranking = json.RawMessage(`{"preset": "elo_upset_rule",
+		"levels": {"label": "Power level", "start": 9001, "top": 1000000000}}`)
 	got := string(nakamaServerYAML(cfg, "modules"))
 	want := `  env:
     - "IKEMEN_RANKED_RULES={\"default\":{\"best_of\":3,\"switch_sides\":false,\"winner_keeps_selection\":false}}"
-    - "IKEMEN_RATING={\"default\":{\"upset_loss\":\"regular\"}}"
+    - "IKEMEN_RANKING={\"default\":{\"preset\":\"elo_upset_rule\",\"levels\":{\"label\":\"Power level\",\"start\":9001,\"top\":1000000000}}}"
 session:
 `
 	if !strings.Contains(got, want) {
 		t.Fatalf("got\n%s\nwant it to hold\n%s", got, want)
+	}
+	for raw, env := range map[string]string{
+		`{"default": {"preset": "classic_elo"}, "games": {"g": {"preset": "elo_upset_rule"}}}`: `{"default":{"preset":"classic_elo"},"games":{"g":{"preset":"elo_upset_rule"}}}`,
+		`{"games": {"g": {}}}`:         `{"games":{"g":{}}}`,
+		`{"rating": {"k_factor": 24}}`: `{"default":{"rating":{"k_factor":24}}}`,
+		`{}`:                           `{"default":{}}`,
+		`null`:                         ``,
+		`"elo"`:                        `"elo"`,
+	} {
+		if got := rankingEnv(IkemenServerConfig{Ranking: json.RawMessage(raw)}); got != env {
+			t.Errorf("ranking %s: IKEMEN_RANKING %s, want %s", raw, got, env)
+		}
 	}
 	// The profile keeps it.
 	path := filepath.Join(t.TempDir(), "server.json")
@@ -530,8 +549,72 @@ session:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.RankedUpsetRule {
-		t.Fatalf("ranked_upset_rule was not kept")
+	if rankingEnv(loaded) != rankingEnv(cfg) {
+		t.Fatalf("ranking was not kept: %s", loaded.Ranking)
+	}
+	// The wizard's preset keeps the other fields.
+	for _, c := range []struct{ raw, preset, want string }{
+		{``, "elo_upset_rule", `{"preset":"elo_upset_rule"}`},
+		{`{"preset":"classic_elo","rating":{"k_factor":24}}`, "elo_upset_rule", `{"preset":"elo_upset_rule","rating":{"k_factor":24}}`},
+		{`{"default":{"titles":[]},"games":{"g":{}}}`, "elo_upset_rule", `{"default":{"preset":"elo_upset_rule","titles":[]},"games":{"g":{}}}`},
+	} {
+		got, err := withRankingPreset(json.RawMessage(c.raw), c.preset)
+		if err != nil || string(got) != c.want {
+			t.Errorf("%s with %s: %s %v, want %s", c.raw, c.preset, got, err, c.want)
+		}
+	}
+	if rankingPreset(json.RawMessage(`{"default":{"preset":"elo_upset_rule"}}`)) != "elo_upset_rule" || rankingPreset(nil) != "" {
+		t.Errorf("rankingPreset")
+	}
+}
+
+// -server-check-ranking runs the modules' own validator: the lines Nakama
+// would log, and exit status 1 for problems, 0 for none, 2 when it cannot
+// check.
+func TestServerCheckRanking(t *testing.T) {
+	dir := t.TempDir()
+	modules, _ := filepath.Abs(filepath.Join("..", "nakama", "modules"))
+	write := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	profile := write("server.json", `{"version": 1, "nakama_modules": `+strconv.Quote(modules)+`, "ranking": {"preset": "elo_upset_rule", "rating": {"k_factor": 500}}}`)
+	var out bytes.Buffer
+	if code := runRankingCheck(profile, profile, &out); code != 1 ||
+		!strings.Contains(out.String(), `WARNING: ikemen ranking: IKEMEN_RANKING: default.rating.k_factor: 500 is more than 200; using 32 (from the preset elo_upset_rule)`) ||
+		!strings.Contains(out.String(), "ikemen ranking: default: Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400)") {
+		t.Fatalf("profile: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	good := write("ranking.json", `{"default": {"preset": "classic_elo"}, "games": {"g": {"titles": [{"name": "Veteran", "min_sets": 100, "keep": true}]}}}`)
+	if code := runRankingCheck(good, profile, &out); code != 0 || !strings.Contains(out.String(), `ikemen ranking: game "g": classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; titles: "Veteran" (100 sets, kept)`) ||
+		!strings.Contains(out.String(), "No problems.") {
+		t.Fatalf("value: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	yml := write("ranking.yml", "runtime:\n  env:\n"+
+		`    - 'IKEMEN_RANKING={"default":{"preset":"elo_upset_rule","levels":{"label":"Saiyan''s power"}}}'`+"\n"+
+		`    - "IKEMEN_LEVELS={\"default\":{\"start\":9001,\"top\":10}}"`+"\n")
+	if code := runRankingCheck(yml, profile, &out); code != 1 ||
+		!strings.Contains(out.String(), `WARNING: ikemen ranking: IKEMEN_LEVELS is not valid (default: top must be more than start): it is left out`) ||
+		!strings.Contains(out.String(), `labelled "Saiyan's power"`) {
+		t.Fatalf("yml: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	if code := runRankingCheck(write("entry.json", `{"ratng": {}}`), profile, &out); code != 1 || !strings.Contains(out.String(), "did you mean rating?") {
+		t.Fatalf("entry: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	if code := runRankingCheck(filepath.Join(dir, "missing.json"), profile, &out); code != 2 {
+		t.Fatalf("missing: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	old := write("old.json", `{"version": 1, "nakama_modules": `+strconv.Quote(dir)+`}`)
+	if code := runRankingCheck(old, old, &out); code != 2 || !strings.Contains(out.String(), "has no ikemen_ranking.lua") {
+		t.Fatalf("old modules: %d\n%s", code, out.String())
 	}
 }
 

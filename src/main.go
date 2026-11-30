@@ -178,6 +178,16 @@ func realMain() {
 		waitToClose(0)
 		return
 	}
+	if target, ok := sys.cmdFlags["-server-check-ranking"]; ok {
+		path := defaultNakamaServerConfigPath
+		if val, exists := sys.cmdFlags["-server-config"]; exists && strings.TrimSpace(val) != "" {
+			path = val
+		}
+		waitToClose := openServerConsole("IKEMEN GO ranking check", false)
+		code := runRankingCheck(target, path, os.Stdout)
+		waitToClose(0)
+		os.Exit(code)
+	}
 	if _, ok := sys.cmdFlags["-server"]; ok {
 		waitToClose := openServerConsole("IKEMEN GO server", false)
 		if err := runServerCommand(); err != nil {
@@ -340,6 +350,9 @@ func processCommandLine() {
 -server                  Starts the optional dedicated Nakama server
 -server-wizard           Runs the headless dedicated-server setup wizard
 -server-config <path>    Uses a dedicated-server JSON configuration
+-server-check-ranking [path] Checks ranking settings (a profile, an
+                        IKEMEN_RANKING JSON file or a Nakama .yml) with the
+                        server modules' own validator
 -nakama-server <id>      Selects a shipped Nakama client server profile
 -nakama-config <path>    Loads Nakama client server profiles from JSON
 -nakama-connection <type> Reports the connection type as wired, wifi or mobile

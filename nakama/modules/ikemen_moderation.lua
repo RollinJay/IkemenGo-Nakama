@@ -100,7 +100,7 @@ local function add_levels(context, sets)
         end
     end
     for _, set in ipairs(sets) do
-        local initial = rating.config_for(set.game).initial_rating
+        local initial = rating.config_for(set.game, context).initial_rating
         for _, p in ipairs(set.players) do
             p.rating = found[tostring(set.game) .. "\n" .. tostring(p.user_id)] or initial
             local level = rating.level_fields(context, set.game, p.rating, {})

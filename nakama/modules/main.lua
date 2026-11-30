@@ -9,9 +9,11 @@ local nk = require("nakama")
 
 -- These modules register their own RPC/matchmaker handlers when required.
 -- ikemen_ranked (ranked sets and their replays) is shared by the matchmaker,
--- the session, the rating and the moderation modules; ikemen_levels (the
--- levels players see for their ratings, IKEMEN_LEVELS) by the rating
--- module, which the matchmaker and the moderation module use. ikemen_relay
+-- the session, the rating and the moderation modules; ikemen_ranking (the
+-- ranking settings, IKEMEN_RANKING: the Elo maths, levels, stats and
+-- titles) and ikemen_levels (the older IKEMEN_LEVELS, a lower layer of
+-- them) by the rating module, which the matchmaker and the moderation
+-- module use. ikemen_relay
 -- (the relay match of a P2P session's two players, and its RPC) is used by
 -- the session and lobby modules, which make the relays. ikemen_match_rules
 -- (the server's ranked rules, IKEMEN_RANKED_RULES, and the rules lobbies

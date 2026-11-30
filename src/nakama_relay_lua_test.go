@@ -8,6 +8,8 @@ package main
 // (nakama_relay_live_test.go) run the modules in Nakama.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -18,32 +20,6 @@ import (
 
 	lua "github.com/yuin/gopher-lua"
 )
-
-// luaToGo converts a Lua value to what encoding/json writes, as Nakama's
-// json_encode does: a table with only list items is an array, any other an
-// object.
-func luaToGo(v lua.LValue) any {
-	switch v := v.(type) {
-	case lua.LBool:
-		return bool(v)
-	case lua.LNumber:
-		return float64(v)
-	case lua.LString:
-		return string(v)
-	case *lua.LTable:
-		if n := v.MaxN(); n > 0 {
-			list := make([]any, 0, n)
-			for i := 1; i <= n; i++ {
-				list = append(list, luaToGo(v.RawGetInt(i)))
-			}
-			return list
-		}
-		obj := map[string]any{}
-		v.ForEach(func(k, e lua.LValue) { obj[k.String()] = luaToGo(e) })
-		return obj
-	}
-	return nil
-}
 
 // relayLua runs the server modules. Matches the modules create are "running"
 // until a test ends them (ended), and match_signal calls the function a test
@@ -104,6 +80,10 @@ function call_relay(user_id, payload)
 end
 `
 
+// relayLuaModulesDir, when set, is the folder loadRelayLua loads the modules
+// from in place of nakama/modules (TestRankingGoldenGenerate's older ones).
+var relayLuaModulesDir string
+
 func loadRelayLua(t *testing.T) *relayLua {
 	t.Helper()
 	m := &relayLua{l: lua.NewState()}
@@ -134,6 +114,11 @@ func loadRelayLua(t *testing.T) *relayLua {
 				return 0
 			})
 		}
+		set("sha256_hash", func(l *lua.LState) int {
+			sum := sha256.Sum256([]byte(l.CheckString(1)))
+			l.Push(lua.LString(hex.EncodeToString(sum[:])))
+			return 1
+		})
 		set("time", func(l *lua.LState) int {
 			l.Push(lua.LNumber(time.Now().UnixMilli()))
 			return 1
@@ -226,6 +211,9 @@ func loadRelayLua(t *testing.T) *relayLua {
 	})
 	_, file, _, _ := runtime.Caller(0)
 	dir := filepath.Join(filepath.Dir(file), "..", "nakama", "modules")
+	if relayLuaModulesDir != "" {
+		dir = relayLuaModulesDir
+	}
 	m.run(t, fmt.Sprintf("package.path = %q", filepath.ToSlash(filepath.Join(dir, "?.lua"))))
 	m.run(t, relayLuaPrelude)
 	return m

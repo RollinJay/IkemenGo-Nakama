@@ -60,6 +60,11 @@ local nk = require("nakama")
 -- is stored, so a player who drops out of the top ten loses the title at
 -- once, and changing the settings changes everyone's titles.
 --
+-- The ranking settings (ikemen_ranking.lua, IKEMEN_RANKING) are the main
+-- path now: their levels and titles win over IKEMEN_LEVELS, which stays a
+-- lower layer of them, and add levels.span (the Elo distance from start to
+-- top, 1000 here) and titles with other conditions.
+--
 -- Levels are texts as well as numbers: text() writes them with thousands
 -- separators (9,001), on the server, so that every client shows the same
 -- text.
@@ -318,13 +323,15 @@ local function round(v)
     return math.floor(v + 0.5)
 end
 
--- The level of an Elo rating under entry.
+-- The level of an Elo rating under entry. An entry made by the ranking
+-- settings (ikemen_ranking.lua) may have span, the rating distance from
+-- start to top (1000 without it).
 function M.level_of(entry, elo)
     elo = tonumber(elo) or 1000
     if entry.start == nil then
         return round(elo)
     end
-    local v = entry.start * math.pow(entry.top / entry.start, (elo - 1000) / 1000)
+    local v = entry.start * math.pow(entry.top / entry.start, (elo - 1000) / (entry.span or 1000))
     if v ~= v then
         v = 1
     end
@@ -454,9 +461,9 @@ end
 -- give nk.run_once, at once, so this one also logs the ranked rules
 -- (ikemen_match_rules.lua, which needs no other module), when that module
 -- is there. It keeps its context in M.startup_context for the rating module,
--- which needs this one and so cannot be loaded from here: it logs its own
--- settings with that context when it loads (in the Lua runtime that ran
--- this; the others have no startup_context).
+-- which needs this one and so cannot be loaded from here: it logs the
+-- ranking settings (ikemen_ranking.lua) with that context when it loads (in
+-- the Lua runtime that ran this; the others have no startup_context).
 --
 -- Nakama runs each module's file once by itself, outside require, and a
 -- later require("ikemen_levels") would run this file again, as another

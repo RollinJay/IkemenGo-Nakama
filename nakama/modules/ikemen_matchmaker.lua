@@ -176,7 +176,7 @@ local function before_matchmaker_add(context, envelope)
 
     local game = tostring(add.string_properties.game or "")
     local cfg = config_for(game)
-    local elo = math.floor(rating.read_rating(context.user_id, game).rating + 0.5)
+    local elo = math.floor(rating.read_rating(context.user_id, game, context).rating + 0.5)
     if elo < 0 then elo = 0 end
     local scope = add.string_properties.elo_scope
     local lo, hi, range

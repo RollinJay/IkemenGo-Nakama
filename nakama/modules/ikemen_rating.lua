@@ -1,6 +1,7 @@
 local nk = require("nakama")
 local ranked = require("ikemen_ranked")
 local levels = require("ikemen_levels")
+local ranking = require("ikemen_ranking")
 
 -- IKEMEN GO Elo storage and ranked set results.
 --
@@ -17,12 +18,21 @@ local levels = require("ikemen_levels")
 -- This does not prove who won: two players who agree on a false result are
 -- believed. Moderators can watch the set's replays (ikemen_ranked.lua).
 --
--- Players see a level computed from their rating (ikemen_levels.lua), which
--- the answers below carry next to it: level, level_text and label. On a
--- server whose level settings give the game titles, the answers also carry
--- the title the player holds (title, left out when none): worked out when
--- the answer is made, from the player's rank on the game's leaderboard and
--- their ranked set wins (ikemen_levels.title_of), and never stored.
+-- How a set changes the ratings, the levels players see and the titles
+-- they can hold are the server's ranking settings (ikemen_ranking.lua,
+-- IKEMEN_RANKING). The answers below carry the level next to the rating:
+-- level, level_text and label. On a server whose settings give the game
+-- titles, the answers also carry the title the player holds (title, left
+-- out when none): the first title of the list whose conditions the player
+-- meets when the answer is made (rank, wins, streaks, upsets, ...), or a
+-- kept title they earned before.
+--
+-- Each player's rating record (ikemen_rating/<game>) also keeps their
+-- accomplishment stats, updated by every settled set: streak (wins in a
+-- row, or losses as a negative number), best_streak, peak and peak_rating,
+-- upset_wins, best_upset, opponents (distinct, counted by the pair object
+-- ikemen_rating_pairs, one per pair of players), first_set and last_set
+-- (Unix seconds), earned (the keys of kept titles) and v (2).
 --
 -- Once a set has settled, both players' entries on the game's leaderboard
 -- are written, and each player is sent a notification (subject
@@ -52,14 +62,21 @@ local levels = require("ikemen_levels")
 -- The record of a settled set keeps each player's result: results, by user
 -- id, {won, label, rating_before, rating, level_before, level} (the Elo
 -- ratings and levels before and after the set; the levels and their label
--- as the server's level settings made them then). The moderators' list
--- (ikemen_moderation.lua) shows them.
+-- as the server's level settings made them then), and titles_earned (the
+-- names of the kept titles the set earned the player, when any). The
+-- moderators' list (ikemen_moderation.lua) shows them.
 --
 -- ikemen_get_rating: {game} -> {rating, games, wins, losses, level,
--- level_text, label, title}: the caller's rating. It also writes the caller's
--- leaderboard entry when the caller has played a ranked set and the entry
--- is missing or older (a rating from before the leaderboards, or a write
--- that failed).
+-- level_text, label, title, system, rank_by, stats, titles_held}: the
+-- caller's rating. stats is {streak, best_streak, peak_level,
+-- peak_level_text, upset_wins, best_upset, opponents, last_set};
+-- titles_held lists every title the caller holds, in list order (only on a
+-- server whose settings give the game titles). It stores the kept titles
+-- the caller meets and has not earned yet (titles added to the settings
+-- later), and writes the caller's leaderboard entry when the caller has
+-- played a ranked set and the entry is missing or older (a rating from
+-- before the leaderboards, a write that failed, or the first version's
+-- metadata).
 --
 -- ikemen_leaderboard: {game, limit, cursor} -> {label, records, cursor, mine}
 -- The game's leaderboard, highest rating first: limit 1 to 100 records (20
@@ -77,8 +94,9 @@ local levels = require("ikemen_levels")
 -- them), highest score first, with each player's rating times 1000, rounded,
 -- as the score (at least 0; finer than the rating rounded, so that the order
 -- follows the levels, which come from the exact rating) and the sets won as
--- the subscore; the record's metadata has the rating itself, wins, losses
--- and games. Levels are computed when the leaderboard is read.
+-- the subscore; the record's metadata (version 2, v) has the rating itself,
+-- wins, losses, games and the stats above, so that levels and titles are
+-- computed when the leaderboard is read, with no other read.
 --
 -- Notifications (Nakama notifications, persistent: a player who is not
 -- connected finds them with Nakama's notification list):
@@ -91,6 +109,8 @@ local levels = require("ikemen_levels")
 --     written, title the one they hold after (each left out when none): a
 --     title newly earned has a title different from title_before. The
 --     answer to the claim that settled the set has them in its result too.
+--     titles_earned (when any): the names of the kept titles this set
+--     earned the player, also in the claims' result.
 --   ikemen_ranked_disputed (code 4102): {match_id, session, set, game,
 --     reason}: the claims disagree (claims_disagree, replay_hash_disagree),
 --     or the second claim did not come in time (claim_timeout); a moderator
@@ -110,234 +130,46 @@ local levels = require("ikemen_levels")
 -- and ikemen_leaderboard a limit out of range or a game id over 114 bytes,
 -- with 3 INVALID_ARGUMENT.
 
--- The Elo settings of each game: the rating a new player starts with, the
--- K-factor, the scale and how much an upset costs the favourite. The
--- matchmaker reads the ratings with these too. A game's entry takes what it
--- leaves out from DEFAULTS. The server's runner can set upset_loss without
--- editing this file: IKEMEN_RATING (below) wins over both tables.
---
--- upset_loss: what the loser of an upset loses (the winner was rated lower
--- than the loser before the set). The winner always gains the Elo amount,
--- K * (1 - expected score), which is large for a big upset (up to K).
---   "elo"      classic, symmetric Elo: the loser loses what the winner
---              gains. The default.
---   "regular"  the upset rule: the loser loses only the regular amount,
---              what a loss between two equally rated players costs (K / 2),
---              when the Elo amount is larger; so beating a much stronger
---              player earns a lot, and the stronger player loses no more
---              than any loss costs. Upsets then add points that no one
---              loses, so ratings slowly rise over time (nakama/README.md,
---              Claims and ratings).
--- Sets the favourite wins (and sets between equal ratings) are plain Elo
--- either way.
-local DEFAULTS = {
-    initial_rating = 1000,
-    k_factor = 32,
-    rating_scale = 400,
-    upset_loss = "elo",
-}
-
+-- The settings of each game's ratings, levels and titles are the server's
+-- ranking settings (ikemen_ranking.lua: IKEMEN_RANKING in Nakama's
+-- runtime.env, with presets). GAME_CONFIG is an older, lower layer for the
+-- rating fields of a game (initial_rating, k_factor, rating_scale,
+-- upset_loss, provisional_sets, provisional_k_factor, floor, max_change):
+-- IKEMEN_RANKING wins over it. The matchmaker reads the ratings with these
+-- settings too.
 local GAME_CONFIG = {
-    -- ["my_game"] = { initial_rating = 1000, k_factor = 32, rating_scale = 400, upset_loss = "regular" },
+    -- ["my_game"] = { k_factor = 24 },
 }
+ranking.use_rating_game_config(GAME_CONFIG)
 
--- Settings: IKEMEN_RATING in Nakama's runtime.env, a JSON object:
---
---   {"default": {"upset_loss": "regular"},
---    "games": {"<game id>": {"upset_loss": "elo"}}}
---
---   default  the setting of every game without an entry of its own.
---   games    entries of their own, by game id (the game a server profile
---            names, as the game sends it in its tickets); what an entry
---            leaves out comes from default.
--- An entry has one field, upset_loss: "elo" or "regular" (above). The other
--- Elo settings stay in the tables above: changing the starting rating or
--- the scale changes what every stored rating means. An unknown field, a
--- value that is not one of these and a value that is not a JSON object are
--- left out; the server logs them, and the settings in effect, when it
--- starts. Without IKEMEN_RATING, the tables above decide.
-local SETTINGS_FIELDS = { upset_loss = { elo = true, regular = true } }
-local GAME_ID_MAX = 114
-
--- An entry of IKEMEN_RATING (where names it in messages): the fields with a
--- valid value; what is wrong is added to problems.
-local function check_settings_entry(where, entry, problems)
-    local out = {}
-    if type(entry) ~= "table" then
-        problems[#problems + 1] = where .. " must be an object"
-        return out
-    end
-    for k, v in pairs(entry) do
-        local values = SETTINGS_FIELDS[k]
-        if values == nil then
-            problems[#problems + 1] = string.format("%s has an unknown field %s (it has upset_loss)", where, tostring(k))
-        elseif type(v) ~= "string" or not values[v] then
-            problems[#problems + 1] = string.format("%s.%s: %s is not a value of it (elo or regular)", where, k, tostring(v))
-        else
-            out[k] = v
-        end
-    end
-    return out
+-- The classic_elo preset's rating values, for older callers.
+local DEFAULTS = {}
+for k, v in pairs(ranking.PRESETS.classic_elo.rating) do
+    DEFAULTS[k] = v
 end
 
--- The settings of an IKEMEN_RATING value: {default = entry, games = {[game
--- id] = entry}}, each entry holding only the fields it sets validly (a
--- game's entry with default's under its own), and the problems found (a
--- list of texts, sorted; empty when the value is valid as it is).
-local function parse_settings(text)
-    local problems = {}
-    local out = { default = {}, games = {} }
-    if text == nil or not string.find(text, "%S") then
-        return out, problems
-    end
-    local ok, value = pcall(nk.json_decode, text)
-    if not ok or type(value) ~= "table" or value[1] ~= nil then
-        problems[#problems + 1] = "it is not a JSON object: the modules' own settings apply"
-        return out, problems
-    end
-    for k in pairs(value) do
-        if k ~= "default" and k ~= "games" then
-            problems[#problems + 1] = string.format("unknown field %s (it has default and games)", tostring(k))
-        end
-    end
-    if value.default ~= nil then
-        out.default = check_settings_entry("default", value.default, problems)
-    end
-    if value.games ~= nil then
-        if type(value.games) ~= "table" then
-            problems[#problems + 1] = "games must be an object"
-        else
-            for id, entry in pairs(value.games) do
-                if type(id) ~= "string" or id == "" or #id > GAME_ID_MAX then
-                    problems[#problems + 1] = string.format("games: %s is not a game id (1 to %d bytes)", tostring(id), GAME_ID_MAX)
-                else
-                    local e = check_settings_entry(string.format("games[%q]", id), entry, problems)
-                    for k, v in pairs(out.default) do
-                        if e[k] == nil then
-                            e[k] = v
-                        end
-                    end
-                    out.games[id] = e
-                end
-            end
-        end
-    end
-    table.sort(problems)
-    return out, problems
-end
-
--- The settings parsed last (each Lua runtime of the server keeps its own).
-local cached_text, cached = nil, nil
-
--- The server's settings (IKEMEN_RATING of context.env). Without a context,
--- none: the tables above decide.
-local function settings(context)
-    local env = (context and context.env) or {}
-    local text = env.IKEMEN_RATING or ""
-    if text ~= cached_text then
-        cached = parse_settings(text)
-        cached_text = text
-    end
-    return cached
-end
-
--- The Elo settings of game: DEFAULTS, under the game's GAME_CONFIG entry,
--- under the server's IKEMEN_RATING (its default, then the game's entry) when
--- context is given. Every rating change is worked out with a context, so
--- with the server's settings; the callers without one only read
--- initial_rating, which IKEMEN_RATING does not set.
+-- The Elo settings of game (a flat table: initial_rating, k_factor,
+-- rating_scale, upset_loss, ...): the rating fields of its ranking
+-- settings, with the server's runtime.env when context is given.
 local function config_for(game, context)
-    local entry = GAME_CONFIG[game]
-    local env = nil
-    if context ~= nil then
-        local s = settings(context)
-        env = s.games[tostring(game or "")] or s.default
-        if next(env) == nil then
-            env = nil
-        end
-    end
-    if entry == nil and env == nil then
-        return DEFAULTS
-    end
     local cfg = {}
-    for k, v in pairs(DEFAULTS) do
-        cfg[k] = v
-    end
-    for k, v in pairs(entry or {}) do
-        cfg[k] = v
-    end
-    for k, v in pairs(env or {}) do
+    for k, v in pairs(ranking.resolve(context, game).rating) do
         cfg[k] = v
     end
     return cfg
 end
 
--- What a game's upset_loss is, for the server's log.
-local function describe_upsets(upset_loss)
-    if upset_loss == "regular" then
-        return "upset rule (the favourite loses at most K / 2)"
-    end
-    return "classic Elo"
-end
-
--- The ratings' settings in effect, for the server's log: every game's that
--- IKEMEN_RATING or GAME_CONFIG names, after the default.
-local function describe_settings(s)
-    local ids, seen = {}, {}
-    for id in pairs(s.games) do
-        ids[#ids + 1] = id
-        seen[id] = true
-    end
-    for id in pairs(GAME_CONFIG) do
-        if not seen[id] then
-            ids[#ids + 1] = id
-        end
-    end
-    table.sort(ids)
-    local function upset_of(game)
-        local e = (game ~= nil and s.games[game]) or s.default
-        if e.upset_loss ~= nil then
-            return e.upset_loss
-        end
-        local g = game ~= nil and GAME_CONFIG[game] or nil
-        if g ~= nil and g.upset_loss ~= nil then
-            return g.upset_loss
-        end
-        return DEFAULTS.upset_loss
-    end
-    local text = "ratings: " .. describe_upsets(upset_of(nil))
-    for _, id in ipairs(ids) do
-        text = text .. string.format("; game %q: %s", id, describe_upsets(upset_of(id)))
-    end
-    return text
-end
-
--- When the server starts: the settings in effect, and what was wrong with
--- the value given. Nakama runs only the first function a server's modules
--- give nk.run_once, which is ikemen_levels.lua's; it keeps its context, and
--- this module logs with it when it loads (the end of this file).
-local function log_settings(context)
-    local text = ((context and context.env) or {}).IKEMEN_RATING
-    local s, problems = parse_settings(text)
-    for _, p in ipairs(problems) do
-        nk.logger_warn("ikemen rating: IKEMEN_RATING: " .. p)
-    end
-    local source = (text == nil or text == "") and " (IKEMEN_RATING is not set)" or ""
-    nk.logger_info("ikemen rating: " .. describe_settings(s) .. source)
-end
-
 -- The rating changes of a set: winner (rated w) beat loser (rated l). Returns
--- the winner's gain and the loser's loss (both at least 0), by cfg (above).
+-- the winner's gain and the loser's loss (both at least 0), by cfg, a flat
+-- table of Elo settings (config_for).
 local function rating_changes(cfg, w, l)
-    local k = cfg.k_factor
-    local expected_w = 1 / (1 + math.pow(10, (l - w) / cfg.rating_scale))
-    local gain = k * (1 - expected_w)
-    local loss = gain
-    if w < l and cfg.upset_loss == "regular" then
-        -- An upset under the upset rule: the regular amount, K / 2, at most.
-        loss = math.min(loss, k / 2)
-    end
-    return gain, loss
+    return ranking.elo_changes({
+        k_factor = cfg.k_factor,
+        rating_scale = cfg.rating_scale,
+        upset_loss = cfg.upset_loss,
+        provisional_sets = 0,
+        max_change = cfg.max_change,
+    }, w, l)
 end
 
 local function rating_key(game)
@@ -352,37 +184,50 @@ local DISPUTED_CODE = 4102
 
 -- Returns the rating record plus the storage version ("*" when absent) so the
 -- settlement write can use optimistic concurrency. games, wins and losses
--- count ranked sets.
-local function read_rating(user_id, game)
-    local cfg = config_for(game)
+-- count ranked sets. The record keeps every field stored (the stats, and
+-- fields of newer modules), with rating, wins, losses and games filled in.
+local function read_rating(user_id, game, context)
+    local cfg = ranking.resolve(context, game)
     local records = nk.storage_read({{
         collection = "ikemen_rating",
         key = rating_key(game),
         user_id = user_id,
     }})
-    local record = { rating = cfg.initial_rating, wins = 0, losses = 0, games = 0 }
-    if #records == 0 then
-        return record, "*"
+    local record = {}
+    local version = "*"
+    if #records > 0 then
+        version = records[1].version
+        if type(records[1].value) == "table" then
+            for k, v in pairs(records[1].value) do
+                record[k] = v
+            end
+        end
     end
-    local value = records[1].value
-    if type(value) == "table" then
-        record.rating = tonumber(value.rating) or cfg.initial_rating
-        record.wins = tonumber(value.wins) or 0
-        record.losses = tonumber(value.losses) or 0
-        record.games = tonumber(value.games) or 0
-    end
-    return record, records[1].version
+    record.rating = tonumber(record.rating) or cfg.rating.initial_rating
+    record.wins = tonumber(record.wins) or 0
+    record.losses = tonumber(record.losses) or 0
+    record.games = tonumber(record.games) or 0
+    return record, version
 end
 
--- A game's level of an Elo rating (ikemen_levels.lua): its start is the
--- level of the rating new players start with.
+-- A game's level of an Elo rating (ikemen_ranking.lua): the level of the
+-- rating new players start with is levels.start.
 local function level_of(context, game, elo)
-    return levels.level_of(levels.entry(context, game), elo - config_for(game).initial_rating + 1000)
+    return ranking.level_of(ranking.resolve(context, game), elo)
 end
 
 -- Adds level, level_text and label of the Elo rating elo to out.
 local function level_fields(context, game, elo, out)
-    return levels.fields(context, game, elo - config_for(game).initial_rating + 1000, out)
+    local cfg = ranking.resolve(context, game)
+    local level = ranking.level_of(cfg, elo)
+    out.level = level
+    out.level_text = levels.format(level)
+    out.label = cfg.levels.label
+    return out
+end
+
+local function label_of(context, game)
+    return ranking.resolve(context, game).levels.label
 end
 
 local function rating_object(user_id, game, record, version)
@@ -409,16 +254,29 @@ local function leaderboard_id(game)
     return "ikemen_rating." .. tostring(game or "")
 end
 
--- The leaderboards this Lua runtime knows to exist (creating one that exists
--- changes nothing).
-local created = {}
-
-local function ensure_leaderboard(id)
-    if created[id] then
-        return
-    end
+local function create_leaderboard(id)
     nk.leaderboard_create(id, true, "desc", "set", nil, { kind = "ikemen_rating" }, true)
-    created[id] = true
+end
+
+-- The leaderboard metadata of a rating record (version 2): what the
+-- RANKINGS rows need to work out levels and titles without another read.
+local function entry_metadata(record)
+    local m = {
+        v = 2,
+        rating = record.rating,
+        wins = record.wins,
+        losses = record.losses,
+        games = record.games,
+    }
+    for _, k in ipairs({ "peak", "streak", "best_streak", "upset_wins", "best_upset", "opponents", "last_set" }) do
+        if tonumber(record[k]) ~= nil then
+            m[k] = tonumber(record[k])
+        end
+    end
+    if type(record.earned) == "table" and #record.earned > 0 then
+        m.earned = record.earned
+    end
+    return m
 end
 
 -- Writes a player's entry on the game's leaderboard from their rating
@@ -427,27 +285,28 @@ local function write_entry(user_id, username, game, record)
     local id = leaderboard_id(game)
     local function write()
         nk.leaderboard_record_write(id, user_id, username or "", math.max(0, math.floor(record.rating * 1000 + 0.5)),
-            math.max(0, math.floor(record.wins)), {
-                rating = record.rating,
-                wins = record.wins,
-                losses = record.losses,
-                games = record.games,
-            })
+            math.max(0, math.floor(record.wins)), entry_metadata(record))
     end
-    ensure_leaderboard(id)
+    -- No table of the leaderboards made: Nakama shares the modules' tables
+    -- between the Lua runtimes it runs at the same time (writing one from
+    -- two at once is a fatal error). A write to a leaderboard that does not
+    -- exist (yet, or any more) fails; it is made, and written again.
     if not pcall(write) then
-        -- The leaderboard may have been deleted since this runtime made it.
-        created[id] = nil
-        ensure_leaderboard(id)
+        create_leaderboard(id)
         write()
     end
 end
 
+local function count(list)
+    return type(list) == "table" and #list or 0
+end
+
 -- Writes the entry of a player who has played a ranked set from their
 -- rating record when the entry is missing, or older than the record (it
--- counts fewer sets): a rating from before the leaderboards, a write that
--- failed, or a settlement that committed before another one of the
--- player's. Returns true when it wrote the entry.
+-- counts fewer sets or kept titles, or has the first version's metadata):
+-- a rating from before the leaderboards, a write that failed, or a
+-- settlement that committed before another one of the player's. Returns
+-- true when it wrote the entry.
 local function sync_entry(user_id, username, game, record)
     if record.games <= 0 then
         return false
@@ -459,7 +318,9 @@ local function sync_entry(user_id, username, game, record)
         existing = owners and owners[1]
     end
     local metadata = existing and type(existing.metadata) == "table" and existing.metadata or {}
-    if existing == nil or (tonumber(metadata.games) or 0) < record.games then
+    local games = tonumber(metadata.games) or 0
+    if existing == nil or games < record.games or
+        (games == record.games and ((tonumber(metadata.v) or 1) < 2 or count(metadata.earned) < count(record.earned))) then
         write_entry(user_id, username, game, record)
         return true
     end
@@ -482,22 +343,71 @@ local function owner_entry(user_id, game)
     return entry
 end
 
--- The title a player holds now: from their leaderboard rank and wins (their
--- rating record's, or their entry's when not given). nil when the game has
--- no titles (then nothing is read) or the player holds none.
-local function title_now(context, game, user_id, wins)
-    if not levels.has_titles(context, game) then
-        return nil
+-- The title a player holds now, and every title they hold (in list order):
+-- from their rating record (read when not given) and, when a title of the
+-- game needs it, their leaderboard rank. nil when the game has no titles
+-- (then nothing is read) or the player holds none.
+local function title_now(context, game, user_id, record)
+    local cfg = ranking.resolve(context, game)
+    if #cfg.titles == 0 then
+        return nil, nil
     end
-    local entry = owner_entry(user_id, game)
-    if entry == nil then
-        return nil
+    if type(record) ~= "table" then
+        record = read_rating(user_id, game, context)
     end
-    if wins == nil then
-        local metadata = type(entry.metadata) == "table" and entry.metadata or {}
-        wins = tonumber(entry.subscore) or tonumber(metadata.wins) or 0
+    local rank = nil
+    if cfg.uses_rank then
+        local entry = owner_entry(user_id, game)
+        rank = entry and entry.rank
     end
-    return levels.title(context, game, entry.rank, wins)
+    local held = ranking.titles_held(cfg, ranking.facts(cfg, record, rank, ranked.now()))
+    return held[1] and held[1].name or nil, held
+end
+
+-- ---------------------------------------------------------------------------
+-- Pairs: one system-owned object per pair of players of a game, which
+-- counts their ranked sets against each other.
+
+local PAIRS = "ikemen_rating_pairs"
+
+local function pair_key(game, a, b)
+    -- (No swap by multiple assignment: gopher-lua, which Nakama's Lua is a
+    -- fork of, can assign the first before reading the second.)
+    local lo, hi = a, b
+    if b < a then
+        lo = b
+        hi = a
+    end
+    return nk.sha256_hash(tostring(game) .. "|" .. lo .. "|" .. hi), lo, hi
+end
+
+-- The pair object of two players and its version ("*" when absent: they
+-- have not met in a settled set).
+local function read_pair(game, a, b)
+    local key, lo, hi = pair_key(game, a, b)
+    local found = nk.storage_read({ { collection = PAIRS, key = key } })
+    if #found > 0 and type(found[1].value) == "table" then
+        return found[1].value, found[1].version, key
+    end
+    return { game = game, players = { lo, hi }, sets = 0 }, "*", key
+end
+
+-- The pair after one more set at now.
+local function next_pair(pair, now)
+    local out = {}
+    for k, v in pairs(pair) do
+        out[k] = v
+    end
+    out.sets = (tonumber(out.sets) or 0) + 1
+    local start = tonumber(out.window_start)
+    if start == nil or now - start >= ranking.PAIR_WINDOW_HOURS * 3600 then
+        out.window_start = now
+        out.window_sets = 1
+    else
+        out.window_sets = (tonumber(out.window_sets) or 0) + 1
+    end
+    out.last_at = now
+    return out
 end
 
 -- ---------------------------------------------------------------------------
@@ -527,26 +437,28 @@ local function notify_disputed(context, value)
 end
 
 -- After a set has settled: both players' leaderboard entries, then their
--- notifications. results: {user_id, username, before, after, won} of each
--- player. Each entry is written from the player's rating as stored now, and
--- not when it already counts as many sets: another settlement of the
--- player's that committed meanwhile may have written a newer one.
+-- notifications. results: {user_id, username, before, after, won, earned}
+-- of each player (before and after: their rating records). Each entry is
+-- written from the player's rating as stored now, and not when it already
+-- counts as many sets: another settlement of the player's that committed
+-- meanwhile may have written a newer one.
 local function after_settlement(context, value, results)
     local game = value.game or ""
+    local cfg = ranking.resolve(context, game)
     -- The titles both players held before either entry is written: each
     -- write can move the other player's rank too.
-    local titled = levels.has_titles(context, game)
+    local titled = #cfg.titles > 0
     local titles = {}
     for _, r in ipairs(results) do
         titles[r.user_id] = {}
         if titled then
-            local ok, title = pcall(title_now, context, game, r.user_id, r.before.wins)
+            local ok, title = pcall(title_now, context, game, r.user_id, r.before)
             titles[r.user_id].before = ok and title or nil
         end
     end
     for _, r in ipairs(results) do
         local ok, err = pcall(function()
-            sync_entry(r.user_id, r.username, game, (read_rating(r.user_id, game)))
+            sync_entry(r.user_id, r.username, game, (read_rating(r.user_id, game, context)))
         end)
         if not ok then
             nk.logger_error(string.format("ikemen ranked: set %s settled, but the leaderboard entry of %s was not written: %s",
@@ -555,7 +467,7 @@ local function after_settlement(context, value, results)
     end
     if titled then
         for _, r in ipairs(results) do
-            local ok, title = pcall(title_now, context, game, r.user_id, r.after.wins)
+            local ok, title = pcall(title_now, context, game, r.user_id, r.after)
             if ok then
                 titles[r.user_id].after = title
             else
@@ -563,11 +475,11 @@ local function after_settlement(context, value, results)
             end
         end
     end
-    local label = levels.label(context, game)
+    local label = cfg.levels.label
     for _, r in ipairs(results) do
-        local before = level_of(context, game, r.before.rating)
-        local after = level_of(context, game, r.after.rating)
-        notify(r.user_id, SETTLED, {
+        local before = ranking.level_of(cfg, r.before.rating)
+        local after = ranking.level_of(cfg, r.after.rating)
+        local content = {
             match_id = value.match_id,
             session = value.session or value.match_id,
             set = tonumber(value.set) or 1,
@@ -587,21 +499,31 @@ local function after_settlement(context, value, results)
             losses = r.after.losses,
             title_before = titles[r.user_id].before,
             title = titles[r.user_id].after,
-        }, SETTLED_CODE)
+        }
+        if r.earned ~= nil and #r.earned > 0 then
+            content.titles_earned = r.earned
+        end
+        notify(r.user_id, SETTLED, content, SETTLED_CODE)
     end
     return titles
 end
 
 -- What a settled set changed for a player, as the set's record keeps it.
-local function kept_result(context, game, before, after, won)
-    return {
+-- earned: the names of the kept titles the set earned them (when any).
+local function kept_result(context, game, before, after, won, earned)
+    local cfg = ranking.resolve(context, game)
+    local out = {
         won = won,
-        label = levels.label(context, game),
+        label = cfg.levels.label,
         rating_before = before.rating,
         rating = after.rating,
-        level_before = level_of(context, game, before.rating),
-        level = level_of(context, game, after.rating),
+        level_before = ranking.level_of(cfg, before.rating),
+        level = ranking.level_of(cfg, after.rating),
     }
+    if earned ~= nil and #earned > 0 then
+        out.titles_earned = earned
+    end
+    return out
 end
 
 -- A kept result (results[user_id] of a set's record) with its texts and
@@ -613,9 +535,9 @@ local function result_fields(context, game, r)
         return nil
     end
     local before, after = tonumber(r.level_before), tonumber(r.level)
-    return {
+    local out = {
         won = r.won == true,
-        label = (type(r.label) == "string" and r.label ~= "") and r.label or levels.label(context, game),
+        label = (type(r.label) == "string" and r.label ~= "") and r.label or label_of(context, game),
         rating_before = tonumber(r.rating_before),
         rating = tonumber(r.rating),
         level_before = before,
@@ -625,6 +547,10 @@ local function result_fields(context, game, r)
         change = after - before,
         change_text = levels.change_text(after - before),
     }
+    if type(r.titles_earned) == "table" and #r.titles_earned > 0 then
+        out.titles_earned = r.titles_earned
+    end
+    return out
 end
 
 local function username_in(value, user_id)
@@ -636,16 +562,27 @@ local function username_in(value, user_id)
     return ""
 end
 
+local function snapshot(record)
+    local out = {}
+    for k, v in pairs(record) do
+        out[k] = v
+    end
+    return out
+end
+
 -- Settles a set read at version: winner_id wins it. One storage transaction
 -- inserts the system-owned ikemen_settlement/<set id> marker (version "*":
 -- only if absent), writes both players' new ratings over the versions read,
--- and writes the set's record (status settled, with both players' results)
--- over version. Then both
--- players' leaderboard entries are written and their notifications sent.
--- Returns true, the winner's and the loser's new ratings and the players'
--- titles before and after ({[user id] = {before, after}}); "settled" when
--- the set was settled meanwhile; "changed" when its record changed meanwhile
--- (the caller reads it again and decides again).
+-- the players' pair object (ikemen_rating_pairs, over the version read, or
+-- only if absent for their first set) and the set's record (status settled,
+-- with both players' results) over version. The ratings change by the
+-- game's ranking settings (ikemen_ranking.lua), and each rating record's
+-- stats (streaks, peak, upsets, opponents, kept titles) are updated. Then
+-- both players' leaderboard entries are written and their notifications
+-- sent. Returns true, the winner's and the loser's new ratings and the
+-- players' titles before and after ({[user id] = {before, after}});
+-- "settled" when the set was settled meanwhile; "changed" when its record
+-- changed meanwhile (the caller reads it again and decides again).
 local function settle_set(context, value, version, winner_id, by)
     local game = value.game or ""
     local loser_id = nil
@@ -657,26 +594,30 @@ local function settle_set(context, value, version, winner_id, by)
     if loser_id == nil then
         error({ "the set has no second player", 3 })
     end
-    local cfg = config_for(game, context)
+    local cfg = ranking.resolve(context, game)
     for _ = 1, 3 do
-        local w, w_version = read_rating(winner_id, game)
-        local l, l_version = read_rating(loser_id, game)
-        local w_before = { rating = w.rating, wins = w.wins, losses = w.losses, games = w.games }
-        local l_before = { rating = l.rating, wins = l.wins, losses = l.losses, games = l.games }
-        local gain, loss = rating_changes(cfg, w.rating, l.rating)
+        local w, w_version = read_rating(winner_id, game, context)
+        local l, l_version = read_rating(loser_id, game, context)
+        local pair, pair_version, pair_key_ = read_pair(game, winner_id, loser_id)
+        local now = ranked.now()
+        local w_before, l_before = snapshot(w), snapshot(l)
+        local gain, loss = ranking.elo_changes(cfg.rating, w.rating, l.rating, w.games, l.games)
         w.rating = w.rating + gain
-        l.rating = l.rating - loss
+        l.rating = ranking.after_loss(cfg.rating, l.rating, loss)
         w.games, l.games = w.games + 1, l.games + 1
         w.wins, l.losses = w.wins + 1, l.losses + 1
+        ranking.update_stats(cfg, w, l, w_before, l_before, pair_version == "*", now)
+        local w_earned = ranking.earn_kept(cfg, w, now)
+        local l_earned = ranking.earn_kept(cfg, l, now)
 
         value.status = "settled"
         value.reason = ""
         value.winner = winner_id
         value.settled_by = by
-        value.decided = ranked.now()
+        value.decided = now
         value.results = {
-            [winner_id] = kept_result(context, game, w_before, w, true),
-            [loser_id] = kept_result(context, game, l_before, l, false),
+            [winner_id] = kept_result(context, game, w_before, w, true, w_earned),
+            [loser_id] = kept_result(context, game, l_before, l, false, l_earned),
         }
         local ok = pcall(nk.storage_write, {
             {
@@ -689,14 +630,22 @@ local function settle_set(context, value, version, winner_id, by)
             },
             rating_object(winner_id, game, w, w_version),
             rating_object(loser_id, game, l, l_version),
+            {
+                collection = PAIRS,
+                key = pair_key_,
+                value = next_pair(pair, now),
+                version = pair_version,
+                permission_read = 0,
+                permission_write = 0,
+            },
             ranked.set_object(value, version),
         })
         if ok then
             nk.logger_info(string.format("ikemen ranked: set %s settled by %s: %s won (%.1f), %s lost (%.1f)",
                 value.match_id, by, winner_id, w.rating, loser_id, l.rating))
             local titles = after_settlement(context, value, {
-                { user_id = winner_id, username = username_in(value, winner_id), before = w_before, after = w, won = true },
-                { user_id = loser_id, username = username_in(value, loser_id), before = l_before, after = l, won = false },
+                { user_id = winner_id, username = username_in(value, winner_id), before = w_before, after = w, won = true, earned = w_earned },
+                { user_id = loser_id, username = username_in(value, loser_id), before = l_before, after = l, won = false, earned = l_earned },
             })
             return true, w, l, titles
         end
@@ -707,7 +656,8 @@ local function settle_set(context, value, version, winner_id, by)
         if now_version ~= version then
             return "changed"
         end
-        -- Otherwise a rating changed underneath us (another set); retry.
+        -- Otherwise a rating or the pair changed underneath us (another
+        -- set); retry.
     end
     error({ "IKEMEN result settlement conflicted; retry", 10 })
 end
@@ -789,13 +739,13 @@ local function submit_result(context, payload)
                 -- A retry of a claim that counted: the caller's rating now,
                 -- and what the set changed for them (a settled set).
                 local game = value.game or ""
-                local r = read_rating(user_id, game)
+                local r = read_rating(user_id, game, context)
                 local answer = level_fields(context, game, r.rating, { accepted = true, settled = value.status == "settled",
                     status = value.status, match_id = id, rating = r.rating })
                 if value.status == "settled" and type(value.results) == "table" then
                     answer.result = result_fields(context, game, value.results[user_id])
                 end
-                local okTitle, title = pcall(title_now, context, game, user_id, r.wins)
+                local okTitle, title = pcall(title_now, context, game, user_id, r)
                 if okTitle then
                     answer.title = title
                 end
@@ -873,15 +823,49 @@ local function decode(payload)
     return data
 end
 
+-- A JSON answer whose empty lists (Nakama encodes an empty table as {})
+-- are lists.
+local function encode(out, lists)
+    local text = nk.json_encode(out)
+    for _, name in ipairs(lists) do
+        text = string.gsub(text, '"' .. name .. '":{}', '"' .. name .. '":[]')
+    end
+    return text
+end
+
+-- A player's accomplishment stats, as ikemen_get_rating gives them.
+local function public_stats(cfg, record)
+    local r = ranking.fill_stats(cfg, snapshot(record))
+    local peak = ranking.level_of(cfg, r.peak)
+    return {
+        streak = r.streak,
+        best_streak = r.best_streak,
+        peak_level = peak,
+        peak_level_text = levels.format(peak),
+        upset_wins = r.upset_wins,
+        best_upset = math.floor(r.best_upset + 0.5),
+        opponents = r.opponents,
+        last_set = tonumber(record.last_set),
+    }
+end
+
 local function get_rating(context, payload)
     local data = decode(payload)
     local game = tostring(data.game or "")
     if game == "" then
         error({ "game is required", 3 })
     end
-    local record = read_rating(context.user_id, game)
-    local title = nil
+    local cfg = ranking.resolve(context, game)
+    local record, version = read_rating(context.user_id, game, context)
+    local title, held = nil, nil
     if context.user_id ~= nil and context.user_id ~= "" then
+        -- Kept titles the player meets now (titles configured after they
+        -- met them): stored, when the record can still be written as read.
+        if version ~= "*" and #ranking.earn_kept(cfg, record, ranked.now()) > 0 then
+            if not pcall(nk.storage_write, { rating_object(context.user_id, game, record, version) }) then
+                record = read_rating(context.user_id, game, context)
+            end
+        end
         local ok, written = pcall(sync_entry, context.user_id, context.username, game, record)
         if not ok then
             nk.logger_warn(string.format("ikemen ranked: cannot check the leaderboard entry of %s for %s: %s",
@@ -889,16 +873,30 @@ local function get_rating(context, payload)
         elseif written then
             nk.logger_info(string.format("ikemen ranked: leaderboard entry of %s for %s written (%d sets)", context.user_id, game, record.games))
         end
-        local okTitle, t = pcall(title_now, context, game, context.user_id, record.wins)
+        local okTitle, t, h = pcall(title_now, context, game, context.user_id, record)
         if okTitle then
-            title = t
+            title, held = t, h
         else
             nk.logger_warn(string.format("ikemen ranked: cannot work out the title of %s for %s: %s", context.user_id, game, tostring(t)))
         end
     end
-    local out = level_fields(context, game, record.rating, record)
+    local out = level_fields(context, game, record.rating, {
+        rating = record.rating,
+        games = record.games,
+        wins = record.wins,
+        losses = record.losses,
+    })
     out.title = title
-    return nk.json_encode(out)
+    out.system = cfg.rating.system
+    out.rank_by = "rating"
+    out.stats = public_stats(cfg, record)
+    if #cfg.titles > 0 then
+        out.titles_held = {}
+        for _, t in ipairs(held or {}) do
+            out.titles_held[#out.titles_held + 1] = t.name
+        end
+    end
+    return encode(out, { "titles_held" })
 end
 
 -- The characters of text, without control characters and surrounding
@@ -937,9 +935,9 @@ local function online_name(user)
     return name
 end
 
-local function public_record(context, game, record, names, entry)
+local function public_record(context, game, record, names, cfg)
     local metadata = type(record.metadata) == "table" and record.metadata or {}
-    local elo = tonumber(metadata.rating) or (tonumber(record.score) and tonumber(record.score) / 1000) or config_for(game).initial_rating
+    local elo = tonumber(metadata.rating) or (tonumber(record.score) and tonumber(record.score) / 1000) or cfg.rating.initial_rating
     local out = {
         rank = tonumber(record.rank) or 0,
         user_id = record.owner_id,
@@ -947,10 +945,18 @@ local function public_record(context, game, record, names, entry)
         wins = tonumber(record.subscore) or tonumber(metadata.wins) or 0,
         losses = tonumber(metadata.losses) or 0,
     }
-    local level = level_of(context, game, elo)
+    local level = ranking.level_of(cfg, elo)
     out.level = level
     out.level_text = levels.format(level)
-    out.title = levels.title_of(entry, out.rank, out.wins)
+    if #cfg.titles > 0 then
+        -- The numbers of the entry's metadata (version 2 has the stats).
+        local facts_record = snapshot(metadata)
+        facts_record.rating = elo
+        facts_record.wins = out.wins
+        facts_record.games = tonumber(metadata.games) or (out.wins + out.losses)
+        local held = ranking.titles_held(cfg, ranking.facts(cfg, facts_record, out.rank, ranked.now()))
+        out.title = held[1] and held[1].name or nil
+    end
     return out
 end
 
@@ -960,15 +966,16 @@ local function leaderboard(context, payload)
     if game == "" then
         error({ "game is required", 3 })
     end
-    if #game > levels.GAME_ID_MAX then
-        error({ string.format("a game id has at most %d bytes", levels.GAME_ID_MAX), 3 })
+    if #game > ranking.GAME_ID_MAX then
+        error({ string.format("a game id has at most %d bytes", ranking.GAME_ID_MAX), 3 })
     end
     local limit = data.limit == nil and 20 or tonumber(data.limit)
     if limit == nil or limit ~= math.floor(limit) or limit < 1 or limit > 100 then
         error({ "limit must be 1 to 100", 3 })
     end
     local cursor = data.cursor ~= nil and tostring(data.cursor) or ""
-    local out = { label = levels.label(context, game), records = {}, cursor = "" }
+    local cfg = ranking.resolve(context, game)
+    local out = { label = cfg.levels.label, records = {}, cursor = "" }
     local id = leaderboard_id(game)
     if #nk.leaderboards_get_id({ id }) == 0 then
         return (string.gsub(nk.json_encode(out), '"records":{}', '"records":[]'))
@@ -1008,23 +1015,31 @@ local function leaderboard(context, payload)
             end
         end
     end
-    local entry = levels.entry(context, game)
     for _, r in ipairs(records or {}) do
-        out.records[#out.records + 1] = public_record(context, game, r, names, entry)
+        out.records[#out.records + 1] = public_record(context, game, r, names, cfg)
     end
     out.cursor = next_cursor or ""
     if type(owner_records) == "table" and type(owner_records[1]) == "table" then
-        out.mine = public_record(context, game, owner_records[1], names, entry)
+        out.mine = public_record(context, game, owner_records[1], names, cfg)
     end
     return (string.gsub(nk.json_encode(out), '"records":{}', '"records":[]'))
 end
 
--- The settings, once, in the Lua runtime that ran ikemen_levels.lua's
--- nk.run_once (it has the server's context).
+-- The ranking settings, made once from the server's runtime.env (the
+-- context ikemen_levels.lua's nk.run_once kept) and logged once, in the Lua
+-- runtime that ran it. A runtime without that context makes the settings
+-- each time it needs them.
 if levels.startup_context ~= nil then
-    local ok, err = pcall(log_settings, levels.startup_context)
+    local ok, err = pcall(ranking.prepare, levels.startup_context)
     if not ok then
-        nk.logger_error("ikemen rating: cannot log the settings: " .. tostring(err))
+        nk.logger_error("ikemen ranking: cannot make the settings: " .. tostring(err))
+    end
+    if not levels.ranking_logged then
+        levels.ranking_logged = true
+        ok, err = pcall(ranking.log_settings, levels.startup_context)
+        if not ok then
+            nk.logger_error("ikemen ranking: cannot log the settings: " .. tostring(err))
+        end
     end
 end
 
@@ -1036,11 +1051,9 @@ return {
     DEFAULTS = DEFAULTS,
     GAME_CONFIG = GAME_CONFIG,
     config_for = config_for,
-    parse_settings = parse_settings,
-    describe_settings = describe_settings,
-    log_settings = log_settings,
     rating_changes = rating_changes,
     read_rating = read_rating,
+    read_pair = read_pair,
     level_of = level_of,
     level_fields = level_fields,
     settle_set = settle_set,

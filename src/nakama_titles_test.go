@@ -152,6 +152,8 @@ nk.leaderboards_get_id = function(ids)
 end
 nk.leaderboard_create = function() board.exists = true end
 nk.leaderboard_record_write = function(id, owner, username, score, subscore, metadata)
+    -- As Nakama: a leaderboard that does not exist cannot be written.
+    if not board.exists then error("leaderboard not found") end
     board.entries[owner] = { owner_id = owner, username = username, score = score, subscore = subscore, metadata = metadata }
 end
 local function ranked_entries()
@@ -200,7 +202,7 @@ function player(id, elo, wins)
         { rating = elo, wins = wins, losses = 0, games = wins })
 end
 function ctx_of(user)
-    return { user_id = user, username = user, env = { IKEMEN_LEVELS = levels_env, IKEMEN_RATING = rating_env } }
+    return { user_id = user, username = user, env = server_env or { IKEMEN_LEVELS = levels_env } }
 end
 function decode(text) return nk.json_decode(text) end
 `
@@ -211,18 +213,29 @@ func loadRatingLua(t *testing.T, levelsEnv string) *relayLua {
 }
 
 // loadRatingLuaWith is loadRatingLua on a server whose runtime.env also has
-// IKEMEN_RATING = ratingEnv (when not empty), at its start (run_once, whose
-// env has only that) and in every context (ctx_of).
-func loadRatingLuaWith(t *testing.T, levelsEnv, ratingEnv string) *relayLua {
+// IKEMEN_RANKING = rankingEnv (when not empty), at its start (run_once, whose
+// env has it and IKEMEN_LEVELS) and in every context (ctx_of).
+func loadRatingLuaWith(t *testing.T, levelsEnv, rankingEnv string) *relayLua {
+	t.Helper()
+	return loadRatingLuaEnv(t, map[string]string{"IKEMEN_LEVELS": levelsEnv, "IKEMEN_RANKING": rankingEnv})
+}
+
+// loadRatingLuaEnv is loadRatingLua on a server whose runtime.env has env
+// (empty values left out), at its start and in every context (ctx_of).
+func loadRatingLuaEnv(t *testing.T, env map[string]string) *relayLua {
 	t.Helper()
 	m := loadRelayLua(t)
-	env := m.l.NewTable()
-	if ratingEnv != "" {
-		env.RawSetString("IKEMEN_RATING", lua.LString(ratingEnv))
-		m.l.SetGlobal("rating_env", lua.LString(ratingEnv))
+	startEnv := m.l.NewTable()
+	ctxEnv := m.l.NewTable()
+	for k, v := range env {
+		if v != "" {
+			startEnv.RawSetString(k, lua.LString(v))
+			ctxEnv.RawSetString(k, lua.LString(v))
+		}
 	}
-	m.l.SetGlobal("run_once_env", env)
-	m.run(t, "levels_env = [=["+levelsEnv+"]=]")
+	m.l.SetGlobal("run_once_env", startEnv)
+	m.l.SetGlobal("server_env", ctxEnv)
+	m.run(t, "levels_env = [=["+env["IKEMEN_LEVELS"]+"]=]")
 	m.run(t, ratingLuaPrelude)
 	return m
 }

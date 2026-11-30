@@ -78,12 +78,13 @@ type IkemenServerConfig struct {
 	// the modules as IKEMEN_RANKED_RULES (rankedRulesEnv): players' own
 	// options never change ranked play.
 	RankedRules NetplayMatchRules `json:"ranked_rules"`
-	// The upset rule of the ratings: true makes the loser of an upset (the
-	// winner was rated lower) lose at most what a loss between equals
-	// costs, which -server hands the modules as IKEMEN_RATING
-	// (ratingEnv); false leaves the modules' own setting, classic Elo.
-	RankedUpsetRule bool `json:"ranked_upset_rule"`
-	LobbyMaxGames   int  `json:"lobby_max_games"`
+	// The ranking settings (nakama/modules/ikemen_ranking.lua): one entry,
+	// such as {"preset": "elo_upset_rule"}, which applies to every game,
+	// or a whole value, {"default": entry, "games": {...}}. -server hands
+	// them to the modules as IKEMEN_RANKING (rankingEnv). Unset: the
+	// modules' built-in settings, classic Elo.
+	Ranking       json.RawMessage `json:"ranking,omitempty"`
+	LobbyMaxGames int             `json:"lobby_max_games"`
 }
 
 // serverSecrets are the profile's secrets, with Nakama's own default for
@@ -484,7 +485,7 @@ func runServerWizard(in io.Reader, out io.Writer, path string) error {
 	if cfg.RankedRules.Time, err = promptOptionalInt(reader, out, "Ranked round time (-1: none, 0: 99, the default)", cfg.RankedRules.Time); err != nil {
 		return err
 	}
-	if cfg.RankedUpsetRule, err = promptBool(reader, out, "Ranked upset rule (the favourite loses at most a regular loss; ratings slowly rise)", cfg.RankedUpsetRule); err != nil {
+	if cfg.Ranking, err = promptRankingPreset(reader, out, cfg.Ranking); err != nil {
 		return err
 	}
 	if cfg.DefaultLobbyMode, err = promptLine(reader, out, "Default lobby mode", cfg.DefaultLobbyMode); err != nil {
@@ -609,7 +610,7 @@ func nakamaDatabaseYAML(dsn string) []byte {
 // profile's secrets, which stay off Nakama's command line (other programs on
 // the computer can read it), the console's address and user, the modules'
 // folder, the ranked rules (runtime.env IKEMEN_RANKED_RULES) and, when the
-// profile turns it on, the upset rule (IKEMEN_RATING). Nakama merges the
+// profile has them, the ranking settings (IKEMEN_RANKING). Nakama merges the
 // runtime.env lists of all its settings files, so the host's own file can
 // add other values.
 func nakamaServerYAML(c IkemenServerConfig, modules string) []byte {
@@ -618,8 +619,8 @@ func nakamaServerYAML(c IkemenServerConfig, modules string) []byte {
 	b.WriteString("# each time it starts Nakama: change the profile, not this file.\n")
 	fmt.Fprintf(&b, "runtime:\n  path: %s\n  http_key: %s\n", yamlQuote(modules), yamlQuote(c.HTTPKey))
 	fmt.Fprintf(&b, "  env:\n    - %s\n", yamlQuote("IKEMEN_RANKED_RULES="+rankedRulesEnv(c)))
-	if env := ratingEnv(c); env != "" {
-		fmt.Fprintf(&b, "    - %s\n", yamlQuote("IKEMEN_RATING="+env))
+	if env := rankingEnv(c); env != "" {
+		fmt.Fprintf(&b, "    - %s\n", yamlQuote("IKEMEN_RANKING="+env))
 	}
 	fmt.Fprintf(&b, "session:\n  encryption_key: %s\n  refresh_encryption_key: %s\n", yamlQuote(c.SessionKey), yamlQuote(c.RefreshKey))
 	fmt.Fprintf(&b, "mfa:\n  storage_encryption_key: %s\n", yamlQuote(c.MFAKey))
@@ -641,16 +642,92 @@ func rankedRulesEnv(c IkemenServerConfig) string {
 	return string(b)
 }
 
-// ratingEnv is the profile's rating settings as the modules read them
-// (IKEMEN_RATING, nakama/modules/ikemen_rating.lua), or "" when the profile
-// leaves them to the modules (classic Elo, unless the host's own Nakama
-// settings set IKEMEN_RATING).
-func ratingEnv(c IkemenServerConfig) string {
-	if !c.RankedUpsetRule {
+// rankingEnv is the profile's ranking settings as the modules read them
+// (IKEMEN_RANKING, nakama/modules/ikemen_ranking.lua): ranking as it is
+// when it has only default and games, else ranking as the default entry;
+// compact JSON. "" when the profile has none (the modules' built-in
+// settings, unless the host's own Nakama settings set IKEMEN_RANKING).
+func rankingEnv(c IkemenServerConfig) string {
+	return rankingEnvFromJSON(c.Ranking)
+}
+
+// rankingPresets are the presets of ikemen_ranking.lua the wizard offers.
+var rankingPresets = []string{"classic_elo", "elo_upset_rule"}
+
+// rankingPreset is the preset a profile's ranking names for every game
+// (the entry's, or the default's), "" when none.
+func rankingPreset(raw json.RawMessage) string {
+	var v struct {
+		Preset  string `json:"preset"`
+		Default struct {
+			Preset string `json:"preset"`
+		} `json:"default"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
 		return ""
 	}
-	b, _ := json.Marshal(map[string]any{"default": map[string]any{"upset_loss": "regular"}})
-	return string(b)
+	if v.Preset != "" {
+		return v.Preset
+	}
+	return v.Default.Preset
+}
+
+// withRankingPreset is ranking with its preset for every game set to preset
+// (in the entry, or in the default of a whole value), its other fields
+// kept.
+func withRankingPreset(raw json.RawMessage, preset string) (json.RawMessage, error) {
+	var obj map[string]any
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("ranking is not a JSON object: %w", err)
+		}
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	whole := len(obj) > 0
+	for k := range obj {
+		if k != "default" && k != "games" {
+			whole = false
+		}
+	}
+	if whole {
+		def, _ := obj["default"].(map[string]any)
+		if def == nil {
+			def = map[string]any{}
+		}
+		def["preset"] = preset
+		obj["default"] = def
+	} else {
+		obj["preset"] = preset
+	}
+	return json.Marshal(obj)
+}
+
+// promptRankingPreset asks for the ranking preset of every game; Enter keeps
+// the profile's ranking as it is.
+func promptRankingPreset(in *bufio.Reader, out io.Writer, raw json.RawMessage) (json.RawMessage, error) {
+	current := rankingPreset(raw)
+	shown := current
+	if shown == "" {
+		shown = "classic_elo"
+	}
+	for {
+		answer, err := promptLine(in, out, "Ranking preset ("+strings.Join(rankingPresets, " or ")+"; the upset rule: the favourite loses at most a regular loss, and ratings slowly rise)", shown)
+		if err != nil {
+			return raw, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == shown {
+			return raw, nil
+		}
+		for _, p := range rankingPresets {
+			if answer == p {
+				return withRankingPreset(raw, p)
+			}
+		}
+		fmt.Fprintf(out, "  %q is not a preset: %s\n", answer, strings.Join(rankingPresets, ", "))
+	}
 }
 
 // yamlQuote quotes s for a YAML file. A JSON string is a YAML double-quoted
@@ -817,6 +894,7 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	args, migrateArgs := nakamaServerArgs(cfg, settingsPath, configPath, databasePath)
 	fmt.Fprintf(os.Stdout, "[SERVER] %s\n", serverConsoleSummary(profile, cfg))
 	fmt.Fprintf(os.Stdout, "[SERVER] Server modules: %s\n", modules)
+	printRankingCheck(os.Stdout, modules, cfg)
 
 	// Nakama refuses to start on an unmigrated database; migrate is idempotent.
 	migrate := exec.CommandContext(ctx, binary, migrateArgs...)
@@ -850,6 +928,28 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	cmd.Stderr = output
 	fmt.Fprintf(os.Stdout, "[SERVER] launching Nakama: %s %s\n", binary, strings.Join(printableNakamaArgs(args), " "))
 	return cmd.Run()
+}
+
+// printRankingCheck prints the check of the profile's ranking settings
+// (nakama_luacheck.go) before -server starts Nakama: the settings of each
+// game, and what is wrong, as warnings. A host's own Nakama settings file
+// may set IKEMEN_RANKING too; Nakama's log then has the settings in effect.
+func printRankingCheck(out io.Writer, modules string, cfg IkemenServerConfig) {
+	env := rankingEnv(cfg)
+	if env == "" {
+		return
+	}
+	problems, lines, err := checkRankingSettings(modules, map[string]string{"IKEMEN_RANKING": env})
+	if err != nil {
+		fmt.Fprintf(out, "[SERVER] WARNING: the profile's ranking settings were not checked: %v\n", err)
+		return
+	}
+	for _, p := range problems {
+		fmt.Fprintf(out, "[SERVER] WARNING: ranking: %s\n", p)
+	}
+	for _, l := range lines {
+		fmt.Fprintf(out, "[SERVER] Ranking: %s\n", l)
+	}
 }
 
 // prepareServerProfile reads the profile -server starts Nakama with. It
