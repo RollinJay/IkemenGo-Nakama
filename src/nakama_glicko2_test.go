@@ -217,8 +217,14 @@ for i = 1, 8 do
     weights[i] = w
     local gain, loss = ranking.elo_changes(ranking.resolve(ctx_of("a"), "g").rating, ra, rb, ga, gb, w)
     check(near(record_of("g", "a").rating, ra + gain, 0.000001) and near(record_of("g", "b").rating, rb - loss, 0.000001), "set %d changes", i)
+    if i == 3 then peak3 = record_of("g", "a").rating end
 end
 check(nk.json_encode(weights) == "[1,1,1,0.5,0.25,0.125,0.1,0.1]", "weights %s", nk.json_encode(weights))
+-- The damped sets raised a's rating but not their peak, stored or shown.
+local a = record_of("g", "a")
+check(a.peak == peak3 and a.peak_rating == peak3 and a.rating > peak3, "peak after damped sets: %s", nk.json_encode(a))
+local stats = decode(rpcs.ikemen_get_rating(ctx_of("a"), '{"game":"g"}')).stats
+check(stats.peak_level == math.floor(peak3 + 0.5), "peak_level %s (peak %s)", stats.peak_level, peak3)
 -- b, now rated far below a, wins a damped set: not an upset.
 local upsets = record_of("g", "b").upset_wins
 play("g", "a", "b", "b")
@@ -258,7 +264,7 @@ func TestRankByConservative(t *testing.T) {
 T0 = 1800000000
 nk.time = function() return T0 * 1000 end
 local cfg = ranking.resolve(ctx_of("a"), "g")
-check(cfg.rank_by == "conservative" and cfg.conservative_factor == 2, "settings")
+check(cfg.rank_by == "conservative" and cfg.conservative_factor == 2 and cfg.levels.label == "Score", "settings")
 check(ranking.score(cfg, { rating = 1000 }) == 300, "a new player: 1000 - 2 x 350")
 seed("g", "a", { rating = 1200, rd = 60, vol = 0.06, wins = 5, losses = 5, games = 10, last_set = T0 })
 seed("g", "b", { rating = 1150, rd = 40, vol = 0.06, wins = 5, losses = 5, games = 10, last_set = T0 })
@@ -267,7 +273,7 @@ local ra, rb = record_of("g", "a"), record_of("g", "b")
 local sa, sb = ra.rating - 2 * ra.rd, rb.rating - 2 * rb.rd
 check(board.entries.a.score == math.floor(sa * 1000 + 0.5) and board.entries.b.score == math.floor(sb * 1000 + 0.5), "entry scores %s %s", board.entries.a.score, board.entries.b.score)
 local r = decode(rpcs.ikemen_get_rating(ctx_of("a"), '{"game":"g"}'))
-check(near(r.score, sa, 0.000001) and r.level == math.floor(sa + 0.5) and r.rank_by == "conservative" and r.rating == ra.rating, "get_rating %s", nk.json_encode(r))
+check(near(r.score, sa, 0.000001) and r.level == math.floor(sa + 0.5) and r.rank_by == "conservative" and r.rating == ra.rating and r.label == "Score", "get_rating %s", nk.json_encode(r))
 check(note_of("a").level == math.floor(sa + 0.5), "the notification's level is the score's")
 -- Ten idle periods later the RDs have grown: the leaderboard's first page
 -- sweeps, and rescoring lowers both entries.
@@ -484,7 +490,7 @@ func TestGlicko2SettingsProblems(t *testing.T) {
 	m := rankingLua(t, map[string]string{"IKEMEN_RANKING": `{"default": {"preset": "glicko2"},
 		"games": {
 			"elo": {"preset": "classic_elo", "rank_by": "conservative", "leaderboard": {"max_rd": 100}, "matching": {"widen_by_rd": true}},
-			"rd": {"rating": {"rd_initial": 100, "rd_min": 150, "rd_max": 80}, "matching": {"near_range": 300, "max_near_range": 250}},
+			"rd": {"rating": {"rd_initial": 100, "rd_min": 150, "rd_max": 80}, "matching": {"near_range": 300, "max_near_range": 250}, "leaderboard": {"max_rd": 50}},
 			"upset": {"rating": {"upset_loss": "regular", "volatility": 0.5, "tau": 2}, "conservative_factor": 4, "leaderboard": {"active_days": 0, "sweep_minutes": 1}, "repeat": {"factor": 2, "min_weight": 0}},
 			"full": {"rank_by": "conservative", "conservative_factor": 3, "leaderboard": {"max_rd": 150, "active_days": 30},
 			         "matching": {"open": false, "max_old_range": 400}, "repeat": {"free_sets": 1, "window_hours": 12, "factor": 0.25, "min_weight": 0.05},
@@ -493,7 +499,7 @@ func TestGlicko2SettingsProblems(t *testing.T) {
 local e = ranking.resolve(ctx_of("x"), "elo")
 check(e.rank_by == "rating" and e.leaderboard.max_rd == nil and e.matching.widen_by_rd == false, "elo %s", nk.json_encode(e.matching))
 local rd = ranking.resolve(ctx_of("x"), "rd")
-check(rd.rating.rd_min == 100 and rd.rating.rd_max == 100 and rd.matching.max_near_range == 300, "rd %s", nk.json_encode(rd.rating))
+check(rd.rating.rd_min == 100 and rd.rating.rd_max == 100 and rd.matching.max_near_range == 300 and rd.leaderboard.max_rd == 100, "rd %s", nk.json_encode(rd.rating))
 local u = ranking.resolve(ctx_of("x"), "upset")
 check(u.rating.upset_loss == "elo" and u.rating.volatility == 0.06 and u.rating.tau == 0.5 and u.conservative_factor == 2 and u.leaderboard.active_days == nil
     and u.leaderboard.sweep_minutes == 60 and u["repeat"].factor == 0.5 and u["repeat"].min_weight == 0.1, "upset %s", nk.json_encode(u.rating))
@@ -507,6 +513,7 @@ check(f.rank_by == "conservative" and f.leaderboard.max_rd == 150 and f.matching
 		`ikemen ranking: game "rd": rating.rd_min 150 is more than rd_initial 100; using 100`,
 		`ikemen ranking: game "rd": rating.rd_max 80 is less than rd_initial 100; using 100`,
 		`ikemen ranking: game "rd": matching.max_near_range 250 is less than near_range 300; using 300`,
+		`ikemen ranking: game "rd": leaderboard.max_rd 50 is less than rating.rd_min 100, so nobody could be listed; using 100`,
 		`ikemen ranking: game "upset": rating.upset_loss "regular" is for the elo system; glicko2 has no upset rule`,
 		`ikemen ranking: IKEMEN_RANKING: games["upset"].rating.volatility: 0.5 is more than 0.2; using 0.06 (from the preset glicko2)`,
 		`ikemen ranking: IKEMEN_RANKING: games["upset"].rating.tau: 2 is more than 1.2; using 0.5 (from the preset glicko2)`,
@@ -523,7 +530,7 @@ check(f.rank_by == "conservative" and f.leaderboard.max_rd == 150 and f.matching
 	for _, want := range []string{
 		`ikemen ranking: default: Glicko-2 (start 1000, scale 400, RD 350 for a new player, 30 to 350, volatility 0.06, tau 0.5, RD grows every 7 idle days); levels: the ratings, labelled "Rating"; matching: near 200, widened by RD up to 600, open on; repeat limit: 3 sets against one opponent within 24 hours count fully, then each 0.5 times the one before (at least 0.1); placement: 5 sets (not on the leaderboard meanwhile); no titles`,
 		`ikemen ranking: game "elo": classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; no titles`,
-		`ikemen ranking: game "full": Glicko-2 (start 1000, scale 400, RD 350 for a new player, 30 to 350, volatility 0.06, tau 0.5, RD does not grow while idle); levels: the ratings, labelled "Rating"; ranked by rating less 3 RD; listed after a set within 30 days; listed while RD is at most 150; matching: near 200, widened by RD up to 600, open off, older games at most 400; repeat limit: 1 set against one opponent within 12 hours counts fully, then each 0.25 times the one before (at least 0.05); placement: 5 sets (not on the leaderboard meanwhile); no titles`,
+		`ikemen ranking: game "full": Glicko-2 (start 1000, scale 400, RD 350 for a new player, 30 to 350, volatility 0.06, tau 0.5, RD does not grow while idle); levels: the scores, labelled "Score"; ranked by rating less 3 RD; listed after a set within 30 days; listed while RD is at most 150; matching: near 200, widened by RD up to 600, open off, older games at most 400; repeat limit: 1 set against one opponent within 12 hours counts fully, then each 0.25 times the one before (at least 0.05); placement: 5 sets (not on the leaderboard meanwhile); no titles`,
 	} {
 		if m.logged("logger_info", want) != 1 {
 			t.Errorf("no line %q", want)

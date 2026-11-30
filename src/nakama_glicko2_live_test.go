@@ -107,9 +107,14 @@ func TestNakamaLive_Glicko2Flow(t *testing.T) {
 	if num(na["streak"]) != 3 {
 		t.Fatalf("3 in a row: %v", na)
 	}
+	peak3 := mapOf(ratingOf(t, a, game)["stats"])["peak_level"]
 	out, na, nb, set4 := openSet(t, a, b, recA, recB, game, true)
 	if num(na["weight"]) != 0.5 || num(nb["weight"]) != 0.5 || mapOf(out["result"])["weight"] != 0.5 || na["streak"] != nil {
 		t.Fatalf("set 4: answer %v, notifications %v / %v", out, na, nb)
+	}
+	// The damped set raised a's rating, not their peak.
+	if r := ratingOf(t, a, game); mapOf(r["stats"])["peak_level"] != peak3 || num(r["level"]) <= num(peak3) {
+		t.Fatalf("peak after a damped set: %v (peak level before %v)", r, peak3)
 	}
 	t.Logf("set 4 counted %v: %v -> %v", na["weight"], na["rating_before"], na["rating"])
 	list, err := serverRPC(t, "ikemen_ranked_list", map[string]any{"match_id": set4, "status": "all"})
@@ -305,7 +310,7 @@ func TestNakamaLive_RankingSweep(t *testing.T) {
 	time.Sleep(11 * time.Second)
 	lb := leaderboardOf(t, viewer, map[string]any{"game": g1})
 	after := entryScores(t, viewer, g1)
-	if len(listOf(lb["records"])) != 2 || after[ida] >= before[ida] || after[idb] >= before[idb] || lb["rank_by"] != "conservative" {
+	if len(listOf(lb["records"])) != 2 || after[ida] >= before[ida] || after[idb] >= before[idb] || lb["rank_by"] != "conservative" || lb["label"] != "Score" {
 		t.Fatalf("rescored: before %v, after %v (%v)", before, after, lb)
 	}
 	t.Logf("rescored after one idle period: %v -> %v; levels %v", before, after, listOf(lb["records"]))
@@ -337,5 +342,5 @@ func TestNakamaLive_RankingSweep(t *testing.T) {
 		t.Fatalf("own entry: %v, scores %v", r, scores)
 	}
 	t.Logf("get_rating took the caller's own entry off (RD %v); the other stays: %v", r["rd"], scores)
-	rankingLogHas(t, `ikemen ranking: default: Glicko-2 (start 1000, scale 400, RD 50 for a new player, 30 to 350, volatility 0.2, tau 0.5, RD grows every 0.0001 idle days); levels: the ratings, labelled "Rating"; ranked by rating less 2 RD; listed while RD is at most 75; matching: near 200, widened by RD up to 600, open on; no titles`)
+	rankingLogHas(t, `ikemen ranking: default: Glicko-2 (start 1000, scale 400, RD 50 for a new player, 30 to 350, volatility 0.2, tau 0.5, RD grows every 0.0001 idle days); levels: the scores, labelled "Score"; ranked by rating less 2 RD; listed while RD is at most 75; matching: near 200, widened by RD up to 600, open on; no titles`)
 }

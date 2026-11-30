@@ -85,6 +85,9 @@ end
 
 M.PRESET_ORDER = { "classic_elo", "elo_upset_rule", "glicko2" }
 
+-- The levels' label under rank_by conservative when nobody sets one.
+M.SCORE_LABEL = "Score"
+
 M.PRESETS = {
     -- Classic, symmetric Elo: the loser loses what the winner gains. The
     -- Glicko-2 fields are its values for an entry that turns Glicko-2 on.
@@ -1144,6 +1147,16 @@ local function build(env, game)
         cfg.notes[#cfg.notes + 1] = "leaderboard.max_rd needs rating.system glicko2; no RD limit"
         cfg.leaderboard.max_rd = nil
     end
+    if glicko and cfg.leaderboard.max_rd ~= nil and cfg.leaderboard.max_rd < r.rd_min then
+        cfg.notes[#cfg.notes + 1] = string.format("leaderboard.max_rd %s is less than rating.rd_min %s, so nobody could be listed; using %s",
+            number_text(cfg.leaderboard.max_rd), number_text(r.rd_min), number_text(r.rd_min))
+        cfg.leaderboard.max_rd = r.rd_min
+    end
+    -- Levels under rank_by conservative come from the score: the label
+    -- nobody set says so.
+    if cfg.rank_by == "conservative" and cfg.levels.label == levels.DEFAULT_LABEL and cfg.sources["levels.label"] == preset_source then
+        cfg.levels.label = M.SCORE_LABEL
+    end
     local m = cfg.matching
     if not glicko and m.widen_by_rd then
         cfg.notes[#cfg.notes + 1] = "matching.widen_by_rd needs rating.system glicko2; not widened"
@@ -1962,14 +1975,14 @@ end
 M.STATS = { "streak", "best_streak", "upset_wins", "best_upset", "opponents" }
 
 -- Fills the stats a record lacks (a record from before them): 0, and the
--- peak its rating now.
+-- peak its score now. A stored peak stays as it is: only a set that
+-- counted fully raises it (update_stats).
 function M.fill_stats(cfg, record, now)
     for _, k in ipairs(M.STATS) do
         record[k] = tonumber(record[k]) or 0
     end
-    local score = M.score(cfg, record, now)
-    record.peak = math.max(tonumber(record.peak) or score, score)
-    record.peak_rating = math.max(tonumber(record.peak_rating) or record.rating, record.rating, cfg.rating.initial_rating)
+    record.peak = tonumber(record.peak) or M.score(cfg, record, now)
+    record.peak_rating = tonumber(record.peak_rating) or math.max(record.rating, cfg.rating.initial_rating)
     if type(record.earned) ~= "table" then
         record.earned = nil
     end
@@ -2048,7 +2061,7 @@ function M.facts(cfg, record, rank, now, view)
         earned = {},
     }
     f.level = M.level_of(cfg, score)
-    f.peak_level = M.level_of(cfg, math.max(tonumber(record.peak) or score, score))
+    f.peak_level = M.level_of(cfg, tonumber(record.peak) or score)
     f.placing = M.placing(cfg, record)
     if cfg.tier_data ~= nil and not f.placing then
         view = view or M.tier_view(cfg, record, rank)
@@ -2284,10 +2297,11 @@ end
 
 local function describe_levels(cfg)
     local lv = cfg.levels
+    local of = cfg.rank_by == "conservative" and "score" or "rating"
     if lv.start == nil then
-        return string.format("levels: the ratings, labelled %q", lv.label)
+        return string.format("levels: the %ss, labelled %q", of, lv.label)
     end
-    return string.format("levels: %s %s at rating %s to %s at %s", lv.label, grouped(lv.start), number_text(cfg.rating.initial_rating),
+    return string.format("levels: %s %s at %s %s to %s at %s", lv.label, grouped(lv.start), of, number_text(cfg.rating.initial_rating),
         grouped(lv.top), number_text(cfg.rating.initial_rating + lv.span))
 end
 
