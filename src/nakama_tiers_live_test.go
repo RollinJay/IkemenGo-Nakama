@@ -261,7 +261,9 @@ func TestNakamaLive_TiersNone(t *testing.T) {
 // game's save/nakama_device_id), named NAKAMA_SCREEN_NAME, both players
 // seeded at the rating NAKAMA_SCREEN_SEED when it is set, against the
 // device NAKAMA_SCREEN_OPPONENT_DEVICE when it is set (a repeat
-// opponent); "opponent"
+// opponent), with NAKAMA_SCREEN_POINTS ladder points when it is set (both
+// at rating 1000), lost instead with NAKAMA_SCREEN_LOSE; "seedpoints" gives a ladder game (ladder_points)
+// players in several tiers by points; "opponent"
 // queues a seeded player for NAKAMA_SCREEN_HOLD seconds so that the
 // game's ranked search finds them. Skipped without NAKAMA_SCREEN_GAME.
 func TestNakamaLive_TiersScreen(t *testing.T) {
@@ -289,6 +291,7 @@ func TestNakamaLive_TiersScreen(t *testing.T) {
 		}
 		return c, rec
 	}
+	var lastLoss map[string]any
 	play := func(w, l *NakamaClient, rw, rl *evRecorder) map[string]any {
 		req := NakamaMatchmakerRequest{Mode: "ranked", Elo: 1000, EloRange: 100, Game: game, GameBuild: build, RankedScope: "open"}
 		if err := w.Matchmake(req); err != nil {
@@ -312,6 +315,7 @@ func TestNakamaLive_TiersScreen(t *testing.T) {
 		if out, err := claim(l, matchID, 1, winner); err != nil || out["status"] != "settled" {
 			t.Fatalf("second claim: %v %v", out, err)
 		}
+		lastLoss = waitNotification(t, rl, "ikemen_ranked_settled", matchID)
 		return waitNotification(t, rw, "ikemen_ranked_settled", matchID)
 	}
 	switch os.Getenv("NAKAMA_SCREEN_STEP") {
@@ -327,6 +331,18 @@ func TestNakamaLive_TiersScreen(t *testing.T) {
 			n := play(w, l, rw, rl)
 			t.Logf("%s beat %s: %v (%v)", s.w, s.l, n["tier"], n["tier_announce"])
 		}
+	case "seedpoints":
+		for _, s := range []struct {
+			w, l   string
+			pw, pl float64
+		}{{"Kai", "Lin", 1000, 640}, {"Mo", "Ny", 600, 330}, {"Ox", "Pi", 290, 150}, {"Qu", "Ra", 90, 40}} {
+			w, rw := named("", s.w)
+			l, rl := named("", s.l)
+			seedValue(t, w, game, map[string]any{"rating": 1000, "points": s.pw, "wins": 10, "losses": 2, "games": 12})
+			seedValue(t, l, game, map[string]any{"rating": 1000, "points": s.pl, "wins": 8, "losses": 4, "games": 12})
+			n := play(w, l, rw, rl)
+			t.Logf("%s beat %s: %v points, %v", s.w, s.l, n["points"], n["tier"])
+		}
 	case "client":
 		c, rc := named(os.Getenv("NAKAMA_SCREEN_DEVICE"), os.Getenv("NAKAMA_SCREEN_NAME"))
 		// NAKAMA_SCREEN_OPPONENT_DEVICE: the same opponent every time (a
@@ -336,8 +352,19 @@ func TestNakamaLive_TiersScreen(t *testing.T) {
 			seedRating(t, c, game, seed, 5, 0)
 			seedRating(t, o, game, seed, 5, 0)
 		}
-		n := play(c, o, rc, ro)
-		t.Logf("client: %v %v %v", n["level_text"], n["tier"], n["placement"])
+		if pts, err := strconv.ParseFloat(os.Getenv("NAKAMA_SCREEN_POINTS"), 64); err == nil {
+			seedValue(t, c, game, map[string]any{"rating": 1000, "points": pts, "wins": 5, "losses": 0, "games": 5})
+			seedValue(t, o, game, map[string]any{"rating": 1000, "points": pts, "wins": 5, "losses": 0, "games": 5})
+		}
+		var n map[string]any
+		if os.Getenv("NAKAMA_SCREEN_LOSE") != "" {
+			// NAKAMA_SCREEN_LOSE: the device's account loses the set.
+			play(o, c, ro, rc)
+			n = lastLoss
+		} else {
+			n = play(c, o, rc, ro)
+		}
+		t.Logf("client: %v %v %v %v", n["level_text"], n["tier"], n["placement"], n["points"])
 	case "opponent":
 		o, ro := named("", "Ox Two")
 		seedRating(t, o, game, 1105, 6, 3)
