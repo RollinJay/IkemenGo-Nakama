@@ -141,6 +141,16 @@ for _, x in ipairs(g) do kinds[#kinds + 1] = x.kind end
 check(table.concat(kinds, ",") == "system,conservative,repeat,placement" and g[1].args[1] == "Glicko-2" and g[3].args[1] == 3 and g[3].args[2] == "24", "glicko2 %s", table.concat(kinds, ","))
 local r = lobby.f_rankingInfoLines({system = "elo", system_name = "classic Elo", rank_by = "rating", ["repeat"] = {free_sets = 2, window_hours = 12.5}})
 check(#r == 1 and r[1].kind == "repeat" and r[1].args[2] == "12.5", "an Elo game with a repeat limit")
+-- Ladder points: the points and bonus lines in place of the system line,
+-- and the kept line after the tiers.
+local lp = lobby.f_rankingInfoLines({system = "elo", system_name = "ladder points", rank_by = "points", tier_floor = true,
+	points = {start = 0, win = 25, loss = 12, upset_bonus_per_100 = 2, upset_bonus_max = 10, floor = 0}, ["repeat"] = {free_sets = 3, window_hours = 24},
+	placement = {sets = 3, label = "Placement"}, tiers = {{name = "Bronze"}, {name = "Silver", min_level_text = "100"}}, titles = {}})
+kinds = {}
+for _, x in ipairs(lp) do kinds[#kinds + 1] = x.kind end
+check(table.concat(kinds, ",") == "points,bonus,repeat,placement,tiersheader,floor,tier,kept" and lp[1].args[1] == 25 and lp[1].args[2] == 12 and lp[2].args[1] == 10, "ladder %s", table.concat(kinds, ","))
+local nobonus = lobby.f_rankingInfoLines({system = "elo", rank_by = "points", points = {win = 20, loss = 10, upset_bonus_per_100 = 0, upset_bonus_max = 10}})
+check(#nobonus == 1 and nobonus[1].kind == "points", "no bonus")
 `)
 }
 
@@ -166,6 +176,9 @@ func TestDefaultMotifRankingTiers(t *testing.T) {
 	}
 	if i.System.Text != "RATING: %s" || i.Conservative.Text == "" || i.Repeat.Text != "SAME OPPONENT: %d SETS IN %s HOURS COUNT FULLY" {
 		t.Errorf("system %+v, conservative %+v, repeat %+v", i.System, i.Conservative, i.Repeat)
+	}
+	if i.Points.Text != "LADDER POINTS: A WIN +%d, A LOSS -%d" || i.Bonus.Text != "BEAT A HIGHER RATING: UP TO +%d MORE" || i.Kept.Text != "A TIER REACHED IS KEPT" {
+		t.Errorf("points %+v, bonus %+v, kept %+v", i.Points, i.Bonus, i.Kept)
 	}
 	// The panel's lines fit above the player's row.
 	if bottom := i.Pos[1] + float32(i.VisibleItems-1)*i.Spacing[1]; bottom > r.Mine.Pos[1]-12 {

@@ -444,12 +444,19 @@ type LobbyRankingsProperties struct {
 		System       TextProperties `ini:"system"`
 		Conservative TextProperties `ini:"conservative"`
 		Repeat       TextProperties `ini:"repeat"`
-		Placement    TextProperties `ini:"placement"`
-		Floor        TextProperties `ini:"floor"`
-		Tier         TextProperties `ini:"tier"`
-		Apex         TextProperties `ini:"apex"`
-		TitleItem    TextProperties `ini:"titleitem"`
-		Empty        TextProperties `ini:"empty"`
+		// Ladder points (a game ranked by points, in place of the system
+		// line): a win's and a loss's points (%d, %d), the most an upset
+		// win adds (%d; left out when there is no bonus), and a tier
+		// reached being kept (after the tiers; with tier_floor).
+		Points    TextProperties `ini:"points"`
+		Bonus     TextProperties `ini:"bonus"`
+		Kept      TextProperties `ini:"kept"`
+		Placement TextProperties `ini:"placement"`
+		Floor     TextProperties `ini:"floor"`
+		Tier      TextProperties `ini:"tier"`
+		Apex      TextProperties `ini:"apex"`
+		TitleItem TextProperties `ini:"titleitem"`
+		Empty     TextProperties `ini:"empty"`
 	} `ini:"info"`
 }
 
