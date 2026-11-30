@@ -208,7 +208,8 @@ check(d.preset == "classic_elo" and d.rating.k_factor == 24 and d.rating.floor =
 check(d.levels.label == "Rating" and d.levels.start == nil and d.upset_margin == 100, "levels")
 check(#d.titles == 1 and d.titles[1].name == "Good" and d.titles[1].keep and d.titles[1].hidden and d.titles[1].description == "Five wins", "titles %s", nk.json_encode(d.titles))
 check(ranking.resolve(ctx_of("x"), "g").rating.k_factor == 24, "g falls back to default's 24")
-check(#ranking.resolve(ctx_of("x"), "h").titles == 0 and #ranking.resolve(ctx_of("x"), "i").titles == 0, "too many titles, or not a list: none")
+local h, i = ranking.resolve(ctx_of("x"), "h"), ranking.resolve(ctx_of("x"), "i")
+check(#h.titles == 1 and h.titles[1].name == "Good" and #i.titles == 1 and i.titles[1].name == "Good", "too many titles, or not a list: the default's")
 `)
 	for _, want := range []string{
 		`IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out`,
@@ -229,14 +230,42 @@ check(#ranking.resolve(ctx_of("x"), "h").titles == 0 and #ranking.resolve(ctx_of
 		`IKEMEN_RANKING: default.titles[9] ("Streak kept"): a kept title cannot use min_streak, which can stop holding; that title is left out`,
 		`IKEMEN_RANKING: default.titles[10] ("Text"): min_wins: "5" is not a number; that title is left out`,
 		`IKEMEN_RANKING: games["g"].rating.k_factor: 500 is more than 200; using 24 (from IKEMEN_RANKING's default)`,
-		`IKEMEN_RANKING: games["h"].titles: has 33 titles, at most 32; the entry has no titles`,
-		`IKEMEN_RANKING: games["i"].titles: must be a list; the entry has no titles`,
+		`IKEMEN_RANKING: games["h"].titles: has 33 titles, at most 32; left out (using ["Good"], from IKEMEN_RANKING's default)`,
+		`IKEMEN_RANKING: games["i"].titles: must be a list; left out (using ["Good"], from IKEMEN_RANKING's default)`,
 		`IKEMEN_RANKING: games["j"]: 5 is not an object; left out`,
 		`ikemen ranking: default: rating.floor 1500 is more than initial_rating 1000; no floor`,
 	} {
 		if m.logged("logger_warn", want) != 1 {
 			t.Errorf("no warning %q", want)
 		}
+	}
+	if t.Failed() {
+		t.Logf("logs:\n%s", strings.Join(m.logs, "\n"))
+	}
+}
+
+// Titles that are not a list fall back to IKEMEN_LEVELS' titles, and the
+// fields of an entry at the top, or default and games in an entry, say
+// where they go.
+func TestRankingMisplacedFields(t *testing.T) {
+	m := rankingLua(t, map[string]string{"IKEMEN_LEVELS": hdbzLevelsWithTitles, "IKEMEN_RANKING": `{
+		"preset": "elo_upset_rule", "default": {"preset": "elo_upset_rule", "titles": {"name": "x"}, "games": {}, "defualt": {}}}`})
+	m.run(t, `
+local d = ranking.resolve(ctx_of("x"), nil)
+check(d.preset == "elo_upset_rule" and #d.titles == 1 and d.titles[1].name == "God of Destruction", "default %s", nk.json_encode(d.titles))
+`)
+	for _, want := range []string{
+		`IKEMEN_RANKING: preset: this is a field of an entry: put it under "default" ({"default": {...}}); left out`,
+		`IKEMEN_RANKING: default.titles: must be a list; left out (using ["God of Destruction"], from IKEMEN_LEVELS)`,
+		`IKEMEN_RANKING: default.games: default and games go at the top of IKEMEN_RANKING, not in an entry; left out`,
+		`IKEMEN_RANKING: default.defualt: unknown field (did you mean default?); left out`,
+	} {
+		if m.logged("logger_warn", want) != 1 {
+			t.Errorf("no warning %q", want)
+		}
+	}
+	if m.logged("logger_warn", "IKEMEN_LEVELS is overridden") != 0 {
+		t.Errorf("an invalid titles value overrides IKEMEN_LEVELS")
 	}
 	if t.Failed() {
 		t.Logf("logs:\n%s", strings.Join(m.logs, "\n"))

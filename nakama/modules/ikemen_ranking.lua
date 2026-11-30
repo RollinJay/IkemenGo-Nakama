@@ -434,15 +434,17 @@ local function check_title(t)
     return out
 end
 
--- The titles of an entry (where names it), or {} and problems.
+-- The titles of an entry (where names it), and problems. A value that is
+-- not a list, or one with too many titles, gives nil: the layer below
+-- decides the titles. A title that is not valid is left out alone.
 local function check_titles(where, list, problems)
     if not is_list(list) then
-        problems[#problems + 1] = { where = where .. ".titles", text = "must be a list; the entry has no titles" }
-        return {}
+        problems[#problems + 1] = { where = where .. ".titles", text = "must be a list", path = "titles" }
+        return nil
     end
     if #list > M.TITLES_MAX then
-        problems[#problems + 1] = { where = where .. ".titles", text = string.format("has %d titles, at most %d; the entry has no titles", #list, M.TITLES_MAX) }
-        return {}
+        problems[#problems + 1] = { where = where .. ".titles", text = string.format("has %d titles, at most %d", #list, M.TITLES_MAX), path = "titles" }
+        return nil
     end
     local out, keys = {}, {}
     for i, t in ipairs(list) do
@@ -480,8 +482,15 @@ local function check_object(where, path, spec_list, index, raw, problems)
         local v = raw[k]
         local at = where .. "." .. k
         local p = (path == "") and k or (path .. "." .. k)
-        if spec == nil then
-            problems[#problems + 1] = { where = at, text = unknown_text(k, names_of(spec_list)) .. "; left out" }
+        if spec == nil and path == "" and (k == "default" or k == "games") then
+            problems[#problems + 1] = { where = at, text = "default and games go at the top of IKEMEN_RANKING, not in an entry; left out" }
+        elseif spec == nil then
+            local names = names_of(spec_list)
+            if path == "" then
+                names[#names + 1] = "default"
+                names[#names + 1] = "games"
+            end
+            problems[#problems + 1] = { where = at, text = unknown_text(k, names) .. "; left out" }
         elseif spec.kind == "object" then
             out[k] = check_object(at, p, spec.fields, spec.index, v, problems)
         elseif spec.kind == "titles" then
@@ -533,7 +542,9 @@ function M.parse(text)
         return out, problems
     end
     for _, k in ipairs(sorted_keys(value)) do
-        if k ~= "default" and k ~= "games" then
+        if SCHEMA_INDEX[k] ~= nil then
+            problems[#problems + 1] = { where = k, text = 'this is a field of an entry: put it under "default" ({"default": {...}}); left out' }
+        elseif k ~= "default" and k ~= "games" then
             problems[#problems + 1] = { where = k, text = unknown_text(k, { "default", "games" }) .. " (it has default and games); left out" }
         end
     end
@@ -1142,7 +1153,13 @@ function M.check(env, with_levels)
             local cfg = M.resolve(context, p.game)
             local v = get(cfg, p.path)
             local source = cfg.sources[p.path] or "the built-in settings"
-            if p.path == "levels.start" then
+            if p.path == "titles" then
+                if v == nil or #v == 0 then
+                    text = text .. string.format("; left out (no titles, from %s)", source)
+                else
+                    text = text .. string.format("; left out (using [%s], from %s)", titles_names(v), source)
+                end
+            elseif p.path == "levels.start" then
                 if cfg.levels.start == nil then
                     text = text .. string.format(" (levels are the ratings, from %s)", source)
                 else

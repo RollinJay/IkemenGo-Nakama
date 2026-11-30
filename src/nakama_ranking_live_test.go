@@ -12,8 +12,9 @@ package main
 //            of Destruction for the top ten with 100 wins) and
 //            IKEMEN_RANKING {"default":{"preset":"elo_upset_rule"}}.
 //   tuned    liveRankingTuned: a tuned Elo with kept and hidden titles.
-//   bad      liveRankingBad: values that are not valid, and an
-//            IKEMEN_RATING (no longer read) in another settings file.
+//   bad      liveRankingBad: values that are not valid, an entry field at
+//            the top, and an IKEMEN_RATING (no longer read) in another
+//            settings file.
 //
 // With NAKAMA_LOG naming the server's log file, they also check the lines
 // the server logs about the settings when it starts.
@@ -32,7 +33,7 @@ const liveRankingHDBZ = `{"default":{"preset":"elo_upset_rule","levels":{"label"
 
 const liveRankingTuned = `{"default":{"rating":{"initial_rating":1500,"k_factor":40,"provisional_sets":2,"provisional_k_factor":60,"floor":1480,"max_change":50},"levels":{"label":"Score"},"upset_margin":10,"titles":[{"name":"Champion","top":1,"min_sets":1},{"name":"First Blood","min_wins":1,"keep":true},{"name":"Giant Slayer","min_best_upset":1,"keep":true},{"name":"Met someone","min_opponents":1,"hidden":true}]}}`
 
-const liveRankingBad = `{"default":{"ratng":{},"rating":{"k_factor":500,"upset_loss":"maybe"},"titles":[{"name":"Kept top","top":3,"keep":true}]},"games":{"g":5}}`
+const liveRankingBad = `{"preset":"elo_upset_rule","default":{"ratng":{},"rating":{"k_factor":500,"upset_loss":"maybe"},"titles":[{"name":"Kept top","top":3,"keep":true}]},"games":{"g":5,"t":{"titles":{"name":"x"}}}}`
 
 func rankingModeOnly(t *testing.T, mode string) {
 	t.Helper()
@@ -279,6 +280,8 @@ func TestNakamaLive_RankingBad(t *testing.T) {
 		`ikemen ranking: IKEMEN_RANKING: default.rating.upset_loss: "maybe" is not one of elo, regular; using "elo" (from the preset classic_elo)`,
 		`ikemen ranking: IKEMEN_RANKING: default.titles[1] ("Kept top"): a kept title cannot use top, which can stop holding; that title is left out`,
 		`ikemen ranking: IKEMEN_RANKING: games["g"]: 5 is not an object; left out`,
+		`ikemen ranking: IKEMEN_RANKING: preset: this is a field of an entry: put it under "default" ({"default": {...}}); left out`,
+		`ikemen ranking: IKEMEN_RANKING: games["t"].titles: must be a list; left out (no titles, from IKEMEN_RANKING's default)`,
 		`ikemen ranking: IKEMEN_RATING is no longer read: set the upset rule in IKEMEN_RANKING ({"default":{"preset":"elo_upset_rule"}})`,
 		`ikemen ranking: default: classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; no titles`)
 }
