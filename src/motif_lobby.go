@@ -344,14 +344,21 @@ type LobbyRoomProperties struct {
 
 // LobbyRankingsColumns are the texts of one leaderboard row: rank (%d),
 // name (%s: the player's online name), level (%s: the level as the server
-// writes it, 9,001), wins (%d: ranked sets won) and title (%s: the title the
-// player holds; not drawn when none). Offsets are relative to the row.
+// writes it, 9,001), wins (%d: ranked sets won), title (%s: the title the
+// player holds; not drawn when none) and tier (%s: the player's tier, Gold
+// II, or the placement text; drawn only in a game with tiers, with
+// tier.icon.<tier key>, a sprite or animation per tier, when the
+// screenpack has one). Offsets are relative to the row.
 type LobbyRankingsColumns struct {
 	Rank  TextProperties `ini:"rank"`
 	Name  TextProperties `ini:"name"`
 	Level TextProperties `ini:"level"`
 	Wins  TextProperties `ini:"wins"`
 	Title TextProperties `ini:"title"`
+	Tier  struct {
+		TextProperties
+		Icon map[string]*AnimationProperties `ini:"icon"`
+	} `ini:"tier"`
 }
 
 // LobbyRankingsProperties is the RANKINGS screen (the title menu item
@@ -397,7 +404,46 @@ type LobbyRankingsProperties struct {
 		Bg     LobbyElementProperties `ini:"bg"`
 		Header TextProperties         `ini:"header"`
 		Empty  TextProperties         `ini:"empty"`
+		// In a game with tiers: the next tier (%s, %s: its name and the
+		// level it starts at) and the way there (%d: percent), in screen
+		// coordinates (like title and page, not relative to mine.pos);
+		// placement (%s, %d, %d: label, sets played, sets needed) in place
+		// of empty while the player is placing.
+		Next      TextProperties `ini:"next"`
+		Progress  TextProperties `ini:"progress"`
+		Placement TextProperties `ini:"placement"`
 	} `ini:"mine"`
+	// Info: how ranking works in the game (the server's
+	// ikemen_ranking_info), a panel that info.key opens and closes over the
+	// list: placement (%s, %d: label, sets), then the tiers under
+	// tiers.header (floor: %s, the lowest tier's name; tier: %s, %s: name,
+	// the level it starts at; apex: %s, %s, %d: name, level, top), then the
+	// titles (titleitem: %s, %s: name, conditions) under titles.header,
+	// info.visibleitems lines at a time from info.pos, info.spacing apart,
+	// turned with the list's page keys; empty when the game has neither.
+	// hint (drawn once the server has answered) tells which key opens it.
+	// Nothing of it shows on a server without that RPC.
+	Info struct {
+		Key          []string                       `ini:"key"`
+		Hint         TextProperties                 `ini:"hint"`
+		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
+		Title        TextProperties                 `ini:"title"`
+		Pos          [2]float32                     `ini:"pos"`
+		Spacing      [2]float32                     `ini:"spacing"`
+		VisibleItems int32                          `ini:"visibleitems" default:"16"`
+		Tiers        struct {
+			Header TextProperties `ini:"header"`
+		} `ini:"tiers"`
+		Titles struct {
+			Header TextProperties `ini:"header"`
+		} `ini:"titles"`
+		Placement TextProperties `ini:"placement"`
+		Floor     TextProperties `ini:"floor"`
+		Tier      TextProperties `ini:"tier"`
+		Apex      TextProperties `ini:"apex"`
+		TitleItem TextProperties `ini:"titleitem"`
+		Empty     TextProperties `ini:"empty"`
+	} `ini:"info"`
 }
 
 type LobbyInfoProperties struct {

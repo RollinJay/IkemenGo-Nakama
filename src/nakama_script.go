@@ -415,6 +415,12 @@ func nakamaScriptInit(l *lua.LState) {
 			if st.Pairing.Rules != nil {
 				t.RawSetString("match_rules", netplayMatchRulesTable(l, *st.Pairing.Rules))
 			}
+			// peer_rank: what the server wrote into the other player's
+			// ranked ticket for the found screen (rank_name, rank_level,
+			// rank_label, rank_title, rank_tier, rank_step).
+			if st.Pairing.PeerRank != nil {
+				t.RawSetString("peer_rank", toLValue(l, st.Pairing.PeerRank))
+			}
 		}
 		if st.LastError != "" {
 			t.RawSetString("error", lua.LString(st.LastError))
@@ -1347,6 +1353,23 @@ func nakamaScriptInit(l *lua.LState) {
 		SafeGo(func() {
 			body, err := n.GetLeaderboard(context.Background(), req.Game, req.Limit, req.Cursor)
 			n.emit(NakamaEvent{Type: "leaderboard", Payload: rpcAnswer(body), Error: err})
+		})
+		return 0
+	}))
+
+	// getRankingInfo([game]) asks how ranking works in the game
+	// (ikemen_ranking_info); the "ranking_info" event brings it: payload
+	// {system, system_name, label, placement, levels, tiers, titles,
+	// matching}, or error (an older server has no such RPC).
+	api.RawSetString("getRankingInfo", l.NewFunction(func(l *lua.LState) int {
+		if sys.nakama == nil {
+			l.RaiseError("nakama is not connected")
+		}
+		game := optionalLuaString(l, 1, sys.nakama.cfg.Game)
+		n := sys.nakama
+		SafeGo(func() {
+			body, err := n.GetRankingInfo(context.Background(), game)
+			n.emit(NakamaEvent{Type: "ranking_info", Payload: rpcAnswer(body), Error: err})
 		})
 		return 0
 	}))

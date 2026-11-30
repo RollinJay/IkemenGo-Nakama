@@ -546,6 +546,9 @@ if nakama ~= nil and nakama.on ~= nil then
 	nakama.on('leaderboard', function(_, ev)
 		L.rankingsReply = ev
 	end, 'lobby')
+	nakama.on('ranking_info', function(_, ev)
+		L.rankingInfoReply = ev
+	end, 'lobby')
 end
 
 local function addChat(entry)
@@ -3816,30 +3819,60 @@ end
 -- Rankings
 
 -- The rows of an ikemen_leaderboard answer (nakama.getLeaderboard): {rows,
--- mine, label, cursor}. Each row is {rank, user_id, name, level, wins,
--- title, self}: level the server's text (level_text), title '' when the
--- player holds none, self true for the player's own row. mine is the
--- player's own row (whichever page), or nil.
+-- mine, label, cursor, tiers, placement}. Each row is {rank, user_id,
+-- name, level, wins, title, tier, tier_key, tier_index, self}: level the
+-- server's text (level_text), title '' when the player holds none (or
+-- when it only repeats the tier: show_tier_as_title, for older games),
+-- tier '' in a game without tiers (the placement text for a placing
+-- player), self true for the player's own row. mine is the player's own
+-- row (whichever page), or nil; it also has next_tier,
+-- next_tier_level_text and tier_progress when the server sent them.
+-- tiers is true in a game with tiers; placement {label, played, needed}
+-- while the player is placing.
 function lobby.f_rankingRows(payload, me)
-	local out = {rows = {}, mine = nil, label = '', cursor = ''}
+	local out = {rows = {}, mine = nil, label = '', cursor = '', tiers = false, placement = nil}
 	if type(payload) ~= 'table' then
 		return out
 	end
 	out.label = tostring(payload.label or '')
 	out.cursor = tostring(payload.cursor or '')
+	out.tiers = payload.tiers == true
+	local function placementOf(p)
+		if type(p) == 'table' and tonumber(p.needed) ~= nil then
+			return {label = tostring(p.label or ''), played = tonumber(p.played) or 0, needed = tonumber(p.needed) or 0}
+		end
+		return nil
+	end
+	out.placement = placementOf(payload.placement)
 	local function row(r)
 		if type(r) ~= 'table' then
 			return nil
 		end
-		return {
+		local x = {
 			rank = tonumber(r.rank) or 0,
 			user_id = tostring(r.user_id or ''),
 			name = tostring(r.name or ''),
 			level = tostring(r.level_text or r.level or ''),
 			wins = tonumber(r.wins) or 0,
 			title = type(r.title) == 'string' and r.title or '',
+			tier = type(r.tier) == 'string' and r.tier or '',
+			tier_key = type(r.tier_key) == 'string' and r.tier_key or '',
+			tier_index = tonumber(r.tier_index) or 0,
 			self = me ~= nil and me ~= '' and r.user_id == me,
 		}
+		local p = placementOf(r.placement)
+		if x.tier == '' and p ~= nil then
+			x.tier = string.format('%s %d/%d', p.label, p.played, p.needed)
+		end
+		if x.title ~= '' and x.title == x.tier then
+			x.title = ''
+		end
+		if type(r.next_tier) == 'string' and r.next_tier ~= '' then
+			x.next_tier = r.next_tier
+			x.next_tier_level_text = tostring(r.next_tier_level_text or '')
+			x.tier_progress = tonumber(r.tier_progress)
+		end
+		return x
 	end
 	for _, r in ipairs(type(payload.records) == 'table' and payload.records or {}) do
 		local x = row(r)
@@ -3854,6 +3887,48 @@ function lobby.f_rankingRows(payload, me)
 	return out
 end
 
+-- The lines of the HOW RANKING WORKS panel from an ikemen_ranking_info
+-- answer (nakama.getRankingInfo): each {kind, args}, kind the element of
+-- rankings.info that draws it (placement, tiersheader, floor, tier, apex,
+-- titlesheader, titleitem) and args its values. Empty for a game with
+-- neither placement, tiers nor titles.
+function lobby.f_rankingInfoLines(payload)
+	local lines = {}
+	if type(payload) ~= 'table' then
+		return lines
+	end
+	local p = payload.placement
+	if type(p) == 'table' and (tonumber(p.sets) or 0) > 0 then
+		table.insert(lines, {kind = 'placement', args = {tostring(p.label or ''), tonumber(p.sets)}})
+	end
+	local tiers = type(payload.tiers) == 'table' and payload.tiers or {}
+	if #tiers > 0 then
+		table.insert(lines, {kind = 'tiersheader', args = {}})
+		for _, t in ipairs(tiers) do
+			if type(t) == 'table' then
+				local name = tostring(t.name or '')
+				if t.min_level_text == nil then
+					table.insert(lines, {kind = 'floor', args = {name}})
+				elseif tonumber(t.top) ~= nil then
+					table.insert(lines, {kind = 'apex', args = {name, tostring(t.min_level_text), tonumber(t.top)}})
+				else
+					table.insert(lines, {kind = 'tier', args = {name, tostring(t.min_level_text)}})
+				end
+			end
+		end
+	end
+	local titles = type(payload.titles) == 'table' and payload.titles or {}
+	if #titles > 0 then
+		table.insert(lines, {kind = 'titlesheader', args = {}})
+		for _, t in ipairs(titles) do
+			if type(t) == 'table' then
+				table.insert(lines, {kind = 'titleitem', args = {tostring(t.name or ''), tostring(t.text or '')}})
+			end
+		end
+	end
+	return lines
+end
+
 -- Draws one leaderboard row's columns (rankings.list) at (x, y).
 local function drawRankingRow(li, r, x, y)
 	drawText(li.rank, fmt(li.rank.text, r.rank), x, y)
@@ -3863,21 +3938,70 @@ local function drawRankingRow(li, r, x, y)
 	end
 	drawText(li.level, fmt(li.level.text, r.level), x, y)
 	drawText(li.wins, fmt(li.wins.text, r.wins), x, y)
+	if r.tier ~= nil and r.tier ~= '' and li.tier ~= nil then
+		local icon = li.tier.icon ~= nil and r.tier_key ~= '' and li.tier.icon[r.tier_key] or nil
+		if icon ~= nil and icon.AnimData ~= nil then
+			main.f_animPosDraw(icon.AnimData, x, y)
+		end
+		drawText(li.tier, fmt(li.tier.text, r.tier), x, y)
+	end
 end
 
-local function drawRankings(data, page, more, loaded)
+-- Draws the HOW RANKING WORKS panel: lines (lobby.f_rankingInfoLines)
+-- from the first one, top.
+local function drawRankingInfo(ri, lines, top)
+	local ii = ri.info
+	if ii == nil then
+		return
+	end
+	drawPanels(ii.panel)
+	drawText(ii.title, ii.title.text)
+	if #lines == 0 then
+		drawText(ii.empty, ii.empty.text)
+		return
+	end
+	local els = {
+		placement = ii.placement, tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier,
+		apex = ii.apex, titlesheader = ii.titles and ii.titles.header, titleitem = ii.titleitem,
+	}
+	local n = math.max(1, ii.visibleitems or 16)
+	-- Long lines are cut as far from the right edge as they start from
+	-- the left.
+	local lc = info().localcoord or {320, 240}
+	local w, hgt = (lc[1] ~= nil and lc[1] > 0) and lc[1] or 320, (lc[2] ~= nil and lc[2] > 0) and lc[2] or 240
+	local window = {math.max(0, ii.pos[1] - 8), 0, w - math.max(0, ii.pos[1] - 8), hgt}
+	for i = top, math.min(#lines, top + n - 1) do
+		local line = lines[i]
+		local el = els[line.kind]
+		if el ~= nil then
+			local x = ii.pos[1] + (i - top) * ii.spacing[1]
+			local y = ii.pos[2] + (i - top) * ii.spacing[2]
+			drawText(el, fmt(el.text, unpack(line.args)), x, y, window)
+		end
+	end
+end
+
+local function drawRankings(data, page, more, loaded, view)
 	local ri = info().rankings
 	local li = ri.list
 	drawPanels(ri.panel)
 	drawText(ri.title, ri.title.text)
 	drawText(ri.page, fmt(ri.page.text, page))
 	drawText(ri.hint, ri.hint.text)
+	if view ~= nil and view.lines ~= nil and ri.info ~= nil then
+		drawText(ri.info.hint, ri.info.hint.text)
+	end
 	local x0, y0 = li.pos[1], li.pos[2]
 	drawBox(li.box, x0, y0)
 	local h = li.header
 	drawText(h.rank, h.rank.text, x0, y0)
 	drawText(h.name, h.name.text, x0, y0)
-	drawText(h.level, fmt(h.level.text, data.label ~= '' and data.label or 'LEVEL'), x0, y0)
+	local label = data.label ~= '' and data.label or 'LEVEL'
+	if data.tiers and h.tier ~= nil and h.tier.text ~= nil and h.tier.text ~= '' then
+		drawText(h.tier, fmt(h.tier.text, label), x0, y0)
+	else
+		drawText(h.level, fmt(h.level.text, label), x0, y0)
+	end
 	drawText(h.wins, h.wins.text, x0, y0)
 	drawText(h.title, h.title.text, x0, y0)
 	if loaded and #data.rows == 0 then
@@ -3902,9 +4026,22 @@ local function drawRankings(data, page, more, loaded)
 		drawText(m.header, m.header.text, mx, my)
 		if data.mine ~= nil then
 			drawRankingRow(li, data.mine, mx, my)
+			-- The next tier and the way there: screen coordinates, like
+			-- the title and the page.
+			if data.mine.next_tier ~= nil then
+				drawText(m.next, fmt(m.next.text, data.mine.next_tier, data.mine.next_tier_level_text))
+				if data.mine.tier_progress ~= nil then
+					drawText(m.progress, fmt(m.progress.text, data.mine.tier_progress))
+				end
+			end
+		elseif data.placement ~= nil and m.placement ~= nil and m.placement.text ~= nil and m.placement.text ~= '' then
+			drawText(m.placement, fmt(m.placement.text, data.placement.label, data.placement.played, data.placement.needed), mx, my)
 		else
 			drawText(m.empty, m.empty.text, mx, my)
 		end
+	end
+	if view ~= nil and view.open and view.lines ~= nil then
+		drawRankingInfo(ri, view.lines, view.top)
 	end
 end
 
@@ -3923,6 +4060,31 @@ function lobby.f_rankings()
 	local page = 1
 	local data = lobby.f_rankingRows(nil)
 	local loaded = false
+	-- The HOW RANKING WORKS panel: lines once the server answered (nil
+	-- until then, and on a server without ikemen_ranking_info), open while
+	-- shown, top its first line shown.
+	local view = {lines = nil, open = false, top = 1, asked = false}
+	local infoKeys = ri.info ~= nil and ri.info.key or nil
+	local function askInfo()
+		if view.asked or nakama.getRankingInfo == nil then
+			return
+		end
+		view.asked = true
+		L.rankingInfoReply = nil
+		pcall(nakama.getRankingInfo)
+	end
+	local function takeInfo()
+		local reply = L.rankingInfoReply
+		if view.lines == nil and reply ~= nil then
+			L.rankingInfoReply = nil
+			if reply.error == nil and type(reply.payload) == 'table' then
+				view.lines = lobby.f_rankingInfoLines(reply.payload)
+				print(string.format('Rankings info: %d lines', #view.lines))
+			else
+				print('Rankings info: ' .. tostring(reply.error))
+			end
+		end
+	end
 	-- Asks for page n; returns whether the connection is still there and
 	-- whether the page came.
 	local function load(n)
@@ -3943,7 +4105,7 @@ function lobby.f_rankings()
 				return false
 			end
 		end, function()
-			drawRankings(data, page, false, loaded)
+			drawRankings(data, page, false, loaded, view)
 		end)
 		if r == true then
 			page = n
@@ -3977,9 +4139,12 @@ function lobby.f_rankings()
 	if not connected or not came then
 		return
 	end
+	askInfo()
 	local guard = lobby.inputGuardFrames
 	local closing = false
+	local infoRows = math.max(1, (ri.info ~= nil and ri.info.visibleitems) or 16)
 	while true do
+		takeInfo()
 		if closing then
 			if not fadeActive() then
 				break
@@ -3990,6 +4155,28 @@ function lobby.f_rankings()
 			if esc() or pressed(browserMenu.cancel.key) then
 				fadeSkip()
 			end
+		elseif view.open and (cancelPressed(browserMenu) or pressed(browserMenu.done.key) or pressed(infoKeys)) then
+			-- Back from the panel to the list.
+			snd(info().cancel.snd)
+			view.open = false
+			guard = lobby.inputGuardFrames
+		elseif view.open and pressed(nextKeys) then
+			if view.top + infoRows <= #view.lines then
+				snd(info().cursor.move.snd)
+				view.top = view.top + infoRows
+				guard = lobby.inputGuardFrames
+			end
+		elseif view.open and pressed(previousKeys) then
+			if view.top > 1 then
+				snd(info().cursor.move.snd)
+				view.top = math.max(1, view.top - infoRows)
+				guard = lobby.inputGuardFrames
+			end
+		elseif view.lines ~= nil and infoKeys ~= nil and #infoKeys > 0 and pressed(infoKeys) then
+			snd(info().cursor.done.snd)
+			view.open = true
+			view.top = 1
+			guard = lobby.inputGuardFrames
 		elseif cancelPressed(browserMenu) or pressed(browserMenu.done.key) then
 			snd(info().cancel.snd)
 			fadeOutInit(info().fadeout.FadeData)
@@ -4012,7 +4199,7 @@ function lobby.f_rankings()
 			end
 		end
 		drawBackground()
-		drawRankings(data, page, cursors[page + 1] ~= nil, loaded)
+		drawRankings(data, page, cursors[page + 1] ~= nil, loaded, view)
 		drawForeground()
 		refresh()
 	end

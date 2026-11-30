@@ -176,6 +176,13 @@ type NakamaPairing struct {
 	// Rules are a quick match's rules, from the two matched tickets
 	// (quickMatchRulesOf): nil for a ranked session and a lobby pairing.
 	Rules *NetplayMatchRules
+	// PeerRank holds the rank_* properties the server wrote into the other
+	// player's ranked ticket (rank_name, rank_level, rank_label,
+	// rank_title, rank_tier, rank_step; nakama/modules/ikemen_matchmaker.lua)
+	// for the screen that shows the opponent once found: nil when the
+	// ticket has none (an unranked search, a lobby pairing, an older
+	// server).
+	PeerRank map[string]any
 }
 
 type NakamaMatchData struct {
@@ -927,9 +934,30 @@ func matchmakerPairing(m *NakamaMatchmakerMatched) *NakamaPairing {
 	for _, u := range m.Users {
 		if u.Presence.SessionID != selfSession {
 			pairing.PeerUserID = u.Presence.UserID
+			pairing.PeerRank = rankProperties(u)
 		}
 	}
 	return pairing
+}
+
+// rankProperties returns the rank_* properties of a matched user's ticket,
+// or nil when it has none.
+func rankProperties(u NakamaMatchUser) map[string]any {
+	var out map[string]any
+	props := u.Properties
+	if props == nil {
+		u.mergeProperties()
+		props = u.Properties
+	}
+	for k, v := range props {
+		if strings.HasPrefix(k, "rank_") {
+			if out == nil {
+				out = map[string]any{}
+			}
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // ReplayBuffer returns the buffer of the latest replay stream received.
@@ -1555,9 +1583,21 @@ func (n *NakamaClient) leaderboardRequest(game string, limit int, cursor string)
 
 // GetLeaderboard asks for a page of the game's leaderboard: {label, records,
 // cursor, mine}, each record {rank, user_id, name, level, level_text, wins,
-// losses, title}.
+// losses, title}, with tier, tier_key, tier_index and division in a game
+// with tiers.
 func (n *NakamaClient) GetLeaderboard(ctx context.Context, game string, limit int, cursor string) ([]byte, error) {
 	return n.CallRPC(ctx, "ikemen_leaderboard", n.leaderboardRequest(game, limit, cursor))
+}
+
+// GetRankingInfo asks how ranking works in the game (the profile's game
+// when empty): ikemen_ranking_info's {system, system_name, rank_by, label,
+// placement, levels, tiers, titles, matching} (nakama/README.md). A server
+// without that RPC (older modules) answers with an error.
+func (n *NakamaClient) GetRankingInfo(ctx context.Context, game string) ([]byte, error) {
+	if game == "" {
+		game = n.cfg.Game
+	}
+	return n.CallRPC(ctx, "ikemen_ranking_info", map[string]string{"game": game})
 }
 
 func (n *NakamaClient) ListMatches(ctx context.Context, authoritative bool, query, label string, minSize, maxSize, limit int) ([]map[string]any, error) {

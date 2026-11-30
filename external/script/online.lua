@@ -29,7 +29,16 @@ online.text = {
 	-- the title they hold (on a server whose levels have titles).
 	searching_level = '{label} {level}',
 	searching_title = '{title}',
+	-- Between them, on a server whose ranking has tiers: the player's
+	-- tier, or how far their placement sets are.
+	searching_tier = '{tier}',
+	searching_placement = '{label} {played}/{needed}',
 	found = 'Opponent found. Opening a connection...',
+	-- In place of found in a ranked search, when the server sent the
+	-- opponent's rank ({tier} may be empty); found_retry is added under it
+	-- once the game tries other ways to connect.
+	found_ranked = 'Opponent found: {name}\n{label} {level} {tier}',
+	found_retry = 'Trying another way to connect...',
 	-- Shown instead of found once the direct connection has not worked and
 	-- the game also tries IPv6, a port the router opens and the relay
 	-- through the server (status().p2p_stage).
@@ -54,6 +63,18 @@ online.text = {
 	ranked_title = '{title}',
 	ranked_new_title = 'New title: {title}!',
 	ranked_lost_title = 'Title lost: {title}',
+	ranked_title_earned = 'Title earned: {title}!',
+	-- Between the level and the title, on a server whose ranking has
+	-- tiers: a placement that ended, a promotion (or the tier's own
+	-- announcement), a demotion, or how far the placement sets are.
+	ranked_placed = 'Placed in {tier}!',
+	ranked_promoted = 'Promoted to {tier}!',
+	ranked_demoted = 'Demoted to {tier}',
+	ranked_placement = '{label} set {played} of {needed}',
+	-- Last, when the lines above left room: a win streak of streakMin or
+	-- more, or a set against a repeat opponent that counted less.
+	ranked_streak = '{n} wins in a row!',
+	ranked_damped = 'Repeat opponent: smaller change',
 	ranked_settled = 'The ranked set is settled.',
 	ranked_disputed = 'Result disputed: a moderator will decide.',
 	ranked_void = 'The ranked set has no result (void).',
@@ -62,6 +83,13 @@ online.text = {
 	-- A result that came later, on the next screen ({result}: its text).
 	ranked_last = 'Last ranked set: {result}',
 }
+
+-- The shortest win streak the screen after a ranked set mentions.
+online.streakMin = 3
+-- The most lines of the searching screen, the late result's lines
+-- included: as many as before tiers (searching, level, title and a
+-- three-line late result).
+online.searchLines = 6
 
 -- text with each {name} replaced by values[name] ({name} stays when values
 -- has no such value).
@@ -104,21 +132,77 @@ local ratingRequest = 0
 -- The text of a status key, with the player's level under "searching" in a
 -- ranked search once the server has sent it.
 function online.f_statusText(key)
-	if key == 'found' and online.text.found_other ~= nil then
+	if key == 'found' then
 		local stage = status().p2p_stage
-		if stage == 'extras' or stage == 'relay' then
+		local retry = stage == 'extras' or stage == 'relay'
+		if searchMode == 'ranked' and online.text.found_ranked ~= nil then
+			local ranked = online.f_foundText(status().peer_rank, retry)
+			if ranked ~= nil then
+				return ranked
+			end
+		end
+		if retry and online.text.found_other ~= nil then
 			key = 'found_other'
 		end
 	end
 	local text = online.text[key] or tostring(key)
-	if key == 'searching' and searchMode == 'ranked' and type(searchRating) == 'table' and searchRating.level_text ~= nil then
-		text = text .. '\n' .. online.f_fill(online.text.searching_level, {label = searchRating.label or '', level = searchRating.level_text})
-		if type(searchRating.title) == 'string' and searchRating.title ~= '' and online.text.searching_title ~= nil then
-			text = text .. '\n' .. online.f_fill(online.text.searching_title, {title = searchRating.title})
+	if key == 'searching' and searchMode == 'ranked' then
+		local last = online.f_lateResultText ~= nil and online.f_lateResultText() or nil
+		return online.f_searchText(text, searchRating, last)
+	end
+	return text
+end
+
+-- The searching screen's text: text, then the player's level, tier (or
+-- placement) and title from their rating (the answer of ikemen_get_rating,
+-- nil until it came), then last (a late result's text), at most
+-- online.searchLines lines: the title, then the tier, give way to last.
+function online.f_searchText(text, rating, last)
+	local lines = {text}
+	local extra = {}
+	if type(rating) == 'table' and rating.level_text ~= nil then
+		table.insert(lines, online.f_fill(online.text.searching_level, {label = rating.label or '', level = rating.level_text}))
+		local p = rating.placement
+		if type(rating.tier) == 'string' and rating.tier ~= '' and online.text.searching_tier ~= nil then
+			table.insert(extra, online.f_fill(online.text.searching_tier, {tier = rating.tier}))
+		elseif type(p) == 'table' and p.needed ~= nil and online.text.searching_placement ~= nil then
+			table.insert(extra, online.f_fill(online.text.searching_placement, {label = p.label or '', played = p.played or 0, needed = p.needed}))
+		end
+		if type(rating.title) == 'string' and rating.title ~= '' and rating.title ~= rating.tier and online.text.searching_title ~= nil then
+			table.insert(extra, online.f_fill(online.text.searching_title, {title = rating.title}))
 		end
 	end
-	if key == 'searching' and searchMode == 'ranked' and online.f_lateResultText ~= nil and online.f_lateResultText() ~= nil then
-		text = text .. '\n' .. online.f_lateResultText()
+	local lastLines = 0
+	if last ~= nil then
+		lastLines = select(2, string.gsub(last, '\n', '')) + 1
+	end
+	local room = math.max(1, online.searchLines) - #lines - lastLines
+	for i = 1, math.min(#extra, math.max(0, room)) do
+		table.insert(lines, extra[i])
+	end
+	if last ~= nil then
+		table.insert(lines, last)
+	end
+	return table.concat(lines, '\n')
+end
+
+-- The found screen's text in a ranked search from the opponent's rank (the
+-- rank_* properties the server wrote into their ticket: status().peer_rank),
+-- or nil when it has none (an older server); retry adds found_retry.
+function online.f_foundText(rank, retry)
+	if type(rank) ~= 'table' or type(rank.rank_level) ~= 'string' then
+		return nil
+	end
+	local text = online.f_fill(online.text.found_ranked, {
+		name = rank.rank_name or '',
+		label = rank.rank_label or '',
+		level = rank.rank_level,
+		tier = rank.rank_tier or '',
+	})
+	-- No trailing spaces when there is no tier (or no name).
+	text = text:gsub(' +\n', '\n'):gsub(' +$', '')
+	if retry and online.text.found_retry ~= nil then
+		text = text .. '\n' .. online.text.found_retry
 	end
 	return text
 end
@@ -459,21 +543,26 @@ end
 
 -- The title line of a settled set's result: the title the player holds
 -- after the set (title), as newly earned when it differs from the one held
--- before (title_before); a title lost; or the title held now (title_now: an
--- answer to a claim sent again, which knows no title_before). nil without
--- a title.
+-- before (title_before); a kept title the set earned (titles_earned); a
+-- title lost; or the title held now (title_now: an answer to a claim sent
+-- again, which knows no title_before). A title that only repeats the tier
+-- (a server with show_tier_as_title, for older games) is no title here.
+-- nil without a title.
 local function titleLine(c)
-	local function name(v)
-		if type(v) == 'string' and v ~= '' then
+	local function name(v, tier)
+		if type(v) == 'string' and v ~= '' and v ~= tier then
 			return v
 		end
 		return nil
 	end
-	local after, before, now = name(c.title), name(c.title_before), name(c.title_now)
+	local after, before, now = name(c.title, c.tier), name(c.title_before, c.tier_before), name(c.title_now, c.tier)
+	if after ~= nil and after ~= before and online.text.ranked_new_title ~= nil then
+		return online.f_fill(online.text.ranked_new_title, {title = after})
+	end
+	if type(c.titles_earned) == 'table' and type(c.titles_earned[1]) == 'string' and online.text.ranked_title_earned ~= nil then
+		return online.f_fill(online.text.ranked_title_earned, {title = c.titles_earned[1]})
+	end
 	if after ~= nil then
-		if after ~= before and online.text.ranked_new_title ~= nil then
-			return online.f_fill(online.text.ranked_new_title, {title = after})
-		end
 		return online.f_fill(online.text.ranked_title or '{title}', {title = after})
 	end
 	if before ~= nil and online.text.ranked_lost_title ~= nil then
@@ -485,28 +574,70 @@ local function titleLine(c)
 	return nil
 end
 
--- The text of a settled set's result for this player: content has won,
--- label, level_before_text, level_text and change_text, and title and
--- title_before on a server whose levels have titles.
+-- The tier line of a settled set's result: placed, promoted (or the tier's
+-- own announcement, tier_announce), demoted, or how far the placement sets
+-- are; nil when the tier did not change (or the server has no tiers).
+local function tierLine(c)
+	local tier = type(c.tier) == 'string' and c.tier or nil
+	if tier ~= nil and c.placed == true and online.text.ranked_placed ~= nil then
+		return online.f_fill(online.text.ranked_placed, {tier = tier})
+	end
+	if tier ~= nil and c.promoted == true then
+		if type(c.tier_announce) == 'string' and c.tier_announce ~= '' then
+			return c.tier_announce
+		end
+		if online.text.ranked_promoted ~= nil then
+			return online.f_fill(online.text.ranked_promoted, {tier = tier})
+		end
+	end
+	if tier ~= nil and c.demoted == true and online.text.ranked_demoted ~= nil then
+		return online.f_fill(online.text.ranked_demoted, {tier = tier})
+	end
+	local p = c.placement
+	if type(p) == 'table' and p.needed ~= nil and online.text.ranked_placement ~= nil then
+		return online.f_fill(online.text.ranked_placement, {label = p.label or '', played = p.played or 0, needed = p.needed})
+	end
+	return nil
+end
+
+-- The text of a settled set's result for this player, at most 4 lines:
+-- won or lost; the level before and after (label, level_before_text,
+-- level_text, change_text); the tier line; the title line (title and
+-- title_before on a server whose levels have titles); and, when those two
+-- left room, a win streak of online.streakMin or more (streak) or a set
+-- against a repeat opponent that counted less (weight below 1).
 local function settledText(c)
 	local head = c.won == true and online.text.ranked_won or online.text.ranked_lost
 	if c.level_text == nil then
 		return head
 	end
-	local text = head .. '\n' .. online.f_fill(online.text.ranked_level, {
+	local lines = {head, online.f_fill(online.text.ranked_level, {
 		label = c.label or '',
 		before = c.level_before_text or '',
 		after = c.level_text or '',
 		change = c.change_text or '',
-	})
+	})}
+	local tier = tierLine(c)
+	if tier ~= nil then
+		table.insert(lines, tier)
+	end
 	local title = titleLine(c)
 	if title ~= nil then
-		text = text .. '\n' .. title
+		table.insert(lines, title)
 	end
-	return text
+	if #lines < 4 then
+		local streak = tonumber(c.streak)
+		local weight = tonumber(c.weight)
+		if streak ~= nil and streak >= online.streakMin and online.text.ranked_streak ~= nil then
+			table.insert(lines, online.f_fill(online.text.ranked_streak, {n = streak}))
+		elseif weight ~= nil and weight < 1 and online.text.ranked_damped ~= nil then
+			table.insert(lines, online.text.ranked_damped)
+		end
+	end
+	return table.concat(lines, '\n')
 end
 
--- For the tests (src/online_titles_test.go).
+-- For the tests (src/online_titles_test.go, src/online_tiers_test.go).
 online.f_settledText = settledText
 
 -- The text of a ranked set's result, or nil while it has not come.
@@ -702,6 +833,23 @@ function online.f_rankedSetOver()
 	return rankedResults[id] ~= nil
 end
 
+-- The most lines of a late result under the menu (the screen's bottom
+-- edge leaves room for three): the result, the level and the tier (or
+-- title) line.
+online.menuLateLines = 3
+
+-- The first n lines of text.
+function online.f_firstLines(text, n)
+	local lines = {}
+	for line in (text .. '\n'):gmatch('(.-)\n') do
+		if #lines >= n then
+			break
+		end
+		table.insert(lines, line)
+	end
+	return table.concat(lines, '\n')
+end
+
 -- The line of a late result on the menu with the online items.
 local onlineItems = {onlinematch = true, onlineranked = true, onlinelobby = true, onlinerankings = true}
 hook.add('main.f_menuCommonDraw', 'online', function(t)
@@ -721,6 +869,7 @@ hook.add('main.f_menuCommonDraw', 'online', function(t)
 	end
 	local c = motif.title_info.connecting
 	local lc = (motif.info and motif.info.localcoord) or {320, 240}
+	text = online.f_firstLines(text, online.menuLateLines)
 	textImgReset(c.TextSpriteData)
 	textImgSetText(c.TextSpriteData, text)
 	textImgSetPos(c.TextSpriteData, c.offset[1], math.floor(lc[2] * 0.86))
