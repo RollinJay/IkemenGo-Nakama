@@ -59,15 +59,15 @@ nakama-matchmaker-server add mygame --kinds ikemen --title "My Game Online" --bi
 Optional settings, at creation or later with `set mygame ...` (a running server takes them at its next start):
 
 - **Levels** players see for their ratings, such as "Power level 9,001" for a new player: `--level-start 9001 --level-top 1e9 --level-label "Power level"` ([Levels](README.md#levels)).
-- **Titles** for the best ranked players, such as "God of Destruction" for the top ten with 100 or more ranked set wins ([Titles](README.md#titles)). The `--level-*` options cannot write them: give the whole `IKEMEN_LEVELS` value, levels and titles, in a Nakama settings file of its own, say `levels.yml`:
+- **Ranking**: how ranked sets change the ratings, the levels players see and titles for accomplishments ([Ranking settings](README.md#ranking-settings)). Without it, ratings are classic Elo, levels are the `--level-*` ones, and there are no titles. Presets: `classic_elo` (the loser of a set loses what the winner gains) and `elo_upset_rule` (a player who beats a much stronger one still gains a lot, up to 32, but the stronger one loses only 16, what any loss between equals costs; ratings then slowly rise over time). Titles can need a leaderboard rank, wins, sets, streaks, upsets, distinct opponents or recent play, and can be kept for good. Put it in a Nakama settings file of its own, say `ranking.yml`:
 
   ```yaml
   runtime:
     env:
-      - 'IKEMEN_LEVELS={"default":{"start":9001,"top":1000000000,"label":"Power level","titles":[{"name":"God of Destruction","top":10,"min_wins":100}]}}'
+      - 'IKEMEN_RANKING={"default":{"preset":"elo_upset_rule","levels":{"label":"Power level","start":9001,"top":1000000000},"titles":[{"name":"God of Destruction","top":10,"min_wins":100}]}}'
   ```
 
-  given with `--nakama-arg=--config --nakama-arg=/path/to/levels.yml` like the ranked rules below. Nakama reads the server's own settings file first and yours after it, and a later file's value replaces an earlier one of the same name, so this one wins over the `--level-*` options' (keep them the same, for the server's `show`). The server logs the levels and titles in effect when it starts: check that the line names your titles.
+  given with `--nakama-arg=--config --nakama-arg=/path/to/ranking.yml` like the ranked rules below. Nakama reads the server's own settings file first and yours after it. `IKEMEN_RANKING`'s levels win over the `--level-*` options' (`IKEMEN_LEVELS`; keep them the same, for the server's `show`). Check the file before a restart with `Ikemen_GO -server-check-ranking /path/to/ranking.yml`, which prints what the server will log; the server logs the settings of each game when it starts (`ikemen ranking: ...`). Older game clients keep working: the answers only gain fields. Changing `initial_rating` or `rating_scale` on a server with stored ratings needs a reset of the game's ranked data ([What changing settings does](README.md#what-changing-settings-does)).
 - **Ranked settings**, as Nakama runtime values ([Ranked settings](README.md#ranked-settings)), for example `--nakama-arg=--runtime.env --nakama-arg=IKEMEN_RANKED_REPLAY_DAYS=7`.
 - **Ranked rules**: the set length and the rules of every ranked match (rounds, time, life and so on) are yours to set, never the players' ([Ranked rules](README.md#ranked-rules)). Without them, ranked sets are best of 3, 2 rounds of 99 seconds. They are a JSON value, which is easiest in a Nakama settings file of its own, say `ranked-rules.yml`:
 
@@ -79,15 +79,6 @@ Optional settings, at creation or later with `set mygame ...` (a running server 
 
   given with `set mygame --nakama-arg=--config --nakama-arg=/path/to/ranked-rules.yml`. Nakama merges the `runtime.env` lists of all its settings files. `--nakama-arg` replaces the server's earlier ones, so repeat any you gave before. The server logs the rules in effect when it starts. The server kit's window has a Ranked rules row that writes this file for you ([server-kit/README.md](server-kit/README.md)).
 - **Ranked matching**: before a ranked search, players choose **Near my level** or **Open** ([Ranked matching scope](README.md#ranked-matching-scope)). Near pairs players at most 200 Elo apart; open pairs any two open searchers, and never takes a near player outside their 200. `GAME_CONFIG` in `ikemen_matchmaker.lua` sets a game's `elo_range`, and `open_matching = false` turns open matching off: edit your server's copy of the modules and restart it.
-- **Ranked upsets**: ratings are classic Elo by default: the loser of a set loses what the winner gains. You can turn on the upset rule instead ([Rating settings](README.md#rating-settings)): a player who beats a much stronger one still gains a lot (up to 32), but the stronger one loses only what any loss between equals costs (16); favourites' wins stay plain Elo. Upsets then add points no one loses, so ratings slowly rise over time ([Claims and ratings](README.md#claims-and-ratings)). Put it in a Nakama settings file of its own, say `rating.yml`:
-
-  ```yaml
-  runtime:
-    env:
-      - 'IKEMEN_RATING={"default":{"upset_loss":"regular"}}'
-  ```
-
-  given with `--nakama-arg=--config --nakama-arg=/path/to/rating.yml` like the ranked rules above (repeat the `--nakama-arg` values you gave before). `"games": {"mygame": {"upset_loss": "regular"}}` turns it on for one game only. The server logs the rule in effect when it starts (`ikemen rating: ratings: ...`).
 
 Start it once in a terminal:
 

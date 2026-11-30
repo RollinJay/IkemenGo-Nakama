@@ -576,11 +576,11 @@ The answer is `{accepted, settled, status, match_id}`, with, once the set is set
 
 A claim sent again with the same winner is answered as the first was. When both claims name the same winner, the set settles: one storage transaction writes a settlement marker (`ikemen_settlement/<set ID>`, only if it does not exist yet), both players' new Elo ratings and the set's record, so claims sent at the same time, or a claim and a moderator's settlement at the same time, change the ratings once. Then the server writes both players' entries on the game's leaderboard and sends each player a notification with their level before and after the set (see [Levels](#levels)); neither can undo the settlement, and their failures are logged. When the claims differ, the set is disputed, and both players are told so. The second claim is due within `IKEMEN_RANKED_CLAIM_MINUTES` (15 by default) of the set's end; the server checks this when it next reads the set (for a claim or for the moderators' list), and a set whose session never reported its end (the server stopped meanwhile) times out 24 hours after it was created.
 
-The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400 (`GAME_CONFIG` in `ikemen_rating.lua` changes them per game, an entry taking what it leaves out from `DEFAULTS`; the matchmaker reads the ratings with the same settings). By default they are classic Elo: the winner of a set gains K × (1 − the winner's expected score), 16 between equal players and more the stronger the loser was (up to 32), and the loser loses the same amount. For example 1000 beating 1600: +31.0 and −31.0; 1200 beating 1000: +7.7 and −7.7. The points on the ladder stay the same.
+The ratings are Elo ratings per game (`ikemen_rating/<game>`, one record per player): 1000 to start with, a K-factor of 32 and a scale of 400, unless the server's ranking settings say otherwise (see [Ranking settings](#ranking-settings); the matchmaker reads the ratings with the same settings). By default they are classic Elo: the winner of a set gains K × (1 − the winner's expected score), 16 between equal players and more the stronger the loser was (up to 32), and the loser loses the same amount. For example 1000 beating 1600: +31.0 and −31.0; 1200 beating 1000: +7.7 and −7.7. The points on the ladder stay the same.
 
-**The upset rule.** A server's runner can turn it on with `IKEMEN_RATING` (see [Rating settings](#rating-settings)), for every game or for some. The winner still gains the Elo amount. But the loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger. Sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (classic Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So beating a much stronger player earns a lot, and a strong player who meets an open searcher risks no more than any loss. What the rule does to the ratings over time: every upset creates K × (½ − the winner's expected score) points (up to 16) that no one loses. When players win as often as their ratings predict, the underdog of a pairing breaks even on average, while the favourite gains 1.6 to 2 points a set at 100 to 250 apart (1.2 at 400, 0.5 at 600). So ratings, and above all the top of the ladder, slowly rise. Two players who take turns winning (each win then an upset) both gain, about 0.7 points a set together; moderators who see such a pair can void their sets. Turning the rule off again keeps the ratings as they are: it only changes the sets settled after the next start.
+**The upset rule.** A server's runner can turn it on with `IKEMEN_RANKING`, the preset `elo_upset_rule` (see [Ranking settings](#ranking-settings)), for every game or for some. The winner still gains the Elo amount. But the loser of an **upset** (the winner was rated lower before the set) loses only the regular amount, what a loss between equal players costs (K / 2 = 16), when the Elo amount is larger. Sets the favourite wins are plain Elo. For example 1000 beating 1600: +31.0 for the winner, −16 for the loser (classic Elo: −31.0); 1000 beating 1100: +20.5, −16; 1200 beating 1000: +7.7, −7.7. So beating a much stronger player earns a lot, and a strong player who meets an open searcher risks no more than any loss. What the rule does to the ratings over time: every upset creates K × (½ − the winner's expected score) points (up to 16) that no one loses. When players win as often as their ratings predict, the underdog of a pairing breaks even on average, while the favourite gains 1.6 to 2 points a set at 100 to 250 apart (1.2 at 400, 0.5 at 600). So ratings, and above all the top of the ladder, slowly rise. Two players who take turns winning (each win then an upset) both gain, about 0.7 points a set together; moderators who see such a pair can void their sets. Turning the rule off again keeps the ratings as they are: it only changes the sets settled after the next start.
 
-The levels, titles and notifications follow from the new ratings. `games`, `wins` and `losses` count sets. The matchmaker pairs ranked players by the rating stored on the server, not by the one the client sends. Players see a level computed from their rating, which each server sets (see [Levels](#levels)).
+The levels, titles and notifications follow from the new ratings. `games`, `wins` and `losses` count sets. Each set also updates both players' accomplishment stats: streaks, peak, upsets and opponents (see [Accomplishment stats](#accomplishment-stats)). The matchmaker pairs ranked players by the rating stored on the server, not by the one the client sends. Players see a level computed from their rating, which each server sets (see [Levels](#levels)).
 
 The first version's fields still work: `result` (1: the caller won, 0: the caller lost) in place of `winner`, `opponent_id` and `game` (checked against the set when given) and `replay_hash` (claims whose hashes differ disagree).
 
@@ -617,9 +617,7 @@ The ranked settings are Nakama runtime environment values (`runtime.env` in Naka
 | `IKEMEN_RANKED_REPLAY_DAYS` | 30 | Days a replay is kept. 0 keeps none: the sessions do not keep the streams. |
 | `IKEMEN_RANKED_REPLAY_MAX_BYTES` | 16777216 | The most bytes of stream messages kept per player and set. |
 | `IKEMEN_RANKED_RULES` | The built-in rules | The rules of ranked sets and their matches (see [Ranked rules](#ranked-rules)). |
-| `IKEMEN_RATING` | Classic Elo | How a ranked set changes the ratings: classic Elo, or the upset rule (see [Rating settings](#rating-settings)). |
-
-The levels that players see for their ratings are another runtime environment value, `IKEMEN_LEVELS` (see [Level settings](#level-settings)).
+| `IKEMEN_RANKING` | Classic Elo | How a ranked set changes the ratings, the levels players see and their titles (see [Ranking settings](#ranking-settings)). |
 
 ### Ranked rules
 
@@ -654,36 +652,6 @@ Ranked generations: a game that applies the server's rules sends `ranked_client 
 
 On an older server (no `ranked_rules` in the tickets), a game plays the set rules that the first ticket carries and the host's own match options, as before. The `Netplay.Ranked` keys of the configuration file are no longer used and are not in the Netplay Settings screen; they stay in the file, with their sync tags, because games compare the list of host settings when a session starts and would refuse older games without them. A screenpack that still lists their items shows them, without effect on ranked play.
 
-### Rating settings
-
-A ranked set changes the players' ratings by classic Elo unless the server's runner says otherwise (see [Claims and ratings](#claims-and-ratings)). `IKEMEN_RATING` in Nakama's `runtime.env` turns on the upset rule, without editing the modules. It is a JSON object with `default`, the setting of every game, and `games`, entries by game ID (as a server profile names it) that take what they leave out from `default`:
-
-```json
-{"default": {"upset_loss": "regular"},
- "games": {"my_game": {"upset_loss": "elo"}}}
-```
-
-| Field | Values | Default |
-|---|---|---|
-| `upset_loss` | What the loser of an upset loses: `"elo"`, classic Elo (what the winner gains); `"regular"`, the upset rule (at most what a loss between equals costs, K / 2) | `"elo"` |
-
-For example, in a Nakama settings file of its own, say `rating.yml`:
-
-```yaml
-runtime:
-  env:
-    - 'IKEMEN_RATING={"default":{"upset_loss":"regular"}}'
-```
-
-`IKEMEN_RATING` wins over `DEFAULTS` and `GAME_CONFIG` in `ikemen_rating.lua`. The other Elo settings (starting rating, K-factor, scale) stay in `GAME_CONFIG`: changing the starting rating or the scale changes what every stored rating means. An unknown field, a value that is not `"elo"` or `"regular"` and a value that is not a JSON object are left out; the server logs them, and the settings in effect, when it starts, for example:
-
-```text
-ikemen rating: ratings: upset rule (the favourite loses at most K / 2)
-ikemen rating: ratings: classic Elo (IKEMEN_RATING is not set)
-```
-
-Nakama reads `runtime.env` when it starts, so a change takes a restart, and it changes only the sets settled after it. `Ikemen_GO -server` writes the value when its profile has `ranked_upset_rule` (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)).
-
 ### Storage
 
 Every record of the ranked sets is system-owned, with read and write permission 0: players can neither read nor change them through Nakama's storage API, and the modules read only the system-owned records.
@@ -695,7 +663,8 @@ Every record of the ranked sets is system-owned, with read and write permission 
 | `ikemen_ranked_replays` | `<set ID>:<user ID>` | A player's replay of the set: the stream messages as they came, the size, whether it is complete, and when it expires. |
 | `ikemen_ranked_replay_expiry` | The expiry time (Unix seconds, 12 digits), `:`, a hash of the replay's key | When each replay expires, oldest first. |
 | `ikemen_settlement` | The set ID | The settlement marker: the set's players, game and winner. |
-| `ikemen_rating` | The game | A player's rating: owned by the player, who can read it but not write it (written by the server). |
+| `ikemen_rating` | The game | A player's rating: owned by the player, who can read it but not write it (written by the server). It holds `rating`, `wins`, `losses` and `games`, and the accomplishment stats (see [Accomplishment stats](#accomplishment-stats)): `streak`, `best_streak`, `peak`, `peak_rating`, `upset_wins`, `best_upset`, `opponents`, `first_set`, `last_set`, `earned` and `v` (2). The server keeps fields it does not know. |
+| `ikemen_rating_pairs` | A hash of the game and the pair's two user IDs | Two players' sets against each other: `game`, `players`, `sets`, `window_start`, `window_sets` (sets within 24 hours of the window's start) and `last_at`. It is written in the settlement's storage transaction; its first set counts a new opponent for both players. |
 
 ### Moderator RPCs
 
@@ -735,9 +704,230 @@ curl -s "http://127.0.0.1:7350/v2/rpc/ikemen_ranked_replay?http_key=<key>&unwrap
 jq -r .replay answer.json | base64 -d > "save/replays/$(jq -r .file_name answer.json)"
 ```
 
+## Ranking settings
+
+The server's runner sets how each game's ranked ratings work, without editing the modules. Players cannot change any of it. The settings are `IKEMEN_RANKING` in Nakama's `runtime.env`, read by `ikemen_ranking.lua`. An entry picks a base (a preset), tunes it, and names the levels and titles players see. Without settings, the server runs classic Elo, shows the plain ratings and gives no titles.
+
+The value is a JSON object: `default`, the entry of every game, and `games`, entries by game ID (as a server profile names it, 1 to 114 bytes).
+
+```json
+{"default": {"preset": "elo_upset_rule",
+             "levels": {"label": "Power level", "start": 9001, "top": 1000000000},
+             "titles": [{"name": "God of Destruction", "top": 10, "min_wins": 100}]},
+ "games": {"my_other_game": {"preset": "classic_elo", "rating": {"k_factor": 24}}}}
+```
+
+In a Nakama settings file, the value goes in single quotes:
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"elo_upset_rule"}}'
+```
+
+A single quote inside the value is written twice, as YAML requires. `Ikemen_GO -server` writes the value from its profile's `ranking` field (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)).
+
+### Presets
+
+| Preset | What it is |
+|---|---|
+| `classic_elo` | The default. Classic, symmetric Elo: start 1000, K 32, scale 400; the loser loses what the winner gains. Plain levels labelled `Rating`. No titles. |
+| `elo_upset_rule` | `classic_elo` with the upset rule (`rating.upset_loss` `"regular"`): the loser of an upset loses at most K / 2 (see [Claims and ratings](#claims-and-ratings)). |
+
+### How settings combine
+
+1. **Preset.** A game entry uses its own `preset`, else the default's, else `classic_elo`.
+2. **Starting point.** A game entry without its own preset starts from the finished default. A game entry with its own preset starts from that preset alone.
+3. **Fields.** `rating` and `levels` merge field by field. `titles` replaces the whole list, and `[]` gives none. Other values replace.
+4. **Levels.** `levels.start` and `levels.top` go together. With neither, levels are the plain ratings.
+
+Two older settings sit under `IKEMEN_RANKING`: `GAME_CONFIG` in `ikemen_rating.lua` (the `rating` fields of a game, edited in the file) and `IKEMEN_LEVELS` (label, start, top and titles, see [Level settings](#level-settings)). The layers, lowest first:
+
+| # | Layer |
+|---|---|
+| 1 | The preset. |
+| 2 | `GAME_CONFIG` in `ikemen_rating.lua`, for the game. |
+| 3 | `IKEMEN_LEVELS`. |
+| 4 | `IKEMEN_RANKING`'s `default`, skipped when the game's entry names its own preset. |
+| 5 | `IKEMEN_RANKING`'s entry for the game. |
+
+When `IKEMEN_RANKING` replaces an `IKEMEN_LEVELS` value with a different one, the log says so.
+
+### Fields
+
+Every field is optional.
+
+| Field | Values | In `classic_elo` |
+|---|---|---|
+| `preset` | `classic_elo`, `elo_upset_rule` | |
+| `rating.system` | `elo` | `elo` |
+| `rating.initial_rating` | 0–10000: a new player's rating | 1000 |
+| `rating.rating_scale` | 100–2000: the Elo scale | 400 |
+| `rating.k_factor` | 1–200: the most one set can move a rating | 32 |
+| `rating.upset_loss` | `elo`: the loser loses what the winner gains. `regular`: the loser of an upset loses at most K / 2. | `elo` |
+| `rating.provisional_sets` | 0–100: a player's first sets, which use `provisional_k_factor` (0: none) | 0 |
+| `rating.provisional_k_factor` | 1–200 | 48 |
+| `rating.floor` | 0 to `initial_rating`: no loss takes a rating below it | none |
+| `rating.max_change` | 1 or more: the most one set adds or takes | none |
+| `levels.label` | 1–32 characters, none of them a control character: the name of the number | `Rating` |
+| `levels.start`, `levels.top` | Both or neither: `start` at least 1, `top` more than `start` and at most 9000000000000000 | none (plain) |
+| `levels.span` | 1–100000: the rating distance from `start` to `top` | 1000 |
+| `titles` | Up to 32 titles, hardest first (see [Titles](#titles)) | `[]` |
+| `upset_margin` | 0–2000: how far below the loser a winner must have been for the set to count in `upset_wins` | 100 |
+
+The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. An invalid title is left out alone. The server logs each problem when it starts, with what it used instead, then one line per game:
+
+```text
+ikemen ranking: IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out
+ikemen ranking: IKEMEN_RANKING: games["hdbz"].rating.k_factor: 500 is more than 200; using 32 (from the preset elo_upset_rule)
+ikemen ranking: default: classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; no titles (IKEMEN_RANKING is not set)
+ikemen ranking: game "hdbz": Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400); levels: Power level 9,001 at rating 1000 to 1,000,000,000 at 2000; titles: "God of Destruction" (top 10 and 100 wins)
+```
+
+`IKEMEN_RATING`, an earlier setting of the upset rule, is no longer read: the log warns when it is set.
+
+### The formulas
+
+For a winner W and a loser L, rated R_W and R_L before the set, who had played g_W and g_L sets:
+
+```text
+expected = 1 / (1 + 10 ^ ((R_L − R_W) / rating_scale))
+K_i      = provisional_k_factor if g_i < provisional_sets, else k_factor
+gain     = K_W × (1 − expected)
+loss     = K_L × (1 − expected)
+the upset rule (upset_loss "regular", R_W < R_L): loss = min(loss, K_L / 2)
+max_change:  gain = min(gain, max_change);  loss = min(loss, max_change)
+R_W' = R_W + gain
+R_L' = R_L − loss, but not below floor (a rating already below the floor does not drop)
+```
+
+With the defaults this is classic Elo: equal players ±16; 1000 beating 1600, +31.02 and −31.02 (the upset rule: −16).
+
+Levels (see [The formula](#the-formula)):
+
+```text
+level = start × (top ÷ start) ^ ((rating − initial_rating) ÷ span)
+plain levels: level = rating − initial_rating + 1000, rounded
+```
+
+### Accomplishment stats
+
+Every settled set updates both players' stats, whatever the settings. So titles added later already have the history behind them. They are kept in the rating record (see [Storage](#storage)):
+
+| Stat | Meaning |
+|---|---|
+| `streak` | Wins in a row; losses in a row as a negative number. |
+| `best_streak` | The longest win streak. |
+| `peak`, `peak_rating` | The highest rating reached. |
+| `upset_wins` | Sets won against a player rated at least `upset_margin` higher. |
+| `best_upset` | The largest rating gap overcome in a set win. |
+| `opponents` | Distinct opponents. The pair object (`ikemen_rating_pairs`) counts each pair once. |
+| `first_set`, `last_set` | When the player's first and latest ranked sets settled (Unix seconds). |
+| `earned` | The keys of the kept titles the player earned. |
+
+Stats start with the first set settled by these modules: an older record has 0, and its rating as its peak.
+
+### Titles
+
+An entry's `titles` are accomplishments players hold while they meet the conditions. For example:
+
+```json
+"titles": [
+  {"name": "God of Destruction", "top": 10, "min_wins": 100},
+  {"name": "Giant Slayer", "min_best_upset": 300, "keep": true},
+  {"name": "Veteran", "min_sets": 200, "min_opponents": 25, "keep": true},
+  {"name": "Regular", "min_sets": 30, "max_idle_days": 14}
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | The title as players see it: 1 to 32 characters, none of them a control character. Required. |
+| `key` | `a-z`, `0-9` and `_`, 1 to 24 characters, one per title of the entry. By default the name in lower case, with each run of other characters turned into `_` ("God of Destruction": `god_of_destruction`). Kept titles are stored by key, so a renamed title stays earned. |
+| `description` | Up to 96 characters, for a list of the game's titles. |
+| `top` | Leaderboard rank `top` or better (1–1000). |
+| `min_wins` | Ranked sets won. |
+| `min_sets` | Ranked sets played. |
+| `min_level` | The current level. |
+| `min_peak_level` | The level of the player's peak rating. |
+| `min_streak` | The current win streak. |
+| `min_best_streak` | The best win streak. |
+| `min_upsets` | `upset_wins`. |
+| `min_best_upset` | `best_upset`, in rating points. |
+| `min_opponents` | Distinct opponents. |
+| `min_win_rate` | Percent (0–100) of sets won. The title must also have `min_sets` of at least 1. |
+| `max_idle_days` | The latest ranked set settled within this many days (1–3650). |
+| `keep` | `true`: once the player meets the conditions (when a set settles, or when the game asks for their rating), the title is theirs for good. A kept title cannot use `top`, `min_level`, `min_streak` or `max_idle_days`, which can stop holding. |
+| `hidden` | `true`: left out of lists of the game's titles for players who do not hold it. |
+
+- A title needs at least one condition. All its conditions must hold.
+- A player holds every title whose conditions they meet, and every kept title they earned that is still in the list.
+- The title shown (`title` in the answers) is the first title of the list the player holds. So the list goes from the hardest title to the easiest.
+- Titles are worked out each time an answer carries one. A player who drops to 11th loses a top-ten title at once. Changing the settings changes everyone's titles at the next answer.
+- The rank is read only when a title of the game uses `top`.
+- Nakama gives every leaderboard entry a rank of its own, even when two players have the same rating: of two players tied for 10th, exactly one is 10th. A top-ten player with too few wins leaves the place empty: it does not pass to the 11th.
+
+### Examples
+
+**Nothing set** is the same as `{"default":{"preset":"classic_elo"}}`.
+
+**HDBZ** (Power level 9,001 for a new player, into the billions, the upset rule, and "God of Destruction" for the top ten with 100 or more ranked set wins):
+
+```json
+{"default": {"preset": "elo_upset_rule",
+  "levels": {"label": "Power level", "start": 9001, "top": 1000000000},
+  "titles": [{"name": "God of Destruction", "top": 10, "min_wins": 100}]}}
+```
+
+1000 beating 1600 gives +31.02 and −16. A new player is at Power level 9,001; 1016 is 10,840 and 984 is 7,474. The same setup in the older form, `IKEMEN_LEVELS` with the levels and titles plus `IKEMEN_RANKING={"default":{"preset":"elo_upset_rule"}}`, gives the same numbers and titles.
+
+**A tuned Elo with accomplishment titles:**
+
+```json
+{"default": {"preset": "classic_elo",
+  "rating": {"k_factor": 24, "provisional_sets": 10, "provisional_k_factor": 48, "floor": 700, "max_change": 40},
+  "titles": [{"name": "Champion", "top": 1},
+             {"name": "Unstoppable", "min_best_streak": 10, "keep": true},
+             {"name": "Giant Slayer", "min_best_upset": 300, "keep": true},
+             {"name": "Veteran", "min_sets": 200, "min_opponents": 25, "keep": true},
+             {"name": "Regular", "min_sets": 30, "max_idle_days": 14}]}}
+```
+
+**Different settings per game:**
+
+```json
+{"default": {"preset": "classic_elo"},
+ "games": {"my_game": {"preset": "elo_upset_rule", "titles": [{"name": "Veteran", "min_sets": 200, "keep": true}]}}}
+```
+
+### Checking settings
+
+`Ikemen_GO -server-check-ranking <file>` checks settings before a restart, with the server modules' own validator. The file can be a server profile, a JSON file with an `IKEMEN_RANKING` value (or one entry, taken as the default), or a Nakama settings file (`.yml`) with `runtime.env` lines. It prints the lines Nakama would log, and exits with 1 when there are problems (2 when it cannot check). It uses the modules of the profile (`-server-config`, `save/server.json` by default), or `nakama/modules`.
+
+```text
+Ikemen_GO -server-check-ranking ranking.yml
+```
+
+### What changing settings does
+
+- Nakama reads `runtime.env` when it starts, so a change takes a restart.
+- Ratings are never worked out again from past sets. K, the upset rule, the provisional settings, the floor and `max_change` change only the sets settled after the restart.
+- Levels, labels and titles are worked out when an answer is made, so they change at once, for everyone.
+- `initial_rating` and `rating_scale` change what a stored rating means, and so does a change of system. On a server with stored ratings, change them together with a reset of the game's ranked data. Stop the server, then in its database (`psql`, or `cockroach sql`), for the game `my_game`:
+
+  ```sql
+  DELETE FROM storage WHERE collection = 'ikemen_rating' AND key = 'my_game';
+  DELETE FROM storage WHERE collection = 'ikemen_rating_pairs' AND value->>'game' = 'my_game';
+  DELETE FROM leaderboard_record WHERE leaderboard_id = 'ikemen_rating.my_game';
+  ```
+
+  Then start it. Every player starts again at the initial rating. The sets' records stay, for the moderators.
+- Older modules (from before `ikemen_ranking.lua`) read only `rating`, `wins`, `losses` and `games`, and drop the stats at a player's next set. Back up the database before going back to them.
+- Clients of every version keep working: the answers only gain fields.
+
 ## Levels
 
-Each player keeps an ordinary Elo rating per game (see [Claims and ratings](#claims-and-ratings)): it starts at 1000, the matchmaker pairs ranked players by it, and each ranked set changes it, by 16 between two players of the same rating. What players see is a level computed from it, which each server's creator sets: for example, a community where every new player has a power level of 9,001 and the best players reach the billions. Without settings, the level is the Elo rating itself, labelled `Rating`, as servers showed before.
+Each player keeps an ordinary Elo rating per game (see [Claims and ratings](#claims-and-ratings)): it starts at 1000, the matchmaker pairs ranked players by it, and each ranked set changes it, by 16 between two players of the same rating. What players see is a level computed from it, which each server's creator sets: for example, a community where every new player has a power level of 9,001 and the best players reach the billions. Without settings, the level is the Elo rating itself, labelled `Rating`, as servers showed before. The levels are part of the ranking settings (`levels` in `IKEMEN_RANKING`, see [Ranking settings](#ranking-settings)); `IKEMEN_LEVELS` below is the older way to set them, still read under `IKEMEN_RANKING`.
 
 ### The formula
 
@@ -745,7 +935,7 @@ Each player keeps an ordinary Elo rating per game (see [Claims and ratings](#cla
 level = start × (top ÷ start) ^ ((Elo − 1000) ÷ 1000)
 ```
 
-`start` is the level of a new player, whose rating is 1000 (with another starting rating in `GAME_CONFIG`, the formula measures from that one), and `top` the level of a player 1000 Elo above a new one, which in a large community is the very top. Each step of Elo multiplies the level by the same factor, so a level is always positive, however low the rating. Levels are rounded to whole numbers, at least 1 and at most 9,000,000,000,000,000: up to there, the server's numbers (64-bit floating point) hold every whole number exactly. The settings only map ratings to levels: changing them changes every player's level at once, and no stored rating.
+`start` is the level of a new player, whose rating is 1000 (with another `rating.initial_rating`, the formula measures from that one), and `top` the level of a player 1000 Elo above a new one (`levels.span` in `IKEMEN_RANKING` changes that distance), which in a large community is the very top. Each step of Elo multiplies the level by the same factor, so a level is always positive, however low the rating. Levels are rounded to whole numbers, at least 1 and at most 9,000,000,000,000,000: up to there, the server's numbers (64-bit floating point) hold every whole number exactly. The settings only map ratings to levels: changing them changes every player's level at once, and no stored rating.
 
 With `start` 9001 and `top` 1,000,000,000:
 
@@ -763,7 +953,7 @@ With `start` 9001 and `top` 1,000,000,000:
 
 ### Level settings
 
-The levels are set by `IKEMEN_LEVELS`, a runtime environment value like the [ranked settings](#ranked-settings), whose value is a JSON object:
+`IKEMEN_RANKING`'s `levels` set the levels (see [Ranking settings](#ranking-settings)). The older `IKEMEN_LEVELS`, a runtime environment value like the [ranked settings](#ranked-settings), still works: it is a layer under `IKEMEN_RANKING`, which wins where both set a value. Its value is a JSON object:
 
 ```json
 {
@@ -781,7 +971,7 @@ The levels are set by `IKEMEN_LEVELS`, a runtime environment value like the [ran
 | `games` | Entries of their own, by game ID: the `game` of the game's server profile (see [Shipped client server profiles](#shipped-client-server-profiles)), which the game sends in its tickets. A game ID has 1 to 114 bytes, so that the game's leaderboard ID (see [Leaderboards](#leaderboards)) fits in Nakama's 128. |
 | `start`, `top` | Both, or neither. `start` is a number of at least 1, `top` a number more than `start` and at most 9000000000000000. A game's entry without them takes the default's. |
 | `label` | The name of the number, as players see it before the level: 1 to 32 characters, none of them a control character (surrounding spaces are removed). A game's entry without one takes the default's, and the default's is `Rating`. |
-| `titles` | Titles players hold while they rank high on the game's leaderboard (see [Titles](#titles)): a list of up to 16 `{"name", "top", "min_wins"}` objects. A game's entry without titles takes the default's; `"titles": []` gives it none. |
+| `titles` | Titles players hold while they rank high on the game's leaderboard (see [Titles in IKEMEN_LEVELS](#titles-in-ikemen_levels)): a list of up to 16 `{"name", "top", "min_wins"}` objects. A game's entry without titles takes the default's; `"titles": []` gives it none. |
 
 Each field is optional, and any other field is an error. In Nakama's YAML configuration file, the value goes in single quotes:
 
@@ -805,28 +995,16 @@ A value that is not valid is logged as an error, with what is wrong, and the ser
 ikemen levels: IKEMEN_LEVELS is not valid (default: top must be more than start): levels are the plain Elo ratings, labelled "Rating", for every game
 ```
 
-### Titles
+### Titles in IKEMEN_LEVELS
 
-An entry's `titles` name titles for the best players. A player holds a title while their rank on the game's leaderboard (see [Leaderboards](#leaderboards)) is `top` or better **and** they have won at least `min_wins` ranked sets. For example, the top ten players with 100 or more ranked set wins are each a "God of Destruction":
+An `IKEMEN_LEVELS` entry's `titles` name titles for the best players, in the first form titles had: `{"name", "top", "min_wins"}`. A player holds one while their leaderboard rank is `top` or better **and** they have won at least `min_wins` ranked sets (`min_wins` 0 when left out; `top` a whole number from 1 to 1000, required here). These are the same titles as in `IKEMEN_RANKING` (see [Titles](#titles)), with the same meaning; `IKEMEN_RANKING`'s `titles`, when set, replace them.
 
 ```json
 {"default": {"start": 9001, "top": 1000000000, "label": "Power level",
              "titles": [{"name": "God of Destruction", "top": 10, "min_wins": 100}]}}
 ```
 
-A player ranked 3rd with 99 wins does not hold it, nor does a player with 500 wins ranked 11th; the 10th player with exactly 100 wins does. Both conditions are read literally: a top-ten player with too few wins leaves the place empty, it does not pass to the 11th.
-
-| Field | Meaning |
-|---|---|
-| `name` | The title as players see it: 1 to 32 characters, none of them a control character (surrounding spaces are removed). |
-| `top` | A whole number from 1 to 1000: the lowest leaderboard rank that holds the title. |
-| `min_wins` | A whole number of at least 0 (0 when left out): the ranked sets the player must have won (the `wins` of their rating, sets and not matches). |
-
-A player holds the first title of the list whose `top` and `min_wins` they meet, so a list of several goes from the hardest to the easiest (`[{"name": "God of Destruction", "top": 10, "min_wins": 100}, {"name": "Super Elite", "top": 100}]`). Nakama gives every leaderboard entry a rank of its own, even when two players have the same rating: the ranks follow the score (the rating), then the subscore (the sets won), then Nakama's own order, so of two players tied for 10th place exactly one is 10th.
-
-Titles are worked out each time an answer carries one, from the player's rank and wins at that moment, and are never stored: a player who drops to 11th loses the title at once, the next answer about the new 10th player gives it to them, and changing the settings changes everyone's titles. A server whose levels have no titles reads no ranks for them.
-
-Titles that are not valid only cost their entry its titles, not its levels: the server logs an error and starts with the levels and without those titles.
+Any other field of a title is an error here. Titles that are not valid only cost their entry its titles, not its levels: the server logs an error and starts with the levels and without those titles.
 
 ```text
 ikemen levels: IKEMEN_LEVELS has titles that are not valid (default: titles[1]: top must be a whole number from 1 to 1000): that entry has no titles
@@ -838,17 +1016,17 @@ The line about the settings names the titles in effect: `levels are start 9001, 
 
 The server writes each level as text too (`level_text`), with thousands separators (`9,001`), so that every client shows the same text; levels reach billions and more, past what a 32-bit integer holds, and a client that reads them as numbers needs 64-bit ones. IKEMEN GO shows the player's level (and title) while it searches for a ranked match, and the set's result after each ranked set (see [The screen after a ranked set](#the-screen-after-a-ranked-set)). Each game's leaderboard lists the players by rating, with their levels and titles, for the game's RANKINGS screen (see [Rankings](#rankings)) and for a launcher to show (Nakama Matchmaker's does).
 
-Every answer below that carries a player's level also carries `title`, the title the player holds (see [Titles](#titles)), on a server whose levels have titles; it is left out when the player holds none.
+Every answer below that carries a player's level also carries `title`, the title the player holds (see [Titles](#titles)), on a server whose settings give the game titles; it is left out when the player holds none.
 
 These answers carry the levels:
 
-- **`ikemen_get_rating`** `{game}` → `{rating, games, wins, losses, level, level_text, label, title}`: the caller's Elo `rating`, the ranked sets they played, won and lost, their `level` as a number and as text, and the `label` of the game's number. A player without a rating has the rating new players start with. When the caller has played a ranked set and their leaderboard entry is missing or older than their rating (a rating from before the leaderboards, or a write that failed), it writes the entry. A payload without `game` is refused with code 3.
-- The answer to a claim, once the set is settled, with the caller's level before and after the set (see [Claims and ratings](#claims-and-ratings)), and `title`, the caller's title now. The answer to the claim that settled the set also has `title_before` and `title` in its `result`, as the notification has them.
+- **`ikemen_get_rating`** `{game}` → `{rating, games, wins, losses, level, level_text, label, title, system, rank_by, stats, titles_held}`: the caller's Elo `rating`, the ranked sets they played, won and lost, their `level` as a number and as text, and the `label` of the game's number. `system` is `elo` and `rank_by` `rating`. `stats` is `{streak, best_streak, peak_level, peak_level_text, upset_wins, best_upset, opponents, last_set}` (see [Accomplishment stats](#accomplishment-stats); `best_upset` rounded, `last_set` left out before the first set). `titles_held` lists every title the caller holds, in list order, on a server whose settings give the game titles. A player without a rating has the rating new players start with. It stores the kept titles the caller meets and has not earned yet (titles added to the settings later). When the caller has played a ranked set and their leaderboard entry is missing or older than their rating (a rating from before the leaderboards, a write that failed, or the first version's metadata), it writes the entry. A payload without `game` is refused with code 3.
+- The answer to a claim, once the set is settled, with the caller's level before and after the set (see [Claims and ratings](#claims-and-ratings)), and `title`, the caller's title now. The answer to the claim that settled the set also has `title_before` and `title` in its `result`, as the notification has them. A `result` has `titles_earned` too when the set earned the caller kept titles.
 - The moderators' list of sets, with each player's current level, and their levels before and after a settled set (see [Moderator RPCs](#moderator-rpcs)).
 
 ### Leaderboards
 
-Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, created when the game's first ranked set settles. It is authoritative: only the server writes it, and Nakama refuses players' writes and deletes (code 7). A player's record has their rating times 1000, rounded to a whole number (at least 0), as its score and the sets they won as its subscore, highest score first, so that the order follows the levels, which come from the exact rating; its metadata holds the rating itself, `wins`, `losses` and `games`. When a set settles, the server writes both players' records. A player whose rating dates from before the leaderboards appears after their next set, or when their game next asks for their rating (`ikemen_get_rating`, which IKEMEN GO calls when the player queues for a ranked match). Levels are computed when the leaderboard is read.
+Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, created when the game's first ranked set settles. It is authoritative: only the server writes it, and Nakama refuses players' writes and deletes (code 7). A player's record has their rating times 1000, rounded to a whole number (at least 0), as its score and the sets they won as its subscore, highest score first, so that the order follows the levels, which come from the exact rating; its metadata (`v` 2) holds the rating itself, `wins`, `losses`, `games` and the stats (`peak`, `streak`, `best_streak`, `upset_wins`, `best_upset`, `opponents`, `last_set`, and `earned` when the player has kept titles), so the rows' titles need no other read. When a set settles, the server writes both players' records. A player whose rating dates from before the leaderboards appears after their next set, or when their game next asks for their rating (`ikemen_get_rating`, which IKEMEN GO calls when the player queues for a ranked match); the same call rewrites an entry with the first version's metadata. Levels and titles are computed when the leaderboard is read.
 
 **`ikemen_leaderboard`** `{game, limit, cursor}` → `{label, records, cursor, mine}`
 
@@ -876,7 +1054,7 @@ When a set settles, by its players' claims or by a moderator, the server sends e
 
 | Subject | Code | Content |
 |---|---|---|
-| `ikemen_ranked_settled` | 4101 | `match_id` (the set ID), `session` (the session's match ID), `set` (its number in the session), `game`, `won` (whether this player won the set), `settled_by` (`players` or `moderator`), `label`, `rating_before`, `rating`, `level_before`, `level_before_text`, `level`, `level_text`, `change` (`level` − `level_before`), `change_text` (with its sign: `+1,839`, `-1,527`, `+0`), `wins` and `losses` (the player's sets, this one included), and on a server with titles `title_before` and `title`: the title the player held just before the set's leaderboard entries were written, and the one they hold after (each left out when none). A `title` that differs from `title_before` is newly earned; IKEMEN GO shows "New title: God of Destruction!". |
+| `ikemen_ranked_settled` | 4101 | `match_id` (the set ID), `session` (the session's match ID), `set` (its number in the session), `game`, `won` (whether this player won the set), `settled_by` (`players` or `moderator`), `label`, `rating_before`, `rating`, `level_before`, `level_before_text`, `level`, `level_text`, `change` (`level` − `level_before`), `change_text` (with its sign: `+1,839`, `-1,527`, `+0`), `wins` and `losses` (the player's sets, this one included), and on a server with titles `title_before` and `title`: the title the player held just before the set's leaderboard entries were written, and the one they hold after (each left out when none). A `title` that differs from `title_before` is newly earned; IKEMEN GO shows "New title: God of Destruction!". `titles_earned` (only when there are any): the names of the kept titles this set earned the player. |
 | `ikemen_ranked_disputed` | 4102 | `match_id`, `session`, `set`, `game` and `reason`: `claims_disagree` or `replay_hash_disagree` (the claims disagree), or `claim_timeout` (the second claim did not come in time, which the server finds when it next reads the set, see [Claims and ratings](#claims-and-ratings)). |
 
 For example, the winner of a first set between two new players, on a server with the settings above:
@@ -1205,14 +1383,15 @@ Commands (`nakama.lobbySend(kind, fields)`):
 
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step. The runtime entrypoint is `nakama/modules/main.lua`. Install all twelve files into Nakama's runtime module path:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step. The runtime entrypoint is `nakama/modules/main.lua`. Install all thirteen files into Nakama's runtime module path:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings) and appends the mutual Elo window of the player's matching scope to the query (see [Ranked matching scope](#ranked-matching-scope)). It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
 - `ikemen_session.lua` — Nakama coordination match for matched players, signaling, and replay chunks; it does not simulate the fight. In a ranked session it records the next sets, notes a player who leaves before a set is decided, and keeps both players' replay streams, which it stores for moderators. It makes its two players' relay (`ikemen_relay.lua`).
 - `ikemen_lobby.lua` — authoritative lobbies of up to 8 members (see [Lobbies](#lobbies)): membership, settings, ready states, pairing and tournament scheduling, results, chat, room IDs, connection types and direct round trips, and the relay of the match being played to its spectators, with the catch-up for late ones; it delivers P2P signals only to the member they name, and makes the relay of the pairing playing now (`ikemen_relay.lua`). Its RPCs are `ikemen_lobby_create` (`{settings, game, build}` → `{match_id, code}`) and `ikemen_lobby_find` (`{code}` → `{match_id, code}`). Room IDs are stored as system-owned objects in the `ikemen_lobby_codes` collection and deleted when the lobby ends.
-- `ikemen_rating.lua` — per-game Elo storage, with the server's rating settings from `IKEMEN_RATING` (see [Rating settings](#rating-settings)), and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label}`) reads the caller's rating, and `ikemen_leaderboard` a game's leaderboard (see [Levels](#levels)).
-- `ikemen_levels.lua` — the levels players see for their ratings, from `IKEMEN_LEVELS` (see [Levels](#levels)), used by the rating module; it registers nothing itself, and logs the levels in effect when the server starts, with the ranked rules (Nakama runs only one `run_once` function per server); it keeps that function's context, with which the rating module logs its settings when it loads.
+- `ikemen_rating.lua` — per-game Elo storage, with each player's accomplishment stats and the pair objects, by the server's ranking settings (see [Ranking settings](#ranking-settings)), and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label, title, system, rank_by, stats, titles_held}`) reads the caller's rating, and `ikemen_leaderboard` a game's leaderboard (see [Levels](#levels)).
+- `ikemen_ranking.lua` — the ranking settings, from `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)): presets, the merging of the layers, the validator, the Elo maths, the levels, the stats and the titles, used by the rating module; it registers nothing itself.
+- `ikemen_levels.lua` — the older level settings, from `IKEMEN_LEVELS` (see [Levels](#levels)), a layer under `IKEMEN_RANKING`, and the level texts; it registers nothing itself, and logs the levels in effect when the server starts, with the ranked rules (Nakama runs only one `run_once` function per server); it keeps that function's context, with which the rating module logs the ranking settings when it loads.
 - `ikemen_match_rules.lua` — the server's ranked rules, from `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)), and the rules lobbies keep, used by the matchmaker and the lobby module; it registers nothing itself.
 - `ikemen_ranked.lua` — the ranked sets' records and their replays, shared by the modules above and the next one; it registers nothing itself.
 - `ikemen_moderation.lua` — the moderator RPCs `ikemen_ranked_list`, `ikemen_ranked_replay` and `ikemen_ranked_settle`, called with the runtime HTTP key (see [Moderator RPCs](#moderator-rpcs)).
@@ -1226,7 +1405,7 @@ The matchmaker reads Elo from server-side storage. The client-supplied `elo` fie
 
 Ratings change only when both players of a recorded ranked set claim the same winner, or a moderator settles the set. It is not an anti-cheat system. Settlement writes a system-owned `ikemen_settlement/<set ID>` marker with version `"*"` (insert-if-absent) in the same storage transaction as both rating updates and the set's record, so retries and simultaneous claims settle a set once.
 
-Nakama lets every signed-in player write and delete storage objects of their own, in any collection, through its storage API. The ranked records are system-owned and the modules read only those, so a player's own objects in their collections change nothing. A player's rating, though, is the player's own object (which only the server writes): on a server that does not refuse players' storage writes, a player who has no rating yet for a game could write one, which the game's leaderboard would then show. The leaderboards themselves are authoritative: Nakama refuses players' writes to them. Nakama Matchmaker's community module refuses players' writes and deletes in every `ikemen_` collection; a server that runs these modules without it needs such a before-hook on `WriteStorageObjects` and `DeleteStorageObjects` (Nakama keeps one before-hook per API, so only one module can register each).
+Nakama lets every signed-in player write and delete storage objects of their own, in any collection, through its storage API. The ranked records are system-owned and the modules read only those, so a player's own objects in their collections change nothing. A player's rating, though, is the player's own object (which only the server writes): on a server that does not refuse players' storage writes, a player who has no rating yet for a game could write one (with stats and kept titles), which the game's leaderboard would then show. The leaderboards themselves are authoritative: Nakama refuses players' writes to them. Nakama Matchmaker's community module refuses players' writes and deletes in every `ikemen_` collection; a server that runs these modules without it needs such a before-hook on `WriteStorageObjects` and `DeleteStorageObjects` (Nakama keeps one before-hook per API, so only one module can register each).
 
 ### Required Nakama settings
 
@@ -1236,7 +1415,7 @@ Nakama lets every signed-in player write and delete storage objects of their own
 | `matchmaker.rev_precision` | `true` (optional) | Makes Nakama check both tickets' queries. The modules no longer need it: every ranked ticket's query checks both Elo windows (see [Ranked matching scope](#ranked-matching-scope)), and the quick match rules keep each other away either way. |
 | `runtime.http_key` | A secret of the server's own | The moderator RPCs accept calls made with it (see [Moderator RPCs](#moderator-rpcs)); Nakama's default, `defaulthttpkey`, is public. |
 
-The ranked sets' rules, time limits and replay retention are runtime environment values (see [Ranked settings](#ranked-settings)), and so are the levels (see [Level settings](#level-settings)).
+The ranked sets' rules, time limits and replay retention are runtime environment values (see [Ranked settings](#ranked-settings)), and so are the ranking settings (see [Ranking settings](#ranking-settings)).
 
 The client refreshes its session token before HTTP calls, so the 60-second default `session.token_expiry_sec` is supported. The session and lobby handlers end when their last member leaves, and after 60 seconds when nobody joins them.
 
@@ -1273,7 +1452,7 @@ Implemented in this tree:
 - Ranked/unranked matchmaker tickets.
 - Automatic join of the Nakama coordination match after matchmaking.
 - Ranked sets: the server records each set of a ranked session, accepts one claim of its winner from each of its two players, changes the ratings once per set when the claims agree, and keeps both players' replays of the set for its moderators, who list the sets, export and watch the replays, and settle or void sets (see [Ranked sets](#ranked-sets)).
-- Levels for the ratings, set per server and per game (`IKEMEN_LEVELS`), a leaderboard per game, and a notification of each ranked set's result, which the game shows while it searches for a ranked match and after each set (see [Levels](#levels)).
+- Ranking settings per server and per game (`IKEMEN_RANKING`: Elo presets and tuning, levels, accomplishment stats and titles), a leaderboard per game, and a notification of each ranked set's result, which the game shows while it searches for a ranked match and after each set (see [Levels](#levels)).
 - The screen after a ranked set, which waits for the set's result in both games and ends on the same frame in both (the ready bit), and claims sent again until their answer is final, kept in `save/ranked_pending.json` across restarts (see [The screen after a ranked set](#the-screen-after-a-ranked-set) and [Claims sent again](#claims-sent-again)).
 - Online play through Nakama with rollback netcode always (see [Netcode](#netcode)).
 - Authoritative lobby creation/listing and up-to-8 lobby state.
@@ -1356,7 +1535,9 @@ Ikemen_GO -server -server-config save/server.json
 | `mfa_key` | `mfa.storage_encryption_key`, and the console's | A random key. |
 | `nakama_modules` | `runtime.path` | `nakama/modules`, this fork's server modules; a relative path starts in Nakama's working directory (`working_dir`, or the game's folder). |
 | `ranked_best_of`, `ranked_switch_sides`, `winner_keeps_selection`, `ranked_rules` | `runtime.env` `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)) | The set length (3, the wizard asks), side switching and winner-keeps-selection, and `ranked_rules`: an object with the match rules (`rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`, each optional, the built-in value when left out; the wizard asks for `rounds` and `time`, 0 leaving them out). Values out of range are clamped when the profile loads. |
-| `ranked_upset_rule` | `runtime.env` `IKEMEN_RATING` (see [Rating settings](#rating-settings)) | `true` turns on the upset rule for every game: `IKEMEN_RATING={"default":{"upset_loss":"regular"}}` (the wizard asks). `false`, the default, writes no `IKEMEN_RATING`: classic Elo, unless your own Nakama configuration file sets it. |
+| `ranking` | `runtime.env` `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)) | The ranking settings: one entry, such as `{"preset": "elo_upset_rule"}`, for every game, or a whole value, `{"default": ..., "games": {...}}`. The wizard asks for the preset (`classic_elo` or `elo_upset_rule`), keeping the entry's other fields; titles and tuning are edited in the profile. Left out: no `IKEMEN_RANKING`, so classic Elo, unless your own Nakama configuration file sets it. |
+
+`-server` checks the profile's `ranking` with the modules' own validator before it starts Nakama, and prints each game's settings and any problem (problems are warnings: the server still starts, leaving out what is wrong). `Ikemen_GO -server-check-ranking [file]` runs the same check alone, on the profile or on another file (see [Checking settings](#checking-settings)).
 
 `-server` launches the configured Nakama executable as a child process, forwards its stdout/stderr, and can append to a configured log file (mode 600). It hands Nakama the settings above in a file of its own, `save/server-nakama.yml`, and the profile's database (`database_dsn`), whose address holds the database's password, in another, `save/server-nakama-database.yml`, which it removes when the profile names no database. It writes both each time it starts Nakama, with mode 600, so the secrets and the database's password stay off Nakama's command line, which other programs on the computer can read, and out of the command line `-server` prints. Nakama reads `save/server-nakama.yml` first, then the Nakama configuration file of your own that `nakama_config` names, if it exists, which overrides it, and the database file last, which overrides both. The profile's ports, server key and bind address come as command-line flags, which override all three, and `extra_args` come last.
 
