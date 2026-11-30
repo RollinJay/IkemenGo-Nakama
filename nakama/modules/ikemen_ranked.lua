@@ -329,6 +329,11 @@ function M.public_set(value)
             if tonumber(kept.weight) ~= nil then
                 result.weight = tonumber(kept.weight)
             end
+            -- Ladder points before and after the set.
+            if tonumber(kept.points) ~= nil and tonumber(kept.points_before) ~= nil then
+                result.points_before = tonumber(kept.points_before)
+                result.points = tonumber(kept.points)
+            end
         end
         local c = value.claims[p.user_id]
         if type(c) == "table" then

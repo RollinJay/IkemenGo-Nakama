@@ -373,7 +373,7 @@ check(#ranking.resolve(ctx_of("x"), "off").titles == 0, "off has no tier for min
 		`IKEMEN_RANKING: games["apex"].tiers: list[1] ("A"): the first tier is the floor: it cannot have top; the tiers are left out`,
 		`IKEMEN_RANKING: games["apexmid"].tiers: list[4] ("G"): a tier without top comes after a tier with top: apex tiers come last; the tiers are left out`,
 		`IKEMEN_RANKING: games["floor"].tiers: list[1] ("A"): the first tier is the floor: it has no min; the tiers are left out`,
-		`IKEMEN_RANKING: games["preset"].tiers: preset: "wood" is not one of metals; the tiers are left out`,
+		`IKEMEN_RANKING: games["preset"].tiers: preset: "wood" is not one of metals, metals_points; the tiers are left out`,
 		`ikemen ranking: default: titles[2] ("Typo"): min_tier "gld" names no tier of this game; that title is left out`,
 		`ikemen ranking: game "level": tiers: "B" has min 0.2, which is not a level (1 to 9,000,000,000,000,000); no tiers`,
 		`ikemen ranking: game "off": titles[1] ("Gold"): min_tier "gold" names no tier of this game; that title is left out`,

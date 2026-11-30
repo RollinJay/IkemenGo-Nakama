@@ -652,7 +652,7 @@ func rankingEnv(c IkemenServerConfig) string {
 }
 
 // rankingPresets are the presets of ikemen_ranking.lua the wizard offers.
-var rankingPresets = []string{"classic_elo", "elo_upset_rule", "glicko2"}
+var rankingPresets = []string{"classic_elo", "elo_upset_rule", "glicko2", "ladder_points"}
 
 // rankingPreset is the preset a profile's ranking names for every game
 // (the entry's, or the default's), "" when none.
@@ -707,7 +707,7 @@ func promptRankingPreset(in *bufio.Reader, out io.Writer, raw json.RawMessage) (
 		shown = "classic_elo"
 	}
 	for {
-		answer, err := promptLine(in, out, "Ranking preset ("+strings.Join(rankingPresets, ", ")+"; the upset rule: the favourite loses at most a regular loss, and ratings slowly rise; glicko2: new players move fast, 5 placement sets, repeat opponents count less)", shown)
+		answer, err := promptLine(in, out, "Ranking preset ("+strings.Join(rankingPresets, ", ")+"; the upset rule: the favourite loses at most a regular loss, and ratings slowly rise; glicko2: new players move fast, 5 placement sets, repeat opponents count less; ladder_points: ranked by points, 20 a win and 10 a loss, metal tiers, matched by a hidden Elo)", shown)
 		if err != nil {
 			return raw, err
 		}

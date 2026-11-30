@@ -18,7 +18,8 @@ local levels = require("ikemen_levels")
 --    "placement": {"sets": 5},
 --    "upset_margin": 100,
 --    "matching": {"near_range": 200},
---    "repeat": {"free_sets": 3}}
+--    "repeat": {"free_sets": 3},
+--    "points": {"win": 20, "loss": 10}}
 --
 -- How a game's settings are made, lowest layer first:
 --   1. the preset: the game entry's own, else default's, else classic_elo;
@@ -26,9 +27,10 @@ local levels = require("ikemen_levels")
 --   3. IKEMEN_LEVELS (ikemen_levels.lua): the label, start, top and titles;
 --   4. IKEMEN_RANKING's default, unless the game entry names its own preset;
 --   5. IKEMEN_RANKING's entry for the game.
--- Objects (rating, levels, placement, leaderboard, matching, repeat) merge
--- field by field; titles and tiers replace whole ([] gives no titles,
--- false no tiers); levels.start and levels.top go together. The
+-- Objects (rating, points, levels, placement, leaderboard, matching,
+-- repeat) merge field by field; titles and tiers replace whole ([] gives
+-- no titles, false no tiers; "points": false gives no points);
+-- levels.start and levels.top go together. The
 -- matchmaker's GAME_CONFIG (ikemen_matchmaker.lua) goes to matching, in
 -- layer 2 too.
 --
@@ -38,7 +40,7 @@ local levels = require("ikemen_levels")
 -- server also logs one line per game with the settings in effect.
 --
 -- This module registers nothing. It holds the settings, the Elo and
--- Glicko-2 maths, the repeat-opponent weight, the score players are ranked
+-- Glicko-2 maths, ladder points, the repeat-opponent weight, the score players are ranked
 -- by and the levels made from it, who is listed on the leaderboard, the
 -- players' accomplishment stats, the tiers (skill classes with divisions,
 -- kept with hysteresis), placement and the titles. ikemen_rating.lua
@@ -83,10 +85,24 @@ local function copy(v)
     return out
 end
 
-M.PRESET_ORDER = { "classic_elo", "elo_upset_rule", "glicko2" }
+M.PRESET_ORDER = { "classic_elo", "elo_upset_rule", "glicko2", "ladder_points" }
 
 -- The levels' label under rank_by conservative when nobody sets one.
 M.SCORE_LABEL = "Score"
+-- The levels' label under rank_by points when nobody sets one.
+M.POINTS_LABEL = "LP"
+
+-- Ladder points: the values of a points object, for the fields an entry's
+-- points object does not give. Points are tracked only in a game whose
+-- settings have a points object.
+M.POINTS_DEFAULTS = {
+    start = 0,
+    win = 20,
+    loss = 10,
+    upset_bonus_per_100 = 2,
+    upset_bonus_max = 10,
+    floor = 0,
+}
 
 M.PRESETS = {
     -- Classic, symmetric Elo: the loser loses what the winner gains. The
@@ -130,16 +146,31 @@ M.PRESETS.glicko2.rating.system = "glicko2"
 M.PRESETS.glicko2.placement.sets = 5
 M.PRESETS.glicko2.matching.widen_by_rd = true
 M.PRESETS.glicko2["repeat"].free_sets = 3
+-- Ladder points: players are ranked, levelled and tiered by points (20 a
+-- win, 10 a loss, a bonus for beating a higher rating, never below 0, and
+-- never below the first threshold of the best metal tier reached), while
+-- matching keeps using a hidden classic Elo rating, so losing points on
+-- purpose buys no easier opponents. Three placement sets, listed
+-- meanwhile; repeat sets against one opponent count less after three a
+-- day.
+M.PRESETS.ladder_points = copy(M.PRESETS.classic_elo)
+M.PRESETS.ladder_points.points = copy(M.POINTS_DEFAULTS)
+M.PRESETS.ladder_points.rank_by = "points"
+M.PRESETS.ladder_points.levels.label = M.POINTS_LABEL
+M.PRESETS.ladder_points.placement.sets = 3
+M.PRESETS.ladder_points.placement.hidden = false
+M.PRESETS.ladder_points["repeat"].free_sets = 3
 
 M.PRESET_NAMES = {
     classic_elo = "classic Elo",
     elo_upset_rule = "Elo with the upset rule",
     glicko2 = "Glicko-2",
+    ladder_points = "ladder points",
 }
 
 -- Tier presets: "tiers": {"preset": "metals"}. The tiers object's own
 -- fields replace the preset's.
-M.TIER_PRESET_ORDER = { "metals" }
+M.TIER_PRESET_ORDER = { "metals", "metals_points" }
 M.TIER_PRESETS = {
     -- For scores on the rating scale that starts at 1000: Silver divisions
     -- are 33.3 points wide (about two wins); a new player starts in Silver
@@ -159,6 +190,23 @@ M.TIER_PRESETS = {
             { key = "master", name = "Master", min = 1475 },
         },
     },
+    -- For rank_by points: no buffer and no protected sets (points move in
+    -- whole steps), and a tier reached is kept, so a Gold player never
+    -- drops below Gold III, nor below 300 points.
+    metals_points = {
+        by = "score",
+        divisions = 3,
+        demotion_buffer = 0,
+        promotion_protect_sets = 0,
+        tier_floor = true,
+        list = {
+            { key = "bronze", name = "Bronze" },
+            { key = "silver", name = "Silver", min = 100 },
+            { key = "gold", name = "Gold", min = 300 },
+            { key = "platinum", name = "Platinum", min = 600 },
+            { key = "diamond", name = "Diamond", min = 1000 },
+        },
+    },
 }
 
 -- The fields of a tiers object, their defaults (a tiers object without a
@@ -171,6 +219,12 @@ M.TIER_DEFAULTS = {
     promotion_protect_sets = 0,
     tier_floor = false,
 }
+-- The ladder_points preset's tiers: metals_points, as a tiers object with
+-- that preset resolves.
+M.PRESETS.ladder_points.tiers = copy(M.TIER_DEFAULTS)
+for k, v in pairs(M.TIER_PRESETS.metals_points) do
+    M.PRESETS.ladder_points.tiers[k] = copy(v)
+end
 M.TIER_FIELDS = { "preset", "by", "list", "divisions", "division_names", "name_format", "demotion_buffer", "promotion_protect_sets", "tier_floor" }
 M.TIER_ITEM_FIELDS = { "key", "name", "min", "divisions", "top", "min_sets", "announce" }
 M.DIVISION_NAMES = {
@@ -192,7 +246,7 @@ local function field(name, kind, opts)
 end
 
 M.SCHEMA = {
-    field("preset", "enum", { values = M.PRESET_ORDER, help = "The base values: classic_elo, elo_upset_rule or glicko2." }),
+    field("preset", "enum", { values = M.PRESET_ORDER, help = "The base values: classic_elo, elo_upset_rule, glicko2 or ladder_points." }),
     field("rating", "object", {
         help = "How a ranked set changes the ratings.",
         fields = {
@@ -213,7 +267,18 @@ M.SCHEMA = {
             field("rating_period_days", "number", { min = 0, max = 365, help = "Glicko-2: an idle player's RD grows once per this many days (0: never)." }),
         },
     }),
-    field("rank_by", "enum", { values = { "rating", "conservative" }, help = "The score the leaderboard sorts by and levels and tiers come from: rating, or conservative (rating less conservative_factor times RD; glicko2)." }),
+    field("points", "object", {
+        help = "Ladder points, tracked next to the rating (false: none). rank_by points ranks players by them; matching keeps using the rating.",
+        fields = {
+            field("start", "whole", { min = 0, max = 1000000, help = "The points a new player starts with." }),
+            field("win", "whole", { min = 0, max = 1000, help = "The points a set win gives." }),
+            field("loss", "whole", { min = 0, max = 1000, help = "The points a set loss takes." }),
+            field("upset_bonus_per_100", "number", { min = 0, max = 100, help = "Extra points for a win, per 100 rating points the winner was below the loser." }),
+            field("upset_bonus_max", "whole", { min = 0, max = 1000, help = "The most extra points one win can give." }),
+            field("floor", "whole", { min = 0, max = 1000, help = "No loss takes a player's points below it (at most start)." }),
+        },
+    }),
+    field("rank_by", "enum", { values = { "rating", "conservative", "points" }, help = "The score the leaderboard sorts by and levels and tiers come from: rating, conservative (rating less conservative_factor times RD; glicko2) or points (a points object)." }),
     field("conservative_factor", "number", { min = 0, max = 3, help = "rank_by conservative: how many RDs below the rating the score is." }),
     field("levels", "object", {
         help = "The number players see for their rating.",
@@ -837,6 +902,12 @@ local function check_object(where, path, spec_list, index, raw, problems)
                 names[#names + 1] = "games"
             end
             problems[#problems + 1] = { where = at, text = unknown_text(k, names) .. "; left out" }
+        elseif spec.kind == "object" and k == "points" and path == "" and v == false then
+            -- No points: a game whose default has them can turn them off.
+            out[k] = false
+        elseif spec.kind == "object" and k == "points" and path == "" and not is_object(v) then
+            -- (Not an empty object, which would turn points on.)
+            problems[#problems + 1] = { where = at, text = string.format("%s is not an object (or false for none); left out", show(v)) }
         elseif spec.kind == "object" then
             out[k] = check_object(at, p, spec.fields, spec.index, v, problems)
         elseif spec.kind == "titles" then
@@ -999,7 +1070,16 @@ local function merge(cfg, entry, source)
     for _, f in ipairs(M.SCHEMA) do
         local v = entry[f.name]
         if v ~= nil and f.name ~= "preset" then
-            if f.kind == "object" then
+            if f.name == "points" and v == false then
+                cfg.points = nil
+                cfg.sources.points = source
+            elseif f.kind == "object" then
+                if f.name == "points" then
+                    -- A points object turns points on, with the defaults
+                    -- for the fields it does not give.
+                    cfg.points = cfg.points or copy(M.POINTS_DEFAULTS)
+                    cfg.sources.points = source
+                end
                 for _, sub in ipairs(f.fields) do
                     if v[sub.name] ~= nil then
                         put(cfg, f.name .. "." .. sub.name, v[sub.name], source)
@@ -1152,10 +1232,24 @@ local function build(env, game)
             number_text(cfg.leaderboard.max_rd), number_text(r.rd_min), number_text(r.rd_min))
         cfg.leaderboard.max_rd = r.rd_min
     end
-    -- Levels under rank_by conservative come from the score: the label
-    -- nobody set says so.
-    if cfg.rank_by == "conservative" and cfg.levels.label == levels.DEFAULT_LABEL and cfg.sources["levels.label"] == preset_source then
-        cfg.levels.label = M.SCORE_LABEL
+    local pts = cfg.points
+    if pts ~= nil and pts.floor > pts.start then
+        cfg.notes[#cfg.notes + 1] = string.format("points.floor %s is more than points.start %s; using %s",
+            number_text(pts.floor), number_text(pts.start), number_text(pts.start))
+        pts.floor = pts.start
+    end
+    if cfg.rank_by == "points" and pts == nil then
+        cfg.notes[#cfg.notes + 1] = 'rank_by "points" needs a points object; ranked by rating'
+        cfg.rank_by = "rating"
+    end
+    -- Levels under rank_by conservative or points come from the score:
+    -- the label nobody set says so.
+    if cfg.levels.label == levels.DEFAULT_LABEL and cfg.sources["levels.label"] == preset_source then
+        if cfg.rank_by == "conservative" then
+            cfg.levels.label = M.SCORE_LABEL
+        elseif cfg.rank_by == "points" then
+            cfg.levels.label = M.POINTS_LABEL
+        end
     end
     local m = cfg.matching
     if not glicko and m.widen_by_rd then
@@ -1501,17 +1595,102 @@ function M.repeat_weight(cfg, n)
 end
 
 -- ---------------------------------------------------------------------------
+-- Ladder points
+--
+-- With a points object, each player also has points: whole numbers, kept
+-- in their rating record next to the rating (which still changes by Elo or
+-- Glicko-2, and which matching uses). A win gives points.win, plus an
+-- upset bonus when the winner was rated below the loser; a loss takes
+-- points.loss, but not below points.floor nor, with tier_floor (rank_by
+-- points), below the first threshold of the best tier the player reached.
+
+-- Half away from zero.
+local function round_half_away(v)
+    if v < 0 then
+        return -math.floor(-v + 0.5)
+    end
+    return math.floor(v + 0.5)
+end
+
+-- A player's points (points.start for a player who has none yet), or nil
+-- in a game without points.
+function M.points_of(cfg, record)
+    if cfg.points == nil then
+        return nil
+    end
+    return tonumber(record and record.points) or cfg.points.start
+end
+
+-- The upset bonus of a win by a winner rated w over a loser rated l (their
+-- ratings before the set): upset_bonus_per_100 per 100 points of the gap,
+-- rounded down, at most upset_bonus_max.
+function M.upset_bonus(cfg, w, l)
+    local p = cfg.points
+    local gap = math.max(0, (tonumber(l) or 0) - (tonumber(w) or 0))
+    return math.min(p.upset_bonus_max, math.floor(p.upset_bonus_per_100 * gap / 100 + 0.0000001))
+end
+
+-- The lowest points a loss can take a player to (record: theirs before the
+-- set): points.floor, and with tier_floor in a game ranked by points (tiers
+-- by score or level), the first threshold of the best tier they reached.
+function M.points_floor(cfg, record)
+    local floor = cfg.points.floor
+    local td = cfg.tier_data
+    if td ~= nil and cfg.tiers.tier_floor and cfg.rank_by == "points" and cfg.tiers.by ~= "rating"
+        and type(record and record.tier_best) == "string" then
+        local s = td.first_step[record.tier_best]
+        local b = s and td.steps[s].floor
+        if b ~= nil and b > -math.huge then
+            floor = math.max(floor, math.ceil(b - 0.0000001))
+        end
+    end
+    return floor
+end
+
+-- The points after a set: winner w beat loser l (their records before it),
+-- the set's repeat weight weight (1 when nil). Returns the winner's and the
+-- loser's new points. A loss never takes points below the loser's floor
+-- (M.points_floor), and never raises points that are already below it.
+function M.points_changes(cfg, w, l, weight)
+    local p = cfg.points
+    weight = tonumber(weight) or 1
+    local wr = tonumber(w and w.rating) or cfg.rating.initial_rating
+    local lr = tonumber(l and l.rating) or cfg.rating.initial_rating
+    local wp, lp = M.points_of(cfg, w), M.points_of(cfg, l)
+    local gain = round_half_away(weight * (p.win + M.upset_bonus(cfg, wr, lr)))
+    local loss = round_half_away(weight * p.loss)
+    local floor = M.points_floor(cfg, l)
+    local after = lp - loss
+    if after < floor then
+        after = math.max(after, math.min(floor, lp))
+    end
+    return wp + gain, after
+end
+
+-- ---------------------------------------------------------------------------
 -- Score and levels
 
 -- The score a player is ranked, levelled and tiered by: their rating; with
 -- rank_by conservative, their rating less conservative_factor times their
--- RD at now (idle growth included).
+-- RD at now (idle growth included); with rank_by points, their points.
 function M.score(cfg, record, now)
+    if cfg.rank_by == "points" then
+        return M.points_of(cfg, record)
+    end
     local rating = tonumber(record and record.rating) or cfg.rating.initial_rating
     if cfg.rank_by == "conservative" then
         return rating - cfg.conservative_factor * M.rd_now(cfg, record, now)
     end
     return rating
+end
+
+-- The score of a new player, where levels start: initial_rating, or with
+-- rank_by points points.start.
+function M.origin(cfg)
+    if cfg.rank_by == "points" then
+        return cfg.points.start
+    end
+    return cfg.rating.initial_rating
 end
 
 -- Whether a game's score or listing changes with time alone: the
@@ -1542,20 +1721,28 @@ function M.active(cfg, record, now)
 end
 
 -- The level of a score: ikemen_levels.lua's formula, measured from the
--- initial rating over levels.span.
+-- origin (M.origin) over levels.span. Plain levels are the rating less
+-- initial_rating plus 1000, or the points themselves.
 function M.level_of(cfg, score)
-    return levels.level_of(cfg.levels, score - cfg.rating.initial_rating + 1000)
+    if cfg.rank_by == "points" and cfg.levels.start == nil then
+        return levels.level_of(cfg.levels, score)
+    end
+    return levels.level_of(cfg.levels, score - M.origin(cfg) + 1000)
 end
 
 -- The score of a level (the inverse of level_of, unrounded): with
--- exponential levels, initial_rating + span * ln(level / start) /
--- ln(top / start); with plain levels, level - 1000 + initial_rating.
+-- exponential levels, origin + span * ln(level / start) / ln(top / start);
+-- with plain levels, level - 1000 + initial_rating, or the level itself
+-- under rank_by points.
 function M.level_inverse(cfg, level)
     local lv = cfg.levels
     if lv.start == nil then
+        if cfg.rank_by == "points" then
+            return level
+        end
         return level - 1000 + cfg.rating.initial_rating
     end
-    return cfg.rating.initial_rating + lv.span * math.log(level / lv.start) / math.log(lv.top / lv.start)
+    return M.origin(cfg) + lv.span * math.log(level / lv.start) / math.log(lv.top / lv.start)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1728,6 +1915,9 @@ function M.tier_data(cfg)
     local basis = { tiers = t }
     if t.by == "level" then
         basis.levels = { start = cfg.levels.start, top = cfg.levels.top, span = cfg.levels.span, initial = cfg.rating.initial_rating }
+        if cfg.rank_by == "points" then
+            basis.levels.points = cfg.points.start
+        end
     end
     local hash = string.sub(nk.sha256_hash(canonical(basis)), 1, 8)
     return { hash = hash, steps = steps, apex = apex, index = index, step_of = step_of, first_step = first_step }
@@ -2178,8 +2368,12 @@ end
 -- How ranking works, for players (ikemen_ranking_info)
 
 -- The name of a game's rating system, for players: "classic Elo", "Elo
--- with the upset rule" or "Glicko-2".
+-- with the upset rule", "Glicko-2", or "ladder points" for a game ranked
+-- by points.
 function M.system_name(cfg)
+    if cfg.rank_by == "points" then
+        return M.PRESET_NAMES.ladder_points
+    end
     if cfg.rating.system == "glicko2" then
         return M.PRESET_NAMES.glicko2
     end
@@ -2188,8 +2382,10 @@ end
 
 -- The ranking settings of a game as players may see them: {system,
 -- system_name, rank_by, label, placement, levels, tiers, titles, matching},
--- and with repeat damping repeat {free_sets, window_hours}. Hidden titles
--- are left out unless holds (a set of title keys) has them.
+-- with repeat damping repeat {free_sets, window_hours}, with points points
+-- {start, win, loss, upset_bonus_per_100, upset_bonus_max, floor}, and
+-- tier_floor when a tier reached is kept. Hidden titles are left out
+-- unless holds (a set of title keys) has them.
 function M.info(cfg, holds)
     holds = holds or {}
     local out = {
@@ -2198,14 +2394,20 @@ function M.info(cfg, holds)
         rank_by = cfg.rank_by,
         label = cfg.levels.label,
         placement = { sets = cfg.placement.sets, label = cfg.placement.label, hidden = cfg.placement.hidden },
-        levels = { start_text = levels.format(M.level_of(cfg, cfg.rating.initial_rating)) },
+        levels = { start_text = levels.format(M.level_of(cfg, M.origin(cfg))) },
         tiers = {},
         titles = {},
     }
     if cfg.levels.start ~= nil then
-        out.levels.top_text = levels.format(M.level_of(cfg, cfg.rating.initial_rating + cfg.levels.span))
+        out.levels.top_text = levels.format(M.level_of(cfg, M.origin(cfg) + cfg.levels.span))
+    end
+    if cfg.points ~= nil then
+        out.points = copy(cfg.points)
     end
     local td = cfg.tier_data
+    if td ~= nil and cfg.tiers.tier_floor then
+        out.tier_floor = true
+    end
     if td ~= nil then
         for i, tier in ipairs(cfg.tiers.list) do
             local entry = { key = tier.key, name = tier.name, index = i, divisions = {} }
@@ -2295,14 +2497,28 @@ local function describe_rating(cfg)
     return "classic Elo (" .. inner .. ")"
 end
 
+-- Ladder points, for the log: "ladder points (start 0, a win +20, a loss
+-- -10, an upset bonus of 2 per 100 rating points up to 10, floor 0)".
+local function describe_points(cfg)
+    local p = cfg.points
+    local text = string.format("ladder points (start %s, a win +%s, a loss -%s", grouped(p.start), grouped(p.win), grouped(p.loss))
+    if p.upset_bonus_per_100 > 0 and p.upset_bonus_max > 0 then
+        text = text .. string.format(", an upset bonus of %s per 100 rating points up to %s", number_text(p.upset_bonus_per_100), grouped(p.upset_bonus_max))
+    end
+    return text .. ", floor " .. grouped(p.floor) .. ")"
+end
+
 local function describe_levels(cfg)
     local lv = cfg.levels
-    local of = cfg.rank_by == "conservative" and "score" or "rating"
+    local of = ({ conservative = "score", points = "points" })[cfg.rank_by] or "rating"
     if lv.start == nil then
+        if of == "points" then
+            return string.format("levels: the points, labelled %q", lv.label)
+        end
         return string.format("levels: the %ss, labelled %q", of, lv.label)
     end
-    return string.format("levels: %s %s at %s %s to %s at %s", lv.label, grouped(lv.start), of, number_text(cfg.rating.initial_rating),
-        grouped(lv.top), number_text(cfg.rating.initial_rating + lv.span))
+    return string.format("levels: %s %s at %s %s to %s at %s", lv.label, grouped(lv.start), of, number_text(M.origin(cfg)),
+        grouped(lv.top), number_text(M.origin(cfg) + lv.span))
 end
 
 local function describe_titles(cfg)
@@ -2336,7 +2552,7 @@ local function describe_tiers(cfg)
         end
         parts[#parts + 1] = text
     end
-    local by = ({ score = "score", rating = "rating", level = cfg.levels.label })[t.by]
+    local by = ({ score = cfg.rank_by == "points" and "points" or "score", rating = "rating", level = cfg.levels.label })[t.by]
     local text = string.format("tiers by %s: %s", by, table.concat(parts, ", "))
     local opts = {}
     if t.divisions > 1 then
@@ -2349,7 +2565,11 @@ local function describe_tiers(cfg)
         opts[#opts + 1] = string.format("%d %s kept after a promotion", t.promotion_protect_sets, t.promotion_protect_sets == 1 and "set" or "sets")
     end
     if t.tier_floor then
-        opts[#opts + 1] = "a tier reached is kept"
+        if cfg.rank_by == "points" and t.by ~= "rating" then
+            opts[#opts + 1] = "a tier reached is kept, and so are its points"
+        else
+            opts[#opts + 1] = "a tier reached is kept"
+        end
     end
     if #opts > 0 then
         text = text .. "; " .. table.concat(opts, ", ")
@@ -2396,7 +2616,16 @@ end
 
 -- A game's settings in one line (after "default: " or `game "id": `).
 function M.describe(cfg)
-    local text = describe_rating(cfg) .. "; " .. describe_levels(cfg)
+    local text = describe_rating(cfg)
+    if cfg.points ~= nil then
+        if cfg.rank_by == "points" then
+            -- Ranked by points, matched by the hidden rating.
+            text = describe_points(cfg) .. ", ranked by points; matched by " .. text
+        else
+            text = text .. "; " .. describe_points(cfg) .. ", not ranked by them"
+        end
+    end
+    text = text .. "; " .. describe_levels(cfg)
     for _, part in ipairs(describe_ranking(cfg)) do
         text = text .. "; " .. part
     end

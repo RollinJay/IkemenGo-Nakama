@@ -213,7 +213,7 @@ check(#h.titles == 1 and h.titles[1].name == "Good" and #i.titles == 1 and i.tit
 `)
 	for _, want := range []string{
 		`IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out`,
-		`IKEMEN_RANKING: default.preset: "glicko9" is not one of classic_elo, elo_upset_rule, glicko2; using "classic_elo" (from the preset classic_elo)`,
+		`IKEMEN_RANKING: default.preset: "glicko9" is not one of classic_elo, elo_upset_rule, glicko2, ladder_points; using "classic_elo" (from the preset classic_elo)`,
 		`IKEMEN_RANKING: default.rating.k_facter: unknown field (did you mean k_factor?); left out`,
 		`IKEMEN_RANKING: default.rating.system: "glicko3" is not one of elo, glicko2; using "elo" (from the preset classic_elo)`,
 		`IKEMEN_RANKING: default.rating.provisional_sets: 2.5 is not a whole number; using 0 (from the preset classic_elo)`,

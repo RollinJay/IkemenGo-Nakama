@@ -17,8 +17,9 @@ local rating = require("ikemen_rating")
 --   current rating, level and level_text and, once the set has settled,
 --   their result in it (result: won, rating_before, rating, level_before,
 --   level_before_text, level, level_text, change, change_text and label,
---   as the record kept them, and weight when a repeat opponent's set
---   counted less; ikemen_rating.lua), and the set with its game's label
+--   as the record kept them, weight when a repeat opponent's set counted
+--   less, and points_before and points in a game with ladder points;
+--   ikemen_rating.lua), and the set with its game's label
 --   (ikemen_levels.lua) and its two players' pair counts (pair: {sets,
 --   window_sets, window_start}: every settled set of theirs in the game,
 --   and those in the current repeat window; left out before they settled

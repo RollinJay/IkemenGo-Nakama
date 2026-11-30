@@ -34,7 +34,8 @@ local ranking = require("ikemen_ranking")
 -- ikemen_rating_pairs, one per pair of players), first_set and last_set
 -- (Unix seconds), earned (the keys of kept titles) and v (2). Under
 -- Glicko-2 it also keeps the player's rating deviation and volatility (rd,
--- vol); rating is always the matchmaking rating, on the Elo scale. The
+-- vol), and in a game with ladder points (a points object) the player's
+-- points; rating is always the matchmaking rating, on the Elo scale. The
 -- pair object also counts a pair's sets within the repeat window, which
 -- gives a set against a repeat opponent its weight (ranking.repeat_weight):
 -- such a set changes the ratings less, and its answers carry weight.
@@ -72,9 +73,10 @@ local ranking = require("ikemen_ranking")
 -- moderators' list (ikemen_moderation.lua) shows them.
 --
 -- ikemen_get_rating: {game} -> {rating, games, wins, losses, level,
--- level_text, label, title, system, rank_by, rd, score, stats,
+-- level_text, label, title, system, rank_by, rd, score, points, stats,
 -- titles_held}: the caller's rating (rd under Glicko-2, with idle growth;
--- score with rank_by conservative, which the level comes from). stats is {streak, best_streak, peak_level,
+-- score with rank_by conservative or points, which the level comes from;
+-- points in a game with ladder points). stats is {streak, best_streak, peak_level,
 -- peak_level_text, upset_wins, best_upset, opponents, last_set};
 -- titles_held lists every title the caller holds, in list order (only on a
 -- server whose settings give the game titles). It stores the kept titles
@@ -97,12 +99,12 @@ local ranking = require("ikemen_ranking")
 --
 -- The leaderboards are Nakama leaderboards, ikemen_rating.<game>, created
 -- when a game's first set settles: authoritative (players cannot write to
--- them), highest score first, with each player's score (the rating, or the
--- conservative rating, ranking.score) times 1000, rounded,
+-- them), highest score first, with each player's score (the rating, the
+-- conservative rating or the points, ranking.score) times 1000, rounded,
 -- as the score (at least 0; finer than the rating rounded, so that the order
 -- follows the levels, which come from the exact rating) and the sets won as
 -- the subscore; the record's metadata (version 2, v) has the rating itself,
--- wins, losses, games and the stats above, so that levels and titles are
+-- the points (with ladder points), wins, losses, games and the stats above, so that levels and titles are
 -- computed when the leaderboard is read, with no other read.
 --
 -- Notifications (Nakama notifications, persistent: a player who is not
@@ -119,7 +121,8 @@ local ranking = require("ikemen_ranking")
 --     titles_earned (when any): the names of the kept titles this set
 --     earned the player, also in the claims' result. weight (below 1): the
 --     set counted less (a repeat opponent); rd: the RD after the set, under
---     Glicko-2.
+--     Glicko-2; points_before and points: the player's points before and
+--     after the set, in a game with ladder points.
 --   ikemen_ranked_disputed (code 4102): {match_id, session, set, game,
 --     reason}: the claims disagree (claims_disagree, replay_hash_disagree),
 --     or the second claim did not come in time (claim_timeout); a moderator
@@ -292,7 +295,7 @@ local function entry_metadata(record)
         losses = record.losses,
         games = record.games,
     }
-    for _, k in ipairs({ "peak", "streak", "best_streak", "upset_wins", "best_upset", "opponents", "last_set", "rd", "vol" }) do
+    for _, k in ipairs({ "peak", "streak", "best_streak", "upset_wins", "best_upset", "opponents", "last_set", "rd", "vol", "points" }) do
         if tonumber(record[k]) ~= nil then
             m[k] = tonumber(record[k])
         end
@@ -728,6 +731,10 @@ local function after_settlement(context, value, results, weight, now)
         if cfg.rating.system == "glicko2" and tonumber(r.after.rd) ~= nil then
             content.rd = rd_text(r.after.rd)
         end
+        if cfg.points ~= nil then
+            content.points_before = ranking.points_of(cfg, r.before)
+            content.points = ranking.points_of(cfg, r.after)
+        end
         contents[r.user_id] = content
         notify(r.user_id, SETTLED, content, SETTLED_CODE)
     end
@@ -759,6 +766,10 @@ local function kept_result(context, game, before, after, won, earned, tier, weig
     end
     if weight ~= nil and weight < 1 then
         out.weight = weight
+    end
+    if cfg.points ~= nil then
+        out.points_before = ranking.points_of(cfg, before)
+        out.points = ranking.points_of(cfg, after)
     end
     if earned ~= nil and #earned > 0 then
         out.titles_earned = earned
@@ -801,6 +812,10 @@ local function result_fields(context, game, r)
     if tonumber(r.weight) ~= nil and tonumber(r.weight) < 1 then
         out.weight = tonumber(r.weight)
     end
+    if tonumber(r.points) ~= nil and tonumber(r.points_before) ~= nil then
+        out.points_before = tonumber(r.points_before)
+        out.points = tonumber(r.points)
+    end
     for _, k in ipairs({ "tier", "tier_key", "tier_before", "system" }) do
         if type(r[k]) == "string" then
             out[k] = r[k]
@@ -829,8 +844,9 @@ end
 -- the players' pair object (ikemen_rating_pairs, over the version read, or
 -- only if absent for their first set) and the set's record (status settled,
 -- with both players' results) over version. The ratings change by the
--- game's ranking settings (ikemen_ranking.lua), and each rating record's
--- stats (streaks, peak, upsets, opponents, kept titles) are updated. Then
+-- game's ranking settings (ikemen_ranking.lua), so do the ladder points of
+-- a game that has them, and each rating record's stats (streaks, peak,
+-- upsets, opponents, kept titles) are updated. Then
 -- both players' leaderboard entries are written and their notifications
 -- sent. Returns true, the winner's and the loser's new ratings, the
 -- players' titles before and after ({[user id] = {before, after}}) and
@@ -867,6 +883,11 @@ local function settle_set(context, value, version, winner_id, by)
             local gain, loss = ranking.elo_changes(cfg.rating, w.rating, l.rating, w.games, l.games, weight)
             w.rating = w.rating + gain
             l.rating = ranking.after_loss(cfg.rating, l.rating, loss)
+        end
+        if cfg.points ~= nil then
+            -- From the ratings before the set (the upset bonus), and the
+            -- loser's best tier before it (the tier floor).
+            w.points, l.points = ranking.points_changes(cfg, w_before, l_before, weight)
         end
         w.games, l.games = w.games + 1, l.games + 1
         w.wins, l.losses = w.wins + 1, l.losses + 1
@@ -1179,6 +1200,9 @@ local function get_rating(context, payload)
     end
     if cfg.rank_by ~= "rating" then
         out.score = ranking.round6(ranking.score(cfg, record, now))
+    end
+    if cfg.points ~= nil then
+        out.points = ranking.points_of(cfg, record)
     end
     out.stats = public_stats(cfg, record, now)
     if #cfg.titles > 0 then
