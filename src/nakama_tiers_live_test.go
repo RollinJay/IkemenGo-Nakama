@@ -259,7 +259,9 @@ func TestNakamaLive_TiersNone(t *testing.T) {
 // do. "seed" gives the game players in several tiers; "client" plays one
 // ranked set, won, as the account of the device NAKAMA_SCREEN_DEVICE (a
 // game's save/nakama_device_id), named NAKAMA_SCREEN_NAME, both players
-// seeded at the rating NAKAMA_SCREEN_SEED when it is set; "opponent"
+// seeded at the rating NAKAMA_SCREEN_SEED when it is set, against the
+// device NAKAMA_SCREEN_OPPONENT_DEVICE when it is set (a repeat
+// opponent); "opponent"
 // queues a seeded player for NAKAMA_SCREEN_HOLD seconds so that the
 // game's ranked search finds them. Skipped without NAKAMA_SCREEN_GAME.
 func TestNakamaLive_TiersScreen(t *testing.T) {
@@ -327,7 +329,9 @@ func TestNakamaLive_TiersScreen(t *testing.T) {
 		}
 	case "client":
 		c, rc := named(os.Getenv("NAKAMA_SCREEN_DEVICE"), os.Getenv("NAKAMA_SCREEN_NAME"))
-		o, ro := named("", "Rookie")
+		// NAKAMA_SCREEN_OPPONENT_DEVICE: the same opponent every time (a
+		// repeat opponent); a new one without it.
+		o, ro := named(os.Getenv("NAKAMA_SCREEN_OPPONENT_DEVICE"), "Rookie")
 		if seed, err := strconv.ParseFloat(os.Getenv("NAKAMA_SCREEN_SEED"), 64); err == nil {
 			seedRating(t, c, game, seed, 5, 0)
 			seedRating(t, o, game, seed, 5, 0)
