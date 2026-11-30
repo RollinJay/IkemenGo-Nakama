@@ -79,9 +79,10 @@ local function decode(payload)
     return data
 end
 
--- Adds each player's current rating, level and level_text, the texts of
--- their result in the set, and the game's label, to the sets of a list
--- (public_set records). One storage read.
+-- Adds each player's current rating, level and level_text (and tier block,
+-- in a game with tiers), the texts of their result in the set, and the
+-- game's label, to the sets of a list (public_set records). One storage
+-- read.
 local function add_levels(context, sets)
     local reads = {}
     for _, set in ipairs(sets) do
@@ -95,16 +96,20 @@ local function add_levels(context, sets)
     if #reads > 0 then
         for _, o in ipairs(nk.storage_read(reads)) do
             if type(o.value) == "table" and tonumber(o.value.rating) ~= nil then
-                found[o.key .. "\n" .. o.user_id] = tonumber(o.value.rating)
+                found[o.key .. "\n" .. o.user_id] = o.value
             end
         end
     end
     for _, set in ipairs(sets) do
         local initial = rating.config_for(set.game, context).initial_rating
         for _, p in ipairs(set.players) do
-            p.rating = found[tostring(set.game) .. "\n" .. tostring(p.user_id)] or initial
+            local record = found[tostring(set.game) .. "\n" .. tostring(p.user_id)]
+            p.rating = record and tonumber(record.rating) or initial
             local level = rating.level_fields(context, set.game, p.rating, {})
             p.level, p.level_text = level.level, level.level_text
+            -- The player's tier now (in a game with tiers; apex tiers,
+            -- which need the rank, are not shown here).
+            rating.tier_fields(context, set.game, record or { rating = p.rating, games = 0 }, p)
             set.label = level.label
             if p.result ~= nil then
                 p.result = rating.result_fields(context, set.game, p.result)

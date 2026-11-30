@@ -309,6 +309,22 @@ function M.public_set(value)
                 level_before = tonumber(kept.level_before),
                 level = tonumber(kept.level),
             }
+            -- What the set earned and changed in the player's tier
+            -- (ikemen_rating.lua), when it did.
+            local result = players[#players].result
+            if type(kept.titles_earned) == "table" then
+                result.titles_earned = kept.titles_earned
+            end
+            for _, k in ipairs({ "tier", "tier_key", "tier_before" }) do
+                if type(kept[k]) == "string" then
+                    result[k] = kept[k]
+                end
+            end
+            for _, k in ipairs({ "promoted", "demoted", "placed" }) do
+                if kept[k] == true then
+                    result[k] = true
+                end
+            end
         end
         local c = value.claims[p.user_id]
         if type(c) == "table" then

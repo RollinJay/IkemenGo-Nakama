@@ -57,6 +57,13 @@ local match_rules = require("ikemen_match_rules")
 -- So a near player is never paired with someone outside their window, even
 -- when it is an open player's ticket that Nakama checks; two open players
 -- meet whatever their levels.
+--
+-- Ranked tickets also carry what the opponent's game shows on the screen
+-- after a pair is found, written by the server over anything a game sent
+-- (every rank_* property of a ticket is deleted first): rank_name,
+-- rank_level, rank_label, rank_title, rank_tier and rank_step
+-- (ikemen_rating.lua, ticket_rank). They are not in the query, so they
+-- change no pairing.
 
 -- The Elo window of ranked tickets. The ratings themselves, and the rating
 -- a new player starts with, are ikemen_rating.lua's. A game's entry takes
@@ -98,6 +105,10 @@ local function config_for(game)
     end
     return cfg
 end
+
+-- ikemen_ranking_info shows the near window and whether open searches
+-- are allowed.
+require("ikemen_ranking").use_matching_config(config_for)
 
 -- The query without its ranked_* clauses (a game puts each of its string
 -- properties in its query as +properties.<key>:<value>).
@@ -170,13 +181,22 @@ local function before_matchmaker_add(context, envelope)
     add.string_properties = add.string_properties or {}
     add.numeric_properties = add.numeric_properties or {}
     set_rule_properties(context, add)
+    -- rank_* properties are the server's (below), never a game's.
+    for _, props in ipairs({ add.string_properties, add.numeric_properties }) do
+        for key in pairs(props) do
+            if string.sub(key, 1, 5) == "rank_" then
+                props[key] = nil
+            end
+        end
+    end
     if add.string_properties.mode ~= "ranked" then
         return envelope
     end
 
     local game = tostring(add.string_properties.game or "")
     local cfg = config_for(game)
-    local elo = math.floor(rating.read_rating(context.user_id, game, context).rating + 0.5)
+    local record = rating.read_rating(context.user_id, game, context)
+    local elo = math.floor(record.rating + 0.5)
     if elo < 0 then elo = 0 end
     local scope = add.string_properties.elo_scope
     local lo, hi, range
@@ -207,6 +227,20 @@ local function before_matchmaker_add(context, envelope)
     add.string_properties.elo_scope = scope
     add.query = string.format("%s +properties.elo:>=%d +properties.elo:<=%d -properties.elo_lo:>%d -properties.elo_hi:<%d",
         tostring(add.query or ""), lo, hi, elo, elo)
+
+    -- What the opponent's game shows once the pair is found (not in the
+    -- query: pairing is unchanged). A failure leaves them out.
+    local ok, strings, numbers = pcall(rating.ticket_rank, context, context.user_id, game, record)
+    if ok then
+        for k, v in pairs(strings) do
+            add.string_properties[k] = v
+        end
+        for k, v in pairs(numbers) do
+            add.numeric_properties[k] = v
+        end
+    else
+        nk.logger_warn("ikemen matchmaker: cannot write the rank properties: " .. tostring(strings))
+    end
     return envelope
 end
 

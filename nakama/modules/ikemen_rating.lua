@@ -276,7 +276,16 @@ local function entry_metadata(record)
     if type(record.earned) == "table" and #record.earned > 0 then
         m.earned = record.earned
     end
+    if type(record.tier) == "string" then
+        m.tier, m.tier_cfg = record.tier, record.tier_cfg
+    end
     return m
+end
+
+-- The leaderboard score of a rating record: its rating times 1000,
+-- rounded, at least 0.
+local function entry_score(record)
+    return math.max(0, math.floor(record.rating * 1000 + 0.5))
 end
 
 -- Writes a player's entry on the game's leaderboard from their rating
@@ -284,7 +293,7 @@ end
 local function write_entry(user_id, username, game, record)
     local id = leaderboard_id(game)
     local function write()
-        nk.leaderboard_record_write(id, user_id, username or "", math.max(0, math.floor(record.rating * 1000 + 0.5)),
+        nk.leaderboard_record_write(id, user_id, username or "", entry_score(record),
             math.max(0, math.floor(record.wins)), entry_metadata(record))
     end
     -- No table of the leaderboards made: Nakama shares the modules' tables
@@ -305,10 +314,15 @@ end
 -- rating record when the entry is missing, or older than the record (it
 -- counts fewer sets or kept titles, or has the first version's metadata):
 -- a rating from before the leaderboards, a write that failed, or a
--- settlement that committed before another one of the player's. Returns
--- true when it wrote the entry.
-local function sync_entry(user_id, username, game, record)
+-- settlement that committed before another one of the player's. A player
+-- who is placing, when placing players are hidden (cfg, the game's
+-- settings), gets no entry. Returns true when it wrote the entry, and the
+-- entry it read (nil when it read none).
+local function sync_entry(user_id, username, game, record, cfg)
     if record.games <= 0 then
+        return false
+    end
+    if cfg ~= nil and not ranking.listed(cfg, record) then
         return false
     end
     local id = leaderboard_id(game)
@@ -322,9 +336,9 @@ local function sync_entry(user_id, username, game, record)
     if existing == nil or games < record.games or
         (games == record.games and ((tonumber(metadata.v) or 1) < 2 or count(metadata.earned) < count(record.earned))) then
         write_entry(user_id, username, game, record)
-        return true
+        return true, existing
     end
-    return false
+    return false, existing or false
 end
 
 -- A player's entry on the game's leaderboard, with its rank (Nakama ranks
@@ -343,25 +357,50 @@ local function owner_entry(user_id, game)
     return entry
 end
 
--- The title a player holds now, and every title they hold (in list order):
--- from their rating record (read when not given) and, when a title of the
--- game needs it, their leaderboard rank. nil when the game has no titles
--- (then nothing is read) or the player holds none.
-local function title_now(context, game, user_id, record)
+-- Where a player stands now: {rank, view, held, title}. From their rating
+-- record (read when not given) and, when a title or tier of the game needs
+-- it (or want_rank), their leaderboard rank. view is their tier
+-- (ranking.tier_view; nil without tiers), held every title they hold (in
+-- list order) and title the one shown: the first held, or with
+-- show_tier_as_title the tier when they hold none. entry: the player's
+-- leaderboard entry when the caller has read it (false: none).
+local function standing(context, game, user_id, record, want_rank, entry)
     local cfg = ranking.resolve(context, game)
-    if #cfg.titles == 0 then
-        return nil, nil
-    end
     if type(record) ~= "table" then
         record = read_rating(user_id, game, context)
     end
     local rank = nil
-    if cfg.uses_rank then
-        local entry = owner_entry(user_id, game)
-        rank = entry and entry.rank
+    if entry ~= nil then
+        -- The entry the caller read (false: none).
+        rank = entry and tonumber(entry.rank)
+    elseif cfg.uses_rank or want_rank then
+        entry = owner_entry(user_id, game)
+        rank = entry and tonumber(entry.rank)
     end
-    local held = ranking.titles_held(cfg, ranking.facts(cfg, record, rank, ranked.now()))
-    return held[1] and held[1].name or nil, held
+    local view = ranking.tier_view(cfg, record, rank)
+    local held = {}
+    if #cfg.titles > 0 then
+        held = ranking.titles_held(cfg, ranking.facts(cfg, record, rank, ranked.now(), view))
+    end
+    local title = held[1] and held[1].name or nil
+    if title == nil and cfg.show_tier_as_title and view ~= nil and not view.placing then
+        title = view.name
+    end
+    return { rank = rank, view = view, held = held, title = title }
+end
+
+-- The title a player holds now, and every title they hold (in list order):
+-- from their rating record (read when not given) and, when a title of the
+-- game needs it, their leaderboard rank. nil when the game has no titles
+-- (then nothing is read) or the player holds none. With
+-- show_tier_as_title, the title of a player who holds none is their tier.
+local function title_now(context, game, user_id, record)
+    local cfg = ranking.resolve(context, game)
+    if #cfg.titles == 0 and not (cfg.show_tier_as_title and cfg.tiers ~= nil) then
+        return nil, nil
+    end
+    local st = standing(context, game, user_id, record)
+    return st.title, st.held
 end
 
 -- ---------------------------------------------------------------------------
@@ -436,49 +475,61 @@ local function notify_disputed(context, value)
     end
 end
 
+-- The fields of a settled set's answer that after_settlement adds to the
+-- notification beyond the result kept with the set; the claim's answer
+-- copies them into its result.
+local EXTRA_FIELDS = {
+    "title_before", "title", "tier", "tier_key", "tier_index", "division", "tier_progress", "tier_at_risk",
+    "next_tier", "next_tier_level_text", "next_tier_value", "tier_before", "promoted", "demoted", "placed",
+    "tier_announce", "placement", "streak", "new_best_streak", "new_peak",
+}
+
 -- After a set has settled: both players' leaderboard entries, then their
 -- notifications. results: {user_id, username, before, after, won, earned}
 -- of each player (before and after: their rating records). Each entry is
 -- written from the player's rating as stored now, and not when it already
 -- counts as many sets: another settlement of the player's that committed
--- meanwhile may have written a newer one.
+-- meanwhile may have written a newer one. Returns each player's
+-- notification content, by user id.
 local function after_settlement(context, value, results)
     local game = value.game or ""
     local cfg = ranking.resolve(context, game)
-    -- The titles both players held before either entry is written: each
-    -- write can move the other player's rank too.
-    local titled = #cfg.titles > 0
-    local titles = {}
+    -- Where both players stood (titles, tiers) before either entry is
+    -- written: each write can move the other player's rank too.
+    local stands = #cfg.titles > 0 or cfg.tiers ~= nil
+    local st = {}
     for _, r in ipairs(results) do
-        titles[r.user_id] = {}
-        if titled then
-            local ok, title = pcall(title_now, context, game, r.user_id, r.before)
-            titles[r.user_id].before = ok and title or nil
+        st[r.user_id] = {}
+        if stands then
+            local ok, b = pcall(standing, context, game, r.user_id, r.before)
+            st[r.user_id].before = ok and b or nil
         end
     end
     for _, r in ipairs(results) do
         local ok, err = pcall(function()
-            sync_entry(r.user_id, r.username, game, (read_rating(r.user_id, game, context)))
+            sync_entry(r.user_id, r.username, game, (read_rating(r.user_id, game, context)), cfg)
         end)
         if not ok then
             nk.logger_error(string.format("ikemen ranked: set %s settled, but the leaderboard entry of %s was not written: %s",
                 value.match_id, r.user_id, tostring(err)))
         end
     end
-    if titled then
+    if stands then
         for _, r in ipairs(results) do
-            local ok, title = pcall(title_now, context, game, r.user_id, r.after)
+            local ok, a = pcall(standing, context, game, r.user_id, r.after)
             if ok then
-                titles[r.user_id].after = title
+                st[r.user_id].after = a
             else
-                nk.logger_warn(string.format("ikemen ranked: cannot work out the title of %s for %s: %s", r.user_id, game, tostring(title)))
+                nk.logger_warn(string.format("ikemen ranked: cannot work out where %s stands in %s: %s", r.user_id, game, tostring(a)))
             end
         end
     end
     local label = cfg.levels.label
+    local contents = {}
     for _, r in ipairs(results) do
         local before = ranking.level_of(cfg, r.before.rating)
         local after = ranking.level_of(cfg, r.after.rating)
+        local b, a = st[r.user_id].before, st[r.user_id].after
         local content = {
             match_id = value.match_id,
             session = value.session or value.match_id,
@@ -497,20 +548,59 @@ local function after_settlement(context, value, results)
             change_text = levels.change_text(after - before),
             wins = r.after.wins,
             losses = r.after.losses,
-            title_before = titles[r.user_id].before,
-            title = titles[r.user_id].after,
+            title_before = b and b.title,
+            title = a and a.title,
         }
         if r.earned ~= nil and #r.earned > 0 then
             content.titles_earned = r.earned
         end
+        if a ~= nil and a.view ~= nil then
+            ranking.tier_fields(cfg, a.view, content)
+            if b ~= nil and b.view ~= nil and not a.view.placing then
+                if b.view.placing then
+                    content.placed = true
+                else
+                    content.tier_before = b.view.name
+                    if a.view.ordinal > b.view.ordinal then
+                        content.promoted = true
+                    elseif a.view.ordinal < b.view.ordinal then
+                        content.demoted = true
+                    end
+                end
+                content.tier_announce = ranking.tier_announce(cfg, b.view, a.view)
+            end
+        elseif ranking.placing(cfg, r.after) then
+            content.placement = ranking.placement_of(cfg, r.after)
+        end
+        -- Streaks of two wins or more, and a new best one; a win that took
+        -- the player's score above their peak (after their first set).
+        local streak = tonumber(r.after.streak) or 0
+        if streak >= 2 then
+            content.streak = streak
+            if streak > (tonumber(r.before.best_streak) or 0) then
+                content.new_best_streak = true
+            end
+        end
+        if r.won and (tonumber(r.before.games) or 0) >= 1 and ranking.score(cfg, r.after) > (tonumber(r.before.peak) or math.huge) then
+            content.new_peak = true
+        end
+        contents[r.user_id] = content
         notify(r.user_id, SETTLED, content, SETTLED_CODE)
     end
-    return titles
+    return contents
+end
+
+-- The name of a step of the game's tiers (nil: none).
+local function step_name(cfg, s)
+    local td = cfg.tier_data
+    return td ~= nil and s ~= nil and td.steps[s] and td.steps[s].name or nil
 end
 
 -- What a settled set changed for a player, as the set's record keeps it.
--- earned: the names of the kept titles the set earned them (when any).
-local function kept_result(context, game, before, after, won, earned)
+-- earned: the names of the kept titles the set earned them (when any);
+-- tier: what it changed in their tier (ranking.update_tier; apex tiers,
+-- which depend on the rank, are not kept).
+local function kept_result(context, game, before, after, won, earned, tier)
     local cfg = ranking.resolve(context, game)
     local out = {
         won = won,
@@ -522,6 +612,14 @@ local function kept_result(context, game, before, after, won, earned)
     }
     if earned ~= nil and #earned > 0 then
         out.titles_earned = earned
+    end
+    if tier ~= nil and tier.step ~= nil then
+        out.tier = step_name(cfg, tier.step)
+        out.tier_key = cfg.tier_data.steps[tier.step].key
+        out.tier_before = step_name(cfg, tier.step_before)
+        out.promoted = tier.promoted or nil
+        out.demoted = tier.demoted or nil
+        out.placed = tier.placed or nil
     end
     return out
 end
@@ -549,6 +647,16 @@ local function result_fields(context, game, r)
     }
     if type(r.titles_earned) == "table" and #r.titles_earned > 0 then
         out.titles_earned = r.titles_earned
+    end
+    for _, k in ipairs({ "tier", "tier_key", "tier_before" }) do
+        if type(r[k]) == "string" then
+            out[k] = r[k]
+        end
+    end
+    for _, k in ipairs({ "promoted", "demoted", "placed" }) do
+        if r[k] == true then
+            out[k] = true
+        end
     end
     return out
 end
@@ -579,8 +687,9 @@ end
 -- game's ranking settings (ikemen_ranking.lua), and each rating record's
 -- stats (streaks, peak, upsets, opponents, kept titles) are updated. Then
 -- both players' leaderboard entries are written and their notifications
--- sent. Returns true, the winner's and the loser's new ratings and the
--- players' titles before and after ({[user id] = {before, after}});
+-- sent. Returns true, the winner's and the loser's new ratings, the
+-- players' titles before and after ({[user id] = {before, after}}) and
+-- their notification contents ({[user id] = content});
 -- "settled" when the set was settled meanwhile; "changed" when its record
 -- changed meanwhile (the caller reads it again and decides again).
 local function settle_set(context, value, version, winner_id, by)
@@ -607,6 +716,8 @@ local function settle_set(context, value, version, winner_id, by)
         w.games, l.games = w.games + 1, l.games + 1
         w.wins, l.losses = w.wins + 1, l.losses + 1
         ranking.update_stats(cfg, w, l, w_before, l_before, pair_version == "*", now)
+        local w_tier = ranking.update_tier(cfg, w, w_before)
+        local l_tier = ranking.update_tier(cfg, l, l_before)
         local w_earned = ranking.earn_kept(cfg, w, now)
         local l_earned = ranking.earn_kept(cfg, l, now)
 
@@ -616,8 +727,8 @@ local function settle_set(context, value, version, winner_id, by)
         value.settled_by = by
         value.decided = now
         value.results = {
-            [winner_id] = kept_result(context, game, w_before, w, true, w_earned),
-            [loser_id] = kept_result(context, game, l_before, l, false, l_earned),
+            [winner_id] = kept_result(context, game, w_before, w, true, w_earned, w_tier),
+            [loser_id] = kept_result(context, game, l_before, l, false, l_earned, l_tier),
         }
         local ok = pcall(nk.storage_write, {
             {
@@ -643,11 +754,15 @@ local function settle_set(context, value, version, winner_id, by)
         if ok then
             nk.logger_info(string.format("ikemen ranked: set %s settled by %s: %s won (%.1f), %s lost (%.1f)",
                 value.match_id, by, winner_id, w.rating, loser_id, l.rating))
-            local titles = after_settlement(context, value, {
+            local contents = after_settlement(context, value, {
                 { user_id = winner_id, username = username_in(value, winner_id), before = w_before, after = w, won = true, earned = w_earned },
                 { user_id = loser_id, username = username_in(value, loser_id), before = l_before, after = l, won = false, earned = l_earned },
             })
-            return true, w, l, titles
+            local titles = {}
+            for id, c in pairs(contents) do
+                titles[id] = { before = c.title_before, after = c.title }
+            end
+            return true, w, l, titles, contents
         end
         if is_settled(value.match_id) then
             return "settled"
@@ -783,7 +898,7 @@ local function submit_result(context, payload)
                 return nk.json_encode({ accepted = true, settled = false, status = "disputed", reason = value.reason, match_id = id })
             end
         else
-            local result, w, l, titles = settle_set(context, value, version, winner, "players")
+            local result, w, l, _, contents = settle_set(context, value, version, winner, "players")
             if result == true then
                 signal_session(value)
                 local mine_rating, their_rating = w, l
@@ -796,12 +911,15 @@ local function submit_result(context, payload)
                 answer.opponent_level = level_of(context, game, their_rating.rating)
                 answer.opponent_level_text = levels.format(answer.opponent_level)
                 answer.result = result_fields(context, game, value.results[user_id])
-                local mine_titles = titles and titles[user_id]
-                if mine_titles ~= nil then
-                    answer.title = mine_titles.after
+                local mine = contents and contents[user_id]
+                if mine ~= nil then
+                    answer.title = mine.title
                     if answer.result ~= nil then
-                        answer.result.title_before = mine_titles.before
-                        answer.result.title = mine_titles.after
+                        for _, k in ipairs(EXTRA_FIELDS) do
+                            if mine[k] ~= nil then
+                                answer.result[k] = mine[k]
+                            end
+                        end
                     end
                 end
                 return nk.json_encode(answer)
@@ -857,7 +975,7 @@ local function get_rating(context, payload)
     end
     local cfg = ranking.resolve(context, game)
     local record, version = read_rating(context.user_id, game, context)
-    local title, held = nil, nil
+    local title, held, view, rank = nil, nil, nil, nil
     if context.user_id ~= nil and context.user_id ~= "" then
         -- Kept titles the player meets now (titles configured after they
         -- met them): stored, when the record can still be written as read.
@@ -866,18 +984,23 @@ local function get_rating(context, payload)
                 record = read_rating(context.user_id, game, context)
             end
         end
-        local ok, written = pcall(sync_entry, context.user_id, context.username, game, record)
+        local ok, written, entry = pcall(sync_entry, context.user_id, context.username, game, record, cfg)
+        if not ok or (written and not (type(entry) == "table" and tonumber(entry.score) == entry_score(record)
+            and tonumber(entry.subscore) == math.max(0, math.floor(record.wins)))) then
+            -- The rank is read again: the entry's place may have changed.
+            entry = nil
+        end
         if not ok then
             nk.logger_warn(string.format("ikemen ranked: cannot check the leaderboard entry of %s for %s: %s",
                 context.user_id, game, tostring(written)))
         elseif written then
             nk.logger_info(string.format("ikemen ranked: leaderboard entry of %s for %s written (%d sets)", context.user_id, game, record.games))
         end
-        local okTitle, t, h = pcall(title_now, context, game, context.user_id, record)
-        if okTitle then
-            title, held = t, h
+        local okStanding, st = pcall(standing, context, game, context.user_id, record, true, entry)
+        if okStanding then
+            title, held, view, rank = st.title, st.held, st.view, st.rank
         else
-            nk.logger_warn(string.format("ikemen ranked: cannot work out the title of %s for %s: %s", context.user_id, game, tostring(t)))
+            nk.logger_warn(string.format("ikemen ranked: cannot work out where %s stands in %s: %s", context.user_id, game, tostring(st)))
         end
     end
     local out = level_fields(context, game, record.rating, {
@@ -895,6 +1018,14 @@ local function get_rating(context, payload)
         for _, t in ipairs(held or {}) do
             out.titles_held[#out.titles_held + 1] = t.name
         end
+    end
+    if view ~= nil then
+        ranking.tier_fields(cfg, view, out)
+    elseif ranking.placing(cfg, record) then
+        out.placement = ranking.placement_of(cfg, record)
+    end
+    if rank ~= nil and not ranking.placing(cfg, record) then
+        out.rank = rank
     end
     return encode(out, { "titles_held" })
 end
@@ -935,7 +1066,10 @@ local function online_name(user)
     return name
 end
 
-local function public_record(context, game, record, names, cfg)
+-- A leaderboard row: {rank, user_id, name, level, level_text, wins,
+-- losses, title}, with the tier (tier, tier_key, tier_index, division) in a
+-- game with tiers; full: the whole tier block (the caller's own row).
+local function public_record(context, game, record, names, cfg, full)
     local metadata = type(record.metadata) == "table" and record.metadata or {}
     local elo = tonumber(metadata.rating) or (tonumber(record.score) and tonumber(record.score) / 1000) or cfg.rating.initial_rating
     local out = {
@@ -948,14 +1082,30 @@ local function public_record(context, game, record, names, cfg)
     local level = ranking.level_of(cfg, elo)
     out.level = level
     out.level_text = levels.format(level)
-    if #cfg.titles > 0 then
-        -- The numbers of the entry's metadata (version 2 has the stats).
+    if #cfg.titles > 0 or cfg.tiers ~= nil or cfg.placement.sets > 0 then
+        -- The numbers of the entry's metadata (version 2 has the stats and
+        -- the tier).
         local facts_record = snapshot(metadata)
         facts_record.rating = elo
         facts_record.wins = out.wins
         facts_record.games = tonumber(metadata.games) or (out.wins + out.losses)
-        local held = ranking.titles_held(cfg, ranking.facts(cfg, facts_record, out.rank, ranked.now()))
-        out.title = held[1] and held[1].name or nil
+        local view = ranking.tier_view(cfg, facts_record, out.rank)
+        if #cfg.titles > 0 then
+            local held = ranking.titles_held(cfg, ranking.facts(cfg, facts_record, out.rank, ranked.now(), view))
+            out.title = held[1] and held[1].name or nil
+        end
+        if out.title == nil and cfg.show_tier_as_title and view ~= nil and not view.placing then
+            out.title = view.name
+        end
+        if view ~= nil and not view.placing then
+            if full then
+                ranking.tier_fields(cfg, view, out)
+            else
+                out.tier, out.tier_key, out.tier_index, out.division = view.name, view.key, view.tier_index, view.division
+            end
+        elseif ranking.placing(cfg, facts_record) then
+            out.placement = ranking.placement_of(cfg, facts_record)
+        end
     end
     return out
 end
@@ -976,6 +1126,16 @@ local function leaderboard(context, payload)
     local cursor = data.cursor ~= nil and tostring(data.cursor) or ""
     local cfg = ranking.resolve(context, game)
     local out = { label = cfg.levels.label, records = {}, cursor = "" }
+    if cfg.tiers ~= nil then
+        out.tiers = true
+    end
+    if cfg.placement.sets > 0 and context.user_id ~= nil and context.user_id ~= "" then
+        -- A caller who is placing: how far they are.
+        local ok, record = pcall(read_rating, context.user_id, game, context)
+        if ok and ranking.placing(cfg, record) then
+            out.placement = ranking.placement_of(cfg, record)
+        end
+    end
     local id = leaderboard_id(game)
     if #nk.leaderboards_get_id({ id }) == 0 then
         return (string.gsub(nk.json_encode(out), '"records":{}', '"records":[]'))
@@ -1020,9 +1180,90 @@ local function leaderboard(context, payload)
     end
     out.cursor = next_cursor or ""
     if type(owner_records) == "table" and type(owner_records[1]) == "table" then
-        out.mine = public_record(context, game, owner_records[1], names, cfg)
+        out.mine = public_record(context, game, owner_records[1], names, cfg, true)
     end
     return (string.gsub(nk.json_encode(out), '"records":{}', '"records":[]'))
+end
+
+-- ikemen_ranking_info: {game} -> how ranking works in the game, for its
+-- players (ranking.info): the system, the label, placement, the levels'
+-- range, the tiers with their divisions and thresholds, the titles with
+-- their conditions in words (hidden titles only for a caller who holds
+-- them) and the matching window. A player's session or the http_key.
+local function ranking_info(context, payload)
+    local data = decode(payload)
+    local game = tostring(data.game or "")
+    if game == "" then
+        error({ "game is required", 3 })
+    end
+    if #game > ranking.GAME_ID_MAX then
+        error({ string.format("a game id has at most %d bytes", ranking.GAME_ID_MAX), 3 })
+    end
+    local cfg = ranking.resolve(context, game)
+    local holds = {}
+    if context.user_id ~= nil and context.user_id ~= "" then
+        local hidden = false
+        for _, t in ipairs(cfg.titles) do
+            if t.hidden then
+                hidden = true
+            end
+        end
+        if hidden then
+            local ok, st = pcall(standing, context, game, context.user_id)
+            if ok then
+                for _, t in ipairs(st.held) do
+                    holds[t.key] = true
+                end
+            end
+        end
+    end
+    return encode(ranking.info(cfg, holds, game), { "tiers", "titles", "divisions" })
+end
+
+-- What the matchmaker writes into a ranked ticket for the screen that
+-- shows the opponent once found (never in the query): rank_name (the
+-- player's online name), rank_level and rank_label, rank_title (the title
+-- held, when any), rank_tier (the tier, or the placement text while
+-- placing) and rank_step (the tier's step from 0, the apex tiers above
+-- every step, -1 while placing; games with tiers). record: the player's
+-- rating record. Returns the string and the numeric properties.
+local function ticket_rank(context, user_id, game, record)
+    local cfg = ranking.resolve(context, game)
+    local strings, numbers = {}, {}
+    local level = ranking.level_of(cfg, ranking.score(cfg, record))
+    strings.rank_level = levels.format(level)
+    strings.rank_label = cfg.levels.label
+    local okUsers, users = pcall(nk.users_get_id, { user_id })
+    if okUsers and type(users) == "table" and type(users[1]) == "table" then
+        strings.rank_name = online_name(users[1])
+    end
+    if #cfg.titles > 0 or cfg.tiers ~= nil then
+        local ok, st = pcall(standing, context, game, user_id, record)
+        if ok then
+            if st.title ~= nil then
+                strings.rank_title = st.title
+            end
+            local v = st.view
+            if v ~= nil and v.placing then
+                strings.rank_tier = string.format("%s %d/%d", v.placement.label, v.placement.played, v.placement.needed)
+                numbers.rank_step = -1
+            elseif v ~= nil then
+                strings.rank_tier = v.name
+                if v.apex then
+                    local above = 0
+                    for i, a in ipairs(cfg.tier_data.apex) do
+                        if a.tier == v.tier_index then
+                            above = i
+                        end
+                    end
+                    numbers.rank_step = #cfg.tier_data.steps - 1 + above
+                else
+                    numbers.rank_step = v.step - 1
+                end
+            end
+        end
+    end
+    return strings, numbers
 end
 
 -- The ranking settings, made once from the server's runtime.env (the
@@ -1046,6 +1287,7 @@ end
 nk.register_rpc(submit_result, "ikemen_submit_result")
 nk.register_rpc(get_rating, "ikemen_get_rating")
 nk.register_rpc(leaderboard, "ikemen_leaderboard")
+nk.register_rpc(ranking_info, "ikemen_ranking_info")
 
 return {
     DEFAULTS = DEFAULTS,
@@ -1060,4 +1302,12 @@ return {
     notify_disputed = notify_disputed,
     result_fields = result_fields,
     title_now = title_now,
+    standing = standing,
+    ticket_rank = ticket_rank,
+    -- Adds the tier block of a rating record (no rank: no apex tiers) to
+    -- out, in a game with tiers.
+    tier_fields = function(context, game, record, out)
+        local cfg = ranking.resolve(context, game)
+        return ranking.tier_fields(cfg, ranking.tier_view(cfg, record, nil), out)
+    end,
 }

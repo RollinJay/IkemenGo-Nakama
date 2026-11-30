@@ -14,6 +14,8 @@ local levels = require("ikemen_levels")
 --    "rating": {"k_factor": 32, "initial_rating": 1000, ...},
 --    "levels": {"label": "Power level", "start": 9001, "top": 1000000000},
 --    "titles": [{"name": "God of Destruction", "top": 10, "min_wins": 100}],
+--    "tiers": {"preset": "metals"},
+--    "placement": {"sets": 5},
 --    "upset_margin": 100}
 --
 -- How a game's settings are made, lowest layer first:
@@ -22,8 +24,9 @@ local levels = require("ikemen_levels")
 --   3. IKEMEN_LEVELS (ikemen_levels.lua): the label, start, top and titles;
 --   4. IKEMEN_RANKING's default, unless the game entry names its own preset;
 --   5. IKEMEN_RANKING's entry for the game.
--- Objects (rating, levels) merge field by field; titles replace the whole
--- list ([] gives none); levels.start and levels.top go together.
+-- Objects (rating, levels, placement) merge field by field; titles and
+-- tiers replace whole ([] gives no titles, false no tiers); levels.start
+-- and levels.top go together.
 --
 -- Validation is lenient and never stops the server: a field that is not
 -- valid is left out, so the layer below decides it, and the server logs
@@ -31,7 +34,8 @@ local levels = require("ikemen_levels")
 -- server also logs one line per game with the settings in effect.
 --
 -- This module registers nothing. It holds the settings, the Elo maths, the
--- levels made from a rating, the players' accomplishment stats and the
+-- levels made from a rating, the players' accomplishment stats, the tiers
+-- (skill classes with divisions, kept with hysteresis), placement and the
 -- titles. ikemen_rating.lua stores the ratings and uses it.
 
 local M = {}
@@ -41,6 +45,11 @@ M.TITLES_MAX = 32
 M.TITLE_TOP_MAX = 1000
 M.KEY_MAX = 24
 M.DESCRIPTION_MAX = 96
+M.TIERS_MAX = 32
+M.ANNOUNCE_MAX = 64
+M.DIVISIONS_MAX = 5
+M.DIVISION_NAME_MAX = 16
+M.PLACEMENT_SETS_MAX = 50
 -- The pair window: sets against the same opponent within this many hours
 -- count in one window (kept in the pair object for later use).
 M.PAIR_WINDOW_HOURS = 24
@@ -77,7 +86,9 @@ M.PRESETS = {
             provisional_k_factor = 48,
         },
         levels = { label = levels.DEFAULT_LABEL, span = 1000 },
+        placement = { sets = 0, label = "Placement", hidden = true },
         titles = {},
+        show_tier_as_title = false,
         upset_margin = 100,
     },
 }
@@ -87,6 +98,50 @@ M.PRESETS.elo_upset_rule.rating.upset_loss = "regular"
 M.PRESET_NAMES = {
     classic_elo = "classic Elo",
     elo_upset_rule = "Elo with the upset rule",
+}
+
+-- Tier presets: "tiers": {"preset": "metals"}. The tiers object's own
+-- fields replace the preset's.
+M.TIER_PRESET_ORDER = { "metals" }
+M.TIER_PRESETS = {
+    -- For scores on the rating scale that starts at 1000: Silver divisions
+    -- are 33.3 points wide (about two wins); a new player starts in Silver
+    -- III, and a first loss (984) keeps it, thanks to the 25-point buffer.
+    metals = {
+        by = "score",
+        divisions = 3,
+        demotion_buffer = 25,
+        promotion_protect_sets = 2,
+        tier_floor = false,
+        list = {
+            { key = "bronze", name = "Bronze" },
+            { key = "silver", name = "Silver", min = 1000 },
+            { key = "gold", name = "Gold", min = 1100 },
+            { key = "platinum", name = "Platinum", min = 1200 },
+            { key = "diamond", name = "Diamond", min = 1325 },
+            { key = "master", name = "Master", min = 1475 },
+        },
+    },
+}
+
+-- The fields of a tiers object, their defaults (a tiers object without a
+-- preset starts from these) and the fields of each tier of its list.
+M.TIER_DEFAULTS = {
+    by = "score",
+    divisions = 1,
+    name_format = "{tier} {division}",
+    demotion_buffer = 0,
+    promotion_protect_sets = 0,
+    tier_floor = false,
+}
+M.TIER_FIELDS = { "preset", "by", "list", "divisions", "division_names", "name_format", "demotion_buffer", "promotion_protect_sets", "tier_floor" }
+M.TIER_ITEM_FIELDS = { "key", "name", "min", "divisions", "top", "min_sets", "announce" }
+M.DIVISION_NAMES = {
+    [1] = { "I" },
+    [2] = { "II", "I" },
+    [3] = { "III", "II", "I" },
+    [4] = { "IV", "III", "II", "I" },
+    [5] = { "V", "IV", "III", "II", "I" },
 }
 
 -- ---------------------------------------------------------------------------
@@ -124,7 +179,17 @@ M.SCHEMA = {
             field("span", "number", { min = 1, max = 100000, help = "The rating distance from start to top." }),
         },
     }),
+    field("placement", "object", {
+        help = "A new player's first ranked sets, before they get a tier, titles and a place on the leaderboard.",
+        fields = {
+            field("sets", "whole", { min = 0, max = M.PLACEMENT_SETS_MAX, help = "How many sets placement lasts (0: no placement)." }),
+            field("label", "name", { help = "Shown in place of the tier while placing, as \"Placement 1/3\"." }),
+            field("hidden", "bool", { help = "true: placing players get no leaderboard entry." }),
+        },
+    }),
+    field("tiers", "tiers", { help = "Skill tiers with divisions (Gold II), lowest first; false: none." }),
     field("titles", "titles", { help = "Titles for accomplishments (up to 32, hardest first)." }),
+    field("show_tier_as_title", "bool", { help = "true: a player who holds no title has their tier as their title (older games show it)." }),
     field("upset_margin", "number", { min = 0, max = 2000, help = "How far below the loser a winner must have been for the set to count as an upset win." }),
 }
 
@@ -142,6 +207,7 @@ M.TITLE_CONDITIONS = {
     { name = "min_opponents", kind = "whole", min = 1, max = 1000000000 },
     { name = "min_win_rate", kind = "number", min = 0, max = 100 },
     { name = "max_idle_days", kind = "whole", min = 1, max = 3650, live = true },
+    { name = "min_tier", kind = "key", live = true },
 }
 local TITLE_OTHER = { "name", "key", "description", "keep", "hidden" }
 
@@ -349,6 +415,11 @@ local function check_value(spec, v)
             return nil, string.format("%s is not true or false", show(v))
         end
         return v
+    elseif kind == "key" then
+        if type(v) ~= "string" or #v < 1 or #v > M.KEY_MAX or string.find(v, "[^a-z0-9_]") then
+            return nil, string.format("%s must be 1 to %d of a-z, 0-9 and _", show(v), M.KEY_MAX)
+        end
+        return v
     end
     return nil, "unknown kind"
 end
@@ -467,6 +538,201 @@ local function check_titles(where, list, problems)
     return out
 end
 
+-- One tier of a tiers list (i its place, 1 for the lowest): the tier, or
+-- nil and what is wrong.
+local function check_tier(i, t)
+    if not is_object(t) then
+        return nil, "must be an object"
+    end
+    for _, k in ipairs(sorted_keys(t)) do
+        local known = false
+        for _, n in ipairs(M.TIER_ITEM_FIELDS) do
+            if n == k then
+                known = true
+            end
+        end
+        if not known then
+            return nil, string.format("%s: %s", k, unknown_text(k, M.TIER_ITEM_FIELDS))
+        end
+    end
+    local out = {}
+    local key, err = check_value({ kind = "key" }, t.key)
+    if key == nil then
+        return nil, "key: " .. err
+    end
+    out.key = key
+    out.name = clean_text(t.name, levels.LABEL_MAX)
+    if out.name == nil then
+        return nil, string.format("name must have 1 to %d characters, none of them a control character", levels.LABEL_MAX)
+    end
+    local specs = {
+        { "min", { kind = "number", min = -1000000000000000, max = 1000000000000000 } },
+        { "divisions", { kind = "whole", min = 1, max = M.DIVISIONS_MAX } },
+        { "top", { kind = "whole", min = 1, max = M.TITLE_TOP_MAX } },
+        { "min_sets", { kind = "whole", min = 0, max = 1000000000 } },
+    }
+    for _, s in ipairs(specs) do
+        if t[s[1]] ~= nil then
+            local v, e = check_value(s[2], t[s[1]])
+            if v == nil then
+                return nil, s[1] .. ": " .. e
+            end
+            out[s[1]] = v
+        end
+    end
+    if t.announce ~= nil then
+        out.announce = clean_text(t.announce, M.ANNOUNCE_MAX)
+        if out.announce == nil then
+            return nil, string.format("announce must have 1 to %d characters, none of them a control character", M.ANNOUNCE_MAX)
+        end
+    end
+    if i == 1 then
+        if out.min ~= nil then
+            return nil, "the first tier is the floor: it has no min"
+        end
+        if out.top ~= nil then
+            return nil, "the first tier is the floor: it cannot have top"
+        end
+    elseif out.min == nil then
+        return nil, "every tier after the first needs min"
+    end
+    if out.top ~= nil and out.divisions ~= nil and out.divisions ~= 1 then
+        return nil, "a tier with top (an apex tier) has one division"
+    end
+    return out
+end
+
+-- The tiers object of an entry (where names it): the tiers, false for
+-- none (false or {}), or nil when it is not valid (then the layer below
+-- decides). Fields with a value that is not valid are left out alone;
+-- what makes the list unusable (its order, a key used twice, a bad
+-- name_format) leaves out the whole object.
+local function check_tiers(where, raw, problems)
+    local at = where .. ".tiers"
+    if raw == false or (type(raw) == "table" and next(raw) == nil) then
+        return false
+    end
+    local function invalid(text)
+        problems[#problems + 1] = { where = at, text = text .. "; the tiers are left out", path = "tiers" }
+        return nil
+    end
+    if not is_object(raw) then
+        return invalid(string.format("%s is not an object (or false for none)", show(raw)))
+    end
+    for _, k in ipairs(sorted_keys(raw)) do
+        local known = false
+        for _, n in ipairs(M.TIER_FIELDS) do
+            if n == k then
+                known = true
+            end
+        end
+        if not known then
+            problems[#problems + 1] = { where = at .. "." .. k, text = unknown_text(k, M.TIER_FIELDS) .. "; left out" }
+        end
+    end
+    local base = M.TIER_DEFAULTS
+    local out = {}
+    if raw.preset ~= nil then
+        local v, err = check_value({ kind = "enum", values = M.TIER_PRESET_ORDER }, raw.preset)
+        if v == nil then
+            return invalid("preset: " .. err)
+        end
+        out.preset = v
+        base = M.TIER_PRESETS[v]
+    end
+    for k, v in pairs(M.TIER_DEFAULTS) do
+        out[k] = v
+    end
+    for k, v in pairs(base) do
+        out[k] = copy(v)
+    end
+    local scalars = {
+        { "by", { kind = "enum", values = { "score", "rating", "level" } } },
+        { "divisions", { kind = "whole", min = 1, max = M.DIVISIONS_MAX } },
+        { "demotion_buffer", { kind = "number", min = 0, max = 100000 } },
+        { "promotion_protect_sets", { kind = "whole", min = 0, max = 20 } },
+        { "tier_floor", { kind = "bool" } },
+    }
+    for _, s in ipairs(scalars) do
+        if raw[s[1]] ~= nil then
+            local v, err = check_value(s[2], raw[s[1]])
+            if v == nil then
+                problems[#problems + 1] = { where = at .. "." .. s[1], text = string.format("%s; using %s", err, show(out[s[1]])) }
+            else
+                out[s[1]] = v
+            end
+        end
+    end
+    if raw.name_format ~= nil then
+        local f = clean_text(raw.name_format, levels.LABEL_MAX)
+        if f == nil or not string.find(f, "{tier}", 1, true) then
+            return invalid(string.format("name_format %s must contain {tier} (and may contain {division}), at most %d characters", show(raw.name_format), levels.LABEL_MAX))
+        end
+        out.name_format = f
+    end
+    if raw.division_names ~= nil then
+        local names = raw.division_names
+        if not is_list(names) or #names < 1 or #names > M.DIVISIONS_MAX then
+            return invalid(string.format("division_names must be a list of 1 to %d names, lowest first", M.DIVISIONS_MAX))
+        end
+        local list = {}
+        for i, n in ipairs(names) do
+            local c = clean_text(n, M.DIVISION_NAME_MAX)
+            if c == nil then
+                return invalid(string.format("division_names[%d] must have 1 to %d characters, none of them a control character", i, M.DIVISION_NAME_MAX))
+            end
+            list[i] = c
+        end
+        out.division_names = list
+    end
+    local list = raw.list
+    if list == nil then
+        list = out.list
+        if list == nil then
+            return invalid("it needs a list of tiers (or a preset)")
+        end
+    else
+        if not is_list(list) or #list < 1 then
+            return invalid("list must be a list of 1 or more tiers, lowest first")
+        end
+        if #list > M.TIERS_MAX then
+            return invalid(string.format("list has %d tiers, at most %d", #list, M.TIERS_MAX))
+        end
+        local clean, keys = {}, {}
+        local last_min, last_plain = nil, nil
+        for i, t in ipairs(list) do
+            local tier, err = check_tier(i, t)
+            if tier == nil then
+                local name = (type(t) == "table" and type(t.name) == "string") and string.format(" (%q)", t.name) or ""
+                return invalid(string.format("list[%d]%s: %s", i, name, err))
+            end
+            if keys[tier.key] then
+                return invalid(string.format("list[%d]: key %q is already the key of another tier", i, tier.key))
+            end
+            keys[tier.key] = true
+            if tier.min ~= nil then
+                if last_min ~= nil and tier.min < last_min then
+                    return invalid(string.format("list[%d] (%q): min %s is less than the tier before it: tiers go lowest first", i, tier.name, number_text(tier.min)))
+                end
+                if tier.top == nil and last_plain ~= nil and tier.min <= last_plain then
+                    return invalid(string.format("list[%d] (%q): min %s must be more than the min of the tier without top before it", i, tier.name, number_text(tier.min)))
+                end
+            end
+            if tier.min ~= nil then
+                last_min = tier.min
+            end
+            if tier.top == nil then
+                last_plain = tier.min or -math.huge
+            end
+            clean[i] = tier
+        end
+        list = clean
+    end
+    out.list = list
+    out.preset = nil
+    return out
+end
+
 -- An object of the schema (spec), as given in an entry (where names it):
 -- the fields with a valid value. What is wrong goes to problems, with the
 -- field's path for the fallback text.
@@ -495,6 +761,8 @@ local function check_object(where, path, spec_list, index, raw, problems)
             out[k] = check_object(at, p, spec.fields, spec.index, v, problems)
         elseif spec.kind == "titles" then
             out[k] = check_titles(where, v, problems)
+        elseif spec.kind == "tiers" then
+            out[k] = check_tiers(where, v, problems)
         else
             local value, err = check_value(spec, v)
             if value ~= nil then
@@ -764,6 +1032,40 @@ local function build(env, game)
         end
     end
 
+    -- Tiers: their steps, in the unit of tiers.by.
+    if cfg.tiers == false then
+        cfg.tiers = nil
+    end
+    if cfg.tiers ~= nil then
+        local data, why = M.tier_data(cfg)
+        if data == nil then
+            cfg.notes[#cfg.notes + 1] = "tiers: " .. why .. "; no tiers"
+            cfg.tiers = nil
+        else
+            cfg.tier_data = data
+        end
+    end
+
+    -- Titles with min_tier: the tier must be one of the game's.
+    local titles = {}
+    for i, t in ipairs(cfg.titles) do
+        if t.min_tier ~= nil then
+            local index = cfg.tier_data and cfg.tier_data.index[t.min_tier]
+            if index == nil then
+                cfg.notes[#cfg.notes + 1] = string.format("titles[%d] (%q): min_tier %q names no tier of this game; that title is left out", i, t.name, t.min_tier)
+                t = nil
+            else
+                t = copy(t)
+                t.min_tier_index = index
+                t.min_tier_name = cfg.tiers.list[index].name
+            end
+        end
+        if t ~= nil then
+            titles[#titles + 1] = t
+        end
+    end
+    cfg.titles = titles
+
     cfg.uses_rank = false
     cfg.keep_titles = false
     for _, t in ipairs(cfg.titles) do
@@ -773,6 +1075,9 @@ local function build(env, game)
         if t.keep then
             cfg.keep_titles = true
         end
+    end
+    if cfg.tier_data ~= nil and #cfg.tier_data.apex > 0 then
+        cfg.uses_rank = true
     end
     return cfg
 end
@@ -883,6 +1188,404 @@ function M.level_of(cfg, score)
     return levels.level_of(cfg.levels, score - cfg.rating.initial_rating + 1000)
 end
 
+-- The score of a level (the inverse of level_of, unrounded): with
+-- exponential levels, initial_rating + span * ln(level / start) /
+-- ln(top / start); with plain levels, level - 1000 + initial_rating.
+function M.level_inverse(cfg, level)
+    local lv = cfg.levels
+    if lv.start == nil then
+        return level - 1000 + cfg.rating.initial_rating
+    end
+    return cfg.rating.initial_rating + lv.span * math.log(level / lv.start) / math.log(lv.top / lv.start)
+end
+
+-- ---------------------------------------------------------------------------
+-- Placement
+
+-- Whether a player is placing: the game has placement sets and the player
+-- has played fewer. A placing player has no tier, holds no title and,
+-- with placement.hidden, gets no leaderboard entry.
+function M.placing(cfg, record)
+    local sets = cfg.placement and tonumber(cfg.placement.sets) or 0
+    return sets > 0 and (tonumber(record and record.games) or 0) < sets
+end
+
+-- What answers carry while a player is placing: {label, played, needed}.
+function M.placement_of(cfg, record)
+    return {
+        label = cfg.placement.label,
+        played = tonumber(record and record.games) or 0,
+        needed = cfg.placement.sets,
+    }
+end
+
+-- Whether a player has a leaderboard entry: one ranked set or more, and
+-- not placing under hidden placement.
+function M.listed(cfg, record)
+    if (tonumber(record and record.games) or 0) < 1 then
+        return false
+    end
+    return not (M.placing(cfg, record) and cfg.placement.hidden)
+end
+
+-- ---------------------------------------------------------------------------
+-- Tiers
+--
+-- The tiers without top, times their divisions, make steps, lowest first:
+-- tier i, from a_i to the next such tier's a_(i+1), has divisions steps of
+-- equal width; the first tier (the floor) and the highest have one. A
+-- player's step is kept in their rating record (tier = "<key>:<division>",
+-- tier_cfg = the tiers' fingerprint) and changes after each set:
+--   - promotion to the highest step whose floor the value has reached (and
+--     whose tier's min_sets the player has played), when that is higher;
+--   - else no change while the value is within demotion_buffer of the
+--     step's floor, or within promotion_protect_sets sets of a promotion;
+--   - else demotion to the highest step whose floor less demotion_buffer
+--     the value has reached (with tier_floor, not below the lowest step of
+--     the best tier reached, tier_best).
+-- A record without a step for these tiers (a new player, tiers changed)
+-- gets the step its value reaches. Tiers with top (apex tiers) are worked
+-- out when an answer is made: the player's leaderboard rank must be top
+-- or better too.
+
+-- JSON with sorted keys, for fingerprints.
+local function canonical(v)
+    local t = type(v)
+    if t == "table" then
+        if is_list(v) and next(v) ~= nil then
+            local parts = {}
+            for i, e in ipairs(v) do
+                parts[i] = canonical(e)
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local parts = {}
+        for _, k in ipairs(sorted_keys(v)) do
+            parts[#parts + 1] = string.format("%q", k) .. ":" .. canonical(v[k])
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    elseif t == "string" then
+        return string.format("%q", v)
+    elseif t == "number" then
+        if v == math.floor(v) and v > -WHOLE * 2 and v < WHOLE * 2 then
+            return string.format("%d", v)
+        end
+        return string.format("%.17g", v)
+    end
+    return tostring(v)
+end
+M.canonical = canonical
+
+local function fill(text, values)
+    return (string.gsub(text, "{([%w_]+)}", function(name)
+        local v = values[name]
+        if v == nil then
+            return nil
+        end
+        return tostring(v)
+    end))
+end
+
+-- The names of n divisions, lowest first: the last n of division_names
+-- when it has that many, else I to V.
+local function division_names(t, n)
+    local given = t.division_names
+    if given ~= nil and #given >= n then
+        local out = {}
+        for i = #given - n + 1, #given do
+            out[#out + 1] = given[i]
+        end
+        return out
+    end
+    return M.DIVISION_NAMES[n]
+end
+
+-- The steps of a game's tiers: {hash, steps, apex, index, step_of,
+-- first_step}, or nil and why they cannot be made. Thresholds are in the
+-- unit of tiers.by: the score or the rating; with "level", min is a level
+-- shown, turned into the score from which that level shows.
+function M.tier_data(cfg)
+    local t = cfg.tiers
+    local function threshold(min)
+        if t.by ~= "level" then
+            return min
+        end
+        if min < 1 or min > MAX_LEVEL then
+            return nil
+        end
+        if cfg.levels.start ~= nil and min - 0.5 < 1 then
+            return M.level_inverse(cfg, min)
+        end
+        return M.level_inverse(cfg, min - 0.5)
+    end
+    local plain, apex, index = {}, {}, {}
+    for i, tier in ipairs(t.list) do
+        index[tier.key] = i
+        local b = -math.huge
+        if tier.min ~= nil then
+            b = threshold(tier.min)
+            if b == nil then
+                return nil, string.format("%q has min %s, which is not a level (1 to %s)", tier.name, number_text(tier.min), grouped(MAX_LEVEL))
+            end
+        end
+        -- With tiers by level, the level a tier starts at is its min (the
+        -- level of its floor, worked out back, can round one off).
+        local min_level = t.by == "level" and tier.min or nil
+        if tier.top ~= nil then
+            apex[#apex + 1] = { tier = i, key = tier.key, name = tier.name, floor = b, top = tier.top, min_sets = tier.min_sets or 0, min_level = min_level }
+        else
+            plain[#plain + 1] = { tier = i, floor = b, min_level = min_level }
+        end
+    end
+    local steps, step_of, first_step = {}, {}, {}
+    for j, p in ipairs(plain) do
+        local tier = t.list[p.tier]
+        local n = 1
+        if j > 1 and j < #plain then
+            n = tier.divisions or t.divisions
+        end
+        local names = division_names(t, n)
+        first_step[tier.key] = #steps + 1
+        for d = 0, n - 1 do
+            local b = p.floor
+            if d > 0 then
+                b = p.floor + d * (plain[j + 1].floor - p.floor) / n
+            end
+            local name = tier.name
+            if n > 1 then
+                name = fill(t.name_format, { tier = tier.name, division = names[d + 1] })
+                name = name:gsub("^%s+", ""):gsub("%s+$", "")
+            end
+            steps[#steps + 1] = { tier = p.tier, key = tier.key, d = d, n = n, floor = b, name = name, min_sets = tier.min_sets or 0,
+                min_level = d == 0 and p.min_level or nil }
+            step_of[tier.key .. ":" .. d] = #steps
+        end
+    end
+    local basis = { tiers = t }
+    if t.by == "level" then
+        basis.levels = { start = cfg.levels.start, top = cfg.levels.top, span = cfg.levels.span, initial = cfg.rating.initial_rating }
+    end
+    local hash = string.sub(nk.sha256_hash(canonical(basis)), 1, 8)
+    return { hash = hash, steps = steps, apex = apex, index = index, step_of = step_of, first_step = first_step }
+end
+
+local function round6(v)
+    return math.floor(v * 1000000 + 0.5) / 1000000
+end
+
+-- The level text of a step's (or apex tier's) floor.
+local function floor_level_text(cfg, st)
+    if st.min_level ~= nil then
+        return levels.format(math.floor(st.min_level + 0.5))
+    end
+    return levels.format(M.level_of(cfg, st.floor))
+end
+
+-- The value a player's tier is decided by: their score, or their rating
+-- for tiers by "rating".
+function M.tier_value(cfg, record)
+    if cfg.tiers ~= nil and cfg.tiers.by == "rating" then
+        return tonumber(record and record.rating) or cfg.rating.initial_rating
+    end
+    return M.score(cfg, record)
+end
+
+-- The highest step value x reaches with g sets played (step 1 at least).
+local function raw_step(td, x, g)
+    for s = #td.steps, 1, -1 do
+        local st = td.steps[s]
+        if st.floor <= x and g >= st.min_sets then
+            return s
+        end
+    end
+    return 1
+end
+
+-- The step kept in a record for these tiers, or nil.
+local function stored_step(td, record)
+    if type(record.tier) ~= "string" or record.tier_cfg ~= td.hash then
+        return nil
+    end
+    return td.step_of[record.tier]
+end
+
+-- A player's tier now, from their record and their leaderboard rank (nil:
+-- none or not read; apex tiers need it): nil when the game has no tiers;
+-- {placing = true, placement} while placing; else {step, tier_index, key,
+-- name, division (1 for the lowest, 0 in a tier of one division), ordinal
+-- (to compare tiers), apex, progress, at_risk, next_name, next_value}.
+function M.tier_view(cfg, record, rank)
+    local td = cfg.tier_data
+    if td == nil then
+        return nil
+    end
+    record = record or {}
+    if M.placing(cfg, record) then
+        return { placing = true, placement = M.placement_of(cfg, record) }
+    end
+    local x = M.tier_value(cfg, record)
+    local g = tonumber(record.games) or 0
+    local s = stored_step(td, record) or raw_step(td, x, g)
+    local st = td.steps[s]
+    local v = {
+        step = s,
+        tier_index = st.tier,
+        key = st.key,
+        name = st.name,
+        division = st.n > 1 and st.d + 1 or 0,
+        ordinal = st.tier * 8 + st.d,
+    }
+    rank = tonumber(rank)
+    local top = nil
+    if rank ~= nil and rank >= 1 then
+        for _, a in ipairs(td.apex) do
+            if x >= a.floor and rank <= a.top and g >= a.min_sets then
+                top = a
+            end
+        end
+    end
+    if top ~= nil then
+        v.apex = true
+        v.tier_index, v.key, v.name, v.division, v.ordinal = top.tier, top.key, top.name, 0, top.tier * 8
+        return v
+    end
+    if x < st.floor then
+        v.at_risk = true
+    end
+    local nxt = td.steps[s + 1]
+    if nxt ~= nil then
+        v.next_name = nxt.name
+        v.next_value = nxt.floor
+        v.next_level_text = floor_level_text(cfg, nxt)
+        if st.floor > -math.huge then
+            local p = math.floor(100 * (x - st.floor) / (nxt.floor - st.floor))
+            v.progress = math.max(0, math.min(99, p))
+        end
+    end
+    return v
+end
+
+-- Adds the tier block of a view (tier_view) to out: tier, tier_key,
+-- tier_index, division, tier_progress, tier_at_risk, next_tier,
+-- next_tier_level_text and next_tier_value; or placement while placing.
+-- Nothing without tiers.
+function M.tier_fields(cfg, view, out)
+    if view == nil then
+        return out
+    end
+    if view.placing then
+        out.placement = view.placement
+        return out
+    end
+    out.tier = view.name
+    out.tier_key = view.key
+    out.tier_index = view.tier_index
+    out.division = view.division
+    if view.progress ~= nil then
+        out.tier_progress = view.progress
+    end
+    if view.at_risk then
+        out.tier_at_risk = true
+    end
+    if view.next_name ~= nil then
+        out.next_tier = view.next_name
+        out.next_tier_value = round6(view.next_value)
+        out.next_tier_level_text = view.next_level_text or levels.format(M.level_of(cfg, view.next_value))
+    end
+    return out
+end
+
+-- After a set: the player's step in after (their record with the set
+-- counted), from before (their record before it). Returns what changed
+-- ({step_before, step, promoted, demoted, placed, announce}), or nil when
+-- the game has no tiers.
+function M.update_tier(cfg, after, before)
+    local td = cfg.tier_data
+    if td == nil then
+        return nil
+    end
+    local t = cfg.tiers
+    local change = {}
+    if M.placing(cfg, after) then
+        after.tier, after.tier_cfg, after.tier_hold = nil, nil, nil
+        return change
+    end
+    local x = M.tier_value(cfg, after)
+    local g = tonumber(after.games) or 0
+    local s0 = nil
+    if not M.placing(cfg, before) then
+        s0 = stored_step(td, before) or raw_step(td, M.tier_value(cfg, before), tonumber(before.games) or 0)
+    end
+    local hold = nil
+    if before.tier_cfg == td.hash then
+        hold = tonumber(before.tier_hold)
+    end
+    local r = raw_step(td, x, g)
+    local s
+    if s0 == nil then
+        s = r
+        change.placed = true
+        hold = nil
+    elseif r > s0 then
+        s = r
+        hold = g + t.promotion_protect_sets
+        change.promoted = true
+    elseif x >= td.steps[s0].floor - t.demotion_buffer or (hold ~= nil and g <= hold) then
+        s = s0
+    else
+        s = 1
+        for i = s0 - 1, 1, -1 do
+            if x >= td.steps[i].floor - t.demotion_buffer then
+                s = i
+                break
+            end
+        end
+        if t.tier_floor and type(before.tier_best) == "string" then
+            local lowest = td.first_step[before.tier_best]
+            if lowest ~= nil and s < lowest then
+                s = lowest
+            end
+        end
+        if s < s0 then
+            change.demoted = true
+        end
+    end
+    local st = td.steps[s]
+    after.tier = st.key .. ":" .. st.d
+    after.tier_cfg = td.hash
+    after.tier_hold = hold
+    local best = type(before.tier_best) == "string" and td.first_step[before.tier_best] and before.tier_best or nil
+    if best == nil or st.tier > td.index[best] then
+        best = st.key
+    end
+    after.tier_best = best
+    change.step_before, change.step = s0, s
+    if (change.promoted or change.placed) and (s0 == nil or td.steps[s0].tier ~= st.tier) then
+        local announce = t.list[st.tier].announce
+        if announce ~= nil then
+            change.announce = fill(announce, { tier = st.name })
+        end
+    end
+    return change
+end
+
+-- The announcement of a promotion from view before to view after (their
+-- tier_view, apex tiers included): the announce text of the tier reached,
+-- when the tier (not only the division) went up, or nil.
+function M.tier_announce(cfg, before, after)
+    if cfg.tier_data == nil or after == nil or after.placing or after.tier_index == nil then
+        return nil
+    end
+    if before ~= nil and not before.placing and (before.ordinal >= after.ordinal or before.tier_index == after.tier_index) then
+        return nil
+    end
+    local announce = cfg.tiers.list[after.tier_index].announce
+    if announce == nil then
+        return nil
+    end
+    return fill(announce, { tier = after.name })
+end
+
 -- ---------------------------------------------------------------------------
 -- Stats
 
@@ -941,8 +1644,10 @@ end
 -- Titles
 
 -- What a title is checked against: a record's (and leaderboard entry's)
--- numbers, the player's rank (nil: none, or not looked up) and the time.
-function M.facts(cfg, record, rank, now)
+-- numbers, the player's rank (nil: none, or not looked up), the time and,
+-- in a game with tiers, the player's tier (view: their tier_view, made
+-- here when not given).
+function M.facts(cfg, record, rank, now, view)
     record = record or {}
     local score = M.score(cfg, record)
     local f = {
@@ -960,6 +1665,11 @@ function M.facts(cfg, record, rank, now)
     }
     f.level = M.level_of(cfg, score)
     f.peak_level = M.level_of(cfg, math.max(tonumber(record.peak) or score, score))
+    f.placing = M.placing(cfg, record)
+    if cfg.tier_data ~= nil and not f.placing then
+        view = view or M.tier_view(cfg, record, rank)
+        f.tier_index = view and view.tier_index
+    end
     if type(record.earned) == "table" then
         for _, k in ipairs(record.earned) do
             f.earned[tostring(k)] = true
@@ -988,13 +1698,20 @@ function M.title_met(t, f)
     if t.max_idle_days ~= nil and (f.last_set == nil or f.now == nil or f.now - f.last_set > t.max_idle_days * 86400) then
         return false
     end
+    if t.min_tier ~= nil and (t.min_tier_index == nil or f.tier_index == nil or f.tier_index < t.min_tier_index) then
+        return false
+    end
     return true
 end
 
 -- The titles a player holds, in list order: those whose conditions f meets,
--- and the kept titles earned before. The first is the one shown.
+-- and the kept titles earned before. The first is the one shown. A placing
+-- player holds none.
 function M.titles_held(cfg, f)
     local out = {}
+    if f.placing then
+        return out
+    end
     for _, t in ipairs(cfg.titles) do
         if (t.keep and f.earned[t.key]) or M.title_met(t, f) then
             out[#out + 1] = t
@@ -1007,7 +1724,7 @@ end
 -- earned yet. Returns their names (a list, maybe empty).
 function M.earn_kept(cfg, record, now)
     local names = {}
-    if not cfg.keep_titles then
+    if not cfg.keep_titles or M.placing(cfg, record) then
         return names
     end
     local f = M.facts(cfg, record, nil, now)
@@ -1054,7 +1771,90 @@ function M.title_text(t)
     counted(t.min_opponents, "opponent", "opponents")
     add(t.min_win_rate, "a %s%% win rate")
     add(t.max_idle_days, "a set within %s days")
+    if t.min_tier ~= nil then
+        parts[#parts + 1] = (t.min_tier_name or t.min_tier) .. " or higher"
+    end
     return table.concat(parts, " and ")
+end
+
+-- ---------------------------------------------------------------------------
+-- How ranking works, for players (ikemen_ranking_info)
+
+-- The matchmaker's window settings of a game (ikemen_matchmaker.lua hands
+-- over its config_for when it loads; set once, never changed after).
+local matching_config = nil
+
+function M.use_matching_config(fn)
+    matching_config = fn
+end
+
+-- The ranking settings of a game as players may see them: {system,
+-- system_name, rank_by, label, placement, levels, tiers, titles}. Hidden
+-- titles are left out unless holds (a set of title keys) has them.
+function M.info(cfg, holds, game)
+    holds = holds or {}
+    local out = {
+        system = cfg.rating.system,
+        system_name = cfg.rating.upset_loss == "regular" and M.PRESET_NAMES.elo_upset_rule or M.PRESET_NAMES.classic_elo,
+        rank_by = "rating",
+        label = cfg.levels.label,
+        placement = { sets = cfg.placement.sets, label = cfg.placement.label, hidden = cfg.placement.hidden },
+        levels = { start_text = levels.format(M.level_of(cfg, cfg.rating.initial_rating)) },
+        tiers = {},
+        titles = {},
+    }
+    if cfg.levels.start ~= nil then
+        out.levels.top_text = levels.format(M.level_of(cfg, cfg.rating.initial_rating + cfg.levels.span))
+    end
+    local td = cfg.tier_data
+    if td ~= nil then
+        for i, tier in ipairs(cfg.tiers.list) do
+            local entry = { key = tier.key, name = tier.name, index = i, divisions = {} }
+            local first = td.first_step[tier.key]
+            if first ~= nil then
+                local st = td.steps[first]
+                if st.n > 1 then
+                    for d = 0, st.n - 1 do
+                        entry.divisions[#entry.divisions + 1] = td.steps[first + d].name
+                    end
+                end
+                if st.floor > -math.huge then
+                    entry.min_value = round6(st.floor)
+                    entry.min_level_text = floor_level_text(cfg, st)
+                end
+            else
+                for _, a in ipairs(td.apex) do
+                    if a.tier == i then
+                        entry.min_value = round6(a.floor)
+                        entry.min_level_text = floor_level_text(cfg, a)
+                    end
+                end
+                entry.top = tier.top
+            end
+            if (tier.min_sets or 0) > 0 then
+                entry.min_sets = tier.min_sets
+            end
+            out.tiers[#out.tiers + 1] = entry
+        end
+    end
+    if matching_config ~= nil then
+        local ok, m = pcall(matching_config, game)
+        if ok and type(m) == "table" then
+            out.matching = { near_range = m.elo_range, open = m.open_matching ~= false }
+        end
+    end
+    for _, t in ipairs(cfg.titles) do
+        if not t.hidden or holds[t.key] then
+            out.titles[#out.titles + 1] = { key = t.key, name = t.name, text = t.description or M.title_sentence(t), keep = t.keep or nil }
+        end
+    end
+    return out
+end
+
+-- The conditions of a title as a sentence: "Top 10 and 100 wins".
+function M.title_sentence(t)
+    local text = M.title_text(t)
+    return (string.gsub(text, "^%l", string.upper))
 end
 
 -- ---------------------------------------------------------------------------
@@ -1105,9 +1905,54 @@ local function describe_titles(cfg)
     return "titles: " .. table.concat(parts, ", ")
 end
 
+local function describe_tiers(cfg)
+    local t = cfg.tiers
+    local parts = {}
+    for _, tier in ipairs(t.list) do
+        local text = tier.name
+        if tier.min ~= nil then
+            text = text .. " " .. grouped(tier.min)
+        end
+        if tier.top ~= nil then
+            text = text .. " (top " .. grouped(tier.top) .. ")"
+        end
+        parts[#parts + 1] = text
+    end
+    local by = ({ score = "score", rating = "rating", level = cfg.levels.label })[t.by]
+    local text = string.format("tiers by %s: %s", by, table.concat(parts, ", "))
+    local opts = {}
+    if t.divisions > 1 then
+        opts[#opts + 1] = string.format("%d divisions", t.divisions)
+    end
+    if t.demotion_buffer > 0 then
+        opts[#opts + 1] = "demotion buffer " .. number_text(t.demotion_buffer)
+    end
+    if t.promotion_protect_sets > 0 then
+        opts[#opts + 1] = string.format("%d %s kept after a promotion", t.promotion_protect_sets, t.promotion_protect_sets == 1 and "set" or "sets")
+    end
+    if t.tier_floor then
+        opts[#opts + 1] = "a tier reached is kept"
+    end
+    if #opts > 0 then
+        text = text .. "; " .. table.concat(opts, ", ")
+    end
+    return text
+end
+
 -- A game's settings in one line (after "default: " or `game "id": `).
 function M.describe(cfg)
-    local text = describe_rating(cfg) .. "; " .. describe_levels(cfg) .. "; " .. describe_titles(cfg)
+    local text = describe_rating(cfg) .. "; " .. describe_levels(cfg)
+    if cfg.tiers ~= nil then
+        text = text .. "; " .. describe_tiers(cfg)
+    end
+    if cfg.placement.sets > 0 then
+        text = text .. string.format("; placement: %d sets (%s)", cfg.placement.sets,
+            cfg.placement.hidden and "not on the leaderboard meanwhile" or "on the leaderboard")
+    end
+    text = text .. "; " .. describe_titles(cfg)
+    if cfg.show_tier_as_title and cfg.tiers ~= nil then
+        text = text .. "; the tier is the title of players with none"
+    end
     if cfg.upset_margin ~= 100 then
         text = text .. string.format("; upset wins from %s apart", number_text(cfg.upset_margin))
     end
@@ -1158,6 +2003,12 @@ function M.check(env, with_levels)
                     text = text .. string.format("; left out (no titles, from %s)", source)
                 else
                     text = text .. string.format("; left out (using [%s], from %s)", titles_names(v), source)
+                end
+            elseif p.path == "tiers" then
+                if v == nil or v == false then
+                    text = text .. string.format(" (no tiers, from %s)", source)
+                else
+                    text = text .. string.format(" (using the tiers from %s)", source)
                 end
             elseif p.path == "levels.start" then
                 if cfg.levels.start == nil then

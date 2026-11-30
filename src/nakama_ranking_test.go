@@ -574,7 +574,9 @@ func sortedKeys(v lua.LValue) string {
 
 // With IKEMEN_RANKING unset, the settled notification, the claim's answers
 // and the leaderboard records have exactly the keys they had before;
-// ikemen_get_rating adds stats, system and rank_by only.
+// ikemen_get_rating adds stats, system, rank_by and rank only. (The loser
+// of a first set has no streak or new peak, the fields a set adds only
+// when they apply; TestRankingStreakFields covers them.)
 func TestRankingCompatKeys(t *testing.T) {
 	m := rankingLua(t, nil)
 	m.run(t, `
@@ -594,7 +596,7 @@ lb_mine = lb.mine
 		{"answer_result", "change,change_text,label,level,level_before,level_before_text,level_text,rating,rating_before,won"},
 		{"note_a", "change,change_text,game,label,level,level_before,level_before_text,level_text,losses,match_id,rating,rating_before,session,set,settled_by,wins,won"},
 		{"again", "accepted,label,level,level_text,match_id,rating,result,settled,status"},
-		{"rating_a", "games,label,level,level_text,losses,rank_by,rating,stats,system,wins"},
+		{"rating_a", "games,label,level,level_text,losses,rank,rank_by,rating,stats,system,wins"},
 		{"lb_top", "cursor,label,mine,records"},
 		{"lb_record", "level,level_text,losses,name,rank,user_id,wins"},
 		{"lb_mine", "level,level_text,losses,name,rank,user_id,wins"},
@@ -613,7 +615,21 @@ lb_mine = lb.mine
 const rankingSequenceLua = `
 seq_summary, seq_full = {}, {}
 local function emit(v) seq_full[#seq_full + 1] = type(v) == "string" and v or nk.json_encode(v) end
-local added = { stats = true, system = true, rank_by = true, titles_held = true }
+local added = { stats = true, system = true, rank_by = true, titles_held = true, rank = true }
+-- What a set's answers and notifications gained after the golden files
+-- (each only when it applies): taken out before comparing.
+local set_added = { streak = true, new_best_streak = true, new_peak = true }
+local function without_added(v)
+    if type(v) == "string" then
+        local ok, t = pcall(nk.json_decode, v)
+        if not ok or type(t) ~= "table" then return v end
+        v = t
+    end
+    for k in pairs(set_added) do v[k] = nil end
+    if type(v.result) == "table" then for k in pairs(set_added) do v.result[k] = nil end end
+    if type(v.content) == "table" then for k in pairs(set_added) do v.content[k] = nil end end
+    return v
+end
 local seedv = 20261129
 local function rand(n) seedv = (seedv * 16807) % 2147483647; return seedv % n + 1 end
 local function id_of(i) return string.format("p%02d", i) end
@@ -631,11 +647,11 @@ for s = 1, 200 do
     local id = "set-" .. s
     ranked.create_set(id, 1, { game = "hdbz", build = "b", players = { { user_id = ia, username = ia }, { user_id = ib, username = ib } } })
     notes = {}
-    emit(rpcs.ikemen_submit_result(ctx_of(ia), nk.json_encode({ match_id = id, winner = winner })))
-    emit(rpcs.ikemen_submit_result(ctx_of(ib), nk.json_encode({ match_id = id, winner = winner })))
+    emit(without_added(rpcs.ikemen_submit_result(ctx_of(ia), nk.json_encode({ match_id = id, winner = winner }))))
+    emit(without_added(rpcs.ikemen_submit_result(ctx_of(ib), nk.json_encode({ match_id = id, winner = winner }))))
     local titles = {}
     for _, n in ipairs(notes) do
-        emit({ user = n.user, subject = n.subject, content = n.content })
+        emit(without_added({ user = n.user, subject = n.subject, content = n.content }))
         titles[n.user] = (n.content.title_before or "-") .. ">" .. (n.content.title or "-")
     end
     seq_summary[#seq_summary + 1] = string.format("%d %s>%s %.17g %.17g %s %s", s, winner, loser, rating_of(winner), rating_of(loser),
