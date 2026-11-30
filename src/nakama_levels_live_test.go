@@ -25,9 +25,10 @@ package main
 // ratings (eloAfter) follow it.
 //
 // TestNakamaLive_LeaderboardEntryRestored deletes a leaderboard record with
-// Nakama's console API: NAKAMA_CONSOLE_PORT (7351), NAKAMA_CONSOLE_USER and
+// Nakama's console API: NAKAMA_CONSOLE_PORT (by default the port after
+// NAKAMA_PORT's; never 7351), NAKAMA_CONSOLE_USER and
 // NAKAMA_CONSOLE_PASSWORD (Nakama's defaults: admin, password). It skips
-// when it cannot sign in.
+// when the console port would be 7351 or when it cannot sign in.
 
 import (
 	"bytes"
@@ -661,9 +662,12 @@ func TestNakamaLive_LeaderboardRefusesPlayers(t *testing.T) {
 
 func consoleRequest(t *testing.T, method, path, token string, payload any) (int, []byte) {
 	t.Helper()
-	port := 7351
+	port := livePort() + 1
 	if p, err := strconv.Atoi(os.Getenv("NAKAMA_CONSOLE_PORT")); err == nil && p > 0 {
 		port = p
+	}
+	if port == 7351 {
+		t.Skip("set NAKAMA_PORT (or NAKAMA_CONSOLE_PORT) to a scratch server's console port, not 7351")
 	}
 	var body io.Reader
 	if payload != nil {

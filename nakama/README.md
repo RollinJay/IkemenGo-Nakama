@@ -737,7 +737,7 @@ A single quote inside the value is written twice, as YAML requires. `Ikemen_GO -
 ### How settings combine
 
 1. **Preset.** A game entry uses its own `preset`, else the default's, else `classic_elo`.
-2. **Starting point.** A game entry without its own preset starts from the finished default. A game entry with its own preset starts from that preset alone.
+2. **Starting point.** A game entry without its own preset starts from the finished default. A game entry with its own preset skips `IKEMEN_RANKING`'s default and starts from that preset, with `GAME_CONFIG` and `IKEMEN_LEVELS` still under it (see the layers below).
 3. **Fields.** `rating` and `levels` merge field by field. `titles` replaces the whole list, and `[]` gives none. Other values replace.
 4. **Levels.** `levels.start` and `levels.top` go together. With neither, levels are the plain ratings.
 
@@ -775,7 +775,7 @@ Every field is optional.
 | `titles` | Up to 32 titles, hardest first (see [Titles](#titles)) | `[]` |
 | `upset_margin` | 0–2000: how far below the loser a winner must have been for the set to count in `upset_wins` | 100 |
 
-The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. An invalid title is left out alone. The server logs each problem when it starts, with what it used instead, then one line per game:
+The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. So does a `titles` value that is not a list or has more than 32 titles. An invalid title is left out alone. A field of an entry put at the top of `IKEMEN_RANKING` is left out, and the log says to put it under `default`. The server logs each problem when it starts, with what it used instead, then one line per game:
 
 ```text
 ikemen ranking: IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out
@@ -902,7 +902,7 @@ An entry's `titles` are accomplishments players hold while they meet the conditi
 
 ### Checking settings
 
-`Ikemen_GO -server-check-ranking <file>` checks settings before a restart, with the server modules' own validator. The file can be a server profile, a JSON file with an `IKEMEN_RANKING` value (or one entry, taken as the default), or a Nakama settings file (`.yml`) with `runtime.env` lines. It prints the lines Nakama would log, and exits with 1 when there are problems (2 when it cannot check). It uses the modules of the profile (`-server-config`, `save/server.json` by default), or `nakama/modules`.
+`Ikemen_GO -server-check-ranking <file>` checks settings before a restart, with the server modules' own validator. The file can be a server profile, a JSON file with an `IKEMEN_RANKING` value (or one entry, taken as the default), or a Nakama settings file (`.yml`) with `runtime.env` lines. It prints the lines Nakama would log, and exits with 1 when there are problems (2 when it cannot check). It uses the modules of the profile (`-server-config`, `save/server.json` by default), or `nakama/modules`, and their `GAME_CONFIG`. A profile is checked with the `IKEMEN_*` values of its own Nakama settings file (`nakama_config`), such as `IKEMEN_LEVELS`. If that file sets `IKEMEN_RANKING` too, the check uses the profile's and warns; Nakama's log has the settings in effect.
 
 ```text
 Ikemen_GO -server-check-ranking ranking.yml
@@ -1535,9 +1535,9 @@ Ikemen_GO -server -server-config save/server.json
 | `mfa_key` | `mfa.storage_encryption_key`, and the console's | A random key. |
 | `nakama_modules` | `runtime.path` | `nakama/modules`, this fork's server modules; a relative path starts in Nakama's working directory (`working_dir`, or the game's folder). |
 | `ranked_best_of`, `ranked_switch_sides`, `winner_keeps_selection`, `ranked_rules` | `runtime.env` `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)) | The set length (3, the wizard asks), side switching and winner-keeps-selection, and `ranked_rules`: an object with the match rules (`rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`, each optional, the built-in value when left out; the wizard asks for `rounds` and `time`, 0 leaving them out). Values out of range are clamped when the profile loads. |
-| `ranking` | `runtime.env` `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)) | The ranking settings: one entry, such as `{"preset": "elo_upset_rule"}`, for every game, or a whole value, `{"default": ..., "games": {...}}`. The wizard asks for the preset (`classic_elo` or `elo_upset_rule`), keeping the entry's other fields; titles and tuning are edited in the profile. Left out: no `IKEMEN_RANKING`, so classic Elo, unless your own Nakama configuration file sets it. |
+| `ranking` | `runtime.env` `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)) | The ranking settings: one entry, such as `{"preset": "elo_upset_rule"}`, for every game, or a whole value, `{"default": ..., "games": {...}}` (an object with `default` or `games` is a whole value). The wizard asks for the preset (`classic_elo` or `elo_upset_rule`), keeping the entry's other fields; titles and tuning are edited in the profile. Left out: no `IKEMEN_RANKING`, so classic Elo, unless your own Nakama configuration file sets it. |
 
-`-server` checks the profile's `ranking` with the modules' own validator before it starts Nakama, and prints each game's settings and any problem (problems are warnings: the server still starts, leaving out what is wrong). `Ikemen_GO -server-check-ranking [file]` runs the same check alone, on the profile or on another file (see [Checking settings](#checking-settings)).
+`-server` checks the profile's `ranking` with the modules' own validator before it starts Nakama, with the `IKEMEN_*` values of the profile's own Nakama settings file (`nakama_config`), and prints each game's settings and any problem (problems are warnings: the server still starts, leaving out what is wrong). Nakama's log has the settings in effect. `Ikemen_GO -server-check-ranking [file]` runs the same check alone, on the profile or on another file (see [Checking settings](#checking-settings)).
 
 `-server` launches the configured Nakama executable as a child process, forwards its stdout/stderr, and can append to a configured log file (mode 600). It hands Nakama the settings above in a file of its own, `save/server-nakama.yml`, and the profile's database (`database_dsn`), whose address holds the database's password, in another, `save/server-nakama-database.yml`, which it removes when the profile names no database. It writes both each time it starts Nakama, with mode 600, so the secrets and the database's password stay off Nakama's command line, which other programs on the computer can read, and out of the command line `-server` prints. Nakama reads `save/server-nakama.yml` first, then the Nakama configuration file of your own that `nakama_config` names, if it exists, which overrides it, and the database file last, which overrides both. The profile's ports, server key and bind address come as command-line flags, which override all three, and `extra_args` come last.
 
