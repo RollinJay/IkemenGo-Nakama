@@ -446,6 +446,9 @@ HOW RANKING WORKS is a panel over the list with the game's placement, tiers and 
 | `rankings.info.system` | text | The rating system (%s: its name, such as `Glicko-2`), shown for Glicko-2 or a game ranked by the conservative score. Default `RATING: %s`. |
 | `rankings.info.conservative` | text | Shown under the system line when the game ranks by the conservative score. Default `RANKED BY RATING LESS ITS UNCERTAINTY`. |
 | `rankings.info.repeat` | text | Shown when repeat sets against one opponent count less (%d, %s: the sets that count fully, the window in hours). Default `SAME OPPONENT: %d SETS IN %s HOURS COUNT FULLY`. |
+| `rankings.info.points` | text | Shown in place of the system line in a game ranked by ladder points (%d, %d: the points of a win and of a loss). Default `LADDER POINTS: A WIN +%d, A LOSS -%d`. |
+| `rankings.info.bonus` | text | Shown under the points line when beating a higher rating adds points (%d: the most it adds). Default `BEAT A HIGHER RATING: UP TO +%d MORE`. |
+| `rankings.info.kept` | text | Shown after the tiers when a tier reached is kept (`tier_floor`). Default `A TIER REACHED IS KEPT`. |
 | `rankings.info.placement` | text | The placement line (%s, %d: label, sets). |
 | `rankings.info.tiers.header`, `rankings.info.titles.header` | text | Headings before the tiers and the titles. |
 | `rankings.info.floor` | text | The lowest tier (%s: its name). |
