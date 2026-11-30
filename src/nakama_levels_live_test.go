@@ -18,10 +18,10 @@ package main
 // skip the others. With NAKAMA_LOG naming the server's log file, they also
 // check the line the server logs about the settings when it starts.
 //
-// NAKAMA_UPSET_LOSS says which rating rule the server runs (IKEMEN_RATING,
-// ikemen_rating.lua): empty or "elo" for classic Elo, the default;
+// NAKAMA_UPSET_LOSS says which rating rule the server runs (IKEMEN_RANKING,
+// ikemen_ranking.lua): empty or "elo" for classic Elo, the default;
 // "regular" for a server whose runtime.env turns the upset rule on, such
-// as IKEMEN_RATING={"default":{"upset_loss":"regular"}}. The expected
+// as IKEMEN_RANKING={"default":{"preset":"elo_upset_rule"}}. The expected
 // ratings (eloAfter) follow it.
 //
 // TestNakamaLive_LeaderboardEntryRestored deletes a leaderboard record with
@@ -363,7 +363,18 @@ func TestNakamaLive_LevelsAnswer(t *testing.T) {
 			t.Fatalf("%s: %v", game, r)
 		}
 		checkLevelFields(t, game, r, game, 1000, "")
-		if len(r) != 7 {
+		// The fields of before the ranking settings, and stats, system and
+		// rank_by (and titles_held, on a server with titles), which they
+		// added.
+		old := 0
+		for k := range r {
+			switch k {
+			case "stats", "system", "rank_by", "titles_held":
+			default:
+				old++
+			}
+		}
+		if old != 7 || r["stats"] == nil || r["system"] != "elo" || r["rank_by"] != "rating" {
 			t.Fatalf("%s: fields %v", game, r)
 		}
 		t.Logf("%s: %v %v", game, r["label"], r["level_text"])
@@ -771,21 +782,21 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 	t.Logf("logged once: %s", line)
 }
 
-// The rating rule the server logs when it starts (with NAKAMA_LOG): classic
-// Elo without IKEMEN_RATING, the upset rule with NAKAMA_UPSET_LOSS=regular
-// (a server whose IKEMEN_RATING default has upset_loss "regular" and no
-// games of their own).
+// The rating rule the server logs when it starts (with NAKAMA_LOG), in its
+// line of the default's ranking settings: classic Elo without settings,
+// the upset rule with NAKAMA_UPSET_LOSS=regular (a server whose
+// IKEMEN_RANKING default has the preset elo_upset_rule).
 func TestNakamaLive_RatingSettings(t *testing.T) {
 	fixedEnabled(t)
 	path := os.Getenv("NAKAMA_LOG")
 	if path == "" {
 		t.Skip("NAKAMA_LOG not set: the server's log is not checked")
 	}
-	line := `"ikemen rating: ratings: classic Elo (IKEMEN_RATING is not set)"`
+	line := `"ikemen ranking: default: classic Elo (start 1000, K 32, scale 400); `
 	switch mode := os.Getenv("NAKAMA_UPSET_LOSS"); mode {
 	case "", "elo":
 	case "regular":
-		line = `"ikemen rating: ratings: upset rule (the favourite loses at most K / 2)"`
+		line = `"ikemen ranking: default: Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400); `
 	default:
 		t.Fatalf("NAKAMA_UPSET_LOSS=%s: elo, regular or nothing", mode)
 	}
@@ -794,9 +805,9 @@ func TestNakamaLive_RatingSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := strings.Count(string(log), `"msg":`+line); n != 1 {
-		t.Fatalf("the log has %d lines %s", n, line)
+		t.Fatalf("the log has %d lines starting %s", n, line)
 	}
-	t.Logf("logged once: %s", line)
+	t.Logf("logged once: %s...", line)
 }
 
 // Titles (NAKAMA_LEVELS=titles): the winner of a new game's first set ranks
