@@ -112,6 +112,17 @@ check(#l.warnings == 1 and string.find(l.warnings[1], "ladder points are turned 
 check(l.tiers_after.bronze == 12 and l.placing_after == 1 and l.listed_after == 13, "ladder counts: %s %d", nk.json_encode(l.tiers_after), l.placing_after)
 check(l.after[13].user_id == "newbie" and l.after[13].tier == "Placement 2/3", "placing row: %s", nk.json_encode(l.after[13]))
 
+-- Placement without tiers counts the placing players too: the glicko2
+-- preset (5 hidden sets), Elo with 3 hidden sets, and 3 sets not hidden
+-- (the newbie listed, with the placement text).
+local g = preview({ game = "hdbz", ranking = '{"preset":"glicko2"}' })
+check(next(g.tiers_after) == nil and g.listed_after == 12 and g.placing_after == 1, "glicko2 counts: %d listed, %d placing", g.listed_after, g.placing_after)
+local h = preview({ game = "hdbz", ranking = '{"preset":"elo_upset_rule","placement":{"sets":3,"hidden":true}}' })
+check(h.listed_after == 12 and h.placing_after == 1 and #h.warnings == 0, "hidden counts: %d listed, %d placing", h.listed_after, h.placing_after)
+local v = preview({ game = "hdbz", ranking = '{"preset":"elo_upset_rule","placement":{"sets":3,"hidden":false}}' })
+check(v.listed_after == 13 and v.placing_after == 1, "shown counts: %d listed, %d placing", v.listed_after, v.placing_after)
+check(v.after[13].user_id == "newbie" and v.after[13].tier == "Placement 2/3" and v.after[13].tier_key == nil, "placing row without tiers: %s", nk.json_encode(v.after[13]))
+
 -- An empty server: no warnings, nothing listed.
 for k in pairs(store) do store[k] = nil end
 local e = preview({ game = "hdbz", ranking = '{"default":{"preset":"glicko2"}}' })

@@ -127,6 +127,16 @@ func TestNakamaLive_RankingPreview(t *testing.T) {
 		t.Fatalf("warnings %v", warnings)
 	}
 
+	// Placement without tiers: the glicko2 preset's 5 hidden placement
+	// sets hide all four players (one set each) and counts them placing.
+	pl, err := previewRPC(t, map[string]any{"game": game, "ranking": `{"preset":"glicko2"}`})
+	if err != nil {
+		t.Fatalf("placement preview: %v", err)
+	}
+	if plAfter, _ := pl["after"].([]any); len(plAfter) != 0 || num(pl["listed_after"]) != 0 || num(pl["placing_after"]) != 4 {
+		t.Fatalf("placement without tiers: %d rows, listed %v, placing %v", len(plAfter), pl["listed_after"], pl["placing_after"])
+	}
+
 	// A problem in the proposed value is the check's.
 	bad, err := previewRPC(t, map[string]any{"game": game, "ranking": `{"default":{"ratng":{}}}`})
 	if err != nil {

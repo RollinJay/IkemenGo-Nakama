@@ -2941,8 +2941,9 @@ end
 -- then the higher user id), each {rank, user_id, score, level_text, tier, tier_key,
 -- title, wins, losses, games}, at most top of them; and the counts:
 -- tiers ({[tier key] = players}), placing, listed. Every record with a set
--- counts in tiers and placing, listed or not (an unlisted player has no
--- rank, so no apex tier).
+-- counts in tiers or placing (M.placing, with tiers or without), listed or
+-- not (an unlisted player has no rank, so no apex tier). A placing row's
+-- tier is the placement text, "<label> <played>/<needed>".
 function M.preview_board(cfg, records, now, top)
     local listed = {}
     local counts = { tiers = {}, placing = 0, listed = 0 }
@@ -2951,11 +2952,11 @@ function M.preview_board(cfg, records, now, top)
         if (tonumber(rec.games) or 0) >= 1 then
             if M.listed(cfg, rec, now) then
                 listed[#listed + 1] = { r = r, entry = M.entry_score(cfg, rec, now), wins = math.max(0, math.floor(tonumber(rec.wins) or 0)) }
+            elseif M.placing(cfg, rec) then
+                counts.placing = counts.placing + 1
             else
                 local view = M.tier_view(cfg, rec, nil)
-                if view ~= nil and view.placing then
-                    counts.placing = counts.placing + 1
-                elseif view ~= nil then
+                if view ~= nil then
                     counts.tiers[view.key] = (counts.tiers[view.key] or 0) + 1
                 end
             end
@@ -2976,11 +2977,15 @@ function M.preview_board(cfg, records, now, top)
     local rows = {}
     for i, e in ipairs(listed) do
         local rec = e.r.record
-        local view = M.tier_view(cfg, rec, i)
-        if view ~= nil and view.placing then
+        local placing = M.placing(cfg, rec)
+        local view = nil
+        if placing then
             counts.placing = counts.placing + 1
-        elseif view ~= nil then
-            counts.tiers[view.key] = (counts.tiers[view.key] or 0) + 1
+        else
+            view = M.tier_view(cfg, rec, i)
+            if view ~= nil then
+                counts.tiers[view.key] = (counts.tiers[view.key] or 0) + 1
+            end
         end
         if i <= top then
             local score = M.score(cfg, rec, now)
@@ -2993,8 +2998,8 @@ function M.preview_board(cfg, records, now, top)
                 losses = tonumber(rec.losses) or 0,
                 games = tonumber(rec.games) or 0,
             }
-            if view ~= nil and view.placing then
-                local p = view.placement
+            if placing then
+                local p = M.placement_of(cfg, rec)
                 row.tier = string.format("%s %d/%d", p.label, p.played, p.needed)
             elseif view ~= nil then
                 row.tier, row.tier_key = view.name, view.key
@@ -3003,7 +3008,7 @@ function M.preview_board(cfg, records, now, top)
                 local held = M.titles_held(cfg, M.facts(cfg, rec, i, now, view))
                 row.title = held[1] and held[1].name or nil
             end
-            if row.title == nil and cfg.show_tier_as_title and view ~= nil and not view.placing then
+            if row.title == nil and cfg.show_tier_as_title and view ~= nil then
                 row.title = view.name
             end
             rows[#rows + 1] = row
