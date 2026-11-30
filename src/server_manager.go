@@ -644,7 +644,7 @@ func rankedRulesEnv(c IkemenServerConfig) string {
 
 // rankingEnv is the profile's ranking settings as the modules read them
 // (IKEMEN_RANKING, nakama/modules/ikemen_ranking.lua): ranking as it is
-// when it has only default and games, else ranking as the default entry;
+// when it has default or games, else ranking as the default entry;
 // compact JSON. "" when the profile has none (the modules' built-in
 // settings, unless the host's own Nakama settings set IKEMEN_RANKING).
 func rankingEnv(c IkemenServerConfig) string {
@@ -685,13 +685,7 @@ func withRankingPreset(raw json.RawMessage, preset string) (json.RawMessage, err
 	if obj == nil {
 		obj = map[string]any{}
 	}
-	whole := len(obj) > 0
-	for k := range obj {
-		if k != "default" && k != "games" {
-			whole = false
-		}
-	}
-	if whole {
+	if rankingIsWhole(obj) {
 		def, _ := obj["default"].(map[string]any)
 		if def == nil {
 			def = map[string]any{}
@@ -852,20 +846,12 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	}
 	binary = absServerPath(binary)
 	workDir := cfg.workDir()
-	configPath := ""
-	if cfg.NakamaConfig != "" {
-		configPath = cfg.NakamaConfig
-		if !filepath.IsAbs(configPath) {
-			configPath = filepath.Join(workDir, configPath)
-		}
-		// Nakama runs fine without a YAML file of the host's own; the wizard
-		// only suggests a path.
-		if _, err := os.Stat(configPath); err != nil {
-			fmt.Fprintf(os.Stdout, "[SERVER] %s not found; starting Nakama with the profile's settings only\n", configPath)
-			configPath = ""
-		} else {
-			configPath = absServerPath(configPath)
-		}
+	// Nakama runs fine without a YAML file of the host's own; the wizard
+	// only suggests a path.
+	configPath, found := profileNakamaConfig(cfg)
+	if configPath != "" && !found {
+		fmt.Fprintf(os.Stdout, "[SERVER] %s not found; starting Nakama with the profile's settings only\n", configPath)
+		configPath = ""
 	}
 	modules := cfg.NakamaModules
 	if !filepath.IsAbs(modules) {
@@ -894,7 +880,7 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	args, migrateArgs := nakamaServerArgs(cfg, settingsPath, configPath, databasePath)
 	fmt.Fprintf(os.Stdout, "[SERVER] %s\n", serverConsoleSummary(profile, cfg))
 	fmt.Fprintf(os.Stdout, "[SERVER] Server modules: %s\n", modules)
-	printRankingCheck(os.Stdout, modules, cfg)
+	printRankingCheck(os.Stdout, modules, cfg, configPath)
 
 	// Nakama refuses to start on an unmigrated database; migrate is idempotent.
 	migrate := exec.CommandContext(ctx, binary, migrateArgs...)
@@ -930,19 +916,60 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	return cmd.Run()
 }
 
+// profileNakamaConfig is the path of the profile's own Nakama settings file
+// (nakama_config, from its working folder) and whether the file is there
+// (then the path is absolute). "" when the profile names none.
+func profileNakamaConfig(cfg IkemenServerConfig) (string, bool) {
+	if cfg.NakamaConfig == "" {
+		return "", false
+	}
+	path := cfg.NakamaConfig
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cfg.workDir(), path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return path, false
+	}
+	return absServerPath(path), true
+}
+
+// rankingCheckEnv is the runtime.env the ranking check uses for a profile:
+// the IKEMEN_* values of the host's own Nakama settings file (configPath,
+// "" for none), which Nakama merges in, with the profile's ranking settings
+// as IKEMEN_RANKING when it has them. note says when both set IKEMEN_RANKING.
+func rankingCheckEnv(cfg IkemenServerConfig, configPath string) (env map[string]string, note string) {
+	env = map[string]string{}
+	if configPath != "" {
+		if data, err := os.ReadFile(configPath); err == nil {
+			env = runtimeEnvFromYAML(string(data))
+		}
+	}
+	if own := rankingEnv(cfg); own != "" {
+		if strings.TrimSpace(env["IKEMEN_RANKING"]) != "" {
+			note = fmt.Sprintf("%s sets IKEMEN_RANKING too: checked with the profile's; Nakama's log has the settings in effect", configPath)
+		}
+		env["IKEMEN_RANKING"] = own
+	}
+	return env, note
+}
+
 // printRankingCheck prints the check of the profile's ranking settings
 // (nakama_luacheck.go) before -server starts Nakama: the settings of each
-// game, and what is wrong, as warnings. A host's own Nakama settings file
-// may set IKEMEN_RANKING too; Nakama's log then has the settings in effect.
-func printRankingCheck(out io.Writer, modules string, cfg IkemenServerConfig) {
-	env := rankingEnv(cfg)
-	if env == "" {
+// game, and what is wrong, as warnings. The check adds the IKEMEN_* values
+// of the host's own Nakama settings file (configPath), such as
+// IKEMEN_LEVELS; Nakama's log has the settings in effect.
+func printRankingCheck(out io.Writer, modules string, cfg IkemenServerConfig, configPath string) {
+	if rankingEnv(cfg) == "" {
 		return
 	}
-	problems, lines, err := checkRankingSettings(modules, map[string]string{"IKEMEN_RANKING": env})
+	env, note := rankingCheckEnv(cfg, configPath)
+	problems, lines, err := checkRankingSettings(modules, env)
 	if err != nil {
 		fmt.Fprintf(out, "[SERVER] WARNING: the profile's ranking settings were not checked: %v\n", err)
 		return
+	}
+	if note != "" {
+		fmt.Fprintf(out, "[SERVER] WARNING: ranking: %s\n", note)
 	}
 	for _, p := range problems {
 		fmt.Fprintf(out, "[SERVER] WARNING: ranking: %s\n", p)

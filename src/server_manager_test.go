@@ -532,9 +532,13 @@ session:
 		`{"default": {"preset": "classic_elo"}, "games": {"g": {"preset": "elo_upset_rule"}}}`: `{"default":{"preset":"classic_elo"},"games":{"g":{"preset":"elo_upset_rule"}}}`,
 		`{"games": {"g": {}}}`:         `{"games":{"g":{}}}`,
 		`{"rating": {"k_factor": 24}}`: `{"default":{"rating":{"k_factor":24}}}`,
-		`{}`:                           `{"default":{}}`,
-		`null`:                         ``,
-		`"elo"`:                        `"elo"`,
+		// A stray key next to default or games: still the whole value (the
+		// modules report the stray key).
+		`{"default": {"preset": "elo_upset_rule"}, "game": {"x": {}}}`: `{"default":{"preset":"elo_upset_rule"},"game":{"x":{}}}`,
+		`{"note": "hi", "games": {}}`:                                  `{"note":"hi","games":{}}`,
+		`{}`:                                                           `{"default":{}}`,
+		`null`:                                                         ``,
+		`"elo"`:                                                        `"elo"`,
 	} {
 		if got := rankingEnv(IkemenServerConfig{Ranking: json.RawMessage(raw)}); got != env {
 			t.Errorf("ranking %s: IKEMEN_RANKING %s, want %s", raw, got, env)
@@ -557,6 +561,7 @@ session:
 		{``, "elo_upset_rule", `{"preset":"elo_upset_rule"}`},
 		{`{"preset":"classic_elo","rating":{"k_factor":24}}`, "elo_upset_rule", `{"preset":"elo_upset_rule","rating":{"k_factor":24}}`},
 		{`{"default":{"titles":[]},"games":{"g":{}}}`, "elo_upset_rule", `{"default":{"preset":"elo_upset_rule","titles":[]},"games":{"g":{}}}`},
+		{`{"default":{"preset":"classic_elo"},"note":"x"}`, "elo_upset_rule", `{"default":{"preset":"elo_upset_rule"},"note":"x"}`},
 	} {
 		got, err := withRankingPreset(json.RawMessage(c.raw), c.preset)
 		if err != nil || string(got) != c.want {
@@ -606,6 +611,32 @@ func TestServerCheckRanking(t *testing.T) {
 	out.Reset()
 	if code := runRankingCheck(write("entry.json", `{"ratng": {}}`), profile, &out); code != 1 || !strings.Contains(out.String(), "did you mean rating?") {
 		t.Fatalf("entry: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	stray := write("stray.json", `{"default": {"preset": "elo_upset_rule"}, "game": {"x": {}}}`)
+	if code := runRankingCheck(stray, profile, &out); code != 1 ||
+		!strings.Contains(out.String(), `WARNING: ikemen ranking: IKEMEN_RANKING: game: unknown field (did you mean games?) (it has default and games); left out`) ||
+		!strings.Contains(out.String(), "ikemen ranking: default: Elo with the upset rule") {
+		t.Fatalf("stray key: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	// A profile's check adds the IKEMEN_* values of its own Nakama settings
+	// file, as -server hands Nakama both.
+	write("host.yml", "runtime:\n  env:\n"+
+		`    - 'IKEMEN_LEVELS={"default":{"label":"Power level","start":9001,"top":1000000000,"titles":[{"name":"God of Destruction","top":10,"min_wins":100}]}}'`+"\n")
+	hosted := write("hosted.json", `{"version": 1, "nakama_modules": `+strconv.Quote(modules)+`, "nakama_config": `+strconv.Quote(filepath.Join(dir, "host.yml"))+`, "ranking": {"preset": "elo_upset_rule"}}`)
+	if code := runRankingCheck(hosted, hosted, &out); code != 0 ||
+		!strings.Contains(out.String(), `levels: Power level 9,001 at rating 1000 to 1,000,000,000 at 2000; titles: "God of Destruction" (top 10 and 100 wins)`) {
+		t.Fatalf("host settings: %d\n%s", code, out.String())
+	}
+	out.Reset()
+	cfg, err := readIkemenServerConfig(hosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printRankingCheck(&out, modules, cfg, filepath.Join(dir, "host.yml"))
+	if !strings.Contains(out.String(), `[SERVER] Ranking: default: Elo with the upset rule`) || !strings.Contains(out.String(), `titles: "God of Destruction"`) {
+		t.Fatalf("-server check: %s", out.String())
 	}
 	out.Reset()
 	if code := runRankingCheck(filepath.Join(dir, "missing.json"), profile, &out); code != 2 {

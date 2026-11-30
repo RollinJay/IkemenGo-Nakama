@@ -148,8 +148,18 @@ func checkRankingSettings(modulesDir string, env map[string]string) (problems, l
 		}
 	}
 	l.SetGlobal("check_env", envTable)
+	// ikemen_rating.lua hands over its GAME_CONFIG when it loads; without it
+	// the lines leave GAME_CONFIG out, and say so.
+	if err := l.DoString(`check_rating_ok, check_rating_err = pcall(require, "ikemen_rating")`); err != nil {
+		return nil, nil, err
+	}
 	if err := l.DoString(`check_problems, check_lines = require("ikemen_ranking").check(check_env, true)`); err != nil {
 		return nil, nil, err
+	}
+	if l.GetGlobal("check_rating_ok") != lua.LTrue {
+		if t, ok := l.GetGlobal("check_lines").(*lua.LTable); ok {
+			t.Append(lua.LString("(GAME_CONFIG of ikemen_rating.lua is not included: " + l.GetGlobal("check_rating_err").String() + ")"))
+		}
 	}
 	collect := func(name string) []string {
 		var out []string
@@ -163,10 +173,19 @@ func checkRankingSettings(modulesDir string, env map[string]string) (problems, l
 	return collect("check_problems"), collect("check_lines"), nil
 }
 
+// rankingIsWhole tells whether a ranking object is a whole IKEMEN_RANKING
+// value (it has default or games; ikemen_ranking.lua reports its other
+// keys) rather than one entry, the default.
+func rankingIsWhole[V any](obj map[string]V) bool {
+	_, hasDefault := obj["default"]
+	_, hasGames := obj["games"]
+	return hasDefault || hasGames
+}
+
 // rankingEnvFromJSON is a ranking value as IKEMEN_RANKING takes it: an
-// object with only default and games is the whole value, any other object
-// one entry, the default. Not an object: the text as it is (the check says
-// so). Compact JSON.
+// object with default or games is the whole value, any other object one
+// entry, the default. Not an object: the text as it is (the check says so).
+// Compact JSON.
 func rankingEnvFromJSON(raw []byte) string {
 	text := strings.TrimSpace(string(raw))
 	if text == "" || text == "null" {
@@ -176,17 +195,11 @@ func rankingEnvFromJSON(raw []byte) string {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return text
 	}
-	whole := len(obj) > 0
-	for k := range obj {
-		if k != "default" && k != "games" {
-			whole = false
-		}
-	}
 	var b bytes.Buffer
 	if err := json.Compact(&b, raw); err != nil {
 		return text
 	}
-	if whole {
+	if rankingIsWhole(obj) {
 		return b.String()
 	}
 	return `{"default":` + b.String() + `}`
@@ -276,7 +289,6 @@ func runRankingCheck(target, profilePath string, out io.Writer) int {
 		var c IkemenServerConfig
 		if c, err = readIkemenServerConfig(profilePath); err == nil {
 			cfg = &c
-			env = map[string]string{"IKEMEN_RANKING": rankingEnv(c)}
 		}
 	} else {
 		env, cfg, err = rankingCheckInput(target)
@@ -284,6 +296,16 @@ func runRankingCheck(target, profilePath string, out io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(out, "ranking check:", err)
 		return 2
+	}
+	note := ""
+	if cfg != nil {
+		// A profile: with the IKEMEN_* values of its own Nakama settings
+		// file, which -server hands Nakama too.
+		configPath, found := profileNakamaConfig(normalizeServerConfig(*cfg))
+		if !found {
+			configPath = ""
+		}
+		env, note = rankingCheckEnv(*cfg, configPath)
 	}
 	modules := ""
 	switch {
@@ -304,6 +326,9 @@ func runRankingCheck(target, profilePath string, out io.Writer) int {
 	fmt.Fprintf(out, "Ranking settings of %s, checked with the modules in %s:\n", what, modules)
 	if env["IKEMEN_RANKING"] == "" {
 		fmt.Fprintln(out, "(no IKEMEN_RANKING: the built-in settings)")
+	}
+	if note != "" {
+		fmt.Fprintln(out, "WARNING: ranking:", note)
 	}
 	for _, p := range problems {
 		fmt.Fprintln(out, "WARNING: ikemen ranking:", p)
