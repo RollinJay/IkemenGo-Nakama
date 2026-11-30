@@ -99,7 +99,7 @@ func near2(a, b float64) bool { return math.Abs(a-b) < 0.005 }
 
 // Without settings the answers are today's: ±16 for a first set, and the
 // notification, the claim's answer and the leaderboard records have exactly
-// the keys they had; ikemen_get_rating adds stats, system and rank_by.
+// the keys they had; ikemen_get_rating adds stats, system, rank_by and rank.
 func TestNakamaLive_RankingClassic(t *testing.T) {
 	rankingModeOnly(t, "classic")
 	game := "rk-" + randID()
@@ -117,7 +117,7 @@ func TestNakamaLive_RankingClassic(t *testing.T) {
 		t.Fatalf("answer keys: %s", keysOf(out))
 	}
 	r := ratingOf(t, a, game)
-	if keysOf(r) != "games,label,level,level_text,losses,rank_by,rating,stats,system,wins" || r["system"] != "elo" || r["rank_by"] != "rating" {
+	if keysOf(r) != "games,label,level,level_text,losses,rank,rank_by,rating,stats,system,wins" || r["system"] != "elo" || r["rank_by"] != "rating" {
 		t.Fatalf("get_rating: %v", r)
 	}
 	stats, _ := r["stats"].(map[string]any)
@@ -165,7 +165,7 @@ func TestNakamaLive_RankingHDBZ(t *testing.T) {
 	if na["title"] != "God of Destruction" || na["title_before"] != nil || nb["title"] != nil || out["title"] != nil {
 		t.Fatalf("titles: %v / %v / %v", na, nb, out)
 	}
-	if r := ratingOf(t, a, game); r["title"] != "God of Destruction" || keysOf(r) != "games,label,level,level_text,losses,rank_by,rating,stats,system,title,titles_held,wins" {
+	if r := ratingOf(t, a, game); r["title"] != "God of Destruction" || keysOf(r) != "games,label,level,level_text,losses,rank,rank_by,rating,stats,system,title,titles_held,wins" {
 		t.Fatalf("A's rating: %v", r)
 	} else if held, _ := r["titles_held"].([]any); len(held) != 1 || held[0] != "God of Destruction" {
 		t.Fatalf("titles_held %v", r["titles_held"])
