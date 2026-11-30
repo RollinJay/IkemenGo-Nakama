@@ -156,6 +156,7 @@ nk.leaderboard_record_write = function(id, owner, username, score, subscore, met
     if not board.exists then error("leaderboard not found") end
     board.entries[owner] = { owner_id = owner, username = username, score = score, subscore = subscore, metadata = metadata }
 end
+nk.leaderboard_record_delete = function(id, owner) board.entries[owner] = nil end
 local function ranked_entries()
     local list = {}
     for _, e in pairs(board.entries) do list[#list + 1] = e end
