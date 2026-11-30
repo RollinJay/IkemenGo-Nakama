@@ -795,7 +795,7 @@ Every field is optional.
 | `leaderboard.active_days` | 1–3650: listed only while the latest ranked set settled within this many days | none |
 | `leaderboard.max_rd` | 30–500: listed only while RD, idle growth included, is at most this (Glicko-2) | none |
 | `leaderboard.sweep_minutes` | 5–1440: how often the leaderboard is checked for players who stopped being listed, or whose conservative score changed | 60 |
-| `levels.label` | 1–32 characters, none of them a control character: the name of the number | `Rating` |
+| `levels.label` | 1–32 characters, none of them a control character: the name of the number | `Rating` (`Score` with `rank_by` `conservative`) |
 | `levels.start`, `levels.top` | Both or neither: `start` at least 1, `top` more than `start` and at most 9000000000000000 | none (plain) |
 | `levels.span` | 1–100000: the rating distance from `start` to `top` | 1000 |
 | `placement.sets` | 0–50: a new player's first ranked sets, before they get a tier, titles and a rank (see [Placement](#placement); 0: none) | 0 |
@@ -815,7 +815,7 @@ Every field is optional.
 | `repeat.factor` | 0–1: each set over `free_sets` counts this many times the one before | 0.5 |
 | `repeat.min_weight` | 0.01–1: the least a set counts | 0.1 |
 
-The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. So does a `titles` value that is not a list or has more than 32 titles, and a `tiers` object whose list cannot work (see [Tiers](#tiers)). An invalid title is left out alone, and so is a title whose `min_tier` names no tier of the game. A field of an entry put at the top of `IKEMEN_RANKING` is left out, and the log says to put it under `default`. Values that do not fit together fall back, with the reason in the log: `rank_by` `conservative`, `leaderboard.max_rd` or `matching.widen_by_rd` without Glicko-2; `upset_loss` `regular` with Glicko-2 (it has no upset rule); `rd_min` above `rd_initial`, or `rd_max` below it (both become `rd_initial`); `max_near_range` below `near_range`; a `floor` above `initial_rating`. The server logs each problem when it starts, with what it used instead, then one line per game:
+The settings are checked, and never stop the server. A value that is not a JSON object is ignored: the built-in settings apply. An unknown field is left out, with a guess at the field meant. A value out of range, or of the wrong type, is left out, and the layer below decides it. So does a `titles` value that is not a list or has more than 32 titles, and a `tiers` object whose list cannot work (see [Tiers](#tiers)). An invalid title is left out alone, and so is a title whose `min_tier` names no tier of the game. A field of an entry put at the top of `IKEMEN_RANKING` is left out, and the log says to put it under `default`. Values that do not fit together fall back, with the reason in the log: `rank_by` `conservative`, `leaderboard.max_rd` or `matching.widen_by_rd` without Glicko-2; `upset_loss` `regular` with Glicko-2 (it has no upset rule); `rd_min` above `rd_initial`, or `rd_max` below it (both become `rd_initial`); `max_near_range` below `near_range`; `leaderboard.max_rd` below `rd_min` (nobody could be listed; it becomes `rd_min`); a `floor` above `initial_rating`. The server logs each problem when it starts, with what it used instead, then one line per game:
 
 ```text
 ikemen ranking: IKEMEN_RANKING: default.ratng: unknown field (did you mean rating?); left out
@@ -860,14 +860,14 @@ Every settled set updates both players' stats, whatever the settings. So titles 
 |---|---|
 | `streak` | Wins in a row; losses in a row as a negative number. |
 | `best_streak` | The longest win streak. |
-| `peak`, `peak_rating` | The highest rating reached. |
+| `peak`, `peak_rating` | The highest score (see [The score and the leaderboard](#the-score-and-the-leaderboard)) and the highest rating reached in sets that counted fully. |
 | `upset_wins` | Sets won against a player rated at least `upset_margin` higher. |
 | `best_upset` | The largest rating gap overcome in a set win. |
 | `opponents` | Distinct opponents. The pair object (`ikemen_rating_pairs`) counts each pair once. |
 | `first_set`, `last_set` | When the player's first and latest ranked sets settled (Unix seconds). |
 | `earned` | The keys of the kept titles the player earned. |
 
-Stats start with the first set settled by these modules: an older record has 0, and its rating as its peak.
+Stats start with the first set settled by these modules: an older record has 0, and its score and rating then as its peaks.
 
 A set against a repeat opponent that counted less (see [Repeat opponents](#repeat-opponents)) counts in `wins`, `losses` and `games`, but leaves the winner's `streak`, a win streak of the loser's, `upset_wins`, `best_upset` and the peaks as they were. A loss streak still grows.
 
@@ -893,7 +893,7 @@ An entry's `titles` are accomplishments players hold while they meet the conditi
 | `min_wins` | Ranked sets won. |
 | `min_sets` | Ranked sets played. |
 | `min_level` | The current level. |
-| `min_peak_level` | The level of the player's peak rating. |
+| `min_peak_level` | The level of the player's peak score. |
 | `min_streak` | The current win streak. |
 | `min_best_streak` | The best win streak. |
 | `min_upsets` | `upset_wins`. |
@@ -1001,7 +1001,7 @@ With `free_sets` 3 and `factor` 0.5 (the `glicko2` preset): sets 1 to 3 count fu
 
 ### The score and the leaderboard
 
-The score is what the leaderboard sorts by and what levels and tiers by `score` come from: the rating, or with `rank_by` `conservative` (Glicko-2) the rating less `conservative_factor` RDs, with idle growth. A new player's conservative score is 1000 − 2 × 350 = 300, so players climb as the server grows sure of them, and idle players sink. The matchmaker always uses the rating.
+The score is what the leaderboard sorts by and what levels and tiers by `score` come from: the rating, or with `rank_by` `conservative` (Glicko-2) the rating less `conservative_factor` RDs, with idle growth. A new player's conservative score is 1000 − 2 × 350 = 300, so players climb as the server grows sure of them, and idle players sink. The matchmaker always uses the rating. Under `conservative`, the levels' label is `Score` unless the settings name one.
 
 A player is listed on the leaderboard while all of these hold:
 
@@ -1233,18 +1233,18 @@ These answers carry the levels:
 
 ### Leaderboards
 
-Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, created when the game's first ranked set settles. It is authoritative: only the server writes it, and Nakama refuses players' writes and deletes (code 7). A player's record has their score (the rating, or the conservative score, see [The score and the leaderboard](#the-score-and-the-leaderboard)) times 1000, rounded to a whole number (at least 0; 0 while they are placing), as its score and the sets they won as its subscore, highest score first, so that the order follows the levels, which come from the exact rating; its metadata (`v` 2) holds the rating itself, `wins`, `losses`, `games`, the stats (`peak`, `streak`, `best_streak`, `upset_wins`, `best_upset`, `opponents`, `last_set`, and `earned` when the player has kept titles), under Glicko-2 `rd` and `vol`, and the tier step (`tier`, `tier_cfg`), so the rows' levels, titles and tiers need no other read. A placing player gets no entry while placement is hidden (see [Placement](#placement)), nor does a player outside the leaderboard's time limits (see [The score and the leaderboard](#the-score-and-the-leaderboard)). When a set settles, the server writes both players' records. A player whose rating dates from before the leaderboards appears after their next set, or when their game next asks for their rating (`ikemen_get_rating`, which IKEMEN GO calls when the player queues for a ranked match); the same call rewrites an entry with the first version's metadata. Levels and titles are computed when the leaderboard is read.
+Each game has a leaderboard: the Nakama leaderboard `ikemen_rating.<game ID>`, created when the game's first ranked set settles. It is authoritative: only the server writes it, and Nakama refuses players' writes and deletes (code 7). A player's record has their score (the rating, or the conservative score, see [The score and the leaderboard](#the-score-and-the-leaderboard)) times 1000, rounded to a whole number (at least 0; 0 while they are placing), as its score and the sets they won as its subscore, highest score first, so that the order follows the levels, which come from the exact score; its metadata (`v` 2) holds the rating itself, `wins`, `losses`, `games`, the stats (`peak`, `streak`, `best_streak`, `upset_wins`, `best_upset`, `opponents`, `last_set`, and `earned` when the player has kept titles), under Glicko-2 `rd` and `vol`, and the tier step (`tier`, `tier_cfg`), so the rows' levels, titles and tiers need no other read. A placing player gets no entry while placement is hidden (see [Placement](#placement)), nor does a player outside the leaderboard's time limits (see [The score and the leaderboard](#the-score-and-the-leaderboard)). When a set settles, the server writes both players' records. A player whose rating dates from before the leaderboards appears after their next set, or when their game next asks for their rating (`ikemen_get_rating`, which IKEMEN GO calls when the player queues for a ranked match); the same call rewrites an entry with the first version's metadata. Levels and titles are computed when the leaderboard is read.
 
 **`ikemen_leaderboard`** `{game, limit, cursor}` → `{label, records, cursor, mine, tiers, placement, system, rank_by}`
 
 Called with a player's session, or server to server with the runtime HTTP key, like the [moderator RPCs](#moderator-rpcs).
 
 - `game`: the game ID. `limit`: 1 to 100 records (20 by default). `cursor`: the `cursor` of the previous answer, for the next page; it is `""` after the last page.
-- `records`: `[{rank, user_id, name, level, level_text, wins, losses, title}]`, highest rating first, `rank` counting from 1; `title` is left out for a player who holds none. `name` is the player's online name (see [Online names](#online-names)): the account's display name, or its username until the player chooses a name, at most 16 characters.
+- `records`: `[{rank, user_id, name, level, level_text, wins, losses, title}]`, highest score first, `rank` counting from 1; `title` is left out for a player who holds none. `name` is the player's online name (see [Online names](#online-names)): the account's display name, or its username until the player chooses a name, at most 16 characters.
 - `mine`: the caller's own record, with its rank, whichever page is asked for; left out when the caller has no record, or the call has no player's session.
 - In a game with tiers: `tiers` is `true`, each record has `tier`, `tier_key`, `tier_index` and `division`, and `mine` has the whole tier block (see [Tiers](#tiers)). A record of a placing player (placement not hidden) has `placement` instead.
 - `placement` (`{label, played, needed}`): the caller is placing.
-- `system` and `rank_by`, in a game that is not classic Elo ranked by rating.
+- `system` and `rank_by`, in a Glicko-2 game. An Elo game, with or without the upset rule, has neither.
 - `label`: the name of the game's number. A game none of whose sets has settled has no records.
 - Errors: code 3 `INVALID_ARGUMENT` for no `game`, a game ID over 114 bytes, or a `limit` out of range.
 
