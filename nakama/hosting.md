@@ -325,7 +325,7 @@ DELETE FROM storage WHERE collection = 'ikemen_ranking_state' AND key = 'mygame'
 DELETE FROM leaderboard_record WHERE leaderboard_id = 'ikemen_rating.mygame';
 ```
 
-Then start the server. Every player starts again at the initial rating. The records of past sets stay, for the moderators. Other changes need no reset: K, the upset rule, levels, tiers, titles, placement, the repeat limit and the matching windows take effect at the next start.
+Then start the server. Every player starts again at the initial rating. The records of past sets stay, for the moderators. Other changes need no reset: K, the upset rule, levels, tiers, titles, placement, the repeat limit and the matching windows take effect at the next start. One exception: turning on hidden placement (or raising `placement.sets`) does not remove the leaderboard entries players already have. To hide players who are placing again at once, stop the server and run only the last line above (`DELETE FROM leaderboard_record ...`). Each player who is not placing gets their entry back at their next set, or when they next look at their rating.
 
 **With the server kit.** The kit's window has a **Ranking** row that does all of this with a form: a preset, levels, tiers, titles and tuning, with Check, Preview and Save buttons ([server-kit/README.md](server-kit/README.md#ranking)).
 

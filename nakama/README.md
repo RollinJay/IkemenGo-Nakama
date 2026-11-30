@@ -1149,7 +1149,7 @@ Ikemen_GO -server-check-ranking ranking.yml
 Ikemen_GO -server-check-ranking ranking.yml -server-modules /srv/mygame/modules
 ```
 
-`-server-modules <dir>` checks with the modules in that folder in place of the profile's: the modules your server runs.
+`-server-modules <dir>` checks with the modules in that folder in place of the profile's: the modules your server runs. A folder that does not exist is reported as such; a folder without `ikemen_ranking.lua` has modules older than the ranking settings.
 
 `Ikemen_GO -server-describe-ranking [modules folder]` prints, as JSON, every field of an entry with its type, range, label, help and the system it is for (`only`: `elo`, `glicko2` or `points`), the presets with their values and names, the title conditions, the tier presets and the limits. The control windows build their Ranking forms from it, so their ranges are the modules' own. Without a folder it uses `-server-modules`, else the profile's modules.
 
@@ -1167,7 +1167,7 @@ curl "http://127.0.0.1:7350/v2/rpc/ikemen_ranking_preview?http_key=<runtime.http
 - `ranking` is the proposed `IKEMEN_RANKING` value, as text or as an object. An object without `default` or `games` is one entry, the default, as in a `-server` profile. `""` means no `IKEMEN_RANKING`. The server's other `runtime.env` values (`IKEMEN_LEVELS`) stay as they are.
 - `problems` and `summary` are the lines the server would log with the proposed value; `summary_before` has the lines of its own settings.
 - `warnings` says what changes the meaning of the stored numbers: the rating system, `initial_rating`, `rating_scale`, ladder points turned on or off, or `points.start`. Stored ratings are never converted, so make such a change together with a reset of the game's ranked data (see [What changing settings does](#what-changing-settings-does)).
-- `before` and `after` are the top 20 players now and with the proposed value: `{rank, user_id, name, score, level_text, tier, tier_key, title, wins, losses, games}`. `before` is what the leaderboard shows. Both come from the players' stored rating records, so players without a leaderboard entry (placing, or outside the time limits) count too.
+- `before` and `after` are the top 20 players now and with the proposed value: `{rank, user_id, name, score, level_text, tier, tier_key, title, wins, losses, games}`. Both come from the players' stored rating records, worked out with the current settings and the proposed ones, so players without a leaderboard entry (placing, or outside the time limits) count too. So `before` is the leaderboard as the current settings make it. Entries written under older settings can differ until they are written again: for example, entries kept from before hidden placement was turned on (see [What changing settings does](#what-changing-settings-does)).
 - `tiers_before` and `tiers_after` count the players in each tier, by key; `placing_*` counts those placing and `listed_*` those listed.
 - `scanned` is the number of the game's rating records read: at most 2000, the first ones in storage order. `more` is true when there were more.
 - A missing `game`, a game id over 114 bytes or a missing `ranking` gets code 3.
@@ -1180,7 +1180,7 @@ The server kit's window (`server-kit/server-control.py`) has a **Ranking** row t
 - Ratings are never worked out again from past sets. K, the upset rule, the provisional settings, the floor, `max_change`, τ, the repeat limit and the matching windows change only what happens after the restart.
 - `rank_by`, `conservative_factor` and the leaderboard's time limits change the scores and who is listed: each entry is written again at the player's next set or `ikemen_get_rating`, or by the sweep. Until then the RANKINGS list can be mixed.
 - Levels, labels and titles are worked out when an answer is made, so they change at once, for everyone. So are apex tiers. Other tiers are kept in each record: changed tiers give each player the step their rating reaches, at their next answer, without the buffer (with `tier_floor`, not below their best tier).
-- Turning placement on does not hide players who already have entries. A player with fewer sets than `placement.sets` is placing again until they reach it.
+- Turning placement on does not hide players who already have entries. A player with fewer sets than `placement.sets` is placing again until they reach it. To hide such players at once, stop the server and delete only the game's leaderboard entries (the last line of the SQL below); each player who is not placing gets their entry back at their next set or `ikemen_get_rating`.
 - `initial_rating` and `rating_scale` change what a stored rating means, and so does a change of system (from Elo to Glicko-2, or back). Turning ladder points on gives every player who has no points yet `points.start`, whatever they have played, and changing `points.start` moves no one. On a server with stored ratings, make these changes together with a reset of the game's ranked data. Stop the server, then in its database (`psql`, or `cockroach sql`), for the game `my_game`:
 
   ```sql
