@@ -23,6 +23,16 @@ The window does with buttons what the files next to it do:
   server.sh set <id> --nakama-arg=--config --nakama-arg=<that file>, next to
   the --nakama-arg values it had; a server takes them at its next start
   (../README.md, Ranked rules);
+- each server's ranking (Ranking…): how ranked sets change the ratings (a
+  preset: classic Elo, Elo with the upset rule, Glicko-2 or ladder points,
+  tuned field by field), the levels, tiers, placement and titles players
+  see, and the repeat limit; written to ranking/<id>.yml (Nakama's
+  runtime.env IKEMEN_RANKING) and given to the server's Nakama the same
+  way. The form comes from the game folder's Ikemen_GO
+  -server-describe-ranking, Check runs its -server-check-ranking (what the
+  server will log), and Preview asks the running server what its
+  leaderboard would show (ikemen_ranking_preview, with its http_key; it
+  writes nothing) (../README.md, Ranking settings);
 - the logs.
 
     python3 server-control.py
@@ -30,7 +40,8 @@ The window does with buttons what the files next to it do:
 It needs Python 3 with PyGObject, GTK 4 and libadwaita 1.5 or newer (Debian
 and Ubuntu: python3-gi gir1.2-gtk-4.0 gir1.2-adw-1), and Linux with systemd.
 Tests point it at another kit folder with SERVER_KIT_DIR, replace systemctl
-and journalctl with SERVER_KIT_SYSTEMCTL and SERVER_KIT_JOURNALCTL, and open a
+and journalctl with SERVER_KIT_SYSTEMCTL and SERVER_KIT_JOURNALCTL, give the
+ranking tools a game build with SERVER_KIT_IKEMEN, and open a
 page with SERVER_KIT_PAGE (server, public, play or logs).
 """
 import glob
@@ -46,6 +57,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 
 import gi
 
@@ -219,6 +231,447 @@ def ranked_summary(rules):
     return " · ".join(parts)
 
 
+# Ranking --------------------------------------------------------------------
+#
+# A server's ranking settings (the fork's ikemen_ranking.lua, nakama/README.md,
+# Ranking settings): how ranked sets change the ratings (a preset: classic
+# Elo, Elo with the upset rule, Glicko-2 or ladder points, tuned field by
+# field), the levels players see, tiers, placement, titles and the repeat
+# limit. Only the server's runner sets them. Written to ranking/<id>.yml
+# (Nakama's runtime.env IKEMEN_RANKING) and given to its Nakama like the
+# ranked rules (../README.md, Ranking settings). The Ranking dialog builds its form from
+# "Ikemen_GO -server-describe-ranking" (the modules' own fields and ranges),
+# checks with "Ikemen_GO -server-check-ranking" (what the server will log)
+# and previews a change with the running server's ikemen_ranking_preview
+# (its http_key; it writes nothing).
+RANKING_DIR = os.path.join(HERE, "ranking")
+RANKING_PRESETS = (("classic_elo", "Classic Elo"),
+                   ("elo_upset_rule", "Elo with the upset rule"),
+                   ("glicko2", "Glicko-2"),
+                   ("ladder_points", "Ladder points"))
+RANKING_TIERS = (("preset", "As the preset"), ("none", "None"), ("metals", "Metal tiers"))
+# Game builds whose engine knows the ranking tools (any of these names in a
+# game folder), or the one SERVER_KIT_IKEMEN names.
+IKEMEN_NAMES = ("Ikemen_GO_Linux", "Ikemen_GO", "Ikemen_GO.x86_64")
+RANKING_TOOL_MARK = b"-server-describe-ranking"
+# The fields of an entry, for the check when no game build can check: the
+# modules' own list comes from -server-describe-ranking.
+RANKING_ENTRY_FIELDS = ("preset", "rating", "points", "rank_by", "conservative_factor",
+                        "levels", "placement", "leaderboard", "tiers", "titles",
+                        "show_tier_as_title", "upset_margin", "matching", "repeat")
+
+
+RANKING_ENV = "IKEMEN_RANKING"
+
+
+def env_items(path):
+    """The runtime.env values a Nakama settings file written like these
+    holds ("NAME=value" texts, in order), or [] without one."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        m = re.match(r'^\s*-\s*(".*")\s*$', line)
+        if not m:
+            continue
+        try:
+            item = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if isinstance(item, str) and "=" in item:
+            out.append(item)
+    return out
+
+
+def other_env_items(path, name):
+    """The values of path other than name's, which saving keeps."""
+    return [i for i in env_items(path) if not i.startswith(name + "=")]
+
+
+def env_lines(items):
+    return "".join("    - " + json.dumps(i) + "\n" for i in items)
+
+
+def ranking_path(server_id):
+    return os.path.join(RANKING_DIR, f"{server_id}.yml")
+
+
+def env_value(path, name):
+    """The value of name in a Nakama settings file written like these, as
+    JSON (None without it, or when it is not JSON)."""
+    for item in env_items(path):
+        if item.startswith(name + "="):
+            try:
+                return json.loads(item[len(name) + 1:])
+            except ValueError:
+                return None
+    return None
+
+
+def ranking_whole(value):
+    """A ranking value as IKEMEN_RANKING takes it: an object with default or
+    games as it is, any other object as the default entry."""
+    if not isinstance(value, dict):
+        return {"default": {}}
+    if "default" in value or "games" in value:
+        out = dict(value)
+        if not isinstance(out.get("default"), dict):
+            out["default"] = {}
+        return out
+    return {"default": dict(value)}
+
+
+def ranking_json(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def ranking_text(server_id, value, keep=()):
+    """ranking/<id>.yml: Nakama's runtime.env with IKEMEN_RANKING, then the
+    other values keep (other_env_items)."""
+    return (f"# The ranking settings of the server {server_id}, written by server-control.py\n"
+            "# (Ranking…): change them there. Nakama reads them when it starts.\n"
+            "runtime:\n  env:\n    - " + json.dumps(f"{RANKING_ENV}={ranking_json(value)}")
+            + "\n" + env_lines(keep))
+
+
+def legacy_levels_entry(levels_value):
+    """The levels and titles of an IKEMEN_LEVELS value's default entry, as a
+    ranking entry's levels and titles ({} without them)."""
+    default = (levels_value or {}).get("default") if isinstance(levels_value, dict) else None
+    if not isinstance(default, dict):
+        return {}
+    out = {}
+    lv = {k: default[k] for k in ("label", "start", "top") if k in default}
+    if lv:
+        out["levels"] = lv
+    if isinstance(default.get("titles"), list) and default["titles"]:
+        out["titles"] = [t for t in default["titles"] if isinstance(t, dict)]
+    return out
+
+
+def current_ranking(server):
+    """The ranking settings the dialog starts from: ranking/<id>.yml's
+    IKEMEN_RANKING, else the server's own levels (add-server.sh --level-*)
+    as the default entry's, so that saving keeps what players see."""
+    value = env_value(ranking_path(server["id"]), RANKING_ENV)
+    if value is None:
+        value = ranking_whole(None)
+        for key, v in legacy_levels_entry(server.get("levels")).items():
+            value["default"].setdefault(key, v)
+        return value
+    return ranking_whole(value)
+
+
+def number_text(v):
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    if isinstance(v, int) and abs(v) >= 1000:
+        return f"{v:,}"
+    return str(v)
+
+
+def ranking_summary(value):
+    """The settings in a few words, for the Ranking row."""
+    if value is None:
+        return "Not set: classic Elo, the plain ratings, no titles"
+    entry = ranking_whole(value)["default"]
+    names = dict(RANKING_PRESETS)
+    parts = [names.get(entry.get("preset"), "Classic Elo")]
+    lv = entry.get("levels") if isinstance(entry.get("levels"), dict) else {}
+    if "start" in lv and "top" in lv:
+        parts.append(f"{lv.get('label', 'Rating')} {number_text(lv['start'])} to {number_text(lv['top'])}")
+    elif lv.get("label"):
+        parts.append(f"levels labelled {lv['label']}")
+    tiers = entry.get("tiers")
+    if tiers is False:
+        parts.append("no tiers")
+    elif isinstance(tiers, dict):
+        preset = tiers.get("preset")
+        parts.append("metal tiers" if preset in ("metals", "metals_points") and len(tiers) == 1
+                     else "tiers of its own")
+    elif entry.get("preset") == "ladder_points":
+        parts.append("metal tiers")
+    titles = entry.get("titles") if isinstance(entry.get("titles"), list) else []
+    if titles:
+        parts.append(", ".join(f"“{t.get('name', '?')}”" for t in titles[:3])
+                     + (f" and {len(titles) - 3} more" if len(titles) > 3 else ""))
+    games = value.get("games") if isinstance(value, dict) else None
+    if isinstance(games, dict) and games:
+        parts.append(f"{len(games)} game{'s' if len(games) != 1 else ''} of their own")
+    return " · ".join(parts)
+
+
+def ranking_shape_problems(value, describe=None):
+    """What is plainly wrong with a ranking value, for when no game build
+    can check it: not an object, keys other than default and games, entry
+    fields the modules do not know."""
+    if not isinstance(value, dict):
+        return ["It is not a JSON object."]
+    known = ([f["name"] for f in describe.get("schema", [])] if describe
+             else list(RANKING_ENTRY_FIELDS))
+    problems = [f"{k}: not default or games" for k in value if k not in ("default", "games")]
+    entries = [("default", value.get("default"))]
+    games = value.get("games")
+    if games is not None and not isinstance(games, dict):
+        problems.append("games: not an object")
+    elif isinstance(games, dict):
+        entries += [(f"games[{json.dumps(g)}]", e) for g, e in games.items()]
+    for where, entry in entries:
+        if entry is None:
+            continue
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: not an object")
+            continue
+        problems += [f"{where}.{k}: unknown field" for k in entry if k not in known]
+    return problems
+
+
+def ranking_modules(server):
+    """The server's modules folder with the ranking settings
+    (ikemen_ranking.lua): its own modules, else the installed ones; None when
+    neither has them (older modules)."""
+    for folder in (server.get("extra_modules"), os.path.join(server["data_dir"], "modules")):
+        if folder and os.path.exists(os.path.join(folder, "ikemen_ranking.lua")):
+            return folder
+    return None
+
+
+_ranking_tools = {}
+
+
+def ranking_tool(game_dir):
+    """A game build that knows -server-check-ranking and
+    -server-describe-ranking: SERVER_KIT_IKEMEN, else one in the game
+    folder; None without one (older builds would start the game)."""
+    candidates = [os.environ.get("SERVER_KIT_IKEMEN", "")]
+    if game_dir:
+        candidates += [os.path.join(game_dir, n) for n in IKEMEN_NAMES]
+    for path in candidates:
+        if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        key = (path, st.st_mtime_ns, st.st_size)
+        if key not in _ranking_tools:
+            found = False
+            try:
+                with open(path, "rb") as f:
+                    tail = b""
+                    while True:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            break
+                        if RANKING_TOOL_MARK in tail + chunk:
+                            found = True
+                            break
+                        tail = chunk[-len(RANKING_TOOL_MARK):]
+            except OSError:
+                pass
+            _ranking_tools[key] = found
+        if _ranking_tools[key]:
+            return path
+    return None
+
+
+def run_ranking_tool(tool, args, timeout=60):
+    """Runs the game build with args in a folder of its own (it makes save/
+    where it runs), with its lib/ for its libraries and no display (it
+    opens no window): (code, output, errors)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("DISPLAY", "WAYLAND_DISPLAY", "GDK_BACKEND")}
+    lib = os.path.join(os.path.dirname(tool), "lib")
+    if os.path.isdir(lib):
+        env["LD_LIBRARY_PATH"] = lib + (":" + env["LD_LIBRARY_PATH"]
+                                        if env.get("LD_LIBRARY_PATH") else "")
+    with tempfile.TemporaryDirectory(prefix="server-kit-ranking-") as work:
+        try:
+            p = subprocess.run([tool] + args, cwd=work, env=env, capture_output=True,
+                               text=True, timeout=timeout)
+            return p.returncode, p.stdout.strip(), p.stderr.strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 2, "", str(e)
+
+
+def describe_ranking(tool, modules):
+    """The modules' ranking fields, presets and tier presets
+    (-server-describe-ranking), or None."""
+    if not tool or not modules:
+        return None
+    code, out, _errors = run_ranking_tool(tool, ["-server-describe-ranking", modules], 30)
+    if code != 0:
+        return None
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data.get("schema") else None
+
+
+def check_ranking(tool, modules, value, describe=None):
+    """The check of a ranking value: (ok, text, full). With a game build that
+    knows it and the server's modules (full), what the server will log; else
+    a check of the JSON's shape only."""
+    if tool and modules:
+        with tempfile.TemporaryDirectory(prefix="server-kit-ranking-check-") as d:
+            path = os.path.join(d, "ranking.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(ranking_json(value))
+            code, out, errors = run_ranking_tool(tool, ["-server-check-ranking", path,
+                                                        "-server-modules", modules])
+        out = "\n".join(x for x in (out, errors) if x)
+        out = out.replace(f"Ranking settings of {path}, checked", "These settings, checked")
+        return code == 0, out, True
+    problems = ranking_shape_problems(value, describe)
+    why = ("no game build that can check ranking settings (Ikemen_GO with "
+           "-server-check-ranking) in the server's game folder" if not tool
+           else "the server's modules are older than the ranking settings")
+    text = f"Only the JSON's shape was checked: {why}.\n"
+    text += ("\n".join(problems) if problems else "No problems in its shape.")
+    return not problems, text, False
+
+
+def server_secret(server_id, key):
+    """A server's own value from config/servers.json (its http_key), read only
+    when needed and never shown."""
+    try:
+        with open(MATCHMAKER_SERVERS, encoding="utf-8") as f:
+            for s in json.load(f).get("servers", []):
+                if isinstance(s, dict) and s.get("id") == server_id:
+                    return str(s.get(key) or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ""
+
+
+def preview_ranking(port, http_key, game, value, timeout=30):
+    """Asks the running server what its leaderboard would show with value
+    (ikemen_ranking_preview, with its http_key; it writes nothing). Returns
+    (answer, None) or (None, the problem in words)."""
+    if not http_key:
+        return None, "The server's http_key is not in config/servers.json."
+    body = json.dumps({"game": game, "ranking": ranking_json(value)})
+    path = ("/v2/rpc/ikemen_ranking_preview?unwrap&http_key="
+            + urllib.parse.quote(http_key, safe=""))
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", "replace")
+        conn.close()
+    except OSError as e:
+        return None, f"The server does not answer on 127.0.0.1:{port} ({e}): start it first."
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if resp.status != 200 or not isinstance(data, dict):
+        message = data.get("message") if isinstance(data, dict) else text[:200]
+        if resp.status == 404 or "not found" in str(message).lower():
+            return None, ("The server's modules have no ikemen_ranking_preview: they are older "
+                          "than the ranking tools.")
+        return None, f"The server answered {resp.status}: {message}"
+    return data, None
+
+
+def preview_text(answer):
+    """A preview's answer in words: what needs a reset, the problems, the
+    settings' line, the top players now and after, and the tiers."""
+    lines = []
+    for w in answer.get("warnings") or []:
+        lines.append("WARNING: " + w)
+    for p in answer.get("problems") or []:
+        lines.append("Problem: " + p)
+    if lines:
+        lines.append("")
+    for s in answer.get("summary") or []:
+        lines.append("New: " + s)
+    for s in answer.get("summary_before") or []:
+        lines.append("Now: " + s)
+    scanned = answer.get("scanned", 0)
+    lines.append("")
+    lines.append(f"{scanned} player{'s' if scanned != 1 else ''} with ranked records"
+                 + (" (more not read)" if answer.get("more") else "") + ": "
+                 f"{answer.get('listed_before', 0)} listed now, {answer.get('listed_after', 0)} after; "
+                 f"{answer.get('placing_before', 0)} placing now, {answer.get('placing_after', 0)} after.")
+
+    def board(title, rows):
+        lines.append("")
+        lines.append(title)
+        if not rows:
+            lines.append("  (nobody)")
+        for r in rows:
+            extra = " · ".join(x for x in (r.get("tier"), r.get("title")) if x)
+            lines.append(f"  {r.get('rank', 0):>3}. {r.get('name') or '?':<16} "
+                         f"{r.get('level_text', ''):>14}  {r.get('wins', 0)}-{r.get('losses', 0)}"
+                         + (f"  {extra}" if extra else ""))
+    board("Top now:", answer.get("before") or [])
+    board("Top after:", answer.get("after") or [])
+    for label, key in (("Tiers now", "tiers_before"), ("Tiers after", "tiers_after")):
+        tiers = answer.get(key) or {}
+        if tiers:
+            lines.append("")
+            lines.append(label + ": " + ", ".join(f"{k} {n}" for k, n in
+                                                  sorted(tiers.items(), key=lambda kv: -kv[1])))
+    return "\n".join(lines)
+
+
+# The tuning form: a row per field of the modules' schema, empty for the
+# preset's value. The fields of one system show only for it.
+RANKING_FORM_GROUPS = ("rating", "points", "placement", "leaderboard", "matching", "repeat")
+RANKING_FORM_SCALARS = ("rank_by", "conservative_factor", "show_tier_as_title", "upset_margin")
+
+
+def ranking_system(entry, describe):
+    """The systems an entry's fields show for: elo or glicko2, and points
+    when it tracks ladder points."""
+    presets = (describe or {}).get("presets") or {}
+    base = presets.get(entry.get("preset") or "classic_elo") or {}
+    rating = entry.get("rating") if isinstance(entry.get("rating"), dict) else {}
+    system = rating.get("system") or (base.get("rating") or {}).get("system") or "elo"
+    points = entry.get("points", base.get("points"))
+    out = {system}
+    if isinstance(points, dict):
+        out.add("points")
+    return out
+
+
+def preset_value(describe, preset, path):
+    """A preset's value of a field ("rating.k_factor"), or None."""
+    v = ((describe or {}).get("presets") or {}).get(preset or "classic_elo")
+    for part in path.split("."):
+        if not isinstance(v, dict):
+            return None
+        v = v.get(part)
+    return v
+
+
+def parse_field(field, text):
+    """A form row's text as a field's value: (value, None), (None, None) for
+    empty (the preset's), or (None, what is wrong)."""
+    text = text.strip()
+    if text == "":
+        return None, None
+    kind = field.get("kind")
+    if kind in ("number", "whole"):
+        try:
+            v = float(text.replace(",", ""))
+        except ValueError:
+            return None, f"{field.get('label') or field['name']}: not a number"
+        if kind == "whole" and not v.is_integer():
+            return None, f"{field.get('label') or field['name']}: a whole number"
+        lo, hi = field.get("min"), field.get("max")
+        if (lo is not None and v < lo) or (hi is not None and v > hi):
+            return None, (f"{field.get('label') or field['name']}: {number_text(v)} is not "
+                          f"{number_text(lo)} to {number_text(hi)}")
+        return (int(v) if v.is_integer() else v), None
+    return text, None
+
+
 # Files ----------------------------------------------------------------------
 
 def read_env(path):
@@ -355,8 +808,9 @@ def app_id_for(kid):
 
 
 def matchmaker_servers():
-    """The servers in config/servers.json, by id: their ports, console user and
-    folder. The file holds their keys too; only these fields are kept."""
+    """The servers in config/servers.json, by id: their ports, console user,
+    folder, own modules and levels. The file holds their keys too; only these
+    fields are kept."""
     try:
         with open(MATCHMAKER_SERVERS, encoding="utf-8") as f:
             servers = json.load(f).get("servers", [])
@@ -366,7 +820,8 @@ def matchmaker_servers():
     for s in servers if isinstance(servers, list) else []:
         if isinstance(s, dict) and s.get("id"):
             found[s["id"]] = {key: s.get(key) for key in
-                              ("port", "console_port", "console_user", "data_dir", "title")}
+                              ("port", "console_port", "console_user", "data_dir", "title",
+                               "extra_modules", "ikemen_levels")}
             args = s.get("extra_args")
             found[s["id"]]["extra_args"] = [str(a) for a in args if isinstance(a, str)] \
                 if isinstance(args, list) else []
@@ -438,6 +893,9 @@ class Server:
         folder = mm.get("data_dir") or os.path.join("servers", self.id)
         if not os.path.isabs(folder):
             folder = os.path.join(HERE, "config", folder)
+        self.data_dir = folder
+        self.extra_modules = mm.get("extra_modules") or ""
+        self.levels = mm.get("ikemen_levels") if isinstance(mm.get("ikemen_levels"), dict) else {}
         self.nakama_log = os.path.join(folder, "server.log")
 
     def settings(self):
@@ -453,6 +911,13 @@ class Server:
 
     def shared_profile(self):
         return find_profile(shared_profile_path(self.game_dir), self.id)
+
+    def ranking_info(self):
+        """What the Ranking dialog needs of the server, without its keys."""
+        return {"id": self.id, "title": self.title, "port": self.port,
+                "game_dir": self.game_dir, "extra_args": list(self.extra_args),
+                "extra_modules": self.extra_modules, "data_dir": self.data_dir,
+                "levels": self.levels, "game": self.settings()["GAME"]}
 
     def has_site(self):
         return os.path.exists(os.path.join(SITES_DIR, self.id + ".caddy"))
@@ -782,6 +1247,499 @@ class Dialogs:
 
 # The window -----------------------------------------------------------------
 
+def title_conditions_text(t):
+    """A title's conditions in words: "top 10 · 100 wins · kept"."""
+    words = {"top": "top {}", "min_wins": "{} wins", "min_sets": "{} sets",
+             "min_level": "level {}+", "min_peak_level": "peak level {}+",
+             "min_streak": "streak {}", "min_best_streak": "best streak {}",
+             "min_upsets": "{} upsets", "min_best_upset": "an upset of {}",
+             "min_opponents": "{} opponents", "min_win_rate": "{}% wins",
+             "max_idle_days": "played within {} days", "min_tier": "tier {}+"}
+    parts = [w.format(number_text(t[k])) for k, w in words.items() if k in t]
+    if t.get("keep"):
+        parts.append("kept for good")
+    if t.get("hidden"):
+        parts.append("hidden")
+    return " · ".join(parts) or "no conditions"
+
+
+class RankingDialog(Adw.Dialog):
+    """The Ranking dialog of one server: a preset, the levels, tiers, titles
+    and the tuning form from the modules' schema; Advanced (JSON), Check,
+    Preview and Save. It edits the default entry; games of their own stay
+    as they are (Advanced shows them)."""
+
+    def __init__(self, win, server, value, tool, modules, describe):
+        super().__init__(title=f"Ranking of {server['title']}", content_width=660,
+                         content_height=760)
+        self.win, self.server, self.value = win, server, value
+        self.tool, self.modules, self.describe = tool, modules, describe
+        self.entry = json.loads(json.dumps(value.get("default") or {}))
+        self.titles = [dict(t) for t in self.entry.get("titles") or [] if isinstance(t, dict)]
+        self.fields = {}
+        self.preset_keys = [k for k, _ in RANKING_PRESETS]
+        self.original_preset = self.entry.get("preset") or "classic_elo"
+        self.texts = []
+
+        page = Adw.PreferencesPage()
+        intro = Adw.PreferencesGroup(description=esc(
+            "Only you set these: players cannot change how ranked play is rated. Saved to "
+            f"ranking/{server['id']}.yml and given to the server's Nakama, which takes them at "
+            "its next start. An empty field keeps the preset's value. Changing the rating "
+            "system, the start rating or the scale, or turning ladder points on, needs a reset "
+            "of the ranked data (Preview says so)."))
+        notes = []
+        if modules is None:
+            notes.append("This server's modules are older than the ranking settings: they "
+                         "ignore what you save here until they are updated.")
+        if not tool:
+            notes.append("No game build in the server's game folder knows the ranking tools, "
+                         "so the tuning form and the full check are missing: Advanced (JSON) "
+                         "still edits everything.")
+        if isinstance(value.get("games"), dict) and value["games"]:
+            n = len(value["games"])
+            notes.append(f"{n} game{' has' if n == 1 else 's have'} settings of "
+                         f"{'its' if n == 1 else 'their'} own: Advanced (JSON) shows them.")
+        for n in notes:
+            intro.add(Adw.ActionRow(title=esc(n), css_classes=["property"]))
+        page.add(intro)
+
+        base = Adw.PreferencesGroup(title="Rating")
+        self.preset_row = Adw.ComboRow(title="Preset", model=Gtk.StringList.new(
+            [name for _, name in RANKING_PRESETS]))
+        if self.original_preset in self.preset_keys:
+            self.preset_row.set_selected(self.preset_keys.index(self.original_preset))
+        self.preset_row.connect("notify::selected", lambda *_: self.preset_changed())
+        base.add(self.preset_row)
+        page.add(base)
+
+        levels = Adw.PreferencesGroup(
+            title="Levels", description="What players see for their rating, such as Power "
+                                        "level 9,001. Empty start and top: the plain ratings.")
+        lv = self.entry.get("levels") if isinstance(self.entry.get("levels"), dict) else {}
+        self.label_row = Adw.EntryRow(title="Label (empty: the preset's)")
+        self.label_row.set_text(str(lv.get("label", "")))
+        self.start_row = Adw.EntryRow(title="Level of a new player")
+        self.start_row.set_text(number_text(lv["start"]).replace(",", "") if "start" in lv else "")
+        self.top_row = Adw.EntryRow(title="Level 1000 rating points higher")
+        self.top_row.set_text(number_text(lv["top"]).replace(",", "") if "top" in lv else "")
+        for row in (self.label_row, self.start_row, self.top_row):
+            levels.add(row)
+        page.add(levels)
+
+        tiers = Adw.PreferencesGroup(
+            title="Tiers", description="Skill tiers with divisions (Gold II). Metal tiers: "
+                                       "Bronze to Master, by points under ladder points.")
+        self.tier_keys = [k for k, _ in RANKING_TIERS]
+        names = [n for _, n in RANKING_TIERS]
+        current = self.tier_choice()
+        if current == "custom":
+            self.tier_keys.append("custom")
+            names.append("Tiers of its own (Advanced)")
+        self.tiers_row = Adw.ComboRow(title="Tiers", model=Gtk.StringList.new(names))
+        self.tiers_row.set_selected(self.tier_keys.index(current))
+        tiers.add(self.tiers_row)
+        page.add(tiers)
+
+        self.titles_group = Adw.PreferencesGroup(
+            title="Titles", description="Hardest first: a player shows the first they hold.")
+        self.titles_group.set_header_suffix(icon_button(
+            "list-add-symbolic", "Add a title", lambda: self.edit_title(None), "Add"))
+        self.title_rows = []
+        page.add(self.titles_group)
+        self.show_titles()
+
+        tuning = Adw.PreferencesGroup(title="Tuning", description="The modules' own fields "
+                                      "and ranges. Fields of another rating system are hidden.")
+        if describe is None:
+            tuning.add(Adw.ActionRow(title="Not available", subtitle=esc(
+                "It needs a game build with -server-describe-ranking and the server's "
+                "modules. Use Advanced (JSON).")))
+        else:
+            schema = {f["name"]: f for f in describe.get("schema", [])}
+            for group in RANKING_FORM_GROUPS:
+                f = schema.get(group)
+                if not f:
+                    continue
+                expander = Adw.ExpanderRow(title=esc(f.get("label") or group),
+                                           subtitle=esc(f.get("help") or ""))
+                for sub in f.get("fields") or []:
+                    expander.add_row(self.field_row(f"{group}.{sub['name']}", sub))
+                self.fields[group] = (f, expander)
+                tuning.add(expander)
+            other = Adw.ExpanderRow(title="Other", subtitle="The score, the upset margin, the "
+                                                            "tier as a title")
+            for name in RANKING_FORM_SCALARS:
+                if name in schema:
+                    other.add_row(self.field_row(name, schema[name]))
+            tuning.add(other)
+        page.add(tuning)
+        self.preset_changed()
+
+        buttons = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=12,
+                          margin_end=12, homogeneous=True)
+        for label, tip, callback in (
+                ("Advanced…", "Edit the whole value as JSON", self.advanced),
+                ("Check", "What the server will log with these settings", self.check),
+                ("Preview", "The running server's leaderboard now and with these settings",
+                 self.preview)):
+            b = Gtk.Button(label=label, tooltip_text=tip)
+            b.connect("clicked", lambda _b, c=callback: c())
+            buttons.append(b)
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"])
+        save.connect("clicked", lambda _b: self.save())
+        buttons.append(save)
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        view.set_content(page)
+        view.add_bottom_bar(buttons)
+        self.set_child(view)
+
+    # The form ---------------------------------------------------------------
+
+    def preset(self):
+        i = self.preset_row.get_selected()
+        return self.preset_keys[i] if 0 <= i < len(self.preset_keys) else "classic_elo"
+
+    def tier_choice(self):
+        t = self.entry.get("tiers", None)
+        if "tiers" not in self.entry:
+            return "preset"
+        if t is False:
+            return "none"
+        if isinstance(t, dict) and len(t) == 1 and t.get("preset") in ("metals", "metals_points"):
+            return "metals"
+        return "custom"
+
+    def field_row(self, path, f):
+        label = f.get("label") or f["name"]
+        obj, _, name = path.rpartition(".")
+        current = self.entry.get(obj) if obj else self.entry
+        current = current.get(name) if isinstance(current, dict) else None
+        if f.get("kind") in ("bool", "enum"):
+            options = ["true", "false"] if f["kind"] == "bool" else list(f.get("values") or [])
+            words = ["On", "Off"] if f["kind"] == "bool" else options
+            row = Adw.ComboRow(title=label, use_markup=False,
+                               model=Gtk.StringList.new(["The preset's"] + words))
+            value = (("true" if current else "false") if isinstance(current, bool)
+                     else current)
+            row.set_selected(options.index(value) + 1 if value in options else 0)
+            row.options = options
+        else:
+            row = Adw.EntryRow(use_markup=False)
+            if current is not None and not isinstance(current, (dict, list, bool)):
+                row.set_text(number_text(current).replace(",", "") if f.get("kind") in
+                             ("number", "whole") else str(current))
+        row.set_tooltip_text(f.get("help") or "")
+        row.field, row.path = f, path
+        self.fields[path] = (f, row)
+        return row
+
+    def preset_changed(self):
+        """Shows the fields of the chosen system, with the preset's values."""
+        entry = dict(self.entry, preset=self.preset())
+        systems = ranking_system(entry, self.describe)
+        for path, (f, row) in self.fields.items():
+            only = f.get("only")
+            row.set_visible(only is None or only in systems)
+            if "." not in path and f.get("kind") == "object":
+                continue
+            pv = preset_value(self.describe, self.preset(), path)
+            label = f.get("label") or f["name"]
+            if isinstance(row, Adw.ComboRow):
+                shown = "none" if pv is None else ("on" if pv is True else "off" if pv is False
+                                                   else str(pv))
+                row.set_subtitle(f"The preset's: {shown}")
+                continue
+            rng = ""
+            if f.get("min") is not None and f.get("max") is not None:
+                rng = f"{number_text(f['min'])} to {number_text(f['max'])}; "
+            shown = "none" if pv is None else number_text(pv) if isinstance(pv, (int, float)) else pv
+            row.set_title(f"{label} ({rng}preset {shown})")
+
+    def show_titles(self):
+        for row in self.title_rows:
+            self.titles_group.remove(row)
+        self.title_rows = []
+        if not self.titles:
+            row = Adw.ActionRow(title="No titles")
+            self.titles_group.add(row)
+            self.title_rows.append(row)
+        for i, t in enumerate(self.titles):
+            row = Adw.ActionRow(title=esc(str(t.get("name", "?"))),
+                                subtitle=esc(title_conditions_text(t)))
+            if i > 0:
+                row.add_suffix(icon_button("go-up-symbolic", "Move up (harder)",
+                                           lambda i=i: self.move_title(i)))
+            row.add_suffix(icon_button("document-edit-symbolic", "Edit",
+                                       lambda i=i: self.edit_title(i)))
+            row.add_suffix(icon_button("user-trash-symbolic", "Remove",
+                                       lambda i=i: self.remove_title(i)))
+            self.titles_group.add(row)
+            self.title_rows.append(row)
+
+    def move_title(self, i):
+        self.titles[i - 1], self.titles[i] = self.titles[i], self.titles[i - 1]
+        self.show_titles()
+
+    def remove_title(self, i):
+        del self.titles[i]
+        self.show_titles()
+
+    def edit_title(self, i):
+        """A title's name, rank, wins and sets; its other conditions (Advanced)
+        stay."""
+        t = dict(self.titles[i]) if i is not None else {}
+        dialog = Adw.AlertDialog.new("Title" if i is None else f"Title “{t.get('name', '')}”",
+                                     "A player holds it while they meet every condition. "
+                                     "Other conditions (streaks, upsets, tiers, kept for good) "
+                                     "are in Advanced (JSON).")
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        name = Adw.EntryRow(title="Name (1 to 32 characters)")
+        name.set_text(str(t.get("name", "")))
+        spins = {}
+        for key, label, hi in (("top", "Leaderboard top places (0: any)", 1000),
+                               ("min_wins", "Ranked set wins (0: any)", 1000000),
+                               ("min_sets", "Ranked sets played (0: any)", 1000000)):
+            spin = Adw.SpinRow.new_with_range(0, hi, 1)
+            spin.set_title(label)
+            spin.set_value(int(t.get(key) or 0))
+            spins[key] = spin
+        rows.append(name)
+        for spin in spins.values():
+            rows.append(spin)
+        dialog.set_extra_child(rows)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("ok", "OK")
+        dialog.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_close_response("cancel")
+
+        def response(_d, answer):
+            if answer != "ok":
+                return
+            text = name.get_text().strip()
+            if not 1 <= len(text) <= 32 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text):
+                self.win.toast("A title has 1 to 32 characters, none of them a control character")
+                return
+            t["name"] = text
+            for key, spin in spins.items():
+                n = int(spin.get_value())
+                if n > 0:
+                    t[key] = n
+                else:
+                    t.pop(key, None)
+            if not any(k.startswith("min_") or k in ("top", "max_idle_days") for k in t):
+                self.win.toast("A title needs at least one condition")
+                return
+            if i is None:
+                self.titles.append(t)
+            else:
+                self.titles[i] = t
+            self.show_titles()
+        dialog.connect("response", response)
+        dialog.present(self)
+
+    def collect(self):
+        """The whole ranking value of the form: (value, problems)."""
+        entry = json.loads(json.dumps(self.entry))
+        problems = []
+        preset = self.preset()
+        if preset != self.original_preset or "preset" in entry:
+            entry["preset"] = preset
+        lv = dict(entry["levels"]) if isinstance(entry.get("levels"), dict) else {}
+        label = self.label_row.get_text().strip()
+        if label:
+            lv["label"] = label
+        else:
+            lv.pop("label", None)
+        start_text, top_text = self.start_row.get_text().strip(), self.top_row.get_text().strip()
+        if start_text or top_text:
+            try:
+                start, top = float(start_text.replace(",", "")), float(top_text.replace(",", ""))
+                if not 1 <= start < top <= 9e15:
+                    raise ValueError
+                lv["start"] = int(start) if start.is_integer() else start
+                lv["top"] = int(top) if top.is_integer() else top
+            except ValueError:
+                problems.append("Levels: give both the level of a new player (at least 1) and "
+                                "a higher one, at most 9e15, or neither")
+        else:
+            lv.pop("start", None)
+            lv.pop("top", None)
+        if lv:
+            entry["levels"] = lv
+        else:
+            entry.pop("levels", None)
+        choice = self.tier_keys[self.tiers_row.get_selected()]
+        presets = (self.describe or {}).get("presets") or {}
+        preset_tiers = (presets.get(preset) or {}).get("tiers") if presets else (
+            {"preset": "metals_points"} if preset == "ladder_points" else None)
+        by_points = entry.get("rank_by", (presets.get(preset) or {}).get("rank_by")) == "points" \
+            or preset == "ladder_points"
+        if choice == "preset":
+            entry.pop("tiers", None)
+        elif choice == "none":
+            if preset_tiers:
+                entry["tiers"] = False
+            else:
+                entry.pop("tiers", None)
+        elif choice == "metals":
+            if preset == "ladder_points":
+                entry.pop("tiers", None)
+            else:
+                entry["tiers"] = {"preset": "metals_points" if by_points else "metals"}
+        if self.titles:
+            entry["titles"] = self.titles
+        elif "titles" in entry:
+            entry["titles"] = []
+        for path, (f, row) in self.fields.items():
+            if "." not in path and f.get("kind") == "object":
+                continue
+            if not row.get_visible():
+                continue
+            if isinstance(row, Adw.ComboRow):
+                i = row.get_selected()
+                v = None if i == 0 else row.options[i - 1]
+                if f.get("kind") == "bool" and v is not None:
+                    v = v == "true"
+            else:
+                v, problem = parse_field(f, row.get_text())
+                if problem:
+                    problems.append(problem)
+                    continue
+            obj, _, name = path.rpartition(".")
+            target = entry
+            if obj:
+                target = entry.get(obj) if isinstance(entry.get(obj), dict) else {}
+            if v is None:
+                target.pop(name, None)
+            else:
+                target[name] = v
+            if obj:
+                if target:
+                    entry[obj] = target
+                else:
+                    entry.pop(obj, None)
+        value = dict(self.value)
+        value["default"] = entry
+        return value, problems
+
+    # The buttons ------------------------------------------------------------
+
+    def advanced(self):
+        """The whole value as JSON, games of their own included; Apply opens
+        the form again with it."""
+        value, _problems = self.collect()
+        dialog = Adw.Dialog(title="Ranking settings as JSON", content_width=760,
+                            content_height=640)
+        intro = Gtk.Label(wrap=True, xalign=0, margin_start=12, margin_end=12, margin_top=6,
+                          label="The whole IKEMEN_RANKING value: {\"default\": {...}, \"games\": "
+                                "{\"<game id>\": {...}}}. The fields are in the fork's "
+                                "nakama/README.md, Ranking settings.")
+        view = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8,
+                            bottom_margin=8, left_margin=8, right_margin=8)
+        view.get_buffer().set_text(json.dumps(value, indent=2, ensure_ascii=False))
+        scroll = Gtk.ScrolledWindow(child=view, vexpand=True, margin_start=12, margin_end=12,
+                                    margin_top=6, css_classes=["card"])
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        content.append(intro)
+        content.append(scroll)
+        buttons = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=12,
+                          margin_end=12, homogeneous=True)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda _b: dialog.close())
+        apply = Gtk.Button(label="Apply", css_classes=["suggested-action"])
+
+        def applied(_b):
+            buf = view.get_buffer()
+            if self.apply_advanced(buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)):
+                dialog.close()
+        apply.connect("clicked", applied)
+        buttons.append(cancel)
+        buttons.append(apply)
+        box = Adw.ToolbarView()
+        box.add_top_bar(Adw.HeaderBar())
+        box.set_content(content)
+        box.add_bottom_bar(buttons)
+        dialog.set_child(box)
+        dialog.present(self)
+        self.advanced_dialog = dialog
+        self.advanced_view = view
+
+    def apply_advanced(self, text):
+        """Opens the form again with the JSON text; False when it is not a
+        JSON object."""
+        try:
+            parsed = json.loads(text)
+        except ValueError as e:
+            self.win.toast(f"Not JSON: {e}")
+            return False
+        if not isinstance(parsed, dict):
+            self.win.toast("The settings are a JSON object")
+            return False
+        self.close()
+        self.win.ask_ranking(self.server["id"], parsed)
+        return True
+
+    def check(self):
+        value, problems = self.collect()
+        if problems:
+            self.win.report("Fix these first", "\n".join(problems))
+            return
+
+        def done(result):
+            ok, text, full = result
+            heading = ("No problems" if ok else "Problems found") if full else (
+                "Only the shape was checked: " + ("no problems" if ok else "problems found"))
+            self.show_text(heading, text)
+        in_background(lambda: check_ranking(self.tool, self.modules, value, self.describe), done)
+
+    def preview(self):
+        value, problems = self.collect()
+        if problems:
+            self.win.report("Fix these first", "\n".join(problems))
+            return
+        s = self.server
+        game = self.preview_game()
+
+        def work():
+            return preview_ranking(s["port"], server_secret(s["id"], "http_key"), game, value)
+
+        def done(result):
+            answer, problem = result
+            if problem:
+                self.show_text("No preview", problem)
+            else:
+                self.show_text(f"Preview of {game} on {s['title']}", preview_text(answer))
+        in_background(work, done)
+
+    def show_text(self, heading, text):
+        """A wide dialog with a check's or a preview's text."""
+        self.texts.append((heading, text))
+        dialog = Adw.Dialog(title=heading, content_width=860, content_height=680)
+        view = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                            top_margin=12, bottom_margin=12, left_margin=12, right_margin=12)
+        view.get_buffer().set_text(mask(text) or "(no output)")
+        box = Adw.ToolbarView()
+        box.add_top_bar(Adw.HeaderBar())
+        box.set_content(Gtk.ScrolledWindow(child=view, vexpand=True))
+        dialog.set_child(box)
+        dialog.present(self)
+        self.text_dialog = dialog
+        return dialog
+
+    def preview_game(self):
+        return self.server.get("game") or self.server["id"]
+
+    def save(self):
+        value, problems = self.collect()
+        if problems:
+            self.win.report("Fix these first", "\n".join(problems))
+            return
+        self.close()
+        self.win.save_ranking(self.server, value)
+
+
 class Window(Dialogs, Adw.ApplicationWindow):
     def __init__(self, app, select=None):
         super().__init__(application=app, title=kit_title(), default_width=780,
@@ -929,6 +1887,7 @@ class Window(Dialogs, Adw.ApplicationWindow):
         self.name_group.set_title(esc(f"Public name of {s.title}"))
         self.profile_row.set_title(f"This PC's profile (host-profiles/{s.id}.json)")
         self.show_ranked()
+        self.show_ranking()
 
     def show_ranked(self):
         s = self.server
@@ -1017,6 +1976,72 @@ class Window(Dialogs, Adw.ApplicationWindow):
                     "Restart", lambda: self.service("restart", s.unit, self.server_row))
             else:
                 self.toast(f"Saved the ranked rules of {s.title}: it takes them when it starts")
+        in_background(work, done)
+
+    def show_ranking(self):
+        s = self.server
+        info = s.ranking_info()
+        path = ranking_path(s.id)
+        value = env_value(path, RANKING_ENV) if os.path.exists(path) else None
+        text = ranking_summary(value)
+        if ranking_modules(info) is None:
+            text += " · its modules are older than the ranking settings"
+        elif value is not None and not has_config(s.extra_args, path):
+            text += " · not given to its Nakama yet: Edit… and Save"
+        self.ranking_row.set_subtitle(esc(text))
+
+    def ask_ranking(self, sid=None, value=None):
+        """Ranking: how ranked sets change the ratings of the server shown, and
+        the levels, tiers and titles its players see (RankingDialog)."""
+        s = self.server
+        if s is None or (sid is not None and sid != s.id):
+            return
+        info = s.ranking_info()
+        value = ranking_whole(value if value is not None else current_ranking(info))
+        modules = ranking_modules(info)
+        tool = ranking_tool(s.game_dir)
+
+        def loaded(describe):
+            dialog = RankingDialog(self, info, value, tool, modules, describe)
+            dialog.present(self)
+            self.ranking_dialog = dialog
+        in_background(lambda: describe_ranking(tool, modules), loaded)
+
+    def save_ranking(self, info, value):
+        """Writes ranking/<id>.yml (with the other values it held) and, when the
+        server's Nakama does not read it yet, adds it to its arguments
+        (server.sh set); then offers to restart a running server."""
+        sid = info["id"]
+        path = ranking_path(sid)
+        args = info["extra_args"] if has_config(info["extra_args"], path) else args_with_config(
+            info["extra_args"], path)
+
+        def work():
+            try:
+                os.makedirs(RANKING_DIR, exist_ok=True)
+                write_file(path, ranking_text(sid, value, other_env_items(path, RANKING_ENV)), 0o644)
+            except OSError as e:
+                return 1, f"Could not write ranking/{sid}.yml: {e}"
+            if args != info["extra_args"]:
+                return run([SERVER_SH, "set", sid] + [f"--nakama-arg={a}" for a in args], 60)
+            return 0, ""
+
+        def done(result):
+            code, out = result
+            if self.server and self.server.id == sid:
+                self.server.load()
+                self.show_ranking()
+            if code != 0:
+                self.report(f"Saving the ranking of {sid} did not fully work", out)
+            elif self.server_row.restart.get_visible() and self.server.id == sid:
+                self.confirm(
+                    f"Restart {info['title']} now?",
+                    "Its Nakama reads the ranking settings when it starts. Restarting disconnects "
+                    "its players online now for a few seconds; Later keeps the old settings until "
+                    "the next start.",
+                    "Restart", lambda: self.service("restart", self.server.unit, self.server_row))
+            else:
+                self.toast(f"Saved the ranking of {info['title']}: it takes it when it starts")
         in_background(work, done)
 
     def rebuild_server_rows(self, servers):
@@ -1111,7 +2136,13 @@ class Window(Dialogs, Adw.ApplicationWindow):
             "document-edit-symbolic",
             "The set length and match rules of ranked play, which only you set",
             self.ask_ranked_rules, "Edit…"))
-        for row in (self.server_row, self.https_row, self.server_boot_row, self.ranked_row):
+        self.ranking_row = Adw.ActionRow(title="Ranking", subtitle="…")
+        self.ranking_row.add_suffix(icon_button(
+            "document-edit-symbolic",
+            "How ranked sets change the ratings, and the levels, tiers and titles players see",
+            lambda: self.ask_ranking(), "Edit…"))
+        for row in (self.server_row, self.https_row, self.server_boot_row, self.ranked_row,
+                    self.ranking_row):
             self.this_server.add(row)
 
         players = Adw.PreferencesGroup(
