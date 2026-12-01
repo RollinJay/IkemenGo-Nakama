@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
@@ -216,9 +217,13 @@ func TestServersSaveLoadDelete(t *testing.T) {
 
 func TestSettingsStoredVerbatim(t *testing.T) {
 	s := openTemp(t)
-	raw := []byte(`{"v":1,"game":"example_game","build":"Build1","title":"Example","creator_name":"Someone",` +
-		`"nakama_version":"3.41.0","modules":{"digest":"sha256:00","url":"https://example.org/m.tar.gz","sha256":"00"},` +
-		`"ranking":null,"ranked_rules":null,"ranked_env":{"IKEMEN_RANKED_CLAIM_MINUTES":"15"},"stun_servers":[],"relay_recommended":true}`)
+	// A complete §3.2 example, so the test keeps passing against T1's full Validate.
+	raw := []byte(`{"v":1,"game":"example_game","build":"Build1","title":"Example Game Online","creator_name":"Someone",` +
+		`"nakama_version":"3.41.0","modules":{"digest":"sha256:` + strings.Repeat("1f", 32) + `",` +
+		`"url":"https://game.example.org/.well-known/ikemen/modules/` + strings.Repeat("9a", 32) + `.tar.gz",` +
+		`"sha256":"` + strings.Repeat("9a", 32) + `","release":"v1.0.0"},` +
+		`"ranking":null,"ranked_rules":null,"ranked_env":{"IKEMEN_RANKED_CLAIM_MINUTES":"15"},` +
+		`"stun_servers":["stun.example.org:3478"],"relay_recommended":true}`)
 	if err := s.SaveSettings("example", raw); err != nil {
 		t.Fatal(err)
 	}
