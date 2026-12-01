@@ -14,7 +14,7 @@ func hideWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
-func system32Dir() string {
+func defaultSystem32Dir() string {
 	d, err := windows.GetSystemDirectory()
 	if err != nil {
 		return ""

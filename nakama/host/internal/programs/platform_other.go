@@ -6,4 +6,4 @@ import "os/exec"
 
 func hideWindow(*exec.Cmd) {}
 
-func system32Dir() string { return "" }
+func defaultSystem32Dir() string { return "" }

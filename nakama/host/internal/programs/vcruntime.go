@@ -16,6 +16,10 @@ import (
 // The Microsoft Visual C++ runtime DLLs some Windows PostgreSQL builds import (§3.8 note 3).
 var vcRuntimeRE = regexp.MustCompile(`(?i)^(vcruntime140(_[0-9]+)?|msvcp140(_[a-z0-9]+)?)\.dll$`)
 
+// system32Dir is the folder Windows loads system DLLs from ("" off Windows); a variable so
+// tests can leave it out.
+var system32Dir = defaultSystem32Dir
+
 // PEImports returns the DLL names in a PE file's import table. (debug/pe's ImportedLibraries
 // returns nothing for PE files, so the table is read here.)
 func PEImports(path string) ([]string, error) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/ulikunitz/xz"
@@ -23,6 +24,11 @@ const (
 	maxFileBytes  = 2 << 30
 	maxLinkTarget = 4096
 )
+
+// copyLinks makes Extract copy the file a symbolic link names instead of creating the link.
+// On Windows links need privileges and Lstat may not report them (seen under Wine), so the
+// archives Windows hosts unpack get plain copies; links to folders are refused there.
+var copyLinks = runtime.GOOS == "windows"
 
 // ErrUnsafeArchive is returned (wrapped) for an entry that would land outside the destination
 // folder: an absolute path, a ".." element, a drive or stream name, or a link leading out.
@@ -205,8 +211,12 @@ func (x *extractor) symlink(rel, linkname string) error {
 	if l == "" || strings.HasPrefix(l, "/") || strings.ContainsAny(l, ":\x00") {
 		return fmt.Errorf("%w: link %q -> %q", ErrUnsafeArchive, rel, linkname)
 	}
-	if dest := path.Join(path.Dir(rel), l); dest == ".." || strings.HasPrefix(dest, "../") {
+	dest := path.Join(path.Dir(rel), l)
+	if dest == ".." || strings.HasPrefix(dest, "../") {
 		return fmt.Errorf("%w: link %q -> %q leaves the folder", ErrUnsafeArchive, rel, linkname)
+	}
+	if copyLinks {
+		return x.copyFrom(rel, dest, "link")
 	}
 	t, err := x.target(rel)
 	if err != nil {
@@ -234,13 +244,19 @@ func (x *extractor) hardlink(rel, linkname string) error {
 	if err != nil || src == "" {
 		return fmt.Errorf("%w: hard link %q -> %q", ErrUnsafeArchive, rel, linkname)
 	}
+	return x.copyFrom(rel, src, "hard link")
+}
+
+// copyFrom writes rel as a copy of the already extracted regular file src (both relative to
+// the root, src already checked to stay inside).
+func (x *extractor) copyFrom(rel, src, what string) error {
 	st, err := x.target(src)
 	if err != nil {
 		return err
 	}
 	fi, err := os.Lstat(st)
 	if err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("%w: hard link %q -> %q: target is not an extracted file", ErrUnsafeArchive, rel, linkname)
+		return fmt.Errorf("%w: %s %q -> %q: target is not an extracted file", ErrUnsafeArchive, what, rel, src)
 	}
 	f, err := os.Open(st)
 	if err != nil {

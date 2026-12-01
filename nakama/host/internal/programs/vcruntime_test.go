@@ -89,6 +89,9 @@ func TestPEImports(t *testing.T) {
 }
 
 func TestVCRuntimeImportsAndCopy(t *testing.T) {
+	old := system32Dir
+	system32Dir = func() string { return "" } // Wine and Windows ship their own copies
+	t.Cleanup(func() { system32Dir = old })
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "bin"), 0o755)
 	os.MkdirAll(filepath.Join(root, "lib"), 0o755)

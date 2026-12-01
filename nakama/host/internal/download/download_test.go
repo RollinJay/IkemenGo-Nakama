@@ -240,14 +240,29 @@ func checkGood(t *testing.T, dest string, links bool) {
 }
 
 func TestExtractGood(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symbolic links need privileges on Windows")
+	for _, copies := range []bool{false, true} {
+		if !copies && copyLinks {
+			continue // Windows always copies
+		}
+		t.Run(map[bool]string{false: "links", true: "copies"}[copies], func(t *testing.T) {
+			old := copyLinks
+			copyLinks = copies
+			t.Cleanup(func() { copyLinks = old })
+			testExtractGood(t)
+		})
 	}
+}
+
+func testExtractGood(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "out")
 	if err := Extract(writeTarGz(t, goodEntries), TarGz, dest); err != nil {
 		t.Fatal(err)
 	}
 	checkGood(t, dest, true)
+	fi, err := os.Lstat(filepath.Join(dest, "pkg", "lib", "libx.so.5"))
+	if err != nil || (fi.Mode()&fs.ModeSymlink != 0) == copyLinks {
+		t.Fatalf("link kind: %v %v (copyLinks %v)", fi.Mode(), err, copyLinks)
+	}
 
 	zipEnts := []entry{dirE("pkg/bin"), execE("pkg/bin/tool", "#!/bin/sh\n"), fileE("pkg/lib/libx.so.5.1", "lib"),
 		linkE("pkg/lib/libx.so.5", "libx.so.5.1"), linkE("pkg/lib/up", "../bin/tool"), fileE("pkg\\share\\a.txt", "a")}
@@ -271,6 +286,20 @@ func TestExtractGood(t *testing.T) {
 }
 
 func TestExtractRefusesEscapes(t *testing.T) {
+	for _, copies := range []bool{false, true} {
+		if !copies && copyLinks {
+			continue
+		}
+		t.Run(map[bool]string{false: "links", true: "copies"}[copies], func(t *testing.T) {
+			old := copyLinks
+			copyLinks = copies
+			t.Cleanup(func() { copyLinks = old })
+			testExtractRefusesEscapes(t)
+		})
+	}
+}
+
+func testExtractRefusesEscapes(t *testing.T) {
 	tests := []struct {
 		name string
 		ents []entry
@@ -302,9 +331,6 @@ func TestExtractRefusesEscapes(t *testing.T) {
 			}
 			if _, err := os.Lstat(filepath.Join(base, "evil")); err == nil {
 				t.Fatal("wrote outside the folder")
-			}
-			if runtime.GOOS == "windows" && strings.HasPrefix(tc.name, "symlink") {
-				return // os.Symlink may fail for its own reasons there
 			}
 			if !errors.Is(err, ErrUnsafeArchive) {
 				t.Fatalf("error %v is not ErrUnsafeArchive", err)
