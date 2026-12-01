@@ -19,10 +19,12 @@ const (
 	pcpVersion     = 2
 	pcpOpMap       = 1
 	pcpProtoUDP    = 17
+	pcpProtoTCP    = 6
 	pcpRequestSize = 60
 	natpmpVersion  = 0
 	natpmpOpAddr   = 0
 	natpmpOpMapUDP = 1
+	natpmpOpMapTCP = 2
 	// Each protocol gets this long per gateway: a router on the network
 	// answers within milliseconds.
 	pcpAttemptTimeout = 900 * time.Millisecond
@@ -110,8 +112,11 @@ func mapGateway(ctx context.Context, gw netip.Addr, port int, opt Options) (*Map
 	if err == nil {
 		return m, undos, nil
 	}
-	if ctx.Err() != nil {
-		return nil, undos, err
+	var mismatch *PortMismatchError
+	if ctx.Err() != nil || errors.As(err, &mismatch) {
+		// A router that offered another port over PCP offers it over
+		// NAT-PMP too.
+		return nil, undos, fmt.Errorf("pcp %s: %w", server, err)
 	}
 	opt.Logf("portmap: PCP to %s: %v", server, err)
 	m, undoNATPMP, err2 := mapNATPMPGateway(ctx, server, port, opt)
@@ -172,14 +177,30 @@ func exchange(ctx context.Context, conn *net.UDPConn, req []byte, timeout time.D
 
 // ---- PCP -------------------------------------------------------------------
 
-func pcpMapRequest(client net.IP, nonce []byte, internalPort, externalPort int, lifetime uint32) []byte {
+// pcpProtocol is PCP's protocol number for "udp" or "tcp".
+func pcpProtocol(protocol string) byte {
+	if protocol == "tcp" {
+		return pcpProtoTCP
+	}
+	return pcpProtoUDP
+}
+
+// natpmpMapOp is NAT-PMP's map opcode for "udp" or "tcp".
+func natpmpMapOp(protocol string) byte {
+	if protocol == "tcp" {
+		return natpmpOpMapTCP
+	}
+	return natpmpOpMapUDP
+}
+
+func pcpMapRequest(client net.IP, nonce []byte, protocol byte, internalPort, externalPort int, lifetime uint32) []byte {
 	b := make([]byte, pcpRequestSize)
 	b[0] = pcpVersion
 	b[1] = pcpOpMap
 	binary.BigEndian.PutUint32(b[4:8], lifetime)
 	copy(b[8:24], client.To16()) // IPv4-mapped (::ffff:a.b.c.d)
 	copy(b[24:36], nonce)
-	b[36] = pcpProtoUDP
+	b[36] = protocol
 	binary.BigEndian.PutUint16(b[40:42], uint16(internalPort))
 	binary.BigEndian.PutUint16(b[42:44], uint16(externalPort))
 	// The suggested external address: any IPv4 address (::ffff:0.0.0.0).
@@ -235,7 +256,7 @@ func mapPCPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Optio
 	// repeats the request with the same nonce, which the router recognises.
 	// pending reports a request that went out without an answer.
 	request := func(ctx context.Context, conn *net.UDPConn, lifetime uint32, externalPort int) (resultLifetime uint32, extPort int, extIP net.IP, pending bool, err error) {
-		req := pcpMapRequest(client, nonce, port, externalPort, lifetime)
+		req := pcpMapRequest(client, nonce, pcpProtocol(opt.Protocol), port, externalPort, lifetime)
 		resp, sent, err := exchange(ctx, conn, req, pcpAttemptTimeout, func(b []byte) bool {
 			return (len(b) >= 4 && b[0] == natpmpVersion) ||
 				(len(b) >= 60 && b[0] == pcpVersion && b[1] == 0x80|pcpOpMap && string(b[24:36]) == string(nonce))
@@ -265,7 +286,8 @@ func mapPCPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Optio
 		return err
 	}
 
-	granted, extPort, extIP, pending, err := request(ctx, conn, lifetime, port)
+	want, exact := opt.wantedExternal(port)
+	granted, extPort, extIP, pending, err := request(ctx, conn, lifetime, want)
 	if err != nil {
 		if pending {
 			// The removal names the mapping by its nonce, so it removes
@@ -277,9 +299,16 @@ func mapPCPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Optio
 	if extIP == nil || extPort == 0 || granted == 0 {
 		return nil, false, nil, errors.New("the router granted no usable mapping")
 	}
+	if exact && extPort != want {
+		opt.Logf("portmap: PCP: %s offered port %d instead of %d; removing the mapping", server, extPort, want)
+		rctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		_ = release(rctx)
+		cancel()
+		return nil, false, nil, &PortMismatchError{Method: "pcp", Protocol: opt.Protocol, Requested: want, Granted: extPort}
+	}
 	opt.Logf("portmap: PCP: %s maps %s:%d to port %d for %ds", server, extIP, extPort, port, granted)
 	m = &Mapping{
-		Method: "pcp", ExternalIP: extIP, ExternalPort: extPort, InternalPort: port,
+		Method: "pcp", Protocol: opt.Protocol, ExternalIP: extIP, ExternalPort: extPort, InternalPort: port,
 		Lifetime: time.Duration(granted) * time.Second,
 		renew: func(ctx context.Context) (time.Duration, error) {
 			c, err := redial()
@@ -324,28 +353,23 @@ func mapNATPMPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Op
 	defer conn.Close()
 
 	// The external address comes from its own request.
-	resp, _, err := exchange(ctx, conn, []byte{natpmpVersion, natpmpOpAddr}, pcpAttemptTimeout, func(b []byte) bool {
-		return len(b) >= 12 && b[0] == natpmpVersion && b[1] == 128+natpmpOpAddr
-	})
+	extIP, err := natpmpExternalAddress(ctx, conn)
 	if err != nil {
 		return nil, nil, err
 	}
-	if code := binary.BigEndian.Uint16(resp[2:4]); code != 0 {
-		return nil, nil, errors.New(natpmpResult(code))
-	}
-	extIP := net.IP(append([]byte(nil), resp[8:12]...)).To4()
 
 	lifetime := uint32(opt.Lifetime / time.Second)
 	// request asks for the mapping, or (lifetime 0) its removal; pending
 	// reports a request that went out without an answer.
 	request := func(ctx context.Context, conn *net.UDPConn, lifetime uint32, externalPort int) (granted uint32, extPort int, pending bool, err error) {
+		op := natpmpMapOp(opt.Protocol)
 		req := make([]byte, 12)
-		req[0], req[1] = natpmpVersion, natpmpOpMapUDP
+		req[0], req[1] = natpmpVersion, op
 		binary.BigEndian.PutUint16(req[4:6], uint16(port))
 		binary.BigEndian.PutUint16(req[6:8], uint16(externalPort))
 		binary.BigEndian.PutUint32(req[8:12], lifetime)
 		resp, sent, err := exchange(ctx, conn, req, pcpAttemptTimeout, func(b []byte) bool {
-			return len(b) >= 16 && b[0] == natpmpVersion && b[1] == 128+natpmpOpMapUDP &&
+			return len(b) >= 16 && b[0] == natpmpVersion && b[1] == 128+op &&
 				int(binary.BigEndian.Uint16(b[8:10])) == port
 		})
 		if err != nil {
@@ -368,7 +392,8 @@ func mapNATPMPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Op
 		_, _, _, err = request(ctx, c, 0, 0)
 		return err
 	}
-	granted, extPort, pending, err := request(ctx, conn, lifetime, port)
+	want, exact := opt.wantedExternal(port)
+	granted, extPort, pending, err := request(ctx, conn, lifetime, want)
 	if err != nil {
 		if pending {
 			undo = release
@@ -378,9 +403,16 @@ func mapNATPMPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Op
 	if extPort == 0 || granted == 0 {
 		return nil, nil, errors.New("the router granted no usable mapping")
 	}
+	if exact && extPort != want {
+		opt.Logf("portmap: NAT-PMP: %s offered port %d instead of %d; removing the mapping", server, extPort, want)
+		rctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		_ = release(rctx)
+		cancel()
+		return nil, nil, &PortMismatchError{Method: "natpmp", Protocol: opt.Protocol, Requested: want, Granted: extPort}
+	}
 	opt.Logf("portmap: NAT-PMP: %s maps %s:%d to port %d for %ds", server, extIP, extPort, port, granted)
 	return &Mapping{
-		Method: "natpmp", ExternalIP: extIP, ExternalPort: extPort, InternalPort: port,
+		Method: "natpmp", Protocol: opt.Protocol, ExternalIP: extIP, ExternalPort: extPort, InternalPort: port,
 		Lifetime: time.Duration(granted) * time.Second,
 		renew: func(ctx context.Context) (time.Duration, error) {
 			c, err := redial()
@@ -393,4 +425,19 @@ func mapNATPMPGateway(ctx context.Context, server *net.UDPAddr, port int, opt Op
 		},
 		release: release,
 	}, nil, nil
+}
+
+// natpmpExternalAddress asks the router conn is connected to for its public
+// address (NAT-PMP's opcode 0), which maps nothing.
+func natpmpExternalAddress(ctx context.Context, conn *net.UDPConn) (net.IP, error) {
+	resp, _, err := exchange(ctx, conn, []byte{natpmpVersion, natpmpOpAddr}, pcpAttemptTimeout, func(b []byte) bool {
+		return len(b) >= 12 && b[0] == natpmpVersion && b[1] == 128+natpmpOpAddr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if code := binary.BigEndian.Uint16(resp[2:4]); code != 0 {
+		return nil, errors.New(natpmpResult(code))
+	}
+	return net.IP(append([]byte(nil), resp[8:12]...)).To4(), nil
 }
