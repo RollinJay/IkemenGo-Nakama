@@ -272,9 +272,16 @@ func TestCaddySnippet(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	s, err := CaddySnippet(`/srv/my "export"\dir`)
-	if err != nil || !strings.Contains(s, `root * "/srv/my \"export\"\\dir"`) {
-		t.Fatalf("%v %q", err, s)
+	// Caddy's lexer unescapes only \" inside a quoted token, so other backslashes (Windows
+	// paths) stay single.
+	for in, want := range map[string]string{
+		`/srv/my "export"\dir`:        `root * "/srv/my \"export\"\dir"`,
+		`C:\IkemenHost\public\export`: `root * "C:\IkemenHost\public\export"`,
+	} {
+		s, err := CaddySnippet(in)
+		if err != nil || !strings.Contains(s, want) {
+			t.Errorf("%q: %v %q", in, err, s)
+		}
 	}
 }
 
