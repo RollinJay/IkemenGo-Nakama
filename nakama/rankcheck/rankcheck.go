@@ -7,12 +7,16 @@
 // starts.
 //
 // The logic is a copy of src/nakama_luacheck.go at origin/main 4bd224c0,
-// with its behavior unchanged; the engine's file turns into thin wrappers
-// around this package.
+// with its output unchanged; the engine's file turns into thin wrappers
+// around this package. One difference: the modules run in a sandbox like
+// Nakama's (no io, no os beyond the clock functions, no dofile/loadfile)
+// with a time limit, because a regional host checks modules that a game's
+// creator wrote, and Nakama itself never gives them more.
 package rankcheck
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -134,11 +138,11 @@ func nakamaModule(logs *[]string) lua.LGFunction {
 // and ikemen_levels.lua.
 func Check(modulesDir string, env map[string]string) (problems, lines []string, err error) {
 	var logs []string
-	l, err := modulesState(modulesDir, &logs)
+	l, done, err := modulesState(modulesDir, &logs)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer l.Close()
+	defer done()
 	envTable := l.NewTable()
 	for k, v := range env {
 		if v != "" {
@@ -234,24 +238,77 @@ func RuntimeEnvFromYAML(text string) map[string]string {
 	return env
 }
 
+// runTimeout bounds how long the modules may run in one Check or Describe
+// (the fork's modules take milliseconds), so a module that loops cannot
+// hang a server's start.
+var runTimeout = 20 * time.Second
+
+// sandboxOS are the os functions the modules get, as in Nakama's runtime.
+var sandboxOS = []string{"clock", "date", "difftime", "time"}
+
+// openSandbox opens the Lua libraries of Nakama's runtime: package, base
+// (without dofile and loadfile), table, string, math and the clock
+// functions of os. There is no io, debug, channel or coroutine library, and
+// no os.execute, os.remove, os.getenv and the like.
+func openSandbox(l *lua.LState) {
+	for _, lib := range []struct {
+		name string
+		open lua.LGFunction
+	}{
+		{lua.LoadLibName, lua.OpenPackage},
+		{lua.BaseLibName, lua.OpenBase},
+		{lua.TabLibName, lua.OpenTable},
+		{lua.StringLibName, lua.OpenString},
+		{lua.MathLibName, lua.OpenMath},
+		{lua.OsLibName, lua.OpenOs},
+	} {
+		l.Push(l.NewFunction(lib.open))
+		l.Push(lua.LString(lib.name))
+		l.Call(1, 0)
+	}
+	full, _ := l.GetGlobal(lua.OsLibName).(*lua.LTable)
+	osTable := l.NewTable()
+	for _, name := range sandboxOS {
+		if full != nil {
+			osTable.RawSetString(name, full.RawGetString(name))
+		}
+	}
+	l.SetGlobal(lua.OsLibName, osTable)
+	// require("os") reads package.loaded, which still holds the full table.
+	if loaded, ok := l.GetField(l.Get(lua.RegistryIndex), "_LOADED").(*lua.LTable); ok {
+		loaded.RawSetString(lua.OsLibName, osTable)
+	}
+	for _, name := range []string{"dofile", "loadfile"} {
+		l.SetGlobal(name, lua.LNil)
+	}
+}
+
 // modulesState loads ikemen_ranking.lua (and ikemen_levels.lua, which it
-// requires) from modulesDir into a new Lua state with the stand-in runtime
-// module. The caller closes it. A missing folder is told apart from older
-// modules (a folder without ikemen_ranking.lua).
-func modulesState(modulesDir string, logs *[]string) (*lua.LState, error) {
+// requires) from modulesDir into a new sandboxed Lua state (openSandbox)
+// with the stand-in runtime module and a runTimeout deadline. The caller
+// calls done, which closes the state. A missing folder is told apart from
+// older modules (a folder without ikemen_ranking.lua).
+func modulesState(modulesDir string, logs *[]string) (l *lua.LState, done func(), err error) {
 	if fi, err := os.Stat(modulesDir); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("%s: no such folder (give the folder your server's modules are in)", modulesDir)
+		return nil, nil, fmt.Errorf("%s: no such folder (give the folder your server's modules are in)", modulesDir)
 	}
 	if _, err := os.Stat(filepath.Join(modulesDir, "ikemen_ranking.lua")); err != nil {
-		return nil, fmt.Errorf("%s has no ikemen_ranking.lua: these server modules are older than the ranking settings", modulesDir)
+		return nil, nil, fmt.Errorf("%s has no ikemen_ranking.lua: these server modules are older than the ranking settings", modulesDir)
 	}
-	l := lua.NewState()
+	l = lua.NewState(lua.Options{SkipOpenLibs: true})
+	openSandbox(l)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	l.SetContext(ctx)
+	done = func() {
+		l.Close()
+		cancel()
+	}
 	l.PreloadModule("nakama", nakamaModule(logs))
 	if err := l.DoString(fmt.Sprintf("package.path = %q", filepath.ToSlash(filepath.Join(modulesDir, "?.lua")))); err != nil {
-		l.Close()
-		return nil, err
+		done()
+		return nil, nil, err
 	}
-	return l, nil
+	return l, done, nil
 }
 
 // describeListKeys are the fields of Describe's JSON that are lists even
@@ -286,11 +343,11 @@ func describeLists(v any) any {
 // these bytes followed by one newline.
 func Describe(modulesDir string) ([]byte, error) {
 	var logs []string
-	l, err := modulesState(modulesDir, &logs)
+	l, done, err := modulesState(modulesDir, &logs)
 	if err != nil {
 		return nil, err
 	}
-	defer l.Close()
+	defer done()
 	if err := l.DoString(`describe_out = require("ikemen_ranking").describe_data()`); err != nil {
 		return nil, err
 	}

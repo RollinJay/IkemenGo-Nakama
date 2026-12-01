@@ -2,12 +2,14 @@ package rankcheck
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -150,6 +152,78 @@ func TestModulesFolderErrors(t *testing.T) {
 		if _, err := Describe(c.dir); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("Describe(%s): %v, want %q", c.dir, err, c.want)
 		}
+	}
+}
+
+// writeModules writes an ikemen_ranking.lua with source into a new folder.
+func writeModules(t *testing.T, source string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ikemen_ranking.lua"), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestSandbox: modules run with Nakama's libraries only, so a creator's
+// modules checked on a regional host cannot reach files or programs.
+func TestSandbox(t *testing.T) {
+	dir := writeModules(t, `local M = {}
+function M.describe_data()
+  return { io = type(io), execute = type(os.execute), required_os_execute = type(require("os").execute),
+    getenv = type(os.getenv), remove = type(os.remove), dofile = type(dofile), loadfile = type(loadfile),
+    debug = type(debug), coroutine = type(coroutine), channel = type(channel),
+    date = type(os.date), time = type(os.time), clock = type(os.clock), difftime = type(os.difftime),
+    string = type(string.format), math = type(math.floor), table = type(table.concat),
+    json = type(require("nakama").json_encode) }
+end
+function M.check(env) return {}, { "checked" } end
+return M
+`)
+	out, err := Describe(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"io": "nil", "execute": "nil", "required_os_execute": "nil", "getenv": "nil", "remove": "nil",
+		"dofile": "nil", "loadfile": "nil", "debug": "nil", "coroutine": "nil", "channel": "nil",
+		"date": "function", "time": "function", "clock": "function", "difftime": "function",
+		"string": "function", "math": "function", "table": "function", "json": "function",
+	} {
+		if got[name] != want {
+			t.Errorf("%s: %q, want %q", name, got[name], want)
+		}
+	}
+	// There is no ikemen_rating.lua here, so Check adds its note line.
+	_, lines, err := Check(dir, nil)
+	if err != nil || len(lines) != 2 || lines[0] != "checked" || !strings.HasPrefix(lines[1], "(GAME_CONFIG of ikemen_rating.lua is not included") {
+		t.Fatalf("Check in the sandbox: %q, %v", lines, err)
+	}
+}
+
+// TestTimeout: modules that never return are stopped, even inside pcall.
+func TestTimeout(t *testing.T) {
+	old := runTimeout
+	runTimeout = 200 * time.Millisecond
+	defer func() { runTimeout = old }()
+	dir := writeModules(t, `local M = {}
+function M.describe_data() while true do end end
+function M.check(env) while true do pcall(function() while true do end end) end end
+return M
+`)
+	start := time.Now()
+	if _, err := Describe(dir); err == nil {
+		t.Fatal("a looping describe_data returned")
+	}
+	if _, _, err := Check(dir, nil); err == nil {
+		t.Fatal("a looping check returned")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("stopping the loops took %s", d)
 	}
 }
 
