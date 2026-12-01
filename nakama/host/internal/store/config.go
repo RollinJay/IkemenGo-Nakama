@@ -33,6 +33,9 @@ type HostConfig struct {
 	UPnP        bool                  `json:"upnp"`
 	Autostart   bool                  `json:"autostart"`
 	UpdateCheck bool                  `json:"update_check"` // weekly GitHub API check, default false
+	// WakeLock keeps the computer awake while servers run (§4.7); on by default, a dashboard
+	// setting turns it off.
+	WakeLock bool `json:"wake_lock"`
 }
 
 // ProgramRef names an installed program.
@@ -101,6 +104,7 @@ func DefaultHostConfig() HostConfig {
 	c.Relay.Port = 17360
 	c.DuckDNS.Names = []string{}
 	c.Programs = map[string]ProgramRef{}
+	c.WakeLock = true
 	if TestMode() {
 		c.UIPort = 17380
 		c.Caddy.HTTPSPort = 18443
