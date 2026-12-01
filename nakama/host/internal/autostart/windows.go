@@ -213,9 +213,11 @@ func (e env) createTask(ctx context.Context, xmlData []byte) error {
 	return nil
 }
 
+// taskExists asks schtasks for the task. The answer must name it: Wine's schtasks, for one,
+// answers a query for any name with success and no output.
 func (e env) taskExists(ctx context.Context) bool {
-	_, err := e.run(ctx, "schtasks", "/Query", "/TN", e.names.task)
-	return err == nil
+	out, err := e.run(ctx, "schtasks", "/Query", "/TN", e.names.task)
+	return err == nil && strings.Contains(string(out), e.names.task)
 }
 
 func (e env) disableWindows(ctx context.Context) error {

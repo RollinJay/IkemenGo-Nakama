@@ -420,7 +420,7 @@ func TestMac(t *testing.T) {
 }
 
 func TestWindowsTaskScheduler(t *testing.T) {
-	rec := &recorder{}
+	rec := &recorder{out: map[string]string{`schtasks /Query /TN IKEMEN Server Host`: "\r\nFolder: \\\r\nTaskName      Next Run Time   Status\r\n============= =============== ======\r\nIKEMEN Server Host  N/A    Ready\r\n"}}
 	e := testEnv(t, "windows", rec)
 	e.reg.(fakeReg)["IKEMEN Server Host"] = "stale"
 	exe, args := winArgs()
@@ -438,6 +438,11 @@ func TestWindowsTaskScheduler(t *testing.T) {
 	}
 	if on, mech, _ := e.status(context.Background()); !on || mech != TaskScheduler {
 		t.Fatal("status")
+	}
+	// A query that succeeds without naming the task (Wine) does not count.
+	e2 := testEnv(t, "windows", &recorder{})
+	if on, _, _ := e2.status(context.Background()); on {
+		t.Fatal("an empty schtasks answer counted as the task")
 	}
 	rec.calls = nil
 	if err := e.disable(context.Background()); err != nil {

@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -200,16 +201,14 @@ func (e env) status(ctx context.Context) (bool, string, error) {
 // validate checks that exe is an absolute path in a folder named bin, that it is ikemen-host,
 // and that nothing has a control character (each format is one line per entry).
 func (e env) validate(exe string, args []string) error {
-	abs := filepath.IsAbs(exe)
-	dir, base := filepath.Dir(exe), filepath.Base(exe)
+	// The target OS's path rules, whatever OS this runs on (tests make every OS's files).
+	abs, dir, base := path.IsAbs(exe), path.Base(path.Dir(exe)), path.Base(exe)
 	if e.goos == "windows" {
 		w := strings.ReplaceAll(exe, "/", `\`)
 		abs = len(w) > 3 && (w[1] == ':' && w[2] == '\\' || strings.HasPrefix(w, `\\`))
 		i := strings.LastIndexByte(w, '\\')
 		dir, base = w[:max(i, 0)], w[i+1:]
 		dir = dir[strings.LastIndexByte(dir, '\\')+1:]
-	} else {
-		dir = filepath.Base(dir)
 	}
 	if !abs || !strings.EqualFold(dir, "bin") || !strings.HasPrefix(strings.ToLower(base), "ikemen-host") {
 		return fmt.Errorf("%w: %s", ErrNotStable, exe)
