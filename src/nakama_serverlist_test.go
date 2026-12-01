@@ -1212,40 +1212,260 @@ func TestServerListStickyGoneRepicks(t *testing.T) {
 			slWaitReady(t, d)
 			p, _ = d.chosen()
 			v := d.view()
-			if p.ID != "b" || !strings.Contains(v.Notice, "Demo A is no longer listed; now using Demo B") || v.Sticky || v.NoticeID != 1 {
+			if p.ID != "b" || !strings.Contains(v.Notice, "Demo A is no longer listed. Now using Demo B") || v.Sticky || v.NoticeID != 1 {
 				t.Fatalf("chosen %s, view %+v", p.ID, v)
 			}
 		})
 	}
 }
 
+// slExistingPlayer writes the install's device id into the game's save
+// folder: a player who signed in before the game had a server list.
+func slExistingPlayer(t *testing.T, g *slGame) {
+	t.Helper()
+	if err := os.MkdirAll(g.save, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.save, "nakama_device_id"), []byte("0123456789abcdef0123456789abcdef\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pingHits is the number of /healthcheck requests all the servers got.
+func (g *slPickGame) pingHits() int {
+	n := 0
+	for _, ps := range g.pings {
+		n += int(ps.hits.Load())
+	}
+	return n
+}
+
+func (g *slPickGame) savedChoice(t *testing.T) serverChoice {
+	t.Helper()
+	var c serverChoice
+	data, err := os.ReadFile(filepath.Join(g.save, "online_server_choice.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 // A player who signed in before the game had a server list stays on the
-// shipped default: no question, no pick, sticky.
+// shipped default (sticky, never moved), but is asked the first-run
+// question. A yes pings the servers once; a closer one gives a notice once
+// that says their account there would start fresh.
 func TestServerListExistingAccountStays(t *testing.T) {
 	slWithSys(t, t.TempDir(), map[string]string{})
-	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "b": 60 * time.Millisecond})
-	os.MkdirAll(g.save, 0755)
-	os.WriteFile(filepath.Join(g.save, "nakama_device_id"), []byte("0123456789abcdef0123456789abcdef\n"), 0600)
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "a": 120 * time.Millisecond, "b": 0})
+	slExistingPlayer(t, g.slGame)
 	d := g.open(t)
 	v := d.view()
-	if v.PickDue || !v.Sticky || v.Selected != "home" || !v.AutoAvailable {
+	if !v.PickDue || !v.Sticky || v.Selected != "home" || !v.AutoAvailable || v.AutoAllowed != nil {
+		t.Fatalf("view %+v", v)
+	}
+	// Before the answer nothing is contacted: not by serverReady, not by
+	// the server menu's pings.
+	if !d.ready() {
+		t.Fatal("serverReady waits before the answer")
+	}
+	d.refresh(context.Background(), false, true, true)
+	if n := g.pingHits(); n != 0 {
+		t.Fatalf("%d pings before the answer", n)
+	}
+
+	d.setAutoAllowed(true)
+	if d.ready() {
+		t.Fatal("no closer check after the yes")
+	}
+	slWaitReady(t, d)
+	v = d.view()
+	if v.Selected != "home" || !v.Sticky || v.NoticeID != 1 {
+		t.Fatalf("view %+v", v)
+	}
+	for _, want := range []string{"A closer server is available: Demo B.", "would start fresh", "You stay on Demo HOME", "SERVER menu"} {
+		if !strings.Contains(v.Notice, want) {
+			t.Fatalf("notice %q lacks %q", v.Notice, want)
+		}
+	}
+	if p, _ := d.chosen(); p.ID != "home" {
+		t.Fatalf("moved to %s", p.ID)
+	}
+	c := g.savedChoice(t)
+	if c.ServerID != "home" || !c.LoggedIn || c.Mode != serverModeAuto || c.AutoAllowed == nil || !*c.AutoAllowed || c.CloserCheck != closerCheckDone {
+		t.Fatalf("choice %+v", c)
+	}
+	// The same run: serverReady does not check again.
+	hits := g.pingHits()
+	if !d.ready() || g.pingHits() != hits {
+		t.Fatal("checked twice")
+	}
+
+	// Once: the next start neither asks nor checks, and stays on home.
+	d2 := g.open(t)
+	v = d2.view()
+	if v.PickDue || v.AutoAllowed == nil || !*v.AutoAllowed || v.Notice != "" || v.Selected != "home" || !v.Sticky {
+		t.Fatalf("after a restart: %+v", v)
+	}
+	if !d2.ready() || g.pingHits() != hits {
+		t.Fatal("checked again after a restart")
+	}
+}
+
+// The closer check finds nothing clearly closer (less than serverBetterMs
+// faster): no notice, and it is done.
+func TestServerListExistingAccountNoCloser(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, map[string]time.Duration{"home": 0, "a": 150 * time.Millisecond, "b": 150 * time.Millisecond})
+	slExistingPlayer(t, g.slGame)
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	slWaitReady(t, d)
+	if v := d.view(); v.Notice != "" || v.NoticeID != 0 || v.Selected != "home" || v.PickDue {
+		t.Fatalf("view %+v", v)
+	}
+	if g.pingHits() == 0 {
+		t.Fatal("no pings after the yes")
+	}
+	if c := g.savedChoice(t); c.CloserCheck != closerCheckDone || c.ServerID != "home" {
+		t.Fatalf("choice %+v", c)
+	}
+}
+
+// An existing player who says no: nothing is contacted (no ping, no
+// mirror), they stay on the default, and the answer is kept.
+func TestServerListExistingAccountSaysNo(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "b": 0})
+	mirror := "https://mirror.ikemen.test/.well-known/ikemen/servers.json"
+	var mirrorHits atomic.Int32
+	g.n.serve(t, "mirror.ikemen.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorHits.Add(1)
+		http.Error(w, "nothing", http.StatusNotFound)
+	}))
+	entries := []hostproto.ServerEntry{slEntry("home", "home.ikemen.test", "active"), slEntry("a", "a.ikemen.test", "active"), slEntry("b", "b.ikemen.test", "active")}
+	g.n.serve(t, "list.ikemen.test", serveEnvelope(slList(t, slListOpts{seq: slT0.Unix() + 1, servers: entries, mirrors: []string{mirror}})))
+	slExistingPlayer(t, g.slGame)
+	d := g.open(t)
+	d.setAutoAllowed(false)
+	if !d.ready() {
+		t.Fatal("serverReady waits after a no")
+	}
+	// The start-up refresh and the server menu's pings.
+	d.refresh(context.Background(), true, false, true)
+	d.refresh(context.Background(), true, true, true)
+	if n := g.pingHits(); n != 0 || mirrorHits.Load() != 0 {
+		t.Fatalf("%d pings, %d mirror fetches after a no", n, mirrorHits.Load())
+	}
+	v := d.view()
+	if v.ListSeq != slT0.Unix()+1 || v.Selected != "home" || !v.Sticky || v.Notice != "" || v.AutoAllowed == nil || *v.AutoAllowed {
+		t.Fatalf("view %+v", v)
+	}
+	if c := g.savedChoice(t); c.ServerID != "home" || !c.LoggedIn || c.CloserCheck != "" {
+		t.Fatalf("choice %+v", c)
+	}
+	if !g.open(t).ready() || g.pingHits() != 0 {
+		t.Fatal("pinged after a restart")
+	}
+}
+
+// A closer check whose pings all fail stays due: serverReady does not try
+// again in the same run, and the server menu's pings finish it later.
+func TestServerListExistingAccountCheckRetried(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	slShortTimes(t, serverListTimeout, time.Second, time.Second)
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "a": 150 * time.Millisecond, "b": 0})
+	for _, ps := range g.pings {
+		ps.status.Store(http.StatusServiceUnavailable)
+	}
+	slExistingPlayer(t, g.slGame)
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	slWaitReady(t, d)
+	hits := g.pingHits()
+	if hits == 0 || d.view().Notice != "" {
+		t.Fatalf("%d pings, notice %q", hits, d.view().Notice)
+	}
+	if c := g.savedChoice(t); c.CloserCheck != closerCheckDue {
+		t.Fatalf("choice %+v", c)
+	}
+	if !d.ready() || g.pingHits() != hits {
+		t.Fatal("serverReady checked twice in one run")
+	}
+	for _, ps := range g.pings {
+		ps.status.Store(0)
+	}
+	d.refresh(context.Background(), false, true, false)
+	if v := d.view(); v.NoticeID != 1 || !strings.Contains(v.Notice, "Demo B") || v.Selected != "home" {
+		t.Fatalf("view %+v", v)
+	}
+	if c := g.savedChoice(t); c.CloserCheck != closerCheckDone {
+		t.Fatalf("choice %+v", c)
+	}
+}
+
+// A new player (no device id) is unchanged: the question, then a pick of
+// the nearest, and no closer notice.
+func TestServerListNewPlayerPicks(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "a": 120 * time.Millisecond, "b": 0})
+	d := g.open(t)
+	if v := d.view(); !v.PickDue || v.Sticky || v.AutoAllowed != nil {
+		t.Fatalf("view %+v", v)
+	}
+	d.setAutoAllowed(true)
+	slWaitReady(t, d)
+	p, _ := d.chosen()
+	if p.ID != "b" {
+		t.Fatalf("picked %s", p.ID)
+	}
+	d.markLoggedIn(p.clientConfig())
+	v := d.view()
+	if v.Notice != "" || !v.Sticky || v.PickDue {
+		t.Fatalf("view %+v", v)
+	}
+	if c := g.savedChoice(t); c.CloserCheck != "" || c.ServerID != "b" || !c.LoggedIn {
+		t.Fatalf("choice %+v", c)
+	}
+	// The menu's toggle on a sticky choice made by a pick: a later yes
+	// runs the closer check (nothing is closer than b here).
+	d.setAutoAllowed(false)
+	d.setAutoAllowed(true)
+	slWaitReady(t, d)
+	if v := d.view(); v.Notice != "" || v.Selected != "b" {
+		t.Fatalf("view %+v", v)
+	}
+}
+
+// A game without a directory: an install with an account is not asked
+// anything and nothing is contacted or written, as before.
+func TestServerListExistingAccountOldFormat(t *testing.T) {
+	g := newSLGame(t, slProfilesJSON(t, nil, slHome(), func() NakamaServerProfile {
+		p := slHome()
+		p.ID, p.Host = "other", "other.ikemen.test"
+		return p
+	}()), serverNetwork{})
+	slWithSys(t, g.base, map[string]string{})
+	slExistingPlayer(t, g)
+	fail := &slFailingNet{}
+	g.netw = fail.network()
+	d := g.open(t)
+	v := d.view()
+	if v.PickDue || v.AutoAvailable || v.Sticky || v.Selected != "home" {
 		t.Fatalf("view %+v", v)
 	}
 	d.setAutoAllowed(true)
 	if !d.ready() {
-		t.Fatal("a pick for an existing account")
+		t.Fatal("not ready")
 	}
-	for id, ps := range g.pings {
-		if ps.hits.Load() != 0 {
-			t.Fatalf("%s pinged", id)
-		}
+	d.refresh(context.Background(), true, true, true)
+	if n := fail.dials.Load(); n != 0 {
+		t.Fatalf("%d dials", n)
 	}
-	// Choosing the automatic choice from a manual one picks again.
-	d.selectServer("b")
-	d.selectServer("auto")
-	slWaitReady(t, d)
-	if p, _ := d.chosen(); p.ID != "a" {
-		t.Fatalf("chosen %s", p.ID)
+	if v := d.view(); v.Notice != "" || v.Selected != "home" {
+		t.Fatalf("view %+v", v)
 	}
 }
 
@@ -1439,6 +1659,49 @@ func TestServerListLuaAPI(t *testing.T) {
 	}
 }
 
+// What online.lua reads for a player who already has an account: the
+// question is due (pick_due) and the player stays (sticky); after a yes,
+// serverReady waits for the closer check, whose notice names the server.
+func TestServerListLuaAPIExistingAccount(t *testing.T) {
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "a": 120 * time.Millisecond, "b": 0})
+	slWithSys(t, g.base, map[string]string{})
+	slExistingPlayer(t, g.slGame)
+	oldNotify := serverDirNotify
+	t.Cleanup(func() { serverDirNotify = oldNotify })
+	d, err := serverDirectoryFor(defaultNakamaProfilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The background check must not read serverDirNotify, which the
+	// cleanup puts back: no "servers" events in this test.
+	d.now, d.netw, d.notify = g.clock.now, g.n.network(), nil
+
+	l := lua.NewState()
+	defer l.Close()
+	api := l.NewTable()
+	nakamaServerListInit(l, api, newNakamaLuaHandlers())
+	l.SetGlobal("nakama", api)
+	if err := l.DoString(`
+		local sl = nakama.serverList()
+		assert(sl.auto_allowed == nil and sl.pick_due == true and sl.sticky == true)
+		assert(sl.selected == 'home' and sl.notice == nil)
+		assert(nakama.serverReady() == true)
+		nakama.setAutoAllowed(true)
+		assert(nakama.serverReady() == false)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	slWaitReady(t, d)
+	if err := l.DoString(`
+		local sl = nakama.serverList()
+		assert(sl.selected == 'home' and sl.sticky == true and sl.notice_id == 1, tostring(sl.notice_id))
+		assert(sl.notice:find('Demo B', 1, true) ~= nil, sl.notice)
+		assert(nakama.serverReady() == true)
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A game without a profiles file: the functions still answer.
 func TestServerListLuaAPINoProfiles(t *testing.T) {
 	slWithSys(t, t.TempDir(), map[string]string{})
@@ -1538,6 +1801,20 @@ func TestServersLuaHelpers(t *testing.T) {
 		assert(servers.f_rows(sl)[1].comment == servers.text.auto_off)
 		sl.auto_available = false
 		assert(#servers.f_rows(sl) == 2)
+		-- The first-run question; a player who stays on their server is told so.
+		sl.title, sl.selected_name, sl.sticky = 'Demo Fighters Online', 'Demo SA', false
+		local q = servers.f_askAutoText(sl)
+		assert(q:find('Demo Fighters Online has servers in several', 1, true) == 1, q)
+		assert(q:find('You stay on', 1, true) == nil, q)
+		assert(q:find('\n\nCONFIRM: FIND THE NEAREST\nBACK: ALWAYS USE Demo', 1, true) ~= nil, q)
+		sl.sticky = true
+		q = servers.f_askAutoText(sl)
+		local flat = q:gsub('\n', ' ')
+		assert(flat:find('You stay on Demo SA. The game only tells you when another server is closer.', 1, true) ~= nil, q)
+		local all = q .. '\n'
+		for line in all:gmatch('([^\n]*)\n') do
+			assert(#line <= servers.messageWidth, line)
+		end
 	`); err != nil {
 		t.Fatal(err)
 	}

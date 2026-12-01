@@ -160,11 +160,19 @@ type serverChoice struct {
 		ID    string `json:"id"`
 		Count int    `json:"count"`
 	} `json:"better"`
+	// CloserCheck is the one-time check for a player who stays on a
+	// sticky automatic choice (an account made before the game had a
+	// server list): "" not asked for, closerCheckDue once they allowed the
+	// pings, closerCheckDone once the pings answered.
+	CloserCheck string `json:"closer_check,omitempty"`
 }
 
 const (
 	serverModeAuto   = "auto"
 	serverModeManual = "manual"
+
+	closerCheckDue  = "due"
+	closerCheckDone = "done"
 )
 
 // serverCandidate is a server the player may play on: a shipped profile of
@@ -208,6 +216,7 @@ type serverDirectory struct {
 	pinging  bool // the refresh pings the servers (not for a pick)
 	picking  bool // an automatic pick is running (serverReady is false)
 	ran      bool // a refresh or a pick has ended: the state is "ready"
+	checked  bool // the closer check started in this run (serverReady starts it once)
 	notice   string
 	noticeID int
 	names    map[string]string // id -> name of every server seen, for notices
@@ -433,6 +442,8 @@ func (d *serverDirectory) loadChoice() {
 		// account on the shipped default: keep them there (sticky), as if
 		// they had signed in on a choice, rather than move them to a new
 		// account on a nearer server. Kept in memory until a choice is saved.
+		// They are still asked the first-run question (view's PickDue);
+		// a yes runs the closer check once (closerCheckLocked).
 		if d.profiles.Directory != nil {
 			if id, err := os.ReadFile(d.file("save/nakama_device_id")); err == nil && len(strings.TrimSpace(string(id))) >= 10 {
 				d.choice = serverChoice{V: 1, Mode: serverModeAuto, ServerID: d.shippedDefault().ID, LoggedIn: true}
@@ -639,6 +650,32 @@ func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandi
 		cand = serverCandidate{Profile: def, Source: serverSourceShipped}
 	}
 	return cand, d.autoAvailableLocked(cands)
+}
+
+// stickyAutoLocked tells whether the choice in use is an automatic one
+// that signed in, on a server still offered: the player has an account
+// there and the game never moves them by itself.
+func (d *serverDirectory) stickyAutoLocked(cands []serverCandidate) bool {
+	c := d.choice
+	if c.Mode == serverModeManual || !c.LoggedIn || c.ServerID == "" {
+		return false
+	}
+	_, ok := findCandidate(cands, c.ServerID)
+	return ok
+}
+
+// closerAskLocked tells whether the first-run question applies to a player
+// who stays on a sticky automatic choice: the game has an automatic choice,
+// the player has not allowed it and the closer check has not run. A yes
+// runs that check (setAutoAllowed), never a pick.
+func (d *serverDirectory) closerAskLocked(cands []serverCandidate) bool {
+	return d.choice.CloserCheck != closerCheckDone && !d.autoAllowedLocked() && d.stickyAutoLocked(cands) && d.autoAvailableLocked(cands)
+}
+
+// closerCheckDueLocked tells whether the closer check should run now: the
+// player allowed the pings and still stays on a sticky automatic choice.
+func (d *serverDirectory) closerCheckDueLocked(cands []serverCandidate) bool {
+	return d.choice.CloserCheck == closerCheckDue && d.autoAllowedLocked() && d.stickyAutoLocked(cands) && d.autoAvailableLocked(cands)
 }
 
 // lookup finds a server by id for -nakama-server and nakama.connect's
@@ -962,7 +999,8 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 		if cand, ok := findCandidate(cands, best); ok {
 			name = cand.Profile.Name
 		}
-		d.notice = fmt.Sprintf("Your server %s is no longer listed; now using %s. Your account there is new.", d.nameOf(prev.ServerID), name)
+		// No semicolons in notices: some screenpack fonts have none.
+		d.notice = fmt.Sprintf("Your server %s is no longer listed. Now using %s. Your account there is new.", d.nameOf(prev.ServerID), name)
 		d.noticeID++
 	}
 	d.choice = c
@@ -977,18 +1015,15 @@ func (d *serverDirectory) nameOf(id string) string {
 	return id
 }
 
-// updateBetterLocked counts the refreshes in a row in which another server
-// was at least serverBetterMs faster than the automatic choice.
-func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[string]int) {
-	if d.choice.Mode == serverModeManual || d.choice.ServerID == "" {
-		d.choice.Better.ID, d.choice.Better.Count = "", 0
-		return
-	}
-	cur, ok := pings[d.choice.ServerID]
+// closerServer is the "closer server" rule: the fastest other candidate
+// that answered, when it is at least serverBetterMs faster than current or
+// current did not answer.
+func closerServer(cands []serverCandidate, current string, pings map[string]int) (string, bool) {
+	cur, ok := pings[current]
 	best, bestMs := "", -1
 	for _, c := range cands {
 		ms, ok := pings[c.Profile.ID]
-		if c.Profile.ID == d.choice.ServerID || !ok || ms < 0 {
+		if c.Profile.ID == current || !ok || ms < 0 {
 			continue
 		}
 		if bestMs < 0 || ms < bestMs {
@@ -996,6 +1031,19 @@ func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[
 		}
 	}
 	if best != "" && (!ok || cur < 0 || bestMs+serverBetterMs <= cur) {
+		return best, true
+	}
+	return "", false
+}
+
+// updateBetterLocked counts the refreshes in a row in which another server
+// was at least serverBetterMs faster than the automatic choice.
+func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[string]int) {
+	if d.choice.Mode == serverModeManual || d.choice.ServerID == "" {
+		d.choice.Better.ID, d.choice.Better.Count = "", 0
+		return
+	}
+	if best, ok := closerServer(cands, d.choice.ServerID, pings); ok {
 		if d.choice.Better.ID == best {
 			d.choice.Better.Count++
 		} else {
@@ -1003,6 +1051,46 @@ func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[
 		}
 	} else {
 		d.choice.Better.ID, d.choice.Better.Count = "", 0
+	}
+}
+
+// closerCheckLocked is the one-time closer check of a player who stays on
+// a sticky automatic choice, once pings came back: when another server is
+// closer by the closerServer rule, a notice (shown once, by online.lua)
+// says so, that their account there would start fresh and where to
+// switch. The player is never moved. When no server answered, the check
+// stays due. The caller saves the choice. d.mu is held.
+func (d *serverDirectory) closerCheckLocked(cands []serverCandidate, pings map[string]int) {
+	if !d.closerCheckDueLocked(cands) || !slices.ContainsFunc(cands, func(c serverCandidate) bool {
+		ms, ok := pings[c.Profile.ID]
+		return ok && ms >= 0
+	}) {
+		return
+	}
+	d.choice.CloserCheck = closerCheckDone
+	best, ok := closerServer(cands, d.choice.ServerID, pings)
+	if !ok {
+		log.Printf("Server list: no server is closer than %s", d.choice.ServerID)
+		return
+	}
+	name := d.nameOf(best)
+	if c, ok := findCandidate(cands, best); ok {
+		name = c.Profile.Name
+	}
+	d.notice = fmt.Sprintf("A closer server is available: %s. Your name, rating and friends there would start fresh. You stay on %s unless you switch in the SERVER menu.", name, d.nameOf(d.choice.ServerID))
+	d.noticeID++
+	log.Printf("Server list: %s is closer than %s (%d ms, %d ms)", best, d.choice.ServerID, pings[best], pings[d.choice.ServerID])
+}
+
+// notePingsLocked records pings made while no pick was due: the
+// closer-server count, the one-time closer check and the pings saved with
+// the choice. d.mu is held.
+func (d *serverDirectory) notePingsLocked(cands []serverCandidate, pings map[string]int) {
+	d.updateBetterLocked(cands, pings)
+	d.closerCheckLocked(cands, pings)
+	d.choice.PingsMs = pings
+	if d.hasFile {
+		d.saveChoiceLocked()
 	}
 }
 
@@ -1022,9 +1110,10 @@ func (d *serverDirectory) stateLocked() string {
 }
 
 // refresh is one background run: the list download when fetch (and due,
-// or force), then the pings when ping, or when an automatic pick is due;
-// pings run only with a directory and once the player allowed them. A due
-// pick is made from those pings; otherwise the closer-server count moves.
+// or force), then the pings when ping, or when an automatic pick or the
+// closer check is due; pings run only with a directory and once the player
+// allowed them. A due pick is made from those pings; otherwise the
+// closer-server count moves and a due closer check runs.
 // When a pick already runs (serverReady started it), the refresh leaves
 // the pick and its pings to it.
 func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) {
@@ -1047,7 +1136,8 @@ func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) 
 	if needPick && !ownPick {
 		ping = false
 	}
-	doPing := (ping || ownPick) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
+	checkDue := !needPick && d.closerCheckDueLocked(cands)
+	doPing := (ping || ownPick || checkDue) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
 	if doPing {
 		d.pinging = !ownPick
 		d.picking = d.picking || ownPick
@@ -1066,11 +1156,7 @@ func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) 
 		case needPick && (ownPick || !d.picking):
 			d.pickLocked(cands, pings)
 		case !needPick:
-			d.updateBetterLocked(cands, pings)
-			d.choice.PingsMs = pings
-			if d.hasFile {
-				d.saveChoiceLocked()
-			}
+			d.notePingsLocked(cands, pings)
 		}
 		d.pinging = false
 		if ownPick {
@@ -1121,14 +1207,18 @@ func (d *serverDirectory) startPickLocked() {
 	SafeGo(func() { d.runPick(context.Background()) })
 }
 
-// runPick is startPickLocked's pick: the pings, then the pick when one is
-// still due.
+// runPick is startPickLocked's run: the pings, then the pick when one is
+// still due, or else the closer check when that was due.
 func (d *serverDirectory) runPick(ctx context.Context) {
 	d.mu.Lock()
 	cands := d.candidatesLocked()
 	_, needPick := d.resolveLocked(cands)
+	check := !needPick && d.closerCheckDueLocked(cands)
+	if check {
+		d.checked = true
+	}
 	d.mu.Unlock()
-	if needPick {
+	if needPick || check {
 		d.changed()
 		pings := d.pingAll(ctx, cands)
 		d.mu.Lock()
@@ -1138,6 +1228,8 @@ func (d *serverDirectory) runPick(ctx context.Context) {
 		cands = d.candidatesLocked()
 		if _, needPick = d.resolveLocked(cands); needPick {
 			d.pickLocked(cands, pings)
+		} else {
+			d.notePingsLocked(cands, pings)
 		}
 		d.mu.Unlock()
 	}
@@ -1148,9 +1240,11 @@ func (d *serverDirectory) runPick(ctx context.Context) {
 	d.changed()
 }
 
-// ready is nakama.serverReady(): false while an automatic pick runs. When
-// one is due (and allowed) it starts it and returns false; a pick ends
-// within serverPingDeadline, also while the list downloads.
+// ready is nakama.serverReady(): false while an automatic pick, or the
+// closer check of a player who stays on a sticky server, runs. When one is
+// due (and allowed) it starts it and returns false; it ends within
+// serverPingDeadline, also while the list downloads. The closer check is
+// started once per run; while a refresh's pings run, they make it.
 func (d *serverDirectory) ready() bool {
 	if flagServer() != "" {
 		return true
@@ -1160,8 +1254,14 @@ func (d *serverDirectory) ready() bool {
 	if d.picking {
 		return false
 	}
-	if _, needPick := d.resolveLocked(d.candidatesLocked()); !needPick {
-		return true
+	cands := d.candidatesLocked()
+	if _, needPick := d.resolveLocked(cands); !needPick {
+		if d.checked || !d.closerCheckDueLocked(cands) {
+			return true
+		}
+		if d.pinging {
+			return false
+		}
 	}
 	d.startPickLocked()
 	return false
@@ -1210,12 +1310,17 @@ func (d *serverDirectory) selectServer(id string) error {
 
 // setAutoAllowed is nakama.setAutoAllowed: the answer to the first-run
 // notice (or the menu's toggle). Turning it off drops an automatic choice
-// that never signed in, so the shipped default is used.
+// that never signed in, so the shipped default is used. Turning it on for
+// a player who stays on a sticky automatic choice makes the closer check
+// due (once): they stay where they are, and hear about a closer server.
 func (d *serverDirectory) setAutoAllowed(allowed bool) {
 	d.mu.Lock()
 	d.choice.AutoAllowed = &allowed
 	if !allowed && d.choice.Mode != serverModeManual && !d.choice.LoggedIn {
 		d.choice.ServerID = ""
+	}
+	if allowed && d.choice.CloserCheck == "" && d.stickyAutoLocked(d.candidatesLocked()) {
+		d.choice.CloserCheck = closerCheckDue
 	}
 	d.saveChoiceLocked()
 	d.mu.Unlock()
@@ -1277,7 +1382,7 @@ type serverListView struct {
 	Auto          bool
 	AutoAllowed   *bool
 	AutoAvailable bool
-	PickDue       bool // an automatic pick would run once allowed (the first-run question)
+	PickDue       bool // the first-run question applies: an automatic pick, or a sticky player's closer check, would run once allowed
 	Selected      string
 	SelectedName  string
 	Default       string
@@ -1312,7 +1417,7 @@ func (d *serverDirectory) view() serverListView {
 		Auto:          flagServer() == "" && d.choice.Mode != serverModeManual,
 		AutoAllowed:   d.choice.AutoAllowed,
 		AutoAvailable: d.autoAvailableLocked(cands),
-		PickDue:       due,
+		PickDue:       due || d.closerAskLocked(cands),
 		Selected:      sel.Profile.ID,
 		SelectedName:  sel.Profile.Name,
 		Default:       d.shippedDefault().ID,

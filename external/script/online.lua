@@ -30,6 +30,9 @@ online.text = {
 	-- While the game pings the servers of its server list to pick the
 	-- nearest (nakama.serverReady).
 	finding_server = 'Finding the nearest server...',
+	-- The same wait for a player who stays on their server (it already
+	-- has their account): the one-time look for a closer server.
+	checking_server = 'Looking for a closer server...',
 	searching = 'Searching for an opponent...',
 	-- Under searching, in a ranked search: the player's level, and under it
 	-- the title they hold (on a server whose levels have titles).
@@ -307,7 +310,11 @@ local shownBetter = nil
 -- question whether the game may contact the listed servers to find the
 -- nearest, then the wait while it pings them (nakama.serverReady), then,
 -- once each, a notice that the player's server left the list or that a
--- closer one is available. Returns false when the player cancelled.
+-- closer one is available. A player who already has an account on their
+-- server (sl.sticky: they signed in there, also before the game had a
+-- server list) is asked too, but stays there: a yes only looks for a
+-- closer server, which the notice names. Returns false when the player
+-- cancelled.
 function online.f_chooseServer(interactive, draw)
 	if nakama.serverList == nil or servers == nil then
 		return true
@@ -318,7 +325,11 @@ function online.f_chooseServer(interactive, draw)
 		nakama.setAutoAllowed(servers.f_askAuto(sl, background) == true)
 	end
 	if nakama.serverReady ~= nil and not nakama.serverReady() then
-		local r = wait('finding_server', online.findServerFrames, interactive, function()
+		local key = 'finding_server'
+		if sl.sticky and online.text.checking_server ~= nil then
+			key = 'checking_server'
+		end
+		local r = wait(key, online.findServerFrames, interactive, function()
 			if nakama.serverReady() then
 				return true
 			end

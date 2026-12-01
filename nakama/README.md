@@ -1842,7 +1842,9 @@ A game whose creator runs servers in several regions (with IKEMEN Server Host, s
 
 The game downloads the list 2 seconds after the title menu is up, when the server menu opens and at most every 30 minutes otherwise, from `urls` (and from the list's mirrors once the player allowed contacting the listed servers, or when no URL answered): at most 3 requests at once, 6 seconds and 256 KiB each, no redirects. The list accepted last is kept in `save/online_servers_cache.json` (its revoked keys also in `save/online_servers_revoked.json`). The servers offered are the shipped profiles of the default's game and build, plus the list's active entries when the list is for the same game and build; paused entries are left out. After the list's `expires_at` the server menu says it was not updated since its date, and 30 days later its own entries are hidden, leaving the shipped servers. With every key revoked the server list is disabled and the shipped servers are used.
 
-**The automatic choice.** Before the first connection of a game whose list offers two servers or more, the game asks once whether it may contact each server to find the nearest ("Find the nearest" or "Always use <default>"); the answer can be changed in the server menu. With the player's yes it pings each server's `/healthcheck` (a warm-up, then the fastest of three; 8 at once, 6 seconds for all) and picks the lowest; a tie or no answer picks the shipped default. Meanwhile `online.f_ensureConnected` shows "Finding the nearest server..." (`online.text.finding_server`, at most 7 seconds). The choice is kept in `save/online_server_choice.json`. Once the player has signed in on the chosen server, the game never moves them by itself, since name, rating and friends are separate on each server: when another server is at least 40 ms faster three times in a row, the player is told "A closer server is available" instead. Only when their server leaves the list, or is paused, does the game pick again and say so. A player who had signed in before the game had a list (`save/nakama_device_id` exists, no choice file yet) counts as signed in on the shipped default, so an update that adds regional servers never moves an existing account. `-nakama-server <id>` (a shipped profile or a listed server) wins over all of this.
+**The automatic choice.** Before the first connection of a game whose list offers two servers or more, the game asks once whether it may contact each server to find the nearest ("Find the nearest" or "Always use <default>"); the answer can be changed in the server menu. With the player's yes it pings each server's `/healthcheck` (a warm-up, then the fastest of three; 8 at once, 6 seconds for all) and picks the lowest; a tie or no answer picks the shipped default. Meanwhile `online.f_ensureConnected` shows "Finding the nearest server..." (`online.text.finding_server`, at most 7 seconds). The choice is kept in `save/online_server_choice.json`. Once the player has signed in on the chosen server, the game never moves them by itself, since name, rating and friends are separate on each server: when another server is at least 40 ms faster three times in a row, the player is told "A closer server is available" instead. Only when their server leaves the list, or is paused, does the game pick again and say so. `-nakama-server <id>` (a shipped profile or a listed server) wins over all of this.
+
+**Players who already have an account.** A player who had signed in before the game had a list (`save/nakama_device_id` exists, no choice file yet) counts as signed in on the shipped default, so an update that adds regional servers never moves an existing account. They are still asked the same question once, when the list offers two servers or more, with one more sentence: they stay on their server, and the game only tells them when another one is closer (`servers.text.ask_auto_stay`). With their yes the game pings the servers once, before that connection ("Looking for a closer server...", `online.text.checking_server`), and when another server is closer by the same rule as above (at least 40 ms faster, or theirs did not answer) it says so once: "A closer server is available: <name>. Your name, rating and friends there would start fresh. You stay on <server> unless you switch in the SERVER menu." The game never switches for them. With their no, nothing is contacted: no ping and no mirror. The check is done once some server answered (`closer_check` in the choice file); when none did, it is tried again at the next start or when the server menu pings. The same one-time check runs for any player whose automatic choice is already signed in when they turn the automatic choice on in the server menu.
 
 **Device IDs per server.** `device_id_scope` is `install` (the default) or `server`. On the shipped profiles of the `install` scope the game signs in with `save/nakama_device_id`, as always. On every other server, list entries included, it signs in with an ID derived for that server's host and port, `s1` and 40 hex digits of HMAC-SHA256(install ID, `ikemen-device/v1\0` + host + `:` + port): stable for that server, and useless anywhere else, so the operator of a listed server cannot take over the player's accounts on other servers with it. A list entry gets the `install` scope only when its host and port are those of a shipped `install` profile, whatever its id. A ranked claim keeps the ID it was played with.
 
@@ -1856,12 +1858,14 @@ nakama.serverList() -> {
   auto = bool,             -- the automatic choice is in use (no manual choice)
   auto_allowed = bool|nil, -- the answer to the question (nil: not asked yet)
   auto_available = bool,   -- a directory, 2 servers or more, no -nakama-server
-  pick_due = bool,         -- a pick would run once allowed (online.lua asks then)
+  pick_due = bool,         -- the question applies: a pick, or for a sticky player the
+                           -- closer check, would run once allowed (online.lua asks then)
   selected = "<id>", selected_name = "...", default = "<id>", title = "...",
   sticky = bool,           -- signed in on the selected server
   better = "<id>"|nil, better_name = "...",
   list_seq = n|nil, updated = "YYYY-MM-DD"|nil, stale = bool, disabled = bool,
-  notice = "..."|nil, notice_id = n,  -- "Your server ... is no longer listed; ..."
+  notice = "..."|nil, notice_id = n,  -- "Your server ... is no longer listed. ..." or the
+                                      -- closer check's "A closer server is available: ..."
   servers = {{id, name, region, region_label, operator, ping_ms (-1: unknown),
               source = "shipped"|"list", selected}, ...}  -- by ping, unknown last
 }
@@ -1869,7 +1873,8 @@ nakama.refreshServers(ping[, {force = bool, delay_ms = n}])  -- in the backgroun
 nakama.selectServer(id)       -- an id or "auto"; true, or false and the reason; disconnects
                               -- from another server
 nakama.setAutoAllowed(bool)
-nakama.serverReady() -> bool  -- false only while an automatic pick runs
+nakama.serverReady() -> bool  -- false only while an automatic pick, or a sticky player's
+                              -- closer check, runs
 ```
 
 For tests, an engine built with `-tags nakamatest` reads `IKEMEN_NAKAMA_TEST_RESOLVE=name=127.0.0.1:port,...` (a host, or host:port, mapped to a local address for the list, the pings and the Nakama client) and `IKEMEN_NAKAMA_TEST_CA=<pem file>` (a test CA). Release builds never read them.
