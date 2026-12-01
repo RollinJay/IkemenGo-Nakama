@@ -362,3 +362,39 @@ func TestKeyChangeListStaysServed(t *testing.T) {
 		t.Fatalf("a changed list was not published: %+v", k)
 	}
 }
+
+// TestDirectoryAfterKeyChange: while a key-change list is the latest one, the directory of a
+// new zip (its snapshot, the creator's current keys) still verifies like a first download.
+func TestDirectoryAfterKeyChange(t *testing.T) {
+	st, _, rootFile, recFile := unitCreator(t)
+	if _, err := Publish(st); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string) {
+		t.Helper()
+		d, err := Directory(st)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		a, err := d.Anchors()
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if _, _, err := hostproto.VerifyList(*d.Snapshot, a, hostproto.TrustState{}, time.Now()); err != nil {
+			t.Fatalf("%s: a new zip refuses its own snapshot: %v", step, err)
+		}
+	}
+	if _, err := AddRoot(st, []*store.Unlocked{open(t, rootFile, rootPass)}, "unit-second-root-pass"); err != nil {
+		t.Fatal(err)
+	}
+	check("after AddRoot")
+	if err := RevokePublishing(st, open(t, rootFile, rootPass)); err != nil {
+		t.Fatal(err)
+	}
+	check("after RevokePublishing")
+	ck, _ := st.LoadCreatorKeys()
+	if _, err := Recover(st, open(t, recFile, recPass), []string{ck.Roots[0]}, true, "unit-third-root-pass"); err != nil {
+		t.Fatal(err)
+	}
+	check("after Recover")
+}
