@@ -378,11 +378,14 @@ func xmlLeaves(r io.Reader) map[string]string {
 	}
 }
 
-func (s *upnpService) add(ctx context.Context, internalPort, externalPort int, lease int, desc string) error {
+// upnpProtocol is UPnP's name of "udp" or "tcp".
+func upnpProtocol(protocol string) string { return strings.ToUpper(protocol) }
+
+func (s *upnpService) add(ctx context.Context, protocol string, internalPort, externalPort int, lease int, desc string) error {
 	_, err := s.call(ctx, "AddPortMapping", [][2]string{
 		{"NewRemoteHost", ""},
 		{"NewExternalPort", strconv.Itoa(externalPort)},
-		{"NewProtocol", "UDP"},
+		{"NewProtocol", upnpProtocol(protocol)},
 		{"NewInternalPort", strconv.Itoa(internalPort)},
 		{"NewInternalClient", s.client.String()},
 		{"NewEnabled", "1"},
@@ -392,67 +395,116 @@ func (s *upnpService) add(ctx context.Context, internalPort, externalPort int, l
 	return err
 }
 
+// upnpEntry is where the router forwards an external port.
+type upnpEntry struct {
+	client string
+	port   int
+}
+
+// entry asks where the router forwards external; ok is false when it
+// forwards it nowhere.
+func (s *upnpService) entry(ctx context.Context, protocol string, external int) (e upnpEntry, ok bool, err error) {
+	fields, err := s.call(ctx, "GetSpecificPortMappingEntry", [][2]string{
+		{"NewRemoteHost", ""},
+		{"NewExternalPort", strconv.Itoa(external)},
+		{"NewProtocol", upnpProtocol(protocol)},
+	})
+	if isUPnPError(err, upnpNoSuchEntry) {
+		return upnpEntry{}, false, nil
+	}
+	if err != nil {
+		return upnpEntry{}, false, err
+	}
+	port, _ := strconv.Atoi(fields["NewInternalPort"])
+	return upnpEntry{client: fields["NewInternalClient"], port: port}, true, nil
+}
+
+// ours reports whether e forwards to this machine's internalPort.
+func (s *upnpService) ours(e upnpEntry, internalPort int) bool {
+	return net.ParseIP(e.client).Equal(s.client) && e.port == internalPort
+}
+
 // removeIfOurs removes the mapping of external when it forwards to this
 // machine's internalPort. By the time it runs, the external port may be
 // another machine's mapping (the add was refused, or the lease ran out),
 // which must stay.
-func (s *upnpService) removeIfOurs(ctx context.Context, internalPort, external int) error {
-	key := [][2]string{
-		{"NewRemoteHost", ""},
-		{"NewExternalPort", strconv.Itoa(external)},
-		{"NewProtocol", "UDP"},
-	}
-	entry, err := s.call(ctx, "GetSpecificPortMappingEntry", key)
-	if isUPnPError(err, upnpNoSuchEntry) {
-		return nil
-	}
-	if err != nil {
+func (s *upnpService) removeIfOurs(ctx context.Context, protocol string, internalPort, external int) error {
+	e, ok, err := s.entry(ctx, protocol, external)
+	if err != nil || !ok || !s.ours(e, internalPort) {
 		return err
 	}
-	if !net.ParseIP(entry["NewInternalClient"]).Equal(s.client) || entry["NewInternalPort"] != strconv.Itoa(internalPort) {
-		return nil
-	}
-	_, err = s.call(ctx, "DeletePortMapping", key)
+	_, err = s.call(ctx, "DeletePortMapping", [][2]string{
+		{"NewRemoteHost", ""},
+		{"NewExternalPort", strconv.Itoa(external)},
+		{"NewProtocol", upnpProtocol(protocol)},
+	})
 	return err
+}
+
+// externalIP asks the connection service for the router's public address,
+// which maps nothing. A service that is not connected has none.
+func (s *upnpService) externalIP(ctx context.Context) (net.IP, error) {
+	fields, err := s.call(ctx, "GetExternalIPAddress", nil)
+	if err != nil {
+		return nil, err
+	}
+	ip := net.ParseIP(fields["NewExternalIPAddress"]).To4()
+	if ip == nil || ip.IsUnspecified() {
+		return nil, errors.New("the router reported no external address")
+	}
+	return ip, nil
 }
 
 func (s *upnpService) addMapping(ctx context.Context, port int, opt Options) (*Mapping, error) {
 	// The public address first: a connection service that is not connected
 	// has none, and a router behind another NAT would map in vain.
-	fields, err := s.call(ctx, "GetExternalIPAddress", nil)
+	extIP, err := s.externalIP(ctx)
 	if err != nil {
 		return nil, err
-	}
-	extIP := net.ParseIP(fields["NewExternalIPAddress"]).To4()
-	if extIP == nil {
-		return nil, errors.New("the router reported no external address")
 	}
 	if !publicIPv4(extIP) {
 		return nil, fmt.Errorf("the router's public address %s is behind another NAT", extIP)
 	}
 	lease := int(opt.Lifetime / time.Second)
-	// The same port outside as inside first; if another machine has it,
-	// a few others at random.
-	externals := []int{port}
-	for i := 0; i < 3; i++ {
-		externals = append(externals, 20000+rand.IntN(40000))
+	want, exact := opt.wantedExternal(port)
+	// The port wanted first; unless only it will do and another machine has
+	// it, a few others at random.
+	externals := []int{want}
+	if !exact {
+		for i := 0; i < 3; i++ {
+			externals = append(externals, 20000+rand.IntN(40000))
+		}
+	}
+	taken := func(external int, e upnpEntry) *PortTakenError {
+		return &PortTakenError{Method: "upnp", Protocol: opt.Protocol, ExternalPort: external, InternalClient: e.client, InternalPort: e.port}
 	}
 	var external int
 	for _, external = range externals {
-		err = s.add(ctx, port, external, lease, opt.Description)
-		if !isUPnPError(err, upnpConflict) {
-			break
+		// A mapping of the port to another machine or port is never
+		// replaced: some routers would replace it rather than refuse.
+		e, ok, qerr := s.entry(ctx, opt.Protocol, external)
+		if qerr == nil && ok && !s.ours(e, port) {
+			opt.Logf("portmap: UPnP: port %d/%s is forwarded to %s:%d already", external, opt.Protocol, e.client, e.port)
+			err = taken(external, e)
+			continue
 		}
+		err = s.add(ctx, opt.Protocol, port, external, lease, opt.Description)
+		if isUPnPError(err, upnpConflict) {
+			err = taken(external, upnpEntry{})
+			continue
+		}
+		break
 	}
 	if err != nil {
 		var ue *upnpError
-		if !errors.As(err, &ue) {
+		var te *PortTakenError
+		if !errors.As(err, &ue) && !errors.As(err, &te) {
 			// The request may have reached the router although its answer
 			// did not reach the game: remove what it may have mapped.
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 				defer cancel()
-				_ = s.removeIfOurs(ctx, port, external)
+				_ = s.removeIfOurs(ctx, opt.Protocol, port, external)
 			}()
 		}
 		if isUPnPError(err, upnpOnlyPermanent) {
@@ -462,13 +514,13 @@ func (s *upnpService) addMapping(ctx context.Context, port int, opt Options) (*M
 		}
 		return nil, err
 	}
-	opt.Logf("portmap: UPnP: %s maps %s:%d to %s:%d", s.controlURL, extIP, external, s.client, port)
+	opt.Logf("portmap: UPnP: %s maps %s:%d/%s to %s:%d", s.controlURL, extIP, external, opt.Protocol, s.client, port)
 	return &Mapping{
-		Method: "upnp", ExternalIP: extIP, ExternalPort: external, InternalPort: port,
+		Method: "upnp", Protocol: opt.Protocol, ExternalIP: extIP, ExternalPort: external, InternalPort: port,
 		Lifetime: time.Duration(lease) * time.Second,
 		renew: func(ctx context.Context) (time.Duration, error) {
-			return time.Duration(lease) * time.Second, s.add(ctx, port, external, lease, opt.Description)
+			return time.Duration(lease) * time.Second, s.add(ctx, opt.Protocol, port, external, lease, opt.Description)
 		},
-		release: func(ctx context.Context) error { return s.removeIfOurs(ctx, port, external) },
+		release: func(ctx context.Context) error { return s.removeIfOurs(ctx, opt.Protocol, port, external) },
 	}, nil
 }

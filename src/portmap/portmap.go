@@ -1,6 +1,6 @@
-// Package portmap asks the home router to forward a UDP port to this machine,
-// so that a peer behind another NAT can reach it on the router's public
-// address. Routers offer one or more of three protocols:
+// Package portmap asks the home router to forward a UDP or TCP port to this
+// machine, so that a peer behind another NAT can reach it on the router's
+// public address. Routers offer one or more of three protocols:
 //
 //	PCP      the Port Control Protocol (RFC 6887)
 //	NAT-PMP  its predecessor (RFC 6886), on the same port of the router
@@ -12,6 +12,9 @@
 // router to remove it; CloseAll does so for every mapping when a program
 // exits. The router removes a mapping nobody closed at the end of its
 // lifetime, so mappings are never made permanent.
+//
+// ExternalAddress asks the routers for their public address without mapping
+// anything, and Gateways lists the routers this machine sends its traffic to.
 package portmap
 
 import (
@@ -20,6 +23,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,6 +51,16 @@ type Options struct {
 	SSDPAddr string
 	// Logf receives what each protocol answered. Default: nothing.
 	Logf func(format string, args ...any)
+	// Protocol is "udp" (the default) or "tcp".
+	Protocol string
+	// ExternalPort is the port wanted on the router's public address. When
+	// it is 0, the same port as inside is asked for first, and another one
+	// the router or Map picks is fine. When it is set, only that port will
+	// do: a router that grants another one (PCP and NAT-PMP may, without an
+	// error) has its mapping removed at once and Map reports a
+	// *PortMismatchError, and a port the router already forwards to another
+	// machine or port is left alone and reported as a *PortTakenError.
+	ExternalPort int
 	// renewFloor is the shortest wait between renewals (tests shorten it).
 	renewFloor time.Duration
 }
@@ -53,7 +68,9 @@ type Options struct {
 // Mapping is a port the router forwards to this machine.
 type Mapping struct {
 	// Method is "pcp", "natpmp" or "upnp".
-	Method       string
+	Method string
+	// Protocol is "udp" or "tcp".
+	Protocol     string
 	ExternalIP   net.IP
 	ExternalPort int
 	InternalPort int
@@ -79,6 +96,40 @@ const (
 // ErrNoRouter says that no router answered with a mapping.
 var ErrNoRouter = errors.New("no router opened a port (PCP, NAT-PMP and UPnP)")
 
+// PortTakenError says that the router already forwards the external port
+// wanted (Options.ExternalPort) to another machine or port. Map never
+// replaces such a mapping.
+type PortTakenError struct {
+	Method       string // "upnp"
+	Protocol     string // "udp" or "tcp"
+	ExternalPort int
+	// InternalClient and InternalPort are where the router forwards the port
+	// now; empty and 0 when the router only said that it is taken.
+	InternalClient string
+	InternalPort   int
+}
+
+func (e *PortTakenError) Error() string {
+	if e.InternalClient == "" {
+		return fmt.Sprintf("%s: port %d/%s is already forwarded to another machine", e.Method, e.ExternalPort, e.Protocol)
+	}
+	return fmt.Sprintf("%s: port %d/%s is already forwarded to %s", e.Method, e.ExternalPort, e.Protocol,
+		net.JoinHostPort(e.InternalClient, strconv.Itoa(e.InternalPort)))
+}
+
+// PortMismatchError says that a router granted another external port than
+// the one wanted (Options.ExternalPort). The mapping it granted was removed.
+type PortMismatchError struct {
+	Method    string // "pcp" or "natpmp"
+	Protocol  string
+	Requested int
+	Granted   int
+}
+
+func (e *PortMismatchError) Error() string {
+	return fmt.Sprintf("%s: the router offered port %d/%s instead of %d", e.Method, e.Granted, e.Protocol, e.Requested)
+}
+
 func (o Options) withDefaults() Options {
 	if o.Description == "" {
 		o.Description = "portmap"
@@ -95,6 +146,10 @@ func (o Options) withDefaults() Options {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	o.Protocol = strings.ToLower(o.Protocol)
+	if o.Protocol == "" {
+		o.Protocol = "udp"
+	}
 	if o.renewFloor <= 0 {
 		o.renewFloor = minRenewWait
 	}
@@ -107,15 +162,24 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// Map asks the routers for a mapping of internalPort (UDP) and returns the
-// first one granted. A router whose public address is itself private or
-// shared (another NAT in front of it) does not help a peer on the internet:
-// its mapping is removed again and does not count.
+// Map asks the routers for a mapping of internalPort (UDP unless
+// Options.Protocol says TCP) and returns the first one granted. A router
+// whose public address is itself private or shared (another NAT in front of
+// it) does not help a peer on the internet: its mapping is removed again and
+// does not count. The error wraps ErrNoRouter and what each protocol
+// answered, among them a *PortTakenError or *PortMismatchError when
+// Options.ExternalPort could not be had.
 func Map(ctx context.Context, internalPort int, opt Options) (*Mapping, error) {
 	if internalPort <= 0 || internalPort > 65535 {
 		return nil, fmt.Errorf("portmap: invalid port %d", internalPort)
 	}
+	if opt.ExternalPort < 0 || opt.ExternalPort > 65535 {
+		return nil, fmt.Errorf("portmap: invalid external port %d", opt.ExternalPort)
+	}
 	opt = opt.withDefaults()
+	if opt.Protocol != "udp" && opt.Protocol != "tcp" {
+		return nil, fmt.Errorf("portmap: unknown protocol %q", opt.Protocol)
+	}
 	// UPnP's search takes a second or two, so it starts at once; the routers
 	// that answer it are asked for a mapping only when PCP and NAT-PMP have
 	// mapped nothing.
@@ -134,10 +198,19 @@ func Map(ctx context.Context, internalPort int, opt Options) (*Mapping, error) {
 		errs = append(errs, err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoRouter, errors.Join(errs...))
+		return nil, fmt.Errorf("%w: %w", ErrNoRouter, errors.Join(errs...))
 	}
 	m.startRenewing(opt.renewFloor)
 	return m, nil
+}
+
+// wantedExternal is the external port asked for first, and whether only it
+// will do (Options.ExternalPort).
+func (o Options) wantedExternal(internalPort int) (port int, exact bool) {
+	if o.ExternalPort != 0 {
+		return o.ExternalPort, true
+	}
+	return internalPort, false
 }
 
 // keepIfPublic removes a mapping whose public address is private or shared:
