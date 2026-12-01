@@ -12,15 +12,18 @@ require (
 	github.com/ikemen-engine/ggpo v0.0.0-20260914163559-279d7303151f
 	github.com/ikemen-engine/reisen v0.1.10-0.20261002224432-3a7df23d0df2
 	github.com/leonkasovan/gl v0.0.0-20251110213347-e04040ce71e2
+	github.com/lib/pq v1.12.3
 	github.com/lukegb/dds v0.0.0-20190402175749-8b7170e64003
 	github.com/mdouchement/hdr v0.2.5
 	github.com/qmuntal/gltf v0.24.2
 	github.com/sqweek/dialog v0.0.0-20220809060634-e981b270ebbf
 	github.com/tidwall/gjson v1.20.6
 	github.com/tidwall/sjson v1.2.11
+	github.com/ulikunitz/xz v0.5.17
 	github.com/veandco/go-sdl2 v0.5.0-alpha.7.0.20250220045537-7f43f67a3a12
 	github.com/xtaci/kcp-go/v5 v5.7.8
 	github.com/yuin/gopher-lua v1.1.2
+	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mobile v0.0.0-20261117202452-47699113848a
 	golang.org/x/sys v0.50.0
@@ -48,7 +51,6 @@ require (
 	github.com/samhocevar/go-meltysynth v0.0.0-20230403180939-aca4a036cb16 // indirect
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.3.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20261117202309-7a49493bfd90 // indirect
 	golang.org/x/net v0.63.0 // indirect
 )
