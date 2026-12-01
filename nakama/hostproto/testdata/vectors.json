@@ -1,0 +1,169 @@
+{
+ "comment": "Test vectors of nakama/hostproto (see vectors_test.go). Seeds are sha256(\"ikemen-host test key: \u003cname\u003e\"); never use them for anything real.",
+ "now": "2026-12-01T19:00:00Z",
+ "keys": {
+  "host": {
+   "seed": "0c804c042f85ed5c52a03a52a7173fa3f99860dd1ec89f6931a5f19d9eb78374",
+   "public": "ed25519:C86DgekeGh9_uiT3HnTIZy61GBdlC8PVJtkyTEMaBpY",
+   "key_id": "37276f8aa96a54fa",
+   "fingerprint": "G4TW-7CVJ-NJKP-UVIJ"
+  },
+  "publishing": {
+   "seed": "11798fb57211b08e71feb7e589637d966b5a13b1fce626ad9660809301e999b6",
+   "public": "ed25519:w_3a8NlEcmYiL8Qe-_Y7CAE-kaMq5lpzexTRaNUU4Uo",
+   "key_id": "f42d4212f3ea49ae",
+   "fingerprint": "6QWU-EEXT-5JE2-4VZN"
+  },
+  "recovery": {
+   "seed": "d5c026d7324a38a48739c3ba493fcfdf0686f247965fa5ef8015f0350108d1fc",
+   "public": "ed25519:YNvQxu2gdoS3YX84SVo8Fezccb3Zpb_jsFzYC4oS06U",
+   "key_id": "e8e8664ac618e89f",
+   "fingerprint": "5DUG-MSWG-DDUJ-76AJ"
+  },
+  "root": {
+   "seed": "0322021c9ba00ffcf3ad9dd781d1e4243fe4525e8c058a95564bcd1b47dad65d",
+   "public": "ed25519:gpQf93xUfYz_Yx5GCNqe0ZjxpWo7VZK34wcXlDt58sg",
+   "key_id": "976e4bb88447f060",
+   "fingerprint": "S5XE-XOEE-I7YG-ACB5"
+  }
+ },
+ "typed_prefix": "S5XE-XOEE-I7YG",
+ "settings": {
+  "raw": "{\"v\":1,\"game\":\"demo\",\"build\":\"DemoOnline1\",\"title\":\"Demo Fighters Online\",\"creator_name\":\"Example Creator\",\"nakama_version\":\"3.41.0\",\"modules\":{\"digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"https://creator.example.org/.well-known/ikemen/modules/9999999999999999999999999999999999999999999999999999999999999999.tar.gz\",\"sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"release\":\"v0.99.1\"},\"ranking\":{\"default\":{\"preset\":\"elo_upset_rule\",\"levels\":{\"label\":\"Power level\",\"start\":9001,\"top\":1000000000},\"titles\":[{\"name\":\"Champion\",\"top\":10,\"min_wins\":100}]}},\"ranked_rules\":{\"default\":{\"best_of\":3,\"rounds\":2,\"time\":99}},\"ranked_env\":{\"IKEMEN_RANKED_CLAIM_MINUTES\":\"15\",\"IKEMEN_RANKED_REPLAY_DAYS\":\"30\"},\"stun_servers\":[\"stun.example.org:3478\",\"stun2.example.net:19302\"],\"relay_recommended\":true}",
+  "digest": "sha256:623b8c2134cad92c3ccf0b757db6b97748e86a8d35a804312c07cae48a4f7138"
+ },
+ "modules": {
+  "files": {
+   "README.txt": "not a module: ignored by the digest\n",
+   "ikemen_ranking.lua": "local M = {}\nreturn M\n",
+   "main.lua": "local nk = require(\"nakama\")\nrequire(\"ikemen_ranking\")\n"
+  },
+  "digest": "sha256:424f334acef90ec1363d724612d7e57d19fc31ad7032058fa96eebd2f8bd8441"
+ },
+ "envelopes": {
+  "delegation": {
+   "kind": "ikemen-host/delegation/v1",
+   "signers": [
+    "root"
+   ],
+   "payload": "{\"v\":1,\"list_id\":\"lst_8e1d3c5b7a9f0246\",\"key\":\"ed25519:w_3a8NlEcmYiL8Qe-_Y7CAE-kaMq5lpzexTRaNUU4Uo\",\"issued_at\":\"2026-11-30T19:00:00Z\",\"expires_at\":\"2027-03-30T19:00:00Z\",\"scope\":[\"list\",\"invite\"]}",
+   "envelope": {
+    "format": "ikemen-host/delegation/v1",
+    "payload": "eyJ2IjoxLCJsaXN0X2lkIjoibHN0XzhlMWQzYzViN2E5ZjAyNDYiLCJrZXkiOiJlZDI1NTE5OndfM2E4TmxFY21ZaUw4UWUtX1k3Q0FFLWthTXE1bHB6ZXhUUmFOVVU0VW8iLCJpc3N1ZWRfYXQiOiIyMDI2LTExLTMwVDE5OjAwOjAwWiIsImV4cGlyZXNfYXQiOiIyMDI3LTAzLTMwVDE5OjAwOjAwWiIsInNjb3BlIjpbImxpc3QiLCJpbnZpdGUiXX0",
+    "sigs": [
+     {
+      "k": "ed25519:gpQf93xUfYz_Yx5GCNqe0ZjxpWo7VZK34wcXlDt58sg",
+      "s": "dp__XYmhb-9KBcD0AFh-pKYDo9gLmZtKzImuAIM4CsYO1x_Wshw-W7dDuDd-JUSIbq85O886ZxhOpj0Y9PL6Cw"
+     }
+    ]
+   }
+  },
+  "invite": {
+   "kind": "ikemen-host/invite/v1",
+   "signers": [
+    "publishing"
+   ],
+   "payload": "{\"v\":1,\"invite_id\":\"inv_5c2f9a0d7e31b4a6\",\"list_id\":\"lst_8e1d3c5b7a9f0246\",\"issued_at\":\"2026-12-01T19:00:00Z\",\"expires_at\":\"2026-12-15T19:00:00Z\",\"creator_name\":\"Example Creator\",\"creator_keys\":[\"ed25519:gpQf93xUfYz_Yx5GCNqe0ZjxpWo7VZK34wcXlDt58sg\"],\"recovery_keys\":[\"ed25519:YNvQxu2gdoS3YX84SVo8Fezccb3Zpb_jsFzYC4oS06U\"],\"list_urls\":[\"https://creator.example.org/.well-known/ikemen/servers.json\"],\"region\":{\"id\":\"sa\",\"label\":\"South America\",\"locked\":true},\"settings\":{\"v\":1,\"game\":\"demo\",\"build\":\"DemoOnline1\",\"title\":\"Demo Fighters Online\",\"creator_name\":\"Example Creator\",\"nakama_version\":\"3.41.0\",\"modules\":{\"digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"https://creator.example.org/.well-known/ikemen/modules/9999999999999999999999999999999999999999999999999999999999999999.tar.gz\",\"sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"release\":\"v0.99.1\"},\"ranking\":{\"default\":{\"preset\":\"elo_upset_rule\",\"levels\":{\"label\":\"Power level\",\"start\":9001,\"top\":1000000000},\"titles\":[{\"name\":\"Champion\",\"top\":10,\"min_wins\":100}]}},\"ranked_rules\":{\"default\":{\"best_of\":3,\"rounds\":2,\"time\":99}},\"ranked_env\":{\"IKEMEN_RANKED_CLAIM_MINUTES\":\"15\",\"IKEMEN_RANKED_REPLAY_DAYS\":\"30\"},\"stun_servers\":[\"stun.example.org:3478\",\"stun2.example.net:19302\"],\"relay_recommended\":true},\"settings_digest\":\"sha256:623b8c2134cad92c3ccf0b757db6b97748e86a8d35a804312c07cae48a4f7138\",\"host_app_min\":\"1.0.0\"}",
+   "envelope": {
+    "format": "ikemen-host/invite/v1",
+    "payload": "eyJ2IjoxLCJpbnZpdGVfaWQiOiJpbnZfNWMyZjlhMGQ3ZTMxYjRhNiIsImxpc3RfaWQiOiJsc3RfOGUxZDNjNWI3YTlmMDI0NiIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDFUMTk6MDA6MDBaIiwiZXhwaXJlc19hdCI6IjIwMjYtMTItMTVUMTk6MDA6MDBaIiwiY3JlYXRvcl9uYW1lIjoiRXhhbXBsZSBDcmVhdG9yIiwiY3JlYXRvcl9rZXlzIjpbImVkMjU1MTk6Z3BRZjkzeFVmWXpfWXg1R0NOcWUwWmp4cFdvN1ZaSzM0d2NYbER0NThzZyJdLCJyZWNvdmVyeV9rZXlzIjpbImVkMjU1MTk6WU52UXh1Mmdkb1MzWVg4NFNWbzhGZXpjY2IzWnBiX2pzRnpZQzRvUzA2VSJdLCJsaXN0X3VybHMiOlsiaHR0cHM6Ly9jcmVhdG9yLmV4YW1wbGUub3JnLy53ZWxsLWtub3duL2lrZW1lbi9zZXJ2ZXJzLmpzb24iXSwicmVnaW9uIjp7ImlkIjoic2EiLCJsYWJlbCI6IlNvdXRoIEFtZXJpY2EiLCJsb2NrZWQiOnRydWV9LCJzZXR0aW5ncyI6eyJ2IjoxLCJnYW1lIjoiZGVtbyIsImJ1aWxkIjoiRGVtb09ubGluZTEiLCJ0aXRsZSI6IkRlbW8gRmlnaHRlcnMgT25saW5lIiwiY3JlYXRvcl9uYW1lIjoiRXhhbXBsZSBDcmVhdG9yIiwibmFrYW1hX3ZlcnNpb24iOiIzLjQxLjAiLCJtb2R1bGVzIjp7ImRpZ2VzdCI6InNoYTI1NjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwidXJsIjoiaHR0cHM6Ly9jcmVhdG9yLmV4YW1wbGUub3JnLy53ZWxsLWtub3duL2lrZW1lbi9tb2R1bGVzLzk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTkudGFyLmd6Iiwic2hhMjU2IjoiOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OSIsInJlbGVhc2UiOiJ2MC45OS4xIn0sInJhbmtpbmciOnsiZGVmYXVsdCI6eyJwcmVzZXQiOiJlbG9fdXBzZXRfcnVsZSIsImxldmVscyI6eyJsYWJlbCI6IlBvd2VyIGxldmVsIiwic3RhcnQiOjkwMDEsInRvcCI6MTAwMDAwMDAwMH0sInRpdGxlcyI6W3sibmFtZSI6IkNoYW1waW9uIiwidG9wIjoxMCwibWluX3dpbnMiOjEwMH1dfX0sInJhbmtlZF9ydWxlcyI6eyJkZWZhdWx0Ijp7ImJlc3Rfb2YiOjMsInJvdW5kcyI6MiwidGltZSI6OTl9fSwicmFua2VkX2VudiI6eyJJS0VNRU5fUkFOS0VEX0NMQUlNX01JTlVURVMiOiIxNSIsIklLRU1FTl9SQU5LRURfUkVQTEFZX0RBWVMiOiIzMCJ9LCJzdHVuX3NlcnZlcnMiOlsic3R1bi5leGFtcGxlLm9yZzozNDc4Iiwic3R1bjIuZXhhbXBsZS5uZXQ6MTkzMDIiXSwicmVsYXlfcmVjb21tZW5kZWQiOnRydWV9LCJzZXR0aW5nc19kaWdlc3QiOiJzaGEyNTY6NjIzYjhjMjEzNGNhZDkyYzNjY2YwYjc1N2RiNmI5Nzc0OGU4NmE4ZDM1YTgwNDMxMmMwN2NhZTQ4YTRmNzEzOCIsImhvc3RfYXBwX21pbiI6IjEuMC4wIn0",
+    "sigs": [
+     {
+      "k": "ed25519:w_3a8NlEcmYiL8Qe-_Y7CAE-kaMq5lpzexTRaNUU4Uo",
+      "s": "bHqF79NYXmh4neLnrcxOawUS7jsgUdvL5jurdoe___TabrvNBF2G4jvFsJ-OpxkKvYaXHvENLd3TOakAD53uCQ"
+     }
+    ],
+    "delegation": {
+     "format": "ikemen-host/delegation/v1",
+     "payload": "eyJ2IjoxLCJsaXN0X2lkIjoibHN0XzhlMWQzYzViN2E5ZjAyNDYiLCJrZXkiOiJlZDI1NTE5OndfM2E4TmxFY21ZaUw4UWUtX1k3Q0FFLWthTXE1bHB6ZXhUUmFOVVU0VW8iLCJpc3N1ZWRfYXQiOiIyMDI2LTExLTMwVDE5OjAwOjAwWiIsImV4cGlyZXNfYXQiOiIyMDI3LTAzLTMwVDE5OjAwOjAwWiIsInNjb3BlIjpbImxpc3QiLCJpbnZpdGUiXX0",
+     "sigs": [
+      {
+       "k": "ed25519:gpQf93xUfYz_Yx5GCNqe0ZjxpWo7VZK34wcXlDt58sg",
+       "s": "dp__XYmhb-9KBcD0AFh-pKYDo9gLmZtKzImuAIM4CsYO1x_Wshw-W7dDuDd-JUSIbq85O886ZxhOpj0Y9PL6Cw"
+      }
+     ]
+    }
+   },
+   "code": "IKH1-INV-tFZrj-I4Fv0vfO7S5EGoSn0D8sDp2FlCYjtejUp5AHk4IV0h5DHq_74yVPe0drtXWu3MB0uAD_faPueee_9YnC7vdXxdvC6K6lgfm6f80l1_K5pbcT3-dpMXnxZtPPFLnC1eF8fJUUB5Gd2t0yYNazMbn2KyL7zi_v2ECJxYyXNo71UWwDEq_RwVoAP12Kaq_w3bic-eHY7MQCUiQI0CXkMDSA8sn1MVc2bpebYFK1CCAZbRFQbgCg0rhEG1gsZ6BY1NDIqhYDQfYurwVP4JPsD_gY9Uh0fUv6Vc7yMic1BeCp_meUI3HTtsjLTGeWbr079h3xnlMyjbBNS4gmUoi7hM3fisrOajhWtC2xOhZ9mXkJeScCB1u0yt7IZkFh9mKGUKihLTl1CQz2xyMnfrTIygW1bj6Yh_Hp-EmhLSXIZ1ViUynAk-L5GFSDLnNqNtGSlgJs2moEo7-03L9rN_C-e1gg_3-F1MkURVPCU7WHi8K-KdL6U7uHInvfx2T7fGy4jIQ2KHfaI6jTtpKiNj55Jrn6hZ7yr8nRGZJ4U-M-oojDqzW7dzoiwLehiKtMZNTPQelO0zqHkl3jNVzELkj4jDE8EJR7eM-hdgWldGnTb62E8U9M6EJhp_ygjW3a0zM-pLMdGadAKrH_TWfOOK2fiaTEInjhyT8Z7PF79Jep_YvGfBPbYUU79jB7AClc8T8nL2a97EO5-nDTwHitbFROP_qx6S2nqPiJxTlfG0Qa14A68As1vuR7dci7zXRPHlxMbz4z38lil4vuuyQZcoADIqLyMMzL98ifNl1OnE-f9Pnr_fwZ0rzQv-8tVntjW5dbYSZ06VPIdlKHgu_oZcmncAHWgcntg4T5VQ-I8Ct0vNOyxH0EhiL0_qa5vUaeE1ndBXHVHcCc6OkzOkNZ4ZvfsWT2z9lNGN0OgpbbDQl_A2ntW4-9DrD5rf3DIFT8B-7N_vqvp52uwLr6wGaJgdaPxbugUrGKwHaHysnTiT32b2yEVMonZCd9eHltFFcHivN8G3rQ-iPuB2KBLCe6pmbdLAwivNAe7k7ES_30_46ZSRR8zj5FSMsDwjo_TQqcOFJydKVHglFP-5ZUSrBBbe8_B7fi_g-ule81YfK7iiCu6z4h7POUgY-aF2CivLO0jYpBKC-5AjKslOwHHoYyhqZUTizSru-qFsBVw_7EPN9UP_FFZ4H5gWo5K_IQ_sDLfO3ROyHe6pinjaiLp7eFmq-nJSaPxoW9fUHrlb6xObLzMy0uXHW8tJCXr2vZa1ntH9CgbVDA3wzbu6iPJTWuMyUeQrI1r1Sz-S9SomGU_Vuxbm2DYnFEQrVII5KvMSluaMbJQzo5qiGZWREg1RmcpI8QtUAw3NqeTZ4RLV5pIZUI6C84AMOMIaDkhBOQv2yyjwazSbs7cVuspvgpOIbgaqyG1SiN5m9nC7HEAjLT4tuuLcLV7_-ceiEq05UzRN1l-HNzV-QdxM66hwX_bHp7foebs2n6oYftF4Ox_HwI9RGC7DiwixeF0kuy_Ws44iWufL5ug27-noxUN4eC67c5jdXK3s37PL8e3tLYiT9xvaWIq9LG9W5zx57Vh9vkUx3d1M5GZq4MXV2tDUfrtffP390yI78uM5vhaXZvH6i0HjT8h_GTYejUx5NJdkhyQ65xyS_RzNuECKqbFyPSEjEgb8zmh1L1ZmABkFpuY12Qkq5jKoRytSZBaHwzIk4ZXKlbqXLMsl1zygppzsNitG8zCsLQ_jUMLkRcRrUxXJjAgiBPFgggZQ3MAc3QAO2DA1r1wPYpH78IKXqc0nRtGPeNUN1vNP8Q0qE3XDH41fDEn74s_hKiwo_SXR53Z_0tUxPEXzWzRq9hZ9OUqsHFtyecbss7ocUsqNq_bSnT-Iztq3NxrVefKkf96khrS28qf2c2Rc9LNbs-vnGdT9GsDltos8eXwjXT48kefM6I3syQkPIPnyonkvLys25l5bSpH-D3e1HRZff__69V8DAA"
+  },
+  "release_sums": {
+   "kind": "ikemen-host/release-sums/v1",
+   "signers": [
+    "root"
+   ],
+   "payload": "{\"v\":1,\"repo\":\"example/ikemen-fork\",\"tag\":\"v0.99.1\",\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sums_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"modules_digest\":\"sha256:424f334acef90ec1363d724612d7e57d19fc31ad7032058fa96eebd2f8bd8441\"}",
+   "envelope": {
+    "format": "ikemen-host/release-sums/v1",
+    "payload": "eyJ2IjoxLCJyZXBvIjoiZXhhbXBsZS9pa2VtZW4tZm9yayIsInRhZyI6InYwLjk5LjEiLCJjb21taXQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwic3Vtc19zaGEyNTYiOiJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiIiwibW9kdWxlc19kaWdlc3QiOiJzaGEyNTY6NDI0ZjMzNGFjZWY5MGVjMTM2M2Q3MjQ2MTJkN2U1N2QxOWZjMzFhZDcwMzIwNThmYTk2ZWViZDJmOGJkODQ0MSJ9",
+    "sigs": [
+     {
+      "k": "ed25519:gpQf93xUfYz_Yx5GCNqe0ZjxpWo7VZK34wcXlDt58sg",
+      "s": "nEg6j8YIrIw4j02IsaDmWXdnUREOlqr5WZN7APt8IzVYSbweywhXelui-MlcDd_4z-P11nNHjOKI9SWYQ5Q7CA"
+     }
+    ]
+   }
+  },
+  "reply": {
+   "kind": "ikemen-host/reply/v1",
+   "signers": [
+    "host"
+   ],
+   "payload": "{\"v\":1,\"invite_id\":\"inv_5c2f9a0d7e31b4a6\",\"list_id\":\"lst_8e1d3c5b7a9f0246\",\"settings_digest\":\"sha256:623b8c2134cad92c3ccf0b757db6b97748e86a8d35a804312c07cae48a4f7138\",\"created_at\":\"2026-12-01T21:00:00Z\",\"host_key\":\"ed25519:C86DgekeGh9_uiT3HnTIZy61GBdlC8PVJtkyTEMaBpY\",\"operator\":\"Alex\",\"app_version\":\"1.0.0\",\"server\":{\"id\":\"demo-sa\",\"name\":\"Demo Fighters Online (South America)\",\"region\":\"sa\",\"region_label\":\"South America\",\"host\":\"volunteer.example.net\",\"port\":443,\"ssl\":true,\"server_key\":\"4f1e8c2a9b7d3e6f0a1c5b8d\"},\"relay\":true,\"publish_consent\":true}",
+   "envelope": {
+    "format": "ikemen-host/reply/v1",
+    "payload": "eyJ2IjoxLCJpbnZpdGVfaWQiOiJpbnZfNWMyZjlhMGQ3ZTMxYjRhNiIsImxpc3RfaWQiOiJsc3RfOGUxZDNjNWI3YTlmMDI0NiIsInNldHRpbmdzX2RpZ2VzdCI6InNoYTI1Njo2MjNiOGMyMTM0Y2FkOTJjM2NjZjBiNzU3ZGI2Yjk3NzQ4ZTg2YThkMzVhODA0MzEyYzA3Y2FlNDhhNGY3MTM4IiwiY3JlYXRlZF9hdCI6IjIwMjYtMTItMDFUMjE6MDA6MDBaIiwiaG9zdF9rZXkiOiJlZDI1NTE5OkM4NkRnZWtlR2g5X3VpVDNIblRJWnk2MUdCZGxDOFBWSnRreVRFTWFCcFkiLCJvcGVyYXRvciI6IkFsZXgiLCJhcHBfdmVyc2lvbiI6IjEuMC4wIiwic2VydmVyIjp7ImlkIjoiZGVtby1zYSIsIm5hbWUiOiJEZW1vIEZpZ2h0ZXJzIE9ubGluZSAoU291dGggQW1lcmljYSkiLCJyZWdpb24iOiJzYSIsInJlZ2lvbl9sYWJlbCI6IlNvdXRoIEFtZXJpY2EiLCJob3N0Ijoidm9sdW50ZWVyLmV4YW1wbGUubmV0IiwicG9ydCI6NDQzLCJzc2wiOnRydWUsInNlcnZlcl9rZXkiOiI0ZjFlOGMyYTliN2QzZTZmMGExYzViOGQifSwicmVsYXkiOnRydWUsInB1Ymxpc2hfY29uc2VudCI6dHJ1ZX0",
+    "sigs": [
+     {
+      "k": "ed25519:C86DgekeGh9_uiT3HnTIZy61GBdlC8PVJtkyTEMaBpY",
+      "s": "FxvgL_tNj3RDzMrjMHk__SdSorsYINw6emhCIC4odfPcfyNg7q-zTBFLNfxgaq2R8decbcZTq9we4B3BXoAqDg"
+     }
+    ]
+   },
+   "code": "IKH1-REP-TFJbr5s6F_wvPLdqMEm6yVu4xih2GkIA-9OnrYAJ2JjLDuQCVf_7kXNU6bzZXrNmzRrPb-3a3ZrLqG00XhdN0X6vumH8cSt6Of146No3rb9MsrswbaMVUwCg6F57O-izlvbMj6-X5MgP_H2_4gRNVMgK-UeDRuhFRFhhDgfYvPrcCP9iB3U--OcXdbDACTRIJBvkwMUb22LJdmGfNWxOQdhTEM_MhmvY4o5EUMeiA0hgfvDRhCK0IMCrD1EgEMCCCovj-WxQHwIiagPPxyWNSkCiqkZzXB2c7QLN7kTmrUGAJ7FTVdgnBorQEvInJ0YgSRpK6pnVe6aATyTIiCI4Isc7I-GukbNdI8e6KPzFN2fmmTea1movSR2o48hdHWq0xHXY0mSUIShXqRH3sYNhJsMgaWuAzsym_ss5eFZyasNbEYdelHh27tV8bweP3I8nkoaPnMM1rL2BpqV6r_KddWVNPOVAPjJVE-4d2cun0pKDeFI1KPqfsJE1FB2nfjxmkz6Tk_qDVZUlZ6XTpYn-gC7tKagWNA1m6Jr3zJd3etp2Z2DqzC_LY6LLvJGCnN6aJpqwPgNL1f8vXxtIqnRIcyBJIDPll8QPloYddL2RpkFPgKt6u8zAC6WHNebAktWCJvG0b-IlSfRn5p_vWRMv3jv45qR8x85x3tvBnIMnP7ThxJLzOxd5S2Uu__oNF1R4UuWARJJjcJxpRBvkuy8yx_zgH_n19OR5Ew8krf_DY-lE5RFUVwLMew7iu5rJdoFO04X2TRt4OWib__3WahV5BlYr3dzYH2unLOrCr8zPO4-MXRtBOq1132LS_vgVB2M9RS66WD1RFNpG816Pcv85YmGEzoxuAu3qz88TO3W3gUD8XBdNZUN72bHrr_w64fLn1_c5srw9vr7KyxcIP1iRZzmNvsxnsbQMK-22X06p_fn_n38GAA"
+  },
+  "server_info": {
+   "kind": "ikemen-host/server-info/v1",
+   "signers": [
+    "host"
+   ],
+   "payload": "{\"v\":1,\"server_id\":\"demo-sa\",\"host\":\"volunteer.example.net\",\"game\":\"demo\",\"build\":\"DemoOnline1\",\"region\":\"sa\",\"settings_digest\":\"sha256:623b8c2134cad92c3ccf0b757db6b97748e86a8d35a804312c07cae48a4f7138\",\"modules_digest\":\"sha256:424f334acef90ec1363d724612d7e57d19fc31ad7032058fa96eebd2f8bd8441\",\"nakama_version\":\"3.41.0\",\"app_version\":\"1.0.0\",\"list_id\":\"lst_8e1d3c5b7a9f0246\",\"list_seq\":1796151600,\"creator_seen_at\":\"2026-12-01T22:00:00Z\",\"relay\":true,\"signed_at\":\"2026-12-01T22:02:00Z\"}",
+   "envelope": {
+    "format": "ikemen-host/server-info/v1",
+    "payload": "eyJ2IjoxLCJzZXJ2ZXJfaWQiOiJkZW1vLXNhIiwiaG9zdCI6InZvbHVudGVlci5leGFtcGxlLm5ldCIsImdhbWUiOiJkZW1vIiwiYnVpbGQiOiJEZW1vT25saW5lMSIsInJlZ2lvbiI6InNhIiwic2V0dGluZ3NfZGlnZXN0Ijoic2hhMjU2OjYyM2I4YzIxMzRjYWQ5MmMzY2NmMGI3NTdkYjZiOTc3NDhlODZhOGQzNWE4MDQzMTJjMDdjYWU0OGE0ZjcxMzgiLCJtb2R1bGVzX2RpZ2VzdCI6InNoYTI1Njo0MjRmMzM0YWNlZjkwZWMxMzYzZDcyNDYxMmQ3ZTU3ZDE5ZmMzMWFkNzAzMjA1OGZhOTZlZWJkMmY4YmQ4NDQxIiwibmFrYW1hX3ZlcnNpb24iOiIzLjQxLjAiLCJhcHBfdmVyc2lvbiI6IjEuMC4wIiwibGlzdF9pZCI6ImxzdF84ZTFkM2M1YjdhOWYwMjQ2IiwibGlzdF9zZXEiOjE3OTYxNTE2MDAsImNyZWF0b3Jfc2Vlbl9hdCI6IjIwMjYtMTItMDFUMjI6MDA6MDBaIiwicmVsYXkiOnRydWUsInNpZ25lZF9hdCI6IjIwMjYtMTItMDFUMjI6MDI6MDBaIn0",
+    "sigs": [
+     {
+      "k": "ed25519:C86DgekeGh9_uiT3HnTIZy61GBdlC8PVJtkyTEMaBpY",
+      "s": "HSYcviGkHkJqSd_qrGRAbB4jpZUFVelhzA9Bnp3YjO2ve2qMIJGugUw8dRodxJHN1engngKHr1lJswX-38NYCA"
+     }
+    ]
+   }
+  },
+  "server_list": {
+   "kind": "ikemen-host/server-list/v1",
+   "signers": [
+    "publishing"
+   ],
+   "payload": "{\"v\":1,\"list_id\":\"lst_8e1d3c5b7a9f0246\",\"seq\":1796151600,\"issued_at\":\"2026-12-01T19:00:00Z\",\"expires_at\":\"2026-12-31T19:00:00Z\",\"game\":\"demo\",\"title\":\"Demo Fighters Online\",\"settings\":{\"v\":1,\"game\":\"demo\",\"build\":\"DemoOnline1\",\"title\":\"Demo Fighters Online\",\"creator_name\":\"Example Creator\",\"nakama_version\":\"3.41.0\",\"modules\":{\"digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"https://creator.example.org/.well-known/ikemen/modules/9999999999999999999999999999999999999999999999999999999999999999.tar.gz\",\"sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"release\":\"v0.99.1\"},\"ranking\":{\"default\":{\"preset\":\"elo_upset_rule\",\"levels\":{\"label\":\"Power level\",\"start\":9001,\"top\":1000000000},\"titles\":[{\"name\":\"Champion\",\"top\":10,\"min_wins\":100}]}},\"ranked_rules\":{\"default\":{\"best_of\":3,\"rounds\":2,\"time\":99}},\"ranked_env\":{\"IKEMEN_RANKED_CLAIM_MINUTES\":\"15\",\"IKEMEN_RANKED_REPLAY_DAYS\":\"30\"},\"stun_servers\":[\"stun.example.org:3478\",\"stun2.example.net:19302\"],\"relay_recommended\":true},\"settings_digest\":\"sha256:623b8c2134cad92c3ccf0b757db6b97748e86a8d35a804312c07cae48a4f7138\",\"default_server\":\"demo-us-west\",\"mirrors\":[\"https://volunteer.example.net/.well-known/ikemen/servers.json\"],\"keys\":{\"next\":[],\"revoked\":[]},\"servers\":[{\"id\":\"demo-us-west\",\"name\":\"Demo Fighters Online\",\"region\":\"us-west\",\"region_label\":\"US West\",\"host\":\"creator.example.org\",\"port\":443,\"ssl\":true,\"server_key\":\"4f1e8c2a9b7d3e6f0a1c5b8d\",\"operator\":\"Example Creator\",\"host_key\":\"ed25519:B53aVqG-SqF-Vj4HVV_mxyP37avKkZe_DX9bSkSo8RA\",\"added_at\":\"2026-11-29T19:00:00Z\",\"status\":\"active\"},{\"id\":\"demo-sa\",\"name\":\"Demo Fighters Online (South America)\",\"region\":\"sa\",\"region_label\":\"South America\",\"host\":\"volunteer.example.net\",\"port\":443,\"ssl\":true,\"server_key\":\"4f1e8c2a9b7d3e6f0a1c5b8d\",\"operator\":\"Alex\",\"host_key\":\"ed25519:C86DgekeGh9_uiT3HnTIZy61GBdlC8PVJtkyTEMaBpY\",\"added_at\":\"2026-11-29T19:00:00Z\",\"status\":\"active\"}]}",
+   "envelope": {
+    "format": "ikemen-host/server-list/v1",
+    "payload": "eyJ2IjoxLCJsaXN0X2lkIjoibHN0XzhlMWQzYzViN2E5ZjAyNDYiLCJzZXEiOjE3OTYxNTE2MDAsImlzc3VlZF9hdCI6IjIwMjYtMTItMDFUMTk6MDA6MDBaIiwiZXhwaXJlc19hdCI6IjIwMjYtMTItMzFUMTk6MDA6MDBaIiwiZ2FtZSI6ImRlbW8iLCJ0aXRsZSI6IkRlbW8gRmlnaHRlcnMgT25saW5lIiwic2V0dGluZ3MiOnsidiI6MSwiZ2FtZSI6ImRlbW8iLCJidWlsZCI6IkRlbW9PbmxpbmUxIiwidGl0bGUiOiJEZW1vIEZpZ2h0ZXJzIE9ubGluZSIsImNyZWF0b3JfbmFtZSI6IkV4YW1wbGUgQ3JlYXRvciIsIm5ha2FtYV92ZXJzaW9uIjoiMy40MS4wIiwibW9kdWxlcyI6eyJkaWdlc3QiOiJzaGEyNTY6MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsInVybCI6Imh0dHBzOi8vY3JlYXRvci5leGFtcGxlLm9yZy8ud2VsbC1rbm93bi9pa2VtZW4vbW9kdWxlcy85OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5LnRhci5neiIsInNoYTI1NiI6Ijk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTkiLCJyZWxlYXNlIjoidjAuOTkuMSJ9LCJyYW5raW5nIjp7ImRlZmF1bHQiOnsicHJlc2V0IjoiZWxvX3Vwc2V0X3J1bGUiLCJsZXZlbHMiOnsibGFiZWwiOiJQb3dlciBsZXZlbCIsInN0YXJ0Ijo5MDAxLCJ0b3AiOjEwMDAwMDAwMDB9LCJ0aXRsZXMiOlt7Im5hbWUiOiJDaGFtcGlvbiIsInRvcCI6MTAsIm1pbl93aW5zIjoxMDB9XX19LCJyYW5rZWRfcnVsZXMiOnsiZGVmYXVsdCI6eyJiZXN0X29mIjozLCJyb3VuZHMiOjIsInRpbWUiOjk5fX0sInJhbmtlZF9lbnYiOnsiSUtFTUVOX1JBTktFRF9DTEFJTV9NSU5VVEVTIjoiMTUiLCJJS0VNRU5fUkFOS0VEX1JFUExBWV9EQVlTIjoiMzAifSwic3R1bl9zZXJ2ZXJzIjpbInN0dW4uZXhhbXBsZS5vcmc6MzQ3OCIsInN0dW4yLmV4YW1wbGUubmV0OjE5MzAyIl0sInJlbGF5X3JlY29tbWVuZGVkIjp0cnVlfSwic2V0dGluZ3NfZGlnZXN0Ijoic2hhMjU2OjYyM2I4YzIxMzRjYWQ5MmMzY2NmMGI3NTdkYjZiOTc3NDhlODZhOGQzNWE4MDQzMTJjMDdjYWU0OGE0ZjcxMzgiLCJkZWZhdWx0X3NlcnZlciI6ImRlbW8tdXMtd2VzdCIsIm1pcnJvcnMiOlsiaHR0cHM6Ly92b2x1bnRlZXIuZXhhbXBsZS5uZXQvLndlbGwta25vd24vaWtlbWVuL3NlcnZlcnMuanNvbiJdLCJrZXlzIjp7Im5leHQiOltdLCJyZXZva2VkIjpbXX0sInNlcnZlcnMiOlt7ImlkIjoiZGVtby11cy13ZXN0IiwibmFtZSI6IkRlbW8gRmlnaHRlcnMgT25saW5lIiwicmVnaW9uIjoidXMtd2VzdCIsInJlZ2lvbl9sYWJlbCI6IlVTIFdlc3QiLCJob3N0IjoiY3JlYXRvci5leGFtcGxlLm9yZyIsInBvcnQiOjQ0Mywic3NsIjp0cnVlLCJzZXJ2ZXJfa2V5IjoiNGYxZThjMmE5YjdkM2U2ZjBhMWM1YjhkIiwib3BlcmF0b3IiOiJFeGFtcGxlIENyZWF0b3IiLCJob3N0X2tleSI6ImVkMjU1MTk6QjUzYVZxRy1TcUYtVmo0SFZWX214eVAzN2F2S2taZV9EWDliU2tTbzhSQSIsImFkZGVkX2F0IjoiMjAyNi0xMS0yOVQxOTowMDowMFoiLCJzdGF0dXMiOiJhY3RpdmUifSx7ImlkIjoiZGVtby1zYSIsIm5hbWUiOiJEZW1vIEZpZ2h0ZXJzIE9ubGluZSAoU291dGggQW1lcmljYSkiLCJyZWdpb24iOiJzYSIsInJlZ2lvbl9sYWJlbCI6IlNvdXRoIEFtZXJpY2EiLCJob3N0Ijoidm9sdW50ZWVyLmV4YW1wbGUubmV0IiwicG9ydCI6NDQzLCJzc2wiOnRydWUsInNlcnZlcl9rZXkiOiI0ZjFlOGMyYTliN2QzZTZmMGExYzViOGQiLCJvcGVyYXRvciI6IkFsZXgiLCJob3N0X2tleSI6ImVkMjU1MTk6Qzg2RGdla2VHaDlfdWlUM0huVElaeTYxR0JkbEM4UFZKdGt5VEVNYUJwWSIsImFkZGVkX2F0IjoiMjAyNi0xMS0yOVQxOTowMDowMFoiLCJzdGF0dXMiOiJhY3RpdmUifV19",
+    "sigs": [
+     {
+      "k": "ed25519:w_3a8NlEcmYiL8Qe-_Y7CAE-kaMq5lpzexTRaNUU4Uo",
+      "s": "wz7ZeYXajd4KRpYYXH8crStO7v4Rr-f39tIHN-2PnVGP2kCvqi-U1NG6MYcT9SmLroxkGs51xLtioAAdW3QQAg"
+     }
+    ],
+    "delegation": {
+     "format": "ikemen-host/delegation/v1",
+     "payload": "eyJ2IjoxLCJsaXN0X2lkIjoibHN0XzhlMWQzYzViN2E5ZjAyNDYiLCJrZXkiOiJlZDI1NTE5OndfM2E4TmxFY21ZaUw4UWUtX1k3Q0FFLWthTXE1bHB6ZXhUUmFOVVU0VW8iLCJpc3N1ZWRfYXQiOiIyMDI2LTExLTMwVDE5OjAwOjAwWiIsImV4cGlyZXNfYXQiOiIyMDI3LTAzLTMwVDE5OjAwOjAwWiIsInNjb3BlIjpbImxpc3QiLCJpbnZpdGUiXX0",
+     "sigs": [
+      {
+       "k": "ed25519:gpQf93xUfYz_Yx5GCNqe0ZjxpWo7VZK34wcXlDt58sg",
+       "s": "dp__XYmhb-9KBcD0AFh-pKYDo9gLmZtKzImuAIM4CsYO1x_Wshw-W7dDuDd-JUSIbq85O886ZxhOpj0Y9PL6Cw"
+      }
+     ]
+    }
+   }
+  }
+ }
+}
