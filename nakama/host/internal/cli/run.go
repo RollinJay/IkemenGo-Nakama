@@ -114,6 +114,7 @@ func cmdRun(a *app, args []string) int {
 		srv.Logf("modules bundles: %v", err)
 	}
 	srv.EnsureJobs()
+	go srv.Watch(ctx)
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	go hs.Serve(ln)

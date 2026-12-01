@@ -536,7 +536,9 @@ func (s *Server) setAutostart(enable bool, r *StepResult) {
 			return
 		}
 		if runtime.GOOS == "linux" {
-			if err := s.cfg.OS.EnableLinger(); err != nil {
+			if on, err := s.cfg.OS.LingerEnabled(); err == nil && on {
+				r.add("linger", "Runs without a login", levelOK, "")
+			} else if err := s.cfg.OS.EnableLinger(); err != nil {
 				r.add("linger", "Runs without a login", levelWarn, "To keep the server running when you are logged out, run: loginctl enable-linger $USER")
 			} else {
 				r.add("linger", "Runs without a login", levelOK, "")

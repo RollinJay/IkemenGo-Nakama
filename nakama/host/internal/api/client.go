@@ -185,7 +185,10 @@ func decodeAnswer(resp *http.Response, out any) error {
 	if out == nil || len(b) == 0 {
 		return nil
 	}
-	return json.Unmarshal(b, out)
+	// Numbers inside untyped values stay exact (a list seq is a large integer).
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(out)
 }
 
 // Events streams the supervisor's server-sent events (GET /api/events) to f until ctx ends or

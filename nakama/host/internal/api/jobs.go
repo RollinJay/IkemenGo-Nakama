@@ -62,6 +62,40 @@ func (s *Server) addJob(key string, j supervisor.Job) {
 	s.cfg.Sup.AddJob(j)
 }
 
+// Watch follows the supervisor's status events until ctx ends: each time a server's Nakama
+// starts running, its signed info.json is written at once (InfoJob alone would wait for its
+// next minute tick, and a creator's approval check may come sooner). The program runs it next
+// to the supervisor.
+func (s *Server) Watch(ctx context.Context) {
+	if !s.cfg.Live || s.cfg.Sup == nil {
+		return
+	}
+	ch, stop := s.cfg.Sup.Subscribe()
+	defer stop()
+	running := map[string]bool{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if ev.Type != supervisor.EventStatus || ev.Status == nil || ev.Status.ID == "" {
+				continue
+			}
+			id := ev.Status.ID
+			now := ev.Status.Components[supervisor.Nakama] == supervisor.Running
+			if now && !running[id] {
+				if _, err := publicinfo.WriteInfo(s.st, id); err != nil {
+					s.logf("info %s: %v", id, err)
+				}
+			}
+			running[id] = now
+		}
+	}
+}
+
 // lazyProber builds its client at each check, so a client that depends on files written later
 // (a test CA in test mode) sees them.
 type lazyProber struct{ s *Server }

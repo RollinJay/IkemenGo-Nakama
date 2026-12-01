@@ -108,6 +108,7 @@ func (s *Server) stepServer(ctx context.Context, ws *WizardState, _ Secrets) (St
 			}
 		}
 	}
+	r.add("server", "Your server", levelOK, fmt.Sprintf("%s: %s, region %s (%s), run by %s", a.ServerID, a.ServerName, a.Region, a.RegionLabel, a.Operator))
 	r.Data = map[string]any{"server_id": a.ServerID, "region": a.Region, "region_label": a.RegionLabel, "server_name": a.ServerName}
 	return r.finish(), nil
 }
