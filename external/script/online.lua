@@ -850,6 +850,26 @@ function online.f_firstLines(text, n)
 	return table.concat(lines, '\n')
 end
 
+-- Where the late result goes on the menu with the online items, and how
+-- many lines it may use: the screenpack's connecting.late.offset and
+-- connecting.late.lines, or, when they are 0, the connecting text's x at 86%
+-- of the screen height and online.menuLateLines.
+function online.f_lateLinePlace(c, lc)
+	local x, y = c.offset[1], math.floor(lc[2] * 0.86)
+	local n = online.menuLateLines
+	local late = type(c.late) == 'table' and c.late or {}
+	local o = type(late.offset) == 'table' and late.offset or {}
+	local ox, oy = tonumber(o[1]) or 0, tonumber(o[2]) or 0
+	if ox ~= 0 or oy ~= 0 then
+		x, y = ox, oy
+	end
+	local lines = tonumber(late.lines) or 0
+	if lines > 0 then
+		n = math.floor(lines)
+	end
+	return x, y, n
+end
+
 -- The line of a late result on the menu with the online items.
 local onlineItems = {onlinematch = true, onlineranked = true, onlinelobby = true, onlinerankings = true}
 hook.add('main.f_menuCommonDraw', 'online', function(t)
@@ -869,10 +889,11 @@ hook.add('main.f_menuCommonDraw', 'online', function(t)
 	end
 	local c = motif.title_info.connecting
 	local lc = (motif.info and motif.info.localcoord) or {320, 240}
-	text = online.f_firstLines(text, online.menuLateLines)
+	local x, y, n = online.f_lateLinePlace(c, lc)
+	text = online.f_firstLines(text, n)
 	textImgReset(c.TextSpriteData)
 	textImgSetText(c.TextSpriteData, text)
-	textImgSetPos(c.TextSpriteData, c.offset[1], math.floor(lc[2] * 0.86))
+	textImgSetPos(c.TextSpriteData, x, y)
 	textImgDraw(c.TextSpriteData)
 	textImgReset(c.TextSpriteData)
 end)
