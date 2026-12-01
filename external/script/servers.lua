@@ -231,15 +231,20 @@ local function ask(text)
 end
 
 -- The text of the first-run question. A player who already has an
--- account on their server (sl.sticky) is told that they stay there.
+-- account on their automatic choice (sl.sticky and sl.auto) is told that
+-- they stay there, and BACK keeps them there too. A manual choice is not
+-- kept by a yes (the automatic choice picks again), so it gets the plain
+-- question.
 function servers.f_askAutoText(sl)
 	local title = sl.title ~= nil and sl.title ~= '' and sl.title or 'This game'
 	local text = fmt(servers.text.ask_auto, title)
-	if sl.sticky and servers.text.ask_auto_stay ~= nil and servers.text.ask_auto_stay ~= '' then
-		local name = sl.selected_name ~= nil and sl.selected_name ~= '' and sl.selected_name or defaultName(sl)
+	local backName = defaultName(sl)
+	if sl.sticky and sl.auto ~= false and servers.text.ask_auto_stay ~= nil and servers.text.ask_auto_stay ~= '' then
+		local name = sl.selected_name ~= nil and sl.selected_name ~= '' and sl.selected_name or backName
 		text = text .. ' ' .. fmt(servers.text.ask_auto_stay, name)
+		backName = name
 	end
-	return servers.f_wrap(text, servers.messageWidth) .. '\n\n' .. fmt(servers.text.ask_auto_keys, defaultName(sl))
+	return servers.f_wrap(text, servers.messageWidth) .. '\n\n' .. fmt(servers.text.ask_auto_keys, backName)
 end
 
 -- The first-run question of the automatic choice (online.lua asks it

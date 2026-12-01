@@ -1406,6 +1406,50 @@ func TestServerListExistingAccountCheckRetried(t *testing.T) {
 	}
 }
 
+// A closer check left due by a run whose pings all failed is not made by
+// the next run's start-up refresh (its notice would be lost when the
+// player quits before going online), but by serverReady, just before the
+// notice is shown.
+func TestServerListExistingAccountCheckNextRun(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	slShortTimes(t, serverListTimeout, time.Second, time.Second)
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "a": 150 * time.Millisecond, "b": 0})
+	for _, ps := range g.pings {
+		ps.status.Store(http.StatusServiceUnavailable)
+	}
+	slExistingPlayer(t, g.slGame)
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	slWaitReady(t, d)
+	if c := g.savedChoice(t); c.CloserCheck != closerCheckDue {
+		t.Fatalf("choice %+v", c)
+	}
+	for _, ps := range g.pings {
+		ps.status.Store(0)
+	}
+
+	d2 := g.open(t)
+	hits := g.pingHits()
+	d2.refresh(context.Background(), true, false, true)
+	if g.pingHits() != hits || d2.view().Notice != "" {
+		t.Fatalf("the start-up refresh pinged (%d) or set notice %q", g.pingHits()-hits, d2.view().Notice)
+	}
+	if c := g.savedChoice(t); c.CloserCheck != closerCheckDue {
+		t.Fatalf("choice %+v", c)
+	}
+	if d2.ready() {
+		t.Fatal("serverReady does not run the due check")
+	}
+	slWaitReady(t, d2)
+	v := d2.view()
+	if v.NoticeID != 1 || !strings.Contains(v.Notice, "Demo B") || v.Selected != "home" || !v.Sticky {
+		t.Fatalf("view %+v", v)
+	}
+	if c := g.savedChoice(t); c.CloserCheck != closerCheckDone {
+		t.Fatalf("choice %+v", c)
+	}
+}
+
 // A new player (no device id) is unchanged: the question, then a pick of
 // the nearest, and no closer notice.
 func TestServerListNewPlayerPicks(t *testing.T) {
@@ -1807,10 +1851,17 @@ func TestServersLuaHelpers(t *testing.T) {
 		assert(q:find('Demo Fighters Online has servers in several', 1, true) == 1, q)
 		assert(q:find('You stay on', 1, true) == nil, q)
 		assert(q:find('\n\nCONFIRM: FIND THE NEAREST\nBACK: ALWAYS USE Demo', 1, true) ~= nil, q)
-		sl.sticky = true
+		-- A manual choice that signed in is not kept by a yes: no stay text.
+		sl.sticky, sl.auto = true, false
+		q = servers.f_askAutoText(sl)
+		assert(q:find('You stay on', 1, true) == nil, q)
+		assert(q:sub(-#'BACK: ALWAYS USE Demo') == 'BACK: ALWAYS USE Demo', q)
+		sl.auto = true
 		q = servers.f_askAutoText(sl)
 		local flat = q:gsub('\n', ' ')
 		assert(flat:find('You stay on Demo SA. The game only tells you when another server is closer.', 1, true) ~= nil, q)
+		-- BACK keeps them on their server too.
+		assert(q:sub(-#'BACK: ALWAYS USE Demo SA') == 'BACK: ALWAYS USE Demo SA', q)
 		local all = q .. '\n'
 		for line in all:gmatch('([^\n]*)\n') do
 			assert(#line <= servers.messageWidth, line)

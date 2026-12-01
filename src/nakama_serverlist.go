@@ -1110,10 +1110,14 @@ func (d *serverDirectory) stateLocked() string {
 }
 
 // refresh is one background run: the list download when fetch (and due,
-// or force), then the pings when ping, or when an automatic pick or the
-// closer check is due; pings run only with a directory and once the player
-// allowed them. A due pick is made from those pings; otherwise the
-// closer-server count moves and a due closer check runs.
+// or force), then the pings when ping, or when an automatic pick is due;
+// pings run only with a directory and once the player allowed them. A due
+// pick is made from those pings; otherwise the closer-server count moves
+// and a due closer check runs. A due closer check alone does not make the
+// start-up refresh ping: its notice would wait in memory until the player
+// goes online, and be lost when they quit first. serverReady runs it, just
+// before the notice can be shown, or the server menu's pings (whose notes
+// show it).
 // When a pick already runs (serverReady started it), the refresh leaves
 // the pick and its pings to it.
 func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) {
@@ -1136,8 +1140,7 @@ func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) 
 	if needPick && !ownPick {
 		ping = false
 	}
-	checkDue := !needPick && d.closerCheckDueLocked(cands)
-	doPing := (ping || ownPick || checkDue) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
+	doPing := (ping || ownPick) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
 	if doPing {
 		d.pinging = !ownPick
 		d.picking = d.picking || ownPick
