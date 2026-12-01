@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/safehttp"
-	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store/hostproto"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 // DefaultRepo is the fork whose releases ikemen-host downloads.

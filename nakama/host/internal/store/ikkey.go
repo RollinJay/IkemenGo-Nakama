@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/scrypt"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
-	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store/hostproto"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 // Kinds of encrypted key files (.ikkey, §3.10).

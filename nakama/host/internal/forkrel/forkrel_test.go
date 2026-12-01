@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store/hostproto"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 const testCommit = "0123456789abcdef0123456789abcdef01234567"

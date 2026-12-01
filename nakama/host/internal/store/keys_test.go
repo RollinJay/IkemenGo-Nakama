@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
-	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store/hostproto"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 // fastScrypt lowers the scrypt cost for tests that are not about the KDF itself.
@@ -72,7 +72,10 @@ func TestIkkeyErrors(t *testing.T) {
 		b, _ := json.Marshal(m)
 		return b
 	}
-	other, _ := hostproto.Sign(hostproto.KindReply, []byte("x"), mustKey(t))
+	other, err := hostproto.Sign(hostproto.KindReply, []byte(`{}`), mustKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		file []byte
