@@ -116,7 +116,7 @@ The integration test (`internal/itest`, build tag `hostitest`, `IKEMEN_HOST_ITES
 ## CI
 
 - `checks.yml`, job `host`: gofmt, vet, `go test ./nakama/...` plain and in test mode, and vet plus build for the six OS/arch pairs.
-- `host-smoke.yml` (on demand, weekly, and on pull requests touching the host, its packages or the modules): on ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15 and macos-15-intel, the unit tests, `TestRealDownloads`, `TestLiveServer` and the OS readers; on Windows also the live test in a data folder with a non-ASCII name (recorded, not required) and the real Task Scheduler and Run-key tests; on macOS the real wake lock and loading the LaunchAgent plist under a scratch label; on Linux amd64 the race detector.
+- `host-smoke.yml` (on demand, weekly, and on pull requests touching the host, its packages or the modules): on ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15 and macos-15-intel, the unit tests (with `src/portmap`), `TestRealDownloads`, `TestLiveServer` and the OS readers; on Windows also the check that every VC++ runtime DLL the real PostgreSQL imports is one the zips ship, the live test in a data folder with a non-ASCII name (recorded, not required) and the real Task Scheduler and Run-key tests; on macOS the real wake lock and loading the LaunchAgent plist under a scratch label; on Linux amd64 the race detector.
 - `releases.yml`, jobs `hostapp-vcruntime` and `hostapp`: the release files above, uploaded as the `release-hostapp` artifact so that `SHA256SUMS.txt` covers them; then the release job signs `SHA256SUMS.txt`.
 
 ## Release signing
