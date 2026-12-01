@@ -128,7 +128,8 @@ type NakamaMatchmakerMatched struct {
 
 // SessionMode is the mode of the session the matchmaker made: the first
 // ticket's mode, except that two ranked tickets that differ in mode, game,
-// build or set length get an unranked session, as the server decides
+// build, set length or ranked generation (ranked_gen, which only a server
+// with ikemen_match_rules.lua sets) get an unranked session, as the server decides
 // (nakama/modules/ikemen_matchmaker.lua, matchmaker_matched). Such a pair
 // can meet when the server checks only one ticket's query against the other
 // (Nakama's matchmaker.rev_precision, false by default).
@@ -156,7 +157,7 @@ func (m *NakamaMatchmakerMatched) SessionMode() string {
 	if len(m.Users) != 2 {
 		return "unranked"
 	}
-	for _, key := range []string{"mode", "game", "build", "ranked_best_of"} {
+	for _, key := range []string{"mode", "game", "build", "ranked_best_of", "ranked_gen"} {
 		if prop(m.Users[0], key) != prop(m.Users[1], key) {
 			return "unranked"
 		}
@@ -172,6 +173,16 @@ type NakamaPairing struct {
 	MatchID    string
 	PeerUserID string
 	Host       bool
+	// Rules are a quick match's rules, from the two matched tickets
+	// (quickMatchRulesOf): nil for a ranked session and a lobby pairing.
+	Rules *NetplayMatchRules
+	// PeerRank holds the rank_* properties the server wrote into the other
+	// player's ranked ticket (rank_name, rank_level, rank_label,
+	// rank_title, rank_tier, rank_step; nakama/modules/ikemen_matchmaker.lua)
+	// for the screen that shows the opponent once found: nil when the
+	// ticket has none (an unranked search, a lobby pairing, an older
+	// server).
+	PeerRank map[string]any
 }
 
 type NakamaMatchData struct {
@@ -199,6 +210,27 @@ type NakamaMatchmakerRequest struct {
 	RankedBestOf               int
 	RankedSwitchSides          bool
 	RankedWinnerKeepsSelection bool
+	// QuickMatchRules are the player's casual rules for an unranked search
+	// (netplay_quickmatch.go); a rule not set is Any. Ranked tickets carry
+	// the server's rules instead.
+	QuickMatchRules NetplayMatchRules
+	// RankedScope is whom a ranked search may be paired with: "near"
+	// (players near this player's level, the server's window) or "open"
+	// (any ranked player). Empty sends none: the server then uses EloRange,
+	// as for an older game (nakama/modules/ikemen_matchmaker.lua).
+	RankedScope string
+}
+
+// normalizeRankedScope is scope as a ticket carries it: "open", "near", or
+// "" (none) for anything else.
+func normalizeRankedScope(scope string) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "open":
+		return "open"
+	case "near":
+		return "near"
+	}
+	return ""
 }
 
 type NakamaLobbyConfig struct {
@@ -898,13 +930,34 @@ func matchmakerPairing(m *NakamaMatchmakerMatched) *NakamaPairing {
 		return nil
 	}
 	selfSession := m.Self.Presence.SessionID
-	pairing := &NakamaPairing{MatchID: m.MatchID, Host: m.Users[0].Presence.SessionID == selfSession}
+	pairing := &NakamaPairing{MatchID: m.MatchID, Host: m.Users[0].Presence.SessionID == selfSession, Rules: quickMatchRulesOf(m)}
 	for _, u := range m.Users {
 		if u.Presence.SessionID != selfSession {
 			pairing.PeerUserID = u.Presence.UserID
+			pairing.PeerRank = rankProperties(u)
 		}
 	}
 	return pairing
+}
+
+// rankProperties returns the rank_* properties of a matched user's ticket,
+// or nil when it has none.
+func rankProperties(u NakamaMatchUser) map[string]any {
+	var out map[string]any
+	props := u.Properties
+	if props == nil {
+		u.mergeProperties()
+		props = u.Properties
+	}
+	for k, v := range props {
+		if strings.HasPrefix(k, "rank_") {
+			if out == nil {
+				out = map[string]any{}
+			}
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // ReplayBuffer returns the buffer of the latest replay stream received.
@@ -1147,6 +1200,31 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 		}
 	}
 	sort.Strings(queryParts)
+	// This game applies the server's ranked match rules (netplay_rules.go).
+	// Not in the query: a server with ikemen_match_rules.lua pairs ranked
+	// tickets by it (ranked_gen), an older one ignores it.
+	stringsProps["ranked_client"] = rankedClientGeneration
+	if scope := normalizeRankedScope(req.RankedScope); req.Mode == "ranked" && scope != "" {
+		// The matching scope; not in the query (the server's hook makes the
+		// Elo window from it). elo_range stays as it is: an older server,
+		// which ignores elo_scope, uses it.
+		stringsProps["elo_scope"] = scope
+	}
+	if req.Mode != "ranked" {
+		// The player's quick match rules (netplay_quickmatch.go); qm_client
+		// says this game plays by them, and is in the query only of a
+		// ticket with rules, which qm_rules marks (a server with
+		// ikemen_matchmaker.lua keeps older games away from it).
+		stringsProps["qm_client"] = quickMatchClientVersion
+		props, query := quickMatchTicket(req.QuickMatchRules)
+		for key, value := range props {
+			numericProps[key] = value
+		}
+		if len(props) > 0 {
+			stringsProps["qm_rules"] = quickMatchClientVersion
+		}
+		queryParts = append(queryParts, query...)
+	}
 	if err := n.sendEnvelope("matchmaker_add", map[string]any{
 		"query":              strings.Join(queryParts, " "),
 		"min_count":          req.MinCount,
@@ -1167,7 +1245,20 @@ func (n *NakamaClient) CancelMatchmaking() error {
 	if ticket == "" {
 		return nil
 	}
-	return n.sendEnvelope("matchmaker_remove", map[string]any{"ticket": ticket})
+	if err := n.sendEnvelope("matchmaker_remove", map[string]any{"ticket": ticket}); err != nil {
+		return err
+	}
+	// Nakama answers a matchmaker_remove with an empty envelope, not with
+	// the matchmaker_remove the reader clears the ticket on. Kept, the ticket
+	// was removed again by every later cancel (online.f_leave runs one before
+	// each search), and the server's "Matchmaker ticket not found" arrived
+	// during the next search, which then stopped at once.
+	n.mu.Lock()
+	if n.ticket == ticket {
+		n.ticket = ""
+	}
+	n.mu.Unlock()
+	return nil
 }
 
 func (n *NakamaClient) JoinMatch(matchID, token string) error {
@@ -1464,6 +1555,49 @@ func (n *NakamaClient) GetRating(ctx context.Context, game string) ([]byte, erro
 		game = n.cfg.Game
 	}
 	return n.CallRPC(ctx, "ikemen_get_rating", map[string]string{"game": game})
+}
+
+// NakamaLeaderboardRequest is the payload of ikemen_leaderboard: a page of
+// the game's leaderboard, highest rating first (nakama/README.md,
+// Leaderboards). Limit is 1 to 100; Cursor the cursor of the previous page,
+// "" for the first.
+type NakamaLeaderboardRequest struct {
+	Game   string `json:"game"`
+	Limit  int    `json:"limit"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// leaderboardRequest is the request for a page of game's leaderboard (the
+// profile's game when empty), with limit clamped to what the server takes.
+func (n *NakamaClient) leaderboardRequest(game string, limit int, cursor string) NakamaLeaderboardRequest {
+	if game == "" {
+		game = n.cfg.Game
+	}
+	if limit < 1 {
+		limit = 10
+	} else if limit > 100 {
+		limit = 100
+	}
+	return NakamaLeaderboardRequest{Game: game, Limit: limit, Cursor: cursor}
+}
+
+// GetLeaderboard asks for a page of the game's leaderboard: {label, records,
+// cursor, mine}, each record {rank, user_id, name, level, level_text, wins,
+// losses, title}, with tier, tier_key, tier_index and division in a game
+// with tiers.
+func (n *NakamaClient) GetLeaderboard(ctx context.Context, game string, limit int, cursor string) ([]byte, error) {
+	return n.CallRPC(ctx, "ikemen_leaderboard", n.leaderboardRequest(game, limit, cursor))
+}
+
+// GetRankingInfo asks how ranking works in the game (the profile's game
+// when empty): ikemen_ranking_info's {system, system_name, rank_by, label,
+// placement, levels, tiers, titles, matching} (nakama/README.md). A server
+// without that RPC (older modules) answers with an error.
+func (n *NakamaClient) GetRankingInfo(ctx context.Context, game string) ([]byte, error) {
+	if game == "" {
+		game = n.cfg.Game
+	}
+	return n.CallRPC(ctx, "ikemen_ranking_info", map[string]string{"game": game})
 }
 
 func (n *NakamaClient) ListMatches(ctx context.Context, authoritative bool, query, label string, minSize, maxSize, limit int) ([]map[string]any, error) {

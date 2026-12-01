@@ -71,7 +71,20 @@ type IkemenServerConfig struct {
 	RankedBestOf         int    `json:"ranked_best_of"`
 	RankedSwitchSides    bool   `json:"ranked_switch_sides"`
 	WinnerKeepsSelection bool   `json:"winner_keeps_selection"`
-	LobbyMaxGames        int    `json:"lobby_max_games"`
+	// The rules of ranked matches (rounds, time, life, game_speed,
+	// max_draw_games, auto_guard, guard_break, dizzy, red_life; each
+	// optional, the modules' default when left out). With the three set
+	// rules above they are the server's ranked rules, which -server hands
+	// the modules as IKEMEN_RANKED_RULES (rankedRulesEnv): players' own
+	// options never change ranked play.
+	RankedRules NetplayMatchRules `json:"ranked_rules"`
+	// The ranking settings (nakama/modules/ikemen_ranking.lua): one entry,
+	// such as {"preset": "elo_upset_rule"}, which applies to every game,
+	// or a whole value, {"default": entry, "games": {...}}. -server hands
+	// them to the modules as IKEMEN_RANKING (rankingEnv). Unset: the
+	// modules' built-in settings, classic Elo.
+	Ranking       json.RawMessage `json:"ranking,omitempty"`
+	LobbyMaxGames int             `json:"lobby_max_games"`
 }
 
 // serverSecrets are the profile's secrets, with Nakama's own default for
@@ -149,6 +162,7 @@ func normalizeServerConfig(c IkemenServerConfig) IkemenServerConfig {
 	if c.RankedBestOf < 1 {
 		c.RankedBestOf = 1
 	}
+	c.RankedRules = c.RankedRules.clamped()
 	if c.LobbyMaxGames <= 0 {
 		c.LobbyMaxGames = 3
 	}
@@ -359,6 +373,19 @@ func promptInt(in *bufio.Reader, out io.Writer, label string, def int) (int, err
 	return n, nil
 }
 
+// promptOptionalInt asks for a number of which 0 means "not set" (nil).
+func promptOptionalInt(in *bufio.Reader, out io.Writer, label string, def *int) (*int, error) {
+	d := 0
+	if def != nil {
+		d = *def
+	}
+	n, err := promptInt(in, out, label, d)
+	if err != nil || n == 0 {
+		return nil, err
+	}
+	return &n, nil
+}
+
 func runServerWizard(in io.Reader, out io.Writer, path string) error {
 	reader := bufio.NewReader(in)
 	resolved := resolveServerPath(path)
@@ -450,6 +477,21 @@ func runServerWizard(in io.Reader, out io.Writer, path string) error {
 		return err
 	}
 	if cfg.WinnerKeepsSelection, err = promptBool(reader, out, "Winner keeps character/team", cfg.WinnerKeepsSelection); err != nil {
+		return err
+	}
+	if cfg.RankedRules.Rounds, err = promptOptionalInt(reader, out, "Ranked rounds to win a match (0: 2, the default)", cfg.RankedRules.Rounds); err != nil {
+		return err
+	}
+	if cfg.RankedRules.Time, err = promptOptionalInt(reader, out, "Ranked round time (-1: none, 0: 99, the default)", cfg.RankedRules.Time); err != nil {
+		return err
+	}
+	if cfg.Ranking, err = promptRankingPreset(reader, out, cfg.Ranking); err != nil {
+		return err
+	}
+	if cfg.Ranking, err = promptRankingTiers(reader, out, cfg.Ranking); err != nil {
+		return err
+	}
+	if cfg.Ranking, err = promptRankingLevels(reader, out, cfg.Ranking); err != nil {
 		return err
 	}
 	if cfg.DefaultLobbyMode, err = promptLine(reader, out, "Default lobby mode", cfg.DefaultLobbyMode); err != nil {
@@ -572,19 +614,286 @@ func nakamaDatabaseYAML(dsn string) []byte {
 
 // nakamaServerYAML is the settings file -server hands Nakama first: the
 // profile's secrets, which stay off Nakama's command line (other programs on
-// the computer can read it), the console's address and user, and the
-// modules' folder.
+// the computer can read it), the console's address and user, the modules'
+// folder, the ranked rules (runtime.env IKEMEN_RANKED_RULES) and, when the
+// profile has them, the ranking settings (IKEMEN_RANKING). Nakama merges the
+// runtime.env lists of all its settings files, so the host's own file can
+// add other values.
 func nakamaServerYAML(c IkemenServerConfig, modules string) []byte {
 	var b strings.Builder
 	b.WriteString("# Nakama's settings from an IKEMEN GO server profile, written by Ikemen_GO -server\n")
 	b.WriteString("# each time it starts Nakama: change the profile, not this file.\n")
 	fmt.Fprintf(&b, "runtime:\n  path: %s\n  http_key: %s\n", yamlQuote(modules), yamlQuote(c.HTTPKey))
+	fmt.Fprintf(&b, "  env:\n    - %s\n", yamlQuote("IKEMEN_RANKED_RULES="+rankedRulesEnv(c)))
+	if env := rankingEnv(c); env != "" {
+		fmt.Fprintf(&b, "    - %s\n", yamlQuote("IKEMEN_RANKING="+env))
+	}
 	fmt.Fprintf(&b, "session:\n  encryption_key: %s\n  refresh_encryption_key: %s\n", yamlQuote(c.SessionKey), yamlQuote(c.RefreshKey))
 	fmt.Fprintf(&b, "mfa:\n  storage_encryption_key: %s\n", yamlQuote(c.MFAKey))
 	fmt.Fprintf(&b, "console:\n  address: %s\n  username: %s\n  password: %s\n  signing_key: %s\n",
 		yamlQuote(nakamaListenAddress(c.ConsoleAddress)), yamlQuote(c.ConsoleUser), yamlQuote(c.ConsolePassword), yamlQuote(c.ConsoleSigningKey))
 	fmt.Fprintf(&b, "  mfa:\n    storage_encryption_key: %s\n", yamlQuote(c.MFAKey))
 	return []byte(b.String())
+}
+
+// rankedRulesEnv is the profile's ranked rules as the modules read them
+// (IKEMEN_RANKED_RULES, nakama/modules/ikemen_match_rules.lua): the rules of
+// every game of the server.
+func rankedRulesEnv(c IkemenServerConfig) string {
+	entry := c.RankedRules.clamped().fields()
+	entry["best_of"] = normalizeRankedBestOf(c.RankedBestOf)
+	entry["switch_sides"] = c.RankedSwitchSides
+	entry["winner_keeps_selection"] = c.WinnerKeepsSelection
+	b, _ := json.Marshal(map[string]any{"default": entry})
+	return string(b)
+}
+
+// rankingEnv is the profile's ranking settings as the modules read them
+// (IKEMEN_RANKING, nakama/modules/ikemen_ranking.lua): ranking as it is
+// when it has default or games, else ranking as the default entry;
+// compact JSON. "" when the profile has none (the modules' built-in
+// settings, unless the host's own Nakama settings set IKEMEN_RANKING).
+func rankingEnv(c IkemenServerConfig) string {
+	return rankingEnvFromJSON(c.Ranking)
+}
+
+// rankingPresets are the presets of ikemen_ranking.lua the wizard offers.
+var rankingPresets = []string{"classic_elo", "elo_upset_rule", "glicko2", "ladder_points"}
+
+// rankingPreset is the preset a profile's ranking names for every game
+// (the entry's, or the default's), "" when none.
+func rankingPreset(raw json.RawMessage) string {
+	var v struct {
+		Preset  string `json:"preset"`
+		Default struct {
+			Preset string `json:"preset"`
+		} `json:"default"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	if v.Preset != "" {
+		return v.Preset
+	}
+	return v.Default.Preset
+}
+
+// withRankingPreset is ranking with its preset for every game set to preset
+// (in the entry, or in the default of a whole value), its other fields
+// kept.
+func withRankingPreset(raw json.RawMessage, preset string) (json.RawMessage, error) {
+	var obj map[string]any
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("ranking is not a JSON object: %w", err)
+		}
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	if rankingIsWhole(obj) {
+		def, _ := obj["default"].(map[string]any)
+		if def == nil {
+			def = map[string]any{}
+		}
+		def["preset"] = preset
+		obj["default"] = def
+	} else {
+		obj["preset"] = preset
+	}
+	return json.Marshal(obj)
+}
+
+// promptRankingPreset asks for the ranking preset of every game; Enter keeps
+// the profile's ranking as it is.
+func promptRankingPreset(in *bufio.Reader, out io.Writer, raw json.RawMessage) (json.RawMessage, error) {
+	current := rankingPreset(raw)
+	shown := current
+	if shown == "" {
+		shown = "classic_elo"
+	}
+	for {
+		answer, err := promptLine(in, out, "Ranking preset ("+strings.Join(rankingPresets, ", ")+"; the upset rule: the favourite loses at most a regular loss, and ratings slowly rise; glicko2: new players move fast, 5 placement sets, repeat opponents count less; ladder_points: ranked by points, 20 a win and 10 a loss, metal tiers, matched by a hidden Elo)", shown)
+		if err != nil {
+			return raw, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == shown {
+			return raw, nil
+		}
+		for _, p := range rankingPresets {
+			if answer == p {
+				return withRankingPreset(raw, p)
+			}
+		}
+		fmt.Fprintf(out, "  %q is not a preset: %s\n", answer, strings.Join(rankingPresets, ", "))
+	}
+}
+
+// rankingDefaultEntry is the entry for every game of a profile's ranking:
+// the entry itself, or the default of a whole value (made when missing).
+// obj is the whole ranking, to marshal back once entry is changed.
+func rankingDefaultEntry(raw json.RawMessage) (obj, entry map[string]any, err error) {
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, nil, fmt.Errorf("ranking is not a JSON object: %w", err)
+		}
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	if !rankingIsWhole(obj) {
+		return obj, obj, nil
+	}
+	entry, _ = obj["default"].(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
+		obj["default"] = entry
+	}
+	return obj, entry, nil
+}
+
+// rankingTiersChoice is what the wizard calls an entry's tiers: none,
+// metals (the metals tier preset, or metals_points for a game ranked by
+// points), or custom (tiers of the profile's own). preset is the entry's
+// preset.
+func rankingTiersChoice(entry map[string]any, preset string) string {
+	switch t := entry["tiers"].(type) {
+	case nil:
+		if preset == "ladder_points" {
+			return "metals"
+		}
+		return "none"
+	case bool:
+		return "none"
+	case map[string]any:
+		if p, _ := t["preset"].(string); (p == "metals" || p == "metals_points") && len(t) == 1 {
+			return "metals"
+		}
+		return "custom"
+	}
+	return "custom"
+}
+
+// promptRankingTiers asks whether every game has tiers: none, or the metal
+// tiers (Bronze to Master, or under ladder_points the preset's
+// metals_points); Enter keeps the profile's, custom ones included.
+func promptRankingTiers(in *bufio.Reader, out io.Writer, raw json.RawMessage) (json.RawMessage, error) {
+	obj, entry, err := rankingDefaultEntry(raw)
+	if err != nil {
+		return raw, err
+	}
+	preset := rankingPreset(raw)
+	byPoints := preset == "ladder_points" || entry["rank_by"] == "points"
+	current := rankingTiersChoice(entry, preset)
+	choices := "none, metals"
+	if current == "custom" {
+		choices += ", custom: the profile's own"
+	}
+	for {
+		answer, err := promptLine(in, out, "Ranking tiers ("+choices+"; metals: Bronze, Silver, Gold, Platinum, Diamond and Master with divisions, by points under ladder_points)", current)
+		if err != nil {
+			return raw, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == current {
+			return raw, nil
+		}
+		switch answer {
+		case "none":
+			if preset == "ladder_points" {
+				entry["tiers"] = false
+			} else {
+				delete(entry, "tiers")
+			}
+		case "metals":
+			switch {
+			case preset == "ladder_points":
+				delete(entry, "tiers")
+			case byPoints:
+				entry["tiers"] = map[string]any{"preset": "metals_points"}
+			default:
+				entry["tiers"] = map[string]any{"preset": "metals"}
+			}
+		default:
+			fmt.Fprintf(out, "  %q is not one of: %s\n", answer, choices)
+			continue
+		}
+		return json.Marshal(obj)
+	}
+}
+
+// promptRankingLevels asks for the levels players see: the label, and the
+// level of a new player with the level 1000 rating points above it (start
+// and top, "9001 1e9"; none: the plain ratings). Enter keeps each.
+func promptRankingLevels(in *bufio.Reader, out io.Writer, raw json.RawMessage) (json.RawMessage, error) {
+	obj, entry, err := rankingDefaultEntry(raw)
+	if err != nil {
+		return raw, err
+	}
+	lv, _ := entry["levels"].(map[string]any)
+	if lv == nil {
+		lv = map[string]any{}
+	}
+	changed := false
+	label, _ := lv["label"].(string)
+	shownLabel := label
+	if shownLabel == "" {
+		shownLabel = "Rating"
+		if rankingPreset(raw) == "ladder_points" {
+			shownLabel = "LP"
+		}
+	}
+	answer, err := promptLine(in, out, "Level label (what players see next to their level, such as Power level)", shownLabel)
+	if err != nil {
+		return raw, err
+	}
+	if answer = strings.TrimSpace(answer); answer != shownLabel && answer != "" {
+		lv["label"] = answer
+		changed = true
+	}
+	shownRange := "none"
+	start, okStart := lv["start"].(float64)
+	top, okTop := lv["top"].(float64)
+	if okStart && okTop {
+		shownRange = strconv.FormatFloat(start, 'g', -1, 64) + " " + strconv.FormatFloat(top, 'g', -1, 64)
+	}
+	for {
+		answer, err := promptLine(in, out, "Level of a new player and level at 1000 rating points more, such as 9001 1e9 (none: levels are the ratings)", shownRange)
+		if err != nil {
+			return raw, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == shownRange {
+			break
+		}
+		if answer == "none" {
+			delete(lv, "start")
+			delete(lv, "top")
+			changed = true
+			break
+		}
+		parts := strings.Fields(answer)
+		if len(parts) == 2 {
+			a, errA := strconv.ParseFloat(parts[0], 64)
+			b, errB := strconv.ParseFloat(parts[1], 64)
+			if errA == nil && errB == nil && a >= 1 && b > a && b <= 9e15 {
+				lv["start"], lv["top"] = a, b
+				changed = true
+				break
+			}
+		}
+		fmt.Fprintln(out, "  give two numbers, the start at least 1 and the top above it (at most 9e15), or none")
+	}
+	if !changed {
+		return raw, nil
+	}
+	if len(lv) == 0 {
+		delete(entry, "levels")
+	} else {
+		entry["levels"] = lv
+	}
+	return json.Marshal(obj)
 }
 
 // yamlQuote quotes s for a YAML file. A JSON string is a YAML double-quoted
@@ -673,13 +982,14 @@ func redactDatabaseAddress(address string) string {
 
 // printableNakamaArgs are Nakama's arguments for the line -server prints,
 // without the secrets that extra_args may set, a database's password among
-// them.
+// them. The server key is hidden too: games carry it, but a log or a
+// screenshot of the console need not.
 func printableNakamaArgs(args []string) []string {
 	hide := func(flag, value string) string {
 		switch strings.TrimLeft(flag, "-") {
 		case "database.address":
 			return redactDatabaseAddress(value)
-		case "runtime.http_key", "session.encryption_key", "session.refresh_encryption_key", "console.password",
+		case "socket.server_key", "runtime.http_key", "session.encryption_key", "session.refresh_encryption_key", "console.password",
 			"console.signing_key", "mfa.storage_encryption_key", "console.mfa.storage_encryption_key":
 			return "(hidden)"
 		}
@@ -709,20 +1019,12 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	}
 	binary = absServerPath(binary)
 	workDir := cfg.workDir()
-	configPath := ""
-	if cfg.NakamaConfig != "" {
-		configPath = cfg.NakamaConfig
-		if !filepath.IsAbs(configPath) {
-			configPath = filepath.Join(workDir, configPath)
-		}
-		// Nakama runs fine without a YAML file of the host's own; the wizard
-		// only suggests a path.
-		if _, err := os.Stat(configPath); err != nil {
-			fmt.Fprintf(os.Stdout, "[SERVER] %s not found; starting Nakama with the profile's settings only\n", configPath)
-			configPath = ""
-		} else {
-			configPath = absServerPath(configPath)
-		}
+	// Nakama runs fine without a YAML file of the host's own; the wizard
+	// only suggests a path.
+	configPath, found := profileNakamaConfig(cfg)
+	if configPath != "" && !found {
+		fmt.Fprintf(os.Stdout, "[SERVER] %s not found; starting Nakama with the profile's settings only\n", configPath)
+		configPath = ""
 	}
 	modules := cfg.NakamaModules
 	if !filepath.IsAbs(modules) {
@@ -751,6 +1053,7 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	args, migrateArgs := nakamaServerArgs(cfg, settingsPath, configPath, databasePath)
 	fmt.Fprintf(os.Stdout, "[SERVER] %s\n", serverConsoleSummary(profile, cfg))
 	fmt.Fprintf(os.Stdout, "[SERVER] Server modules: %s\n", modules)
+	printRankingCheck(os.Stdout, modules, cfg, configPath)
 
 	// Nakama refuses to start on an unmigrated database; migrate is idempotent.
 	migrate := exec.CommandContext(ctx, binary, migrateArgs...)
@@ -784,6 +1087,69 @@ func runNakamaServer(ctx context.Context, profile string, cfg IkemenServerConfig
 	cmd.Stderr = output
 	fmt.Fprintf(os.Stdout, "[SERVER] launching Nakama: %s %s\n", binary, strings.Join(printableNakamaArgs(args), " "))
 	return cmd.Run()
+}
+
+// profileNakamaConfig is the path of the profile's own Nakama settings file
+// (nakama_config, from its working folder) and whether the file is there
+// (then the path is absolute). "" when the profile names none.
+func profileNakamaConfig(cfg IkemenServerConfig) (string, bool) {
+	if cfg.NakamaConfig == "" {
+		return "", false
+	}
+	path := cfg.NakamaConfig
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cfg.workDir(), path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return path, false
+	}
+	return absServerPath(path), true
+}
+
+// rankingCheckEnv is the runtime.env the ranking check uses for a profile:
+// the IKEMEN_* values of the host's own Nakama settings file (configPath,
+// "" for none), which Nakama merges in, with the profile's ranking settings
+// as IKEMEN_RANKING when it has them. note says when both set IKEMEN_RANKING.
+func rankingCheckEnv(cfg IkemenServerConfig, configPath string) (env map[string]string, note string) {
+	env = map[string]string{}
+	if configPath != "" {
+		if data, err := os.ReadFile(configPath); err == nil {
+			env = runtimeEnvFromYAML(string(data))
+		}
+	}
+	if own := rankingEnv(cfg); own != "" {
+		if strings.TrimSpace(env["IKEMEN_RANKING"]) != "" {
+			note = fmt.Sprintf("%s sets IKEMEN_RANKING too: checked with the profile's; Nakama's log has the settings in effect", configPath)
+		}
+		env["IKEMEN_RANKING"] = own
+	}
+	return env, note
+}
+
+// printRankingCheck prints the check of the profile's ranking settings
+// (nakama_luacheck.go) before -server starts Nakama: the settings of each
+// game, and what is wrong, as warnings. The check adds the IKEMEN_* values
+// of the host's own Nakama settings file (configPath), such as
+// IKEMEN_LEVELS; Nakama's log has the settings in effect.
+func printRankingCheck(out io.Writer, modules string, cfg IkemenServerConfig, configPath string) {
+	if rankingEnv(cfg) == "" {
+		return
+	}
+	env, note := rankingCheckEnv(cfg, configPath)
+	problems, lines, err := checkRankingSettings(modules, env)
+	if err != nil {
+		fmt.Fprintf(out, "[SERVER] WARNING: the profile's ranking settings were not checked: %v\n", err)
+		return
+	}
+	if note != "" {
+		fmt.Fprintf(out, "[SERVER] WARNING: ranking: %s\n", note)
+	}
+	for _, p := range problems {
+		fmt.Fprintf(out, "[SERVER] WARNING: ranking: %s\n", p)
+	}
+	for _, l := range lines {
+		fmt.Fprintf(out, "[SERVER] Ranking: %s\n", l)
+	}
 }
 
 // prepareServerProfile reads the profile -server starts Nakama with. It

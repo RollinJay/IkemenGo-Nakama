@@ -12,6 +12,8 @@
 --     from the players' replay stream while it is played: in a window of
 --     the room, which keeps working around it (automatically with WATCH
 --     AUTO), or full screen when the screenpack has no window.
+-- The RANKINGS screen (lobby.f_rankings) shows the game's ranked
+-- leaderboard with the same screenpack sections (rankings.* keys).
 -- Every element comes from [Lobby Info] and [LobbyBgDef] in the screenpack.
 
 local lobby = {}
@@ -113,6 +115,29 @@ lobby.session = L
 
 -- ---------------------------------------------------------------------------
 -- Helpers
+
+-- Where the player's lobby choices are kept: WATCH AUTO / OFF and the match
+-- settings' last rules.
+lobby.prefsPath = 'save/lobby.json'
+local prefs = nil
+
+local function loadPrefs()
+	if prefs == nil then
+		prefs = {}
+		local ok, t = pcall(jsonDecode, lobby.prefsPath)
+		if ok and type(t) == 'table' then
+			prefs = t
+		end
+	end
+	return prefs
+end
+
+local function savePrefs()
+	local ok, err = pcall(jsonEncode, loadPrefs(), lobby.prefsPath)
+	if not ok then
+		print('Lobby: ' .. tostring(err))
+	end
+end
 
 -- Screenpack texts write a line break as \n, which the engine decodes when it
 -- draws a text. The lobby draws its texts as given (drawText), so that a "\n"
@@ -518,6 +543,12 @@ if nakama ~= nil and nakama.on ~= nil then
 	nakama.on('account_name', function(_, ev)
 		L.accountReply = ev
 	end, 'lobby')
+	nakama.on('leaderboard', function(_, ev)
+		L.rankingsReply = ev
+	end, 'lobby')
+	nakama.on('ranking_info', function(_, ev)
+		L.rankingInfoReply = ev
+	end, 'lobby')
 end
 
 local function addChat(entry)
@@ -855,8 +886,60 @@ function lobby.f_joinCode(code)
 	return lobby.f_join(L.findReply.match_id, code)
 end
 
+-- The rules a lobby's matches are played by besides its settings: the
+-- options of the game that creates the lobby or changes its settings (the
+-- lobby's host), "Default" rounds and time included. The server keeps them
+-- with the settings (settings.rules, nakama/modules/ikemen_match_rules.lua),
+-- and the host of each pairing puts them in its netplay session
+-- (lobby.f_matchRules), so a lobby plays by its host's rules, not by those
+-- of whichever player hosts the pairing.
+function lobby.f_hostRules()
+	local function opt(name)
+		local ok, v = pcall(gameOption, name)
+		if ok then
+			return v
+		end
+		return nil
+	end
+	return {
+		rounds = opt('Options.Match.Wins'),
+		time = opt('Options.Time'),
+		life = opt('Options.Life'),
+		game_speed = opt('Options.GameSpeed'),
+		max_draw_games = opt('Options.Match.MaxDrawGames'),
+		auto_guard = opt('Options.AutoGuard'),
+		guard_break = opt('Options.GuardBreak'),
+		dizzy = opt('Options.Dizzy'),
+		red_life = opt('Options.RedLife'),
+	}
+end
+
+-- The rules of a pairing of a lobby with settings set: the lobby's rules
+-- (of version 1; a server older than them keeps none), with the lobby's
+-- rounds and time where they are not "Default".
+function lobby.f_matchRules(set)
+	local r = {}
+	if type(set.rules) == 'table' and tonumber(set.rules.v) == 1 then
+		for k, v in pairs(set.rules) do
+			if k ~= 'v' then
+				r[k] = v
+			end
+		end
+	end
+	local rounds = tonumber(set.rounds) or 0
+	if rounds > 0 then
+		r.rounds = rounds
+	end
+	local time = tonumber(set.time) or 0
+	if time ~= 0 then
+		r.time = time
+	end
+	return r
+end
+
 -- Creates a lobby with settings and joins it.
 function lobby.f_create(settings)
+	settings.rules = lobby.f_hostRules()
 	nakama.clearError()
 	L.createReply = nil
 	nakama.createLobby({settings = settings, name = settings.name, format = settings.format, max_games = settings.max_games})
@@ -943,28 +1026,22 @@ local function cycle(name, s, dir)
 	return true
 end
 
--- Lobby settings. mode is 'create' or 'edit'. Returns the chosen settings,
--- or nil when cancelled. tick() runs every frame (the room keeps playing)
--- and may return true to close the screen.
-function lobby.f_settings(mode, current, tick)
+-- A settings screen (lobby settings, match settings): menu (a menu of
+-- [Lobby Info], drawn in settings.menu's style), o.value(name) the value
+-- shown beside an item, changed with left/right (o.cycle(name, dir), true
+-- when it changed) or with confirm. o.select(name) handles confirm first:
+-- 'done' or 'back' close the screen (it returns true, or nil), 'edited'
+-- (after a text entry) rebuilds the menu; nil leaves the press to o.cycle.
+-- o.include(name) and o.display(name, text) filter and rename items. tick()
+-- runs every frame and may return true to close the screen (nil). Drawn
+-- with settings.*: panels, title (o.title) and info (o.info(name)).
+local function settingsScreen(menu, o)
 	local si = info().settings
-	local menu = si.menu
-	local s = copy(current)
-	local v = info().valuename or {}
 	local m = newMenu(menu)
 	local function rebuild()
-		setMenuItems(m, menuItems(menu, function(name)
-			if name == 'maxgames' then
-				return s.format == 'winner_stays_on'
-			end
-			return true
-		end, function(name, text)
-			if name == 'confirm' and mode == 'edit' and (v.apply or '') ~= '' then
-				return v.apply
-			end
-		end))
+		setMenuItems(m, menuItems(menu, o.include, o.display))
 		for _, it in ipairs(m.items) do
-			it.vardisplay = settingValue(it.itemname, s)
+			it.vardisplay = o.value(it.itemname)
 		end
 	end
 	rebuild()
@@ -972,7 +1049,7 @@ function lobby.f_settings(mode, current, tick)
 	local guard = lobby.inputGuardFrames
 	resetKey()
 	while true do
-		if tick ~= nil and tick() then
+		if o.tick ~= nil and o.tick() then
 			return nil
 		end
 		local name = m.items[m.item] and m.items[m.item].itemname or ''
@@ -989,29 +1066,22 @@ function lobby.f_settings(mode, current, tick)
 		elseif addPressed or subtractPressed then
 			-- getInput consumes a press, so each key is read once per frame.
 			local dir = addPressed and 1 or -1
-			if cycle(name, s, dir) then
+			if o.cycle(name, dir) then
 				snd(info().cursor.move.snd)
 				rebuild()
 			end
 		elseif pressed(menu.done.key) then
-			if name == 'confirm' then
+			local r = o.select(name)
+			if r == 'done' then
 				snd(info().cursor.done.snd)
-				if s.name == nil or s.name == '' then
-					s.name = myName()
-				end
-				return s
-			elseif name == 'back' then
+				return true
+			elseif r == 'back' then
 				snd(info().cancel.snd)
 				return nil
-			elseif name == 'name' or name == 'comment' then
-				snd(info().cursor.done.snd)
-				local text = lobby.f_input(name, s[name], name == 'name' and 24 or 40, tick)
-				if text ~= nil then
-					s[name] = text
-				end
+			elseif r == 'edited' then
 				rebuild()
 				guard = lobby.inputGuardFrames
-			elseif cycle(name, s, 1) then
+			elseif o.cycle(name, 1) then
 				snd(info().cursor.move.snd)
 				rebuild()
 			end
@@ -1020,13 +1090,366 @@ function lobby.f_settings(mode, current, tick)
 		end
 		drawBackground()
 		drawPanels(si.panel)
-		drawText(si.title, si.title.text ~= nil and si.title.text[mode] or '')
+		drawText(si.title, o.title or '')
 		menuDraw(m)
-		local infoText = si.info.text ~= nil and si.info.text[m.items[m.item] and m.items[m.item].itemname or ''] or ''
-		drawText(si.info, infoText)
+		drawText(si.info, o.info(m.items[m.item] and m.items[m.item].itemname or '') or '')
 		drawForeground()
 		refresh()
 	end
+end
+
+-- Lobby settings. mode is 'create' or 'edit'. Returns the chosen settings,
+-- or nil when cancelled. tick() runs every frame (the room keeps playing)
+-- and may return true to close the screen.
+function lobby.f_settings(mode, current, tick)
+	local si = info().settings
+	local s = copy(current)
+	local v = info().valuename or {}
+	local done = settingsScreen(si.menu, {
+		title = si.title.text ~= nil and si.title.text[mode] or '',
+		tick = tick,
+		include = function(name)
+			if name == 'maxgames' then
+				return s.format == 'winner_stays_on'
+			end
+			return true
+		end,
+		display = function(name, text)
+			if name == 'confirm' and mode == 'edit' and (v.apply or '') ~= '' then
+				return v.apply
+			end
+		end,
+		value = function(name)
+			return settingValue(name, s)
+		end,
+		cycle = function(name, dir)
+			return cycle(name, s, dir)
+		end,
+		select = function(name)
+			if name == 'confirm' then
+				if s.name == nil or s.name == '' then
+					s.name = myName()
+				end
+				return 'done'
+			elseif name == 'back' then
+				return 'back'
+			elseif name == 'name' or name == 'comment' then
+				snd(info().cursor.done.snd)
+				local text = lobby.f_input(name, s[name], name == 'name' and 24 or 40, tick)
+				if text ~= nil then
+					s[name] = text
+				end
+				return 'edited'
+			end
+			return nil
+		end,
+		info = function(name)
+			return si.info.text ~= nil and si.info.text[name] or ''
+		end,
+	})
+	if done then
+		return s
+	end
+	return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Match settings: the casual rules of a P2P game this player hosts, or of a
+-- quick match search (nakama/README.md, Quick match rules). The rules are
+-- those of NetplayMatchRules (src/netplay_rules.go), by their keys.
+
+-- Menu item -> rule key, and the values each rule offers after its first,
+-- not-set value (DEFAULT on the host's screen, ANY on the quick match's).
+lobby.matchRuleItems = {
+	rounds = 'rounds', time = 'time', life = 'life', speed = 'game_speed',
+	draws = 'max_draw_games', autoguard = 'auto_guard',
+	guardbreak = 'guard_break', dizzy = 'dizzy', redlife = 'red_life',
+}
+lobby.matchChoices = {
+	rounds = {1, 2, 3, 4, 5},
+	time = {30, 45, 60, 90, 99, -1},
+	life = {50, 75, 100, 125, 150, 200},
+	game_speed = {-3, -2, -1, 0, 1, 2, 3},
+	max_draw_games = {0, 1, 2, 3},
+	auto_guard = {false, true},
+	guard_break = {false, true},
+	dizzy = {false, true},
+	red_life = {false, true},
+}
+
+-- The rules from t that are rules (by key) with a value of the right kind;
+-- anything else is dropped (a hand-edited save/lobby.json).
+function lobby.f_cleanRules(t)
+	local out = {}
+	if type(t) ~= 'table' then
+		return out
+	end
+	for _, key in pairs(lobby.matchRuleItems) do
+		local v = t[key]
+		local list = lobby.matchChoices[key]
+		if type(list[1]) == 'boolean' then
+			if type(v) == 'boolean' then
+				out[key] = v
+			end
+		elseif type(v) == 'number' then
+			out[key] = v
+		end
+	end
+	return out
+end
+
+-- Changes rule key of rules by dir steps: not set, then the choices in
+-- order, round again. A value not among the choices (from the command line
+-- or a save) moves to the choice after it.
+function lobby.f_cycleRule(rules, key, dir)
+	local list = lobby.matchChoices[key]
+	if list == nil then
+		return false
+	end
+	-- The value's place: 0 when not set, i for choice i, i - 0.5 just before
+	-- the first larger choice i (past the end when there is none).
+	local pos = 0
+	local v = rules[key]
+	if v ~= nil then
+		pos = #list + 0.5
+		for i, c in ipairs(list) do
+			if c == v then
+				pos = i
+				break
+			end
+		end
+		if pos > #list and type(v) == 'number' then
+			for i, c in ipairs(list) do
+				if c > v then
+					pos = i - 0.5
+					break
+				end
+			end
+		end
+	end
+	local index
+	if dir > 0 then
+		index = math.floor(pos) + 1
+	else
+		index = math.ceil(pos) - 1
+	end
+	index = index % (#list + 1)
+	if index == 0 then
+		rules[key] = nil
+	else
+		rules[key] = list[index]
+	end
+	return true
+end
+
+-- A rule's value as the screen shows it.
+function lobby.f_ruleText(key, value)
+	local v = info().valuename or {}
+	if value == nil then
+		return ''
+	elseif type(value) == 'boolean' then
+		return value and (v.on or 'ON') or (v.off or 'OFF')
+	elseif key == 'time' then
+		if value < 0 then
+			return v.infinite
+		end
+		return fmt(v.time, value)
+	elseif key == 'life' then
+		return fmt(v.life or '%d%%', value)
+	elseif key == 'game_speed' then
+		if value > 0 then
+			return fmt(v.fast or 'FAST %d', value)
+		elseif value < 0 then
+			return fmt(v.slow or 'SLOW %d', -value)
+		end
+		return v.normal or 'NORMAL'
+	elseif key == 'max_draw_games' then
+		return fmt(v.draws or '%d', value)
+	end
+	return fmt(v.rounds or '%d', value)
+end
+
+-- The match settings' last choices, by mode ('host', 'quickmatch'): kept for
+-- the session and in save/lobby.json.
+function lobby.f_lastMatchRules(mode)
+	local p = loadPrefs()
+	return lobby.f_cleanRules(type(p.match_rules) == 'table' and p.match_rules[mode] or nil)
+end
+
+function lobby.f_saveMatchRules(mode, rules)
+	local p = loadPrefs()
+	if type(p.match_rules) ~= 'table' then
+		p.match_rules = {}
+	end
+	p.match_rules[mode] = lobby.f_cleanRules(rules)
+	savePrefs()
+end
+
+-- A ranked search's last matching scope: 'near' (players near this
+-- player's level, the default) or 'open' (any ranked player); kept in
+-- save/lobby.json.
+function lobby.f_lastRankedMatching()
+	return loadPrefs().ranked_matching == 'open' and 'open' or 'near'
+end
+
+function lobby.f_saveRankedMatching(scope)
+	loadPrefs().ranked_matching = scope == 'open' and 'open' or 'near'
+	savePrefs()
+end
+
+-- True when the screenpack shows the match settings (it has the confirm
+-- item; an empty matchsettings.menu.itemname.confirm turns them off). For
+-- mode 'ranked', the matching item is needed too.
+function lobby.f_matchSettingsShown(mode)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local shown = ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
+		and info().settings ~= nil and info().settings.menu ~= nil
+	if shown and mode == 'ranked' then
+		return ms.menu.itemname.matching ~= nil
+	end
+	return shown
+end
+
+-- The items of the match settings screen of mode, in order: a ranked
+-- search shows only the matching scope (first, wherever the screenpack put
+-- it), Start and Back; the others show everything but the matching scope.
+function lobby.f_matchSettingsOrder(mode, order)
+	local out = {}
+	if mode == 'ranked' then
+		table.insert(out, 'matching')
+	end
+	for _, name in ipairs(order or {}) do
+		if mode == 'ranked' then
+			if name == 'confirm' or name == 'back' then
+				table.insert(out, name)
+			end
+		elseif name ~= 'matching' then
+			table.insert(out, name)
+		end
+	end
+	return out
+end
+
+-- The ranked search's screen: the matching scope, Start and Back. Returns
+-- {matching = 'near' | 'open'}, or nil when the player went back.
+local function rankedMatchSettings(menu, ms, v)
+	local scope = lobby.f_lastRankedMatching()
+	local done = settingsScreen(menu, {
+		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text.ranked or '',
+		value = function(name)
+			if name ~= 'matching' then
+				return nil
+			elseif scope == 'open' then
+				return v.matchopen or 'OPEN'
+			end
+			return v.matchnear or 'NEAR MY LEVEL'
+		end,
+		cycle = function(name, dir)
+			if name ~= 'matching' then
+				return false
+			end
+			scope = scope == 'open' and 'near' or 'open'
+			return true
+		end,
+		select = function(name)
+			if name == 'confirm' then
+				return 'done'
+			elseif name == 'back' then
+				return 'back'
+			end
+			return nil
+		end,
+		info = function(name)
+			local t = ms.info ~= nil and ms.info.text or {}
+			return t[name] or ''
+		end,
+	})
+	esc(false)
+	resetKey()
+	if not done then
+		return nil
+	end
+	lobby.f_saveRankedMatching(scope)
+	return {matching = scope}
+end
+
+-- The match settings screen: mode is 'host' (a P2P game this player hosts:
+-- not set is the host's own options), 'quickmatch' (a quick match search:
+-- not set is Any) or 'ranked' (a ranked search: only whom it may meet, as
+-- the server sets the rules). Returns the chosen rules ({rounds = 2, ...},
+-- the rules set; {matching = 'near' | 'open'} for 'ranked'), or nil when
+-- the player went back. Without the screen (turned off by the screenpack)
+-- returns at once: {} (the host's options, Any), {matching = 'near'}.
+function lobby.f_matchSettings(mode)
+	if not lobby.f_matchSettingsShown(mode) then
+		if mode == 'ranked' then
+			return {matching = 'near'}
+		end
+		return {}
+	end
+	local si = info().settings
+	local ms = info().matchsettings
+	local v = info().valuename or {}
+	-- The lobby settings' menu (fonts, positions, cursor, keys) with the
+	-- match settings' items.
+	local menu = copy(si.menu)
+	menu.itemname = ms.menu.itemname
+	menu.itemname_order = lobby.f_matchSettingsOrder(mode, ms.menu.itemname_order)
+	if mode == 'ranked' then
+		return rankedMatchSettings(menu, ms, v)
+	end
+	local rules = lobby.f_lastMatchRules(mode)
+	local own = lobby.f_hostRules()
+	local function unset(key)
+		if mode == 'host' then
+			local text = lobby.f_ruleText(key, own[key])
+			if text ~= '' and (v.defaultvalue or '') ~= '' then
+				return fmt(v.defaultvalue, text)
+			end
+			return v.default or 'DEFAULT'
+		end
+		return v.any or 'ANY'
+	end
+	local done = settingsScreen(menu, {
+		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text[mode] or '',
+		value = function(name)
+			local key = lobby.matchRuleItems[name]
+			if key == nil then
+				return nil
+			elseif rules[key] == nil then
+				return unset(key)
+			end
+			return lobby.f_ruleText(key, rules[key])
+		end,
+		cycle = function(name, dir)
+			local key = lobby.matchRuleItems[name]
+			return key ~= nil and lobby.f_cycleRule(rules, key, dir)
+		end,
+		select = function(name)
+			if name == 'confirm' then
+				return 'done'
+			elseif name == 'back' then
+				return 'back'
+			end
+			return nil
+		end,
+		info = function(name)
+			local t = ms.info ~= nil and ms.info.text or {}
+			local text = t[name] or ''
+			local extra = lobby.matchRuleItems[name] ~= nil and t[mode == 'host' and 'default' or 'any'] or ''
+			if text ~= '' and extra ~= '' then
+				return text .. '\n' .. extra
+			end
+			return text .. extra
+		end,
+	})
+	esc(false)
+	resetKey()
+	if not done then
+		return nil
+	end
+	lobby.f_saveMatchRules(mode, rules)
+	return lobby.f_cleanRules(rules)
 end
 
 -- ---------------------------------------------------------------------------
@@ -2017,6 +2440,12 @@ function lobby.f_playMatch()
 		return
 	end
 	local winner = nil
+	-- The lobby's rules, which this game puts in the session when it hosts
+	-- the pairing (an older host sends its own options, which both games
+	-- then play by).
+	if setNetplayMatchRules ~= nil then
+		pcall(setNetplayMatchRules, lobby.f_matchRules(settings), 'lobby')
+	end
 	-- synchronize() raises an error for failures that are not session
 	-- warnings; the player stays in the lobby either way.
 	local okSync, synced = pcall(synchronize)
@@ -2322,21 +2751,6 @@ end
 -- rs.request and ends the watch (stopWatching), and the room loop runs it
 -- once launchFight has returned.
 
--- Where WATCH AUTO / OFF is kept.
-lobby.prefsPath = 'save/lobby.json'
-local prefs = nil
-
-local function loadPrefs()
-	if prefs == nil then
-		prefs = {}
-		local ok, t = pcall(jsonDecode, lobby.prefsPath)
-		if ok and type(t) == 'table' then
-			prefs = t
-		end
-	end
-	return prefs
-end
-
 -- True when matches are watched automatically (WATCH AUTO, the default).
 function lobby.f_autoWatch()
 	return loadPrefs().autowatch ~= 'off'
@@ -2344,10 +2758,7 @@ end
 
 function lobby.f_setAutoWatch(on)
 	loadPrefs().autowatch = on and 'auto' or 'off'
-	local ok, err = pcall(jsonEncode, prefs, lobby.prefsPath)
-	if not ok then
-		print('Lobby: ' .. tostring(err))
-	end
+	savePrefs()
 end
 
 -- The match window in [Lobby Info] coordinates (x, y, width, height), or
@@ -3357,6 +3768,7 @@ local function runRoomRequest(rs, req)
 				return roomClosed() ~= nil or myPairingPending()
 			end)
 			if new ~= nil and roomClosed() == nil then
+				new.rules = lobby.f_hostRules()
 				pcall(nakama.lobbySend, 'settings', {settings = new})
 			end
 		end
@@ -3400,6 +3812,441 @@ function lobby.f_room()
 			lobby.roomDraw(rs)
 			refresh()
 		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rankings
+
+-- The rows of an ikemen_leaderboard answer (nakama.getLeaderboard): {rows,
+-- mine, label, cursor, tiers, placement}. Each row is {rank, user_id,
+-- name, level, wins, title, tier, tier_key, tier_index, self}: level the
+-- server's text (level_text), title '' when the player holds none (or
+-- when it only repeats the tier: show_tier_as_title, for older games),
+-- tier '' in a game without tiers (the placement text for a placing
+-- player), self true for the player's own row. mine is the player's own
+-- row (whichever page), or nil; it also has next_tier,
+-- next_tier_level_text and tier_progress when the server sent them.
+-- tiers is true in a game with tiers; placement {label, played, needed}
+-- while the player is placing.
+function lobby.f_rankingRows(payload, me)
+	local out = {rows = {}, mine = nil, label = '', cursor = '', tiers = false, placement = nil}
+	if type(payload) ~= 'table' then
+		return out
+	end
+	out.label = tostring(payload.label or '')
+	out.cursor = tostring(payload.cursor or '')
+	out.tiers = payload.tiers == true
+	local function placementOf(p)
+		if type(p) == 'table' and tonumber(p.needed) ~= nil then
+			return {label = tostring(p.label or ''), played = tonumber(p.played) or 0, needed = tonumber(p.needed) or 0}
+		end
+		return nil
+	end
+	out.placement = placementOf(payload.placement)
+	local function row(r)
+		if type(r) ~= 'table' then
+			return nil
+		end
+		local x = {
+			rank = tonumber(r.rank) or 0,
+			user_id = tostring(r.user_id or ''),
+			name = tostring(r.name or ''),
+			level = tostring(r.level_text or r.level or ''),
+			wins = tonumber(r.wins) or 0,
+			title = type(r.title) == 'string' and r.title or '',
+			tier = type(r.tier) == 'string' and r.tier or '',
+			tier_key = type(r.tier_key) == 'string' and r.tier_key or '',
+			tier_index = tonumber(r.tier_index) or 0,
+			self = me ~= nil and me ~= '' and r.user_id == me,
+		}
+		local p = placementOf(r.placement)
+		if x.tier == '' and p ~= nil then
+			x.tier = string.format('%s %d/%d', p.label, p.played, p.needed)
+		end
+		if x.title ~= '' and x.title == x.tier then
+			x.title = ''
+		end
+		if type(r.next_tier) == 'string' and r.next_tier ~= '' then
+			x.next_tier = r.next_tier
+			x.next_tier_level_text = tostring(r.next_tier_level_text or '')
+			x.tier_progress = tonumber(r.tier_progress)
+		end
+		return x
+	end
+	for _, r in ipairs(type(payload.records) == 'table' and payload.records or {}) do
+		local x = row(r)
+		if x ~= nil then
+			table.insert(out.rows, x)
+		end
+	end
+	out.mine = row(payload.mine)
+	if out.mine ~= nil then
+		out.mine.self = true
+	end
+	return out
+end
+
+-- The lines of the HOW RANKING WORKS panel from an ikemen_ranking_info
+-- answer (nakama.getRankingInfo): each {kind, args}, kind the element of
+-- rankings.info that draws it (system, conservative, points, bonus,
+-- repeat, placement, tiersheader, floor, tier, apex, kept, titlesheader,
+-- titleitem) and args its values. A game ranked by ladder points has the
+-- points line (and the bonus line when an upset win adds points) in place
+-- of the system line, which comes for Glicko-2 or a game ranked by the
+-- conservative score; the repeat line comes when repeat opponents count
+-- less, the kept line after the tiers when a tier reached is kept. Empty
+-- for a classic game with neither placement, tiers nor titles.
+function lobby.f_rankingInfoLines(payload)
+	local lines = {}
+	if type(payload) ~= 'table' then
+		return lines
+	end
+	local rankBy = payload.rank_by or 'rating'
+	local pts = payload.points
+	if rankBy == 'points' and type(pts) == 'table' then
+		table.insert(lines, {kind = 'points', args = {tonumber(pts.win) or 0, tonumber(pts.loss) or 0}})
+		local bonus = tonumber(pts.upset_bonus_max) or 0
+		if bonus > 0 and (tonumber(pts.upset_bonus_per_100) or 0) > 0 then
+			table.insert(lines, {kind = 'bonus', args = {bonus}})
+		end
+	elseif (payload.system ~= nil and payload.system ~= 'elo') or rankBy ~= 'rating' then
+		table.insert(lines, {kind = 'system', args = {tostring(payload.system_name or payload.system or '')}})
+		if rankBy == 'conservative' then
+			table.insert(lines, {kind = 'conservative', args = {}})
+		end
+	end
+	local rp = payload['repeat']
+	if type(rp) == 'table' and (tonumber(rp.free_sets) or 0) > 0 then
+		table.insert(lines, {kind = 'repeat', args = {tonumber(rp.free_sets), tostring(rp.window_hours or '')}})
+	end
+	local p = payload.placement
+	if type(p) == 'table' and (tonumber(p.sets) or 0) > 0 then
+		table.insert(lines, {kind = 'placement', args = {tostring(p.label or ''), tonumber(p.sets)}})
+	end
+	local tiers = type(payload.tiers) == 'table' and payload.tiers or {}
+	if #tiers > 0 then
+		table.insert(lines, {kind = 'tiersheader', args = {}})
+		for _, t in ipairs(tiers) do
+			if type(t) == 'table' then
+				local name = tostring(t.name or '')
+				if t.min_level_text == nil then
+					table.insert(lines, {kind = 'floor', args = {name}})
+				elseif tonumber(t.top) ~= nil then
+					table.insert(lines, {kind = 'apex', args = {name, tostring(t.min_level_text), tonumber(t.top)}})
+				else
+					table.insert(lines, {kind = 'tier', args = {name, tostring(t.min_level_text)}})
+				end
+			end
+		end
+		if payload.tier_floor == true then
+			table.insert(lines, {kind = 'kept', args = {}})
+		end
+	end
+	local titles = type(payload.titles) == 'table' and payload.titles or {}
+	if #titles > 0 then
+		table.insert(lines, {kind = 'titlesheader', args = {}})
+		for _, t in ipairs(titles) do
+			if type(t) == 'table' then
+				table.insert(lines, {kind = 'titleitem', args = {tostring(t.name or ''), tostring(t.text or '')}})
+			end
+		end
+	end
+	return lines
+end
+
+-- Draws one leaderboard row's columns (rankings.list) at (x, y).
+local function drawRankingRow(li, r, x, y)
+	drawText(li.rank, fmt(li.rank.text, r.rank), x, y)
+	drawText(li.name, fmt(li.name.text, r.name), x, y)
+	if r.title ~= '' then
+		drawText(li.title, fmt(li.title.text, r.title), x, y)
+	end
+	drawText(li.level, fmt(li.level.text, r.level), x, y)
+	drawText(li.wins, fmt(li.wins.text, r.wins), x, y)
+	if r.tier ~= nil and r.tier ~= '' and li.tier ~= nil then
+		local icon = li.tier.icon ~= nil and r.tier_key ~= '' and li.tier.icon[r.tier_key] or nil
+		if icon ~= nil and icon.AnimData ~= nil then
+			main.f_animPosDraw(icon.AnimData, x, y)
+		end
+		drawText(li.tier, fmt(li.tier.text, r.tier), x, y)
+	end
+end
+
+-- Draws the HOW RANKING WORKS panel: lines (lobby.f_rankingInfoLines)
+-- from the first one, top.
+local function drawRankingInfo(ri, lines, top)
+	local ii = ri.info
+	if ii == nil then
+		return
+	end
+	drawPanels(ii.panel)
+	drawText(ii.title, ii.title.text)
+	if #lines == 0 then
+		drawText(ii.empty, ii.empty.text)
+		return
+	end
+	local els = {
+		system = ii.system, conservative = ii.conservative, points = ii.points, bonus = ii.bonus, ['repeat'] = ii['repeat'], placement = ii.placement,
+		tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier, apex = ii.apex, kept = ii.kept,
+		titlesheader = ii.titles and ii.titles.header, titleitem = ii.titleitem,
+	}
+	local n = math.max(1, ii.visibleitems or 16)
+	-- Long lines are cut as far from the right edge as they start from
+	-- the left.
+	local lc = info().localcoord or {320, 240}
+	local w, hgt = (lc[1] ~= nil and lc[1] > 0) and lc[1] or 320, (lc[2] ~= nil and lc[2] > 0) and lc[2] or 240
+	local window = {math.max(0, ii.pos[1] - 8), 0, w - math.max(0, ii.pos[1] - 8), hgt}
+	for i = top, math.min(#lines, top + n - 1) do
+		local line = lines[i]
+		local el = els[line.kind]
+		if el ~= nil then
+			local x = ii.pos[1] + (i - top) * ii.spacing[1]
+			local y = ii.pos[2] + (i - top) * ii.spacing[2]
+			drawText(el, fmt(el.text, unpack(line.args)), x, y, window)
+		end
+	end
+end
+
+local function drawRankings(data, page, more, loaded, view)
+	local ri = info().rankings
+	local li = ri.list
+	drawPanels(ri.panel)
+	drawText(ri.title, ri.title.text)
+	drawText(ri.page, fmt(ri.page.text, page))
+	drawText(ri.hint, ri.hint.text)
+	if view ~= nil and view.lines ~= nil and ri.info ~= nil then
+		drawText(ri.info.hint, ri.info.hint.text)
+	end
+	local x0, y0 = li.pos[1], li.pos[2]
+	drawBox(li.box, x0, y0)
+	local h = li.header
+	drawText(h.rank, h.rank.text, x0, y0)
+	drawText(h.name, h.name.text, x0, y0)
+	local label = data.label ~= '' and data.label or 'LEVEL'
+	if data.tiers and h.tier ~= nil and h.tier.text ~= nil and h.tier.text ~= '' then
+		drawText(h.tier, fmt(h.tier.text, label), x0, y0)
+	else
+		drawText(h.level, fmt(h.level.text, label), x0, y0)
+	end
+	drawText(h.wins, h.wins.text, x0, y0)
+	drawText(h.title, h.title.text, x0, y0)
+	if loaded and #data.rows == 0 then
+		drawText(li.empty, li.empty.text, x0, y0)
+	end
+	for i, r in ipairs(data.rows) do
+		local x = x0 + (i - 1) * li.spacing[1]
+		local y = y0 + (i - 1) * li.spacing[2]
+		drawElement(r.self and li.self or li.row, x, y, '')
+		drawRankingRow(li, r, x, y)
+	end
+	if page > 1 then
+		main.f_animPosDraw(li.arrow.up.AnimData)
+	end
+	if more then
+		main.f_animPosDraw(li.arrow.down.AnimData)
+	end
+	local m = ri.mine
+	local mx, my = m.pos[1], m.pos[2]
+	if loaded then
+		drawElement(m.bg, mx, my, '')
+		drawText(m.header, m.header.text, mx, my)
+		if data.mine ~= nil then
+			drawRankingRow(li, data.mine, mx, my)
+			-- The next tier and the way there: screen coordinates, like
+			-- the title and the page.
+			if data.mine.next_tier ~= nil then
+				drawText(m.next, fmt(m.next.text, data.mine.next_tier, data.mine.next_tier_level_text))
+				if data.mine.tier_progress ~= nil then
+					drawText(m.progress, fmt(m.progress.text, data.mine.tier_progress))
+				end
+			end
+		elseif data.placement ~= nil and m.placement ~= nil and m.placement.text ~= nil and m.placement.text ~= '' then
+			drawText(m.placement, fmt(m.placement.text, data.placement.label, data.placement.played, data.placement.needed), mx, my)
+		else
+			drawText(m.empty, m.empty.text, mx, my)
+		end
+	end
+	if view ~= nil and view.open and view.lines ~= nil then
+		drawRankingInfo(ri, view.lines, view.top)
+	end
+end
+
+-- The RANKINGS screen: the game's ranked leaderboard, a page at a time
+-- (rankings.list.visibleitems players), and the player's own row. Returns
+-- when the player backs out.
+function lobby.f_rankings()
+	local ri = info().rankings
+	local li = ri.list
+	local limit = math.max(1, math.min(100, li.visibleitems or 10))
+	local browserMenu = info().browser.menu
+	local nextKeys = (li.next.key ~= nil and #li.next.key > 0) and li.next.key or info().browser.list.next.key
+	local previousKeys = (li.previous.key ~= nil and #li.previous.key > 0) and li.previous.key or info().browser.list.previous.key
+	-- cursors[n]: the cursor of page n ('' for the first).
+	local cursors = {''}
+	local page = 1
+	local data = lobby.f_rankingRows(nil)
+	local loaded = false
+	-- The HOW RANKING WORKS panel: lines once the server answered (nil
+	-- until then, and on a server without ikemen_ranking_info), open while
+	-- shown, top its first line shown.
+	local view = {lines = nil, open = false, top = 1, asked = false}
+	local infoKeys = ri.info ~= nil and ri.info.key or nil
+	local function askInfo()
+		if view.asked or nakama.getRankingInfo == nil then
+			return
+		end
+		view.asked = true
+		L.rankingInfoReply = nil
+		pcall(nakama.getRankingInfo)
+	end
+	local function takeInfo()
+		local reply = L.rankingInfoReply
+		if view.lines == nil and reply ~= nil then
+			L.rankingInfoReply = nil
+			if reply.error == nil and type(reply.payload) == 'table' then
+				view.lines = lobby.f_rankingInfoLines(reply.payload)
+				print(string.format('Rankings info: %d lines', #view.lines))
+			else
+				print('Rankings info: ' .. tostring(reply.error))
+			end
+		end
+	end
+	-- Asks for page n; returns whether the connection is still there and
+	-- whether the page came.
+	local function load(n)
+		L.rankingsReply = nil
+		nakama.clearError()
+		local sent = false
+		local r = waitFor('rankings', nil, lobby.requestFrames, function()
+			if not sent then
+				sent = true
+				if not pcall(nakama.getLeaderboard, limit, cursors[n]) then
+					return false
+				end
+			end
+			if L.rankingsReply ~= nil then
+				return L.rankingsReply.error == nil
+			end
+			if not status().connected then
+				return false
+			end
+		end, function()
+			drawRankings(data, page, false, loaded, view)
+		end)
+		if r == true then
+			page = n
+			-- The account id is read here, once the game has signed in:
+			-- RANKINGS can be the run's first online screen, and before
+			-- signing in there is no id to mark the player's own row by.
+			local me = nakama.userId ~= nil and nakama.userId() or ''
+			data = lobby.f_rankingRows(L.rankingsReply.payload, me)
+			loaded = true
+			cursors[n + 1] = data.cursor ~= '' and data.cursor or nil
+			print(string.format('Rankings page %d: %d players%s', n, #data.rows,
+				data.mine ~= nil and string.format(', mine #%d', data.mine.rank) or ''))
+		elseif r ~= 'cancel' then
+			warn(L.rankingsReply and L.rankingsReply.error or lastError(online.text.service))
+		end
+		return status().connected, r == true
+	end
+	if not online.f_ensureConnected(true, function(key)
+		drawBackground()
+		drawStatus('connecting')
+		drawForeground()
+		refresh()
+	end) then
+		warn(online.f_reasonText('service'))
+		return
+	end
+	bgReset(motif.lobbybgdef.BGDef)
+	fadeInInit(info().fadein.FadeData)
+	playMusic(false)
+	local connected, came = load(1)
+	if not connected or not came then
+		return
+	end
+	askInfo()
+	local guard = lobby.inputGuardFrames
+	local closing = false
+	local infoRows = math.max(1, (ri.info ~= nil and ri.info.visibleitems) or 16)
+	while true do
+		takeInfo()
+		if closing then
+			if not fadeActive() then
+				break
+			end
+		elseif guard > 0 then
+			guard = guard - 1
+		elseif fadeActive() then
+			if esc() or pressed(browserMenu.cancel.key) then
+				fadeSkip()
+			end
+		elseif view.open and (cancelPressed(browserMenu) or pressed(browserMenu.done.key) or pressed(infoKeys)) then
+			-- Back from the panel to the list.
+			snd(info().cancel.snd)
+			view.open = false
+			guard = lobby.inputGuardFrames
+		elseif view.open and pressed(nextKeys) then
+			if view.top + infoRows <= #view.lines then
+				snd(info().cursor.move.snd)
+				view.top = view.top + infoRows
+				guard = lobby.inputGuardFrames
+			end
+		elseif view.open and pressed(previousKeys) then
+			if view.top > 1 then
+				snd(info().cursor.move.snd)
+				view.top = math.max(1, view.top - infoRows)
+				guard = lobby.inputGuardFrames
+			end
+		elseif view.lines ~= nil and infoKeys ~= nil and #infoKeys > 0 and pressed(infoKeys) then
+			snd(info().cursor.done.snd)
+			view.open = true
+			view.top = 1
+			guard = lobby.inputGuardFrames
+		elseif cancelPressed(browserMenu) or pressed(browserMenu.done.key) then
+			snd(info().cancel.snd)
+			fadeOutInit(info().fadeout.FadeData)
+			closing = true
+		elseif pressed(nextKeys) then
+			if cursors[page + 1] ~= nil then
+				snd(info().cursor.move.snd)
+				if not load(page + 1) then
+					break
+				end
+				guard = lobby.inputGuardFrames
+			end
+		elseif pressed(previousKeys) then
+			if page > 1 then
+				snd(info().cursor.move.snd)
+				if not load(page - 1) then
+					break
+				end
+				guard = lobby.inputGuardFrames
+			end
+		end
+		drawBackground()
+		drawRankings(data, page, cursors[page + 1] ~= nil, loaded, view)
+		drawForeground()
+		refresh()
+	end
+end
+
+-- main.t_itemname.onlinerankings: returns the function the title menu runs
+-- after its fade out.
+function lobby.f_rankingsMenu(t, item)
+	if nakama == nil or nakama.getLeaderboard == nil then
+		return nil
+	end
+	hook.run('main.t_itemname', t, item)
+	return function()
+		main.f_waitForPreloads(true)
+		lobby.f_rankings()
+		esc(false)
+		resetKey()
+		bgReset(motif[main.background].BGDef)
+		fadeInInit(motif[main.group].fadein.FadeData)
+		playBgm({source = 'motif.title', interrupt = true})
 	end
 end
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
@@ -25,6 +26,9 @@ func titleInfoWith(t *testing.T, extra ...string) Motif {
 	}
 	var m Motif
 	for _, key := range sec.Keys() {
+		if strings.HasPrefix(key.Name(), "menu.itemname.") {
+			continue // loadMotif leaves these to script.go, which keeps their order
+		}
 		if err := assignField(&m, parseQueryPath("title_info."+key.Name()), key.Value(), ""); err != nil {
 			t.Fatalf("%s: %v", key.Name(), err)
 		}

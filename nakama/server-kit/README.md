@@ -23,7 +23,7 @@ libadwaita. On Windows, the fork's own launcher is the way for now
 | `run-caddy.sh`, `caddy/Caddyfile` | HTTPS in front of every server, with free Let's Encrypt certificates; each server's site is `caddy/sites/<id>.caddy` |
 | `ddns/duckdns-update.sh` | points every server's DuckDNS name at your home's address (token in `ddns/duckdns.env`) |
 | `install-services.sh` | installs a service `<id>-server` per server, the shared `<KIT_ID>-caddy` and `<KIT_ID>-duckdns`, and the window in the app menu; `--remove` removes them |
-| `server-control.py` | the window: every server, its public name, build and region, DuckDNS, playing on this PC, the logs |
+| `server-control.py` | the window: every server, its public name, build and region, its ranked rules and ranking, DuckDNS, playing on this PC, the logs |
 | `play-on-this-pc.sh` | starts the game signed in to a server directly (127.0.0.1), with `host-profiles/<id>.json` |
 | `package-game-zip.py` | builds the zip you share, without your own account and other per-PC files; `--server <id>` picks the server, `--android <apk>` builds the Android one |
 | `upgrade-kit.sh` | turns a folder from the one-server kit into this layout; the other scripts run it when they need to |
@@ -147,3 +147,55 @@ Each has its own service, ports, database, accounts and ratings.
   read): `tar -C ~ -czf ~/mygame-backup.tgz mygame-server`. The archive is
   as private as the folder.
 - **Security**: [hosting.md](../hosting.md), step 12.
+
+## Ranked rules
+
+The rules of ranked play are yours, never the players': the set length, side
+switching, winner keeps characters, and the rules of every ranked match
+(rounds, time, life, game speed, draw games, auto guard, guard break, dizzy,
+red life). Players' own options do not change them
+([Ranked rules](../README.md#ranked-rules)). In the window, the server's
+**Ranked rules** row shows them; **Edit…** changes them. Saving writes
+`ranked-rules/<id>.yml`, a Nakama settings file with
+`IKEMEN_RANKED_RULES`, and, the first time, gives it to the server's Nakama
+(`./server.sh set <id> --nakama-arg=--config --nakama-arg=<that file>`, with the
+`--nakama-arg` values the server had). The server takes them at its next start;
+the window offers to restart a running one. Without the file, ranked sets are
+best of 3, with 2 rounds of 99 seconds.
+
+## Ranking
+
+How ranked sets change the ratings is yours to set too: the preset (classic
+Elo, Elo with the upset rule, Glicko-2 or ladder points), the levels players
+see (such as Power level 9,001), tiers, placement, titles and the repeat
+limit ([Ranking settings](../README.md#ranking-settings)). In the window, the
+server's **Ranking** row shows them; **Edit…** opens a form:
+
+- the preset, the levels (label, the level of a new player and the level
+  1000 rating points higher; empty for the plain ratings), the tiers (as the
+  preset, none or the metal tiers) and the titles (name, leaderboard places,
+  wins and sets);
+- **Tuning**: every field of the settings, with its range and the preset's
+  value. An empty field keeps the preset's value. Fields of another rating
+  system are hidden. The form comes from the game folder's
+  `Ikemen_GO -server-describe-ranking`, so it needs a game build with the
+  ranking tools in the server's game folder (or one that `SERVER_KIT_IKEMEN`
+  names);
+- **Advanced…**: the whole value as JSON, settings for other games of the
+  server included;
+- **Check**: what the server will log with these settings
+  (`Ikemen_GO -server-check-ranking`, with the server's own modules). Without
+  a game build that has it, only the JSON's shape is checked;
+- **Preview**: asks the running server what its leaderboard would show with
+  these settings (`ikemen_ranking_preview`, with its HTTP key; it writes
+  nothing): the top 20 now and after, the players in each tier, and warnings.
+  A warning about the rating system, the start rating, the scale or ladder
+  points means the game's ranked data needs a reset with the change
+  ([Set up your ranking](../hosting.md#set-up-your-ranking));
+- **Save**: writes `ranking/<id>.yml`, a Nakama settings file with
+  `IKEMEN_RANKING` (other values in it stay), and gives it to the server's
+  Nakama like the ranked rules. The server takes it at its next start.
+
+Without the file, the server runs classic Elo with the levels of its
+`--level-*` options and no tiers or titles. The form starts from those levels,
+so saving keeps what players see.

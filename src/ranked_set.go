@@ -1,11 +1,19 @@
 package main
 
-// RankedSetRules describes the match-series rules negotiated for a ranked set.
-// It is presentation/session state and is intentionally outside rollback state.
+// RankedSetRules describes the rules of a ranked set: the server's
+// (IKEMEN_RANKED_RULES), which the matched tickets carry, never the player's
+// options (rankedRulesFromProperties). It is presentation/session state and
+// is intentionally outside rollback state.
 type RankedSetRules struct {
 	BestOf               int
 	SwitchSides          bool
 	WinnerKeepsSelection bool
+	// FromServer is true when the tickets carried the server's match rules
+	// (a server with ikemen_match_rules.lua): Match are then the rules the
+	// host puts in the session. A ranked session on an older server plays
+	// by the host's options, as it always did.
+	FromServer bool
+	Match      NetplayMatchRules
 }
 
 // RankedSet tracks a best-of-N series between two player identities. Side

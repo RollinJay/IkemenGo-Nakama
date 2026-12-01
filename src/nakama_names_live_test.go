@@ -65,7 +65,7 @@ func TestNakamaLive_OnlineName(t *testing.T) {
 	// A member who never chose a name shows under the username, cut to 16
 	// characters: a username can have 128 bytes and spaces.
 	long := "a long username " + randID()[7:15]
-	fresh := NewNakamaClient(NakamaConfig{Host: "127.0.0.1", Port: 7350, ServerKey: "defaultkey", DeviceID: randID(),
+	fresh := NewNakamaClient(NakamaConfig{Host: "127.0.0.1", Port: livePort(), ServerKey: liveServerKey(), DeviceID: randID(),
 		Username: long, Game: "g", GameBuild: "1.0.0", Region: "r", RequestTTL: 5 * time.Second})
 	recF := newRecorder()
 	fresh.SetEventHandler(recF.fn)
@@ -216,7 +216,7 @@ func TestNakamaLive_SignInUsername(t *testing.T) {
 	takenName := taken.Session().Username
 	signIn := func(username string) string {
 		t.Helper()
-		c := NewNakamaClient(NakamaConfig{Host: "127.0.0.1", Port: 7350, ServerKey: "defaultkey", DeviceID: randID(),
+		c := NewNakamaClient(NakamaConfig{Host: "127.0.0.1", Port: livePort(), ServerKey: liveServerKey(), DeviceID: randID(),
 			Username: username, RequestTTL: 5 * time.Second})
 		if err := c.Authenticate(ctx); err != nil {
 			t.Fatalf("sign in with %q: %v", username, err)
@@ -240,9 +240,9 @@ func TestNakamaLive_SignInUsername(t *testing.T) {
 	emailAuth := func(email, username string, create bool) (string, int) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"email": email, "password": "password123"})
-		url := fmt.Sprintf("http://127.0.0.1:7350/v2/account/authenticate/email?create=%t&username=%s", create, username)
+		url := fmt.Sprintf("http://127.0.0.1:%d/v2/account/authenticate/email?create=%t&username=%s", livePort(), create, username)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-		req.SetBasicAuth("defaultkey", "")
+		req.SetBasicAuth(liveServerKey(), "")
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -257,7 +257,7 @@ func TestNakamaLive_SignInUsername(t *testing.T) {
 	}
 	userOf := func(token string) string {
 		t.Helper()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:7350/v2/account", nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/v2/account", livePort()), nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {

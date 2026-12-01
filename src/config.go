@@ -236,7 +236,12 @@ type Config struct {
 		RollbackNetcode bool               `ini:"RollbackNetcode" sync:"strict"`
 		IP              map[string]string  `ini:"IP" insensitivekeys:"false"`
 		Rollback        RollbackProperties `ini:"Rollback"`
-		Ranked          struct {
+		// No longer used: ranked sets are played by the server's rules
+		// (IKEMEN_RANKED_RULES, netplay_rules.go). The keys stay, with their
+		// sync tags, because games compare the list of host settings at the
+		// start of every netplay session (validateHostSignature): taking them
+		// out would refuse sessions with older games.
+		Ranked struct {
 			BestOf               int  `ini:"BestOf" sync:"host"`
 			SwitchSides          bool `ini:"SwitchSides" sync:"host"`
 			WinnerKeepsSelection bool `ini:"WinnerKeepsSelection" sync:"host"`

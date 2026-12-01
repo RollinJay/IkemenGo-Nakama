@@ -22,7 +22,8 @@ local nk = require("nakama")
 -- "<match id>#<n>" for its n-th set.
 --
 -- A set record holds: match_id (the set id), session (the match id), set
--- (its number in the session), game, build, best_of, players (user_id and
+-- (its number in the session), game, build, best_of, rules (the match
+-- rules: rounds, time, life and so on, IKEMEN_RANKED_RULES), players (user_id and
 -- username, in the matchmaker's order: the first player hosts the netplay
 -- session and starts on side 1), created and ended (Unix time in seconds;
 -- ended is when the session, or for an earlier set the set, ended), status,
@@ -144,7 +145,9 @@ function M.normalize_best_of(value)
 end
 
 -- Records the set numbered set of the session match_id: info has game,
--- build, best_of and players ({user_id, username}, matchmaker order).
+-- build, best_of, rules (the server's match rules the set is played by,
+-- ikemen_match_rules.lua; nil from an older matchmaker) and players
+-- ({user_id, username}, matchmaker order).
 function M.create_set(match_id, set, info)
     local id = M.set_id(match_id, set)
     local value = {
@@ -154,6 +157,7 @@ function M.create_set(match_id, set, info)
         game = tostring(info.game or ""),
         build = tostring(info.build or ""),
         best_of = M.normalize_best_of(info.best_of),
+        rules = type(info.rules) == "table" and info.rules or nil,
         players = info.players or {},
         created = M.now(),
         status = "open",
@@ -305,6 +309,31 @@ function M.public_set(value)
                 level_before = tonumber(kept.level_before),
                 level = tonumber(kept.level),
             }
+            -- What the set earned and changed in the player's tier
+            -- (ikemen_rating.lua), when it did.
+            local result = players[#players].result
+            if type(kept.titles_earned) == "table" then
+                result.titles_earned = kept.titles_earned
+            end
+            for _, k in ipairs({ "tier", "tier_key", "tier_before", "system" }) do
+                if type(kept[k]) == "string" then
+                    result[k] = kept[k]
+                end
+            end
+            for _, k in ipairs({ "promoted", "demoted", "placed" }) do
+                if kept[k] == true then
+                    result[k] = true
+                end
+            end
+            -- A set against a repeat opponent that counted less.
+            if tonumber(kept.weight) ~= nil then
+                result.weight = tonumber(kept.weight)
+            end
+            -- Ladder points before and after the set.
+            if tonumber(kept.points) ~= nil and tonumber(kept.points_before) ~= nil then
+                result.points_before = tonumber(kept.points_before)
+                result.points = tonumber(kept.points)
+            end
         end
         local c = value.claims[p.user_id]
         if type(c) == "table" then
@@ -325,6 +354,7 @@ function M.public_set(value)
         game = value.game or "",
         build = value.build or "",
         best_of = tonumber(value.best_of) or 3,
+        rules = type(value.rules) == "table" and value.rules or nil,
         status = value.status,
         reason = value.reason or "",
         players = players,

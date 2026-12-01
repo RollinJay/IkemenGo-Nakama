@@ -5,8 +5,9 @@ package main
 // nakama/modules and:
 //   --socket.max_message_size_bytes 65536 --session.token_expiry_sec 8
 //   --matchmaker.interval_sec 2
-// on 127.0.0.1:7350 (NAKAMA_PORT for another port) with the server key
-// "defaultkey". Enable with NAKAMA_LIVE=1. The ranked set tests
+// on 127.0.0.1, port NAKAMA_PORT (a scratch server's: the tests skip on
+// 7350, where a real server may run), with the server key
+// "defaultkey" (NAKAMA_SERVER_KEY for another key). Enable with NAKAMA_LIVE=1. The ranked set tests
 // (nakama_ranked_live_test.go) also call the server's moderator RPCs, with
 // its runtime http_key: NAKAMA_HTTP_KEY, or Nakama's default.
 
@@ -64,7 +65,8 @@ func randID() string {
 	return "review-" + hex.EncodeToString(b)
 }
 
-// livePort is the live server's port: NAKAMA_PORT, or 7350.
+// livePort is the live server's port: NAKAMA_PORT, or 7350 (on which
+// fixedEnabled skips every live test).
 func livePort() int {
 	if port, err := strconv.Atoi(os.Getenv("NAKAMA_PORT")); err == nil && port > 0 {
 		return port
@@ -72,9 +74,17 @@ func livePort() int {
 	return 7350
 }
 
+// liveServerKey is the live server's key: NAKAMA_SERVER_KEY, or "defaultkey".
+func liveServerKey() string {
+	if key := os.Getenv("NAKAMA_SERVER_KEY"); key != "" {
+		return key
+	}
+	return "defaultkey"
+}
+
 func liveClient(t *testing.T) (*NakamaClient, *evRecorder) {
 	t.Helper()
-	c := NewNakamaClient(NakamaConfig{Host: "127.0.0.1", Port: livePort(), ServerKey: "defaultkey", DeviceID: randID(), Game: "g", GameBuild: "1.0.0", Region: "r", RequestTTL: 5 * time.Second})
+	c := NewNakamaClient(NakamaConfig{Host: "127.0.0.1", Port: livePort(), ServerKey: liveServerKey(), DeviceID: randID(), Game: "g", GameBuild: "1.0.0", Region: "r", RequestTTL: 5 * time.Second})
 	rec := newRecorder()
 	c.SetEventHandler(rec.fn)
 	if err := c.Connect(context.Background()); err != nil {
@@ -87,6 +97,9 @@ func liveClient(t *testing.T) (*NakamaClient, *evRecorder) {
 func fixedEnabled(t *testing.T) {
 	if os.Getenv("NAKAMA_LIVE") != "1" {
 		t.Skip("set NAKAMA_LIVE=1 to run against a live Nakama")
+	}
+	if livePort() == 7350 {
+		t.Skip("set NAKAMA_PORT to a scratch server's port (not 7350) to run the live tests")
 	}
 }
 

@@ -244,9 +244,28 @@ func nakamaScriptInit(l *lua.LState) {
 			l.RaiseError("nakama is not connected")
 		}
 		mode := optionalLuaString(l, 1, "unranked")
-		bestOf := gameOptionInt("Netplay.Ranked.BestOf")
-		switchSides := gameOptionBool("Netplay.Ranked.SwitchSides")
-		winnerKeeps := gameOptionBool("Netplay.Ranked.WinnerKeepsSelection")
+		// nakama.matchmake(mode, {rules = {...}}): the second argument may
+		// instead be a table of options. rules are the player's quick match
+		// rules (netplay_quickmatch.go: {rounds, time, life, game_speed,
+		// max_draw_games, auto_guard, guard_break, dizzy, red_life}, each
+		// optional, a rule left out is Any); an unranked search only.
+		// matching is a ranked search's scope: 'near' (players near this
+		// player's level) or 'open' (any ranked player); the server decides
+		// what each means (nakama/modules/ikemen_matchmaker.lua).
+		var quickRules NetplayMatchRules
+		scope := ""
+		if opts, ok := l.Get(2).(*lua.LTable); ok {
+			if t, ok := opts.RawGetString("rules").(*lua.LTable); ok && mode != "ranked" {
+				quickRules = netplayMatchRulesFromLua(t)
+			}
+			if s, ok := opts.RawGetString("matching").(lua.LString); ok && mode == "ranked" {
+				scope = normalizeRankedScope(string(s))
+			}
+			l.Replace(2, lua.LNil)
+		}
+		// The ranked rules are the server's (it writes them into the
+		// ticket); the player's Netplay.Ranked options no longer choose
+		// them. The defaults keep the ticket as an older server expects.
 		req := NakamaMatchmakerRequest{
 			Mode:                       mode,
 			Elo:                        optionalLuaInt(l, 2, 1000),
@@ -256,9 +275,11 @@ func nakamaScriptInit(l *lua.LState) {
 			Region:                     optionalLuaString(l, 6, ""),
 			MinCount:                   2,
 			MaxCount:                   2,
-			RankedBestOf:               bestOf,
-			RankedSwitchSides:          switchSides,
-			RankedWinnerKeepsSelection: winnerKeeps,
+			RankedBestOf:               3,
+			RankedSwitchSides:          false,
+			RankedWinnerKeepsSelection: false,
+			QuickMatchRules:            quickRules,
+			RankedScope:                scope,
 		}
 		if err := sys.nakama.Matchmake(req); err != nil {
 			l.RaiseError(err.Error())
@@ -389,6 +410,17 @@ func nakamaScriptInit(l *lua.LState) {
 		if st.Pairing != nil {
 			t.RawSetString("host", lua.LBool(st.Pairing.Host))
 			t.RawSetString("peer", lua.LString(st.Pairing.PeerUserID))
+			// match_rules: a quick match's rules, from both players'
+			// tickets (an empty table: the host's own options).
+			if st.Pairing.Rules != nil {
+				t.RawSetString("match_rules", netplayMatchRulesTable(l, *st.Pairing.Rules))
+			}
+			// peer_rank: what the server wrote into the other player's
+			// ranked ticket for the found screen (rank_name, rank_level,
+			// rank_label, rank_title, rank_tier, rank_step).
+			if st.Pairing.PeerRank != nil {
+				t.RawSetString("peer_rank", toLValue(l, st.Pairing.PeerRank))
+			}
 		}
 		if st.LastError != "" {
 			t.RawSetString("error", lua.LString(st.LastError))
@@ -821,6 +853,11 @@ func nakamaScriptInit(l *lua.LState) {
 		state.RawSetString("p2_id", lua.LString(sys.rankedSet.players[1]))
 		state.RawSetString("switch_sides", lua.LBool(sys.rankedSet.Rules().SwitchSides))
 		state.RawSetString("winner_keeps_selection", lua.LBool(sys.rankedSet.Rules().WinnerKeepsSelection))
+		// server_rules: the set is played by the server's match rules,
+		// rules (rounds, time, life, game_speed, max_draw_games,
+		// auto_guard, guard_break, dizzy, red_life: those it sets).
+		state.RawSetString("server_rules", lua.LBool(sys.rankedSet.Rules().FromServer))
+		state.RawSetString("rules", netplayMatchRulesTable(l, sys.rankedSet.Rules().Match))
 		state.RawSetString("winner", lua.LNumber(sys.rankedSet.SetWinner()+1))
 		state.RawSetString("last_winner", lua.LNumber(sys.rankedSet.LastWinner()+1))
 		state.RawSetString("set", lua.LNumber(sys.rankedSet.Number()))
@@ -1304,6 +1341,39 @@ func nakamaScriptInit(l *lua.LState) {
 		return 0
 	}))
 
+	// getLeaderboard([limit[, cursor[, game]]]) asks for a page of the game's
+	// leaderboard (ikemen_leaderboard); the "leaderboard" event brings it:
+	// payload {label, records, cursor, mine}, or error.
+	api.RawSetString("getLeaderboard", l.NewFunction(func(l *lua.LState) int {
+		if sys.nakama == nil {
+			l.RaiseError("nakama is not connected")
+		}
+		n := sys.nakama
+		req := n.leaderboardRequest(optionalLuaString(l, 3, ""), optionalLuaInt(l, 1, 10), optionalLuaString(l, 2, ""))
+		SafeGo(func() {
+			body, err := n.GetLeaderboard(context.Background(), req.Game, req.Limit, req.Cursor)
+			n.emit(NakamaEvent{Type: "leaderboard", Payload: rpcAnswer(body), Error: err})
+		})
+		return 0
+	}))
+
+	// getRankingInfo([game]) asks how ranking works in the game
+	// (ikemen_ranking_info); the "ranking_info" event brings it: payload
+	// {system, system_name, label, placement, levels, tiers, titles,
+	// matching}, or error (an older server has no such RPC).
+	api.RawSetString("getRankingInfo", l.NewFunction(func(l *lua.LState) int {
+		if sys.nakama == nil {
+			l.RaiseError("nakama is not connected")
+		}
+		game := optionalLuaString(l, 1, sys.nakama.cfg.Game)
+		n := sys.nakama
+		SafeGo(func() {
+			body, err := n.GetRankingInfo(context.Background(), game)
+			n.emit(NakamaEvent{Type: "ranking_info", Payload: rpcAnswer(body), Error: err})
+		})
+		return 0
+	}))
+
 	api.RawSetString("submitResult", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.RaiseError("nakama is not connected")
@@ -1523,22 +1593,14 @@ func nakamaDispatchLua(l *lua.LState, callbacks *nakamaLuaHandlers, ev NakamaEve
 			var players [2]string
 			players[0] = ev.Matchmaker.Users[0].Presence.UserID
 			players[1] = ev.Matchmaker.Users[1].Presence.UserID
-			props := ev.Matchmaker.Users[0].Properties
 			// A ranked pair whose tickets differ plays an unranked session.
+			// Both games read the rules from the first ticket, which the
+			// server wrote them into (netplay_rules.go).
 			if ev.Matchmaker.SessionMode() == "ranked" {
-				rules := RankedSetRules{BestOf: gameOptionInt("Netplay.Ranked.BestOf"), SwitchSides: gameOptionBool("Netplay.Ranked.SwitchSides"), WinnerKeepsSelection: gameOptionBool("Netplay.Ranked.WinnerKeepsSelection")}
-				if v, ok := props["ranked_best_of"].(float64); ok {
-					rules.BestOf = int(v)
-				} else if v, ok := props["ranked_best_of"].(string); ok {
-					if n, err := strconv.Atoi(v); err == nil {
-						rules.BestOf = n
-					}
-				}
-				if v, ok := props["ranked_switch_sides"].(string); ok {
-					rules.SwitchSides = strings.EqualFold(v, "true")
-				}
-				if v, ok := props["ranked_winner_keeps_selection"].(string); ok {
-					rules.WinnerKeepsSelection = strings.EqualFold(v, "true")
+				rules := rankedRulesFromProperties(ev.Matchmaker.Users[0].Properties)
+				if rules.FromServer {
+					log.Printf("Nakama ranked set: the server's rules: best of %d, switch sides %v, winner keeps selection %v, %s",
+						rules.BestOf, rules.SwitchSides, rules.WinnerKeepsSelection, rules.Match)
 				}
 				sys.rankedSet.Begin(players, rules)
 				sys.rankedSet.SetMatchID(ev.Matchmaker.MatchID)

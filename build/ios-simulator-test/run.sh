@@ -240,8 +240,8 @@ esac
 # (GAME_FOLDER_MODE=auto's folder check is after the run, once all the logs are in.)
 
 # Text box with the on-screen keyboard, the select screen's Start pop-up
-# (where the engine has it), then Options > Input Settings >
-# On-screen Buttons, each On-screen Layout (the screenpack's vewlix first),
+# (where the engine has it), then Options > Input Settings > On-screen
+# Controls > On-screen Buttons, each On-screen Layout (the screenpack's vewlix first),
 # all ten buttons in Grid and Classic, On-screen Sticks On (Classic), and
 # Edit On-screen Buttons' layout editor.
 shot_name() {

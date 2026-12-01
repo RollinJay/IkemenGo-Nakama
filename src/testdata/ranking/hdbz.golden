@@ -1,0 +1,203 @@
+# The 200 ranked sets of rankingSequenceLua (nakama_ranking_test.go) on the modules before
+# IKEMEN_RANKING (7f7af627), hdbz settings. sha256 of everything the players got, then a line per set.
+9f63aa1fbb03c6c84ef2f80393750cc262e5a64008b8bc16a04c42dad410108a
+1 p08>p10 1239.6203782449006 1284 ->- ->-
+2 p07>p12 1204.3119016527346 1364 ->- God of Destruction>God of Destruction
+3 p02>p01 994.16602771960663 925.83397228039337 ->- ->-
+4 p06>p11 1164.3119016527346 1324 ->- ->-
+5 p05>p02 1111.2715206754704 982.89450704413639 ->- ->-
+6 p11>p10 1338.1660277196065 1269.8339722803935 ->God of Destruction ->-
+7 p10>p03 1275.9725467592909 1013.8614255211024 ->- ->-
+8 p07>p08 1221.9323423779877 1223.6203782449006 ->- ->-
+9 p06>p05 1177.8881022072139 1097.695320120991 ->- ->-
+10 p11>p04 1343.5358405637469 1054.6301871558596 God of Destruction>God of Destruction ->-
+11 p05>p10 1121.2533200775979 1259.9725467592909 ->- ->-
+12 p05>p08 1141.8356601390108 1207.6203782449006 ->- ->-
+13 p03>p06 1036.8998245209189 1161.8881022072139 ->- ->-
+14 p10>p07 1274.2276973062071 1207.6771918310715 ->God of Destruction ->-
+15 p05>p02 1150.9873486220988 973.74281856104847 ->- ->-
+16 p03>p04 1053.7156298243194 1038.6301871558596 ->- ->-
+17 p06>p02 1169.9818307933488 965.64908997491364 ->- ->-
+18 p12>p10 1375.9554435606165 1262.2722537455907 God of Destruction>God of Destruction God of Destruction>God of Destruction
+19 p11>p10 1355.8602969666747 1249.9477973426629 God of Destruction>God of Destruction God of Destruction>God of Destruction
+20 p06>p01 1176.2844283844345 919.53137468930777 ->- ->-
+21 p05>p08 1169.572540320439 1191.6203782449006 ->- ->-
+22 p07>p12 1230.8726416992006 1359.9554435606165 ->- God of Destruction>God of Destruction
+23 p02>p11 994.58750241485563 1339.8602969666747 ->- God of Destruction>God of Destruction
+24 p11>p01 1342.4743665301687 916.91730512581364 God of Destruction>God of Destruction ->-
+25 p10>p06 1262.6054073961068 1163.6268183309905 God of Destruction>God of Destruction ->-
+26 p03>p02 1067.0186659487595 981.28446629041571 ->- ->-
+27 p08>p02 1198.9663350804483 973.93850945486804 ->- ->-
+28 p11>p02 1345.8992680843903 970.51360790064655 God of Destruction>God of Destruction ->-
+29 p09>p05 1271.9272138935155 1157.6453264269235 ->- ->-
+30 p07>p11 1251.9843985712296 1329.8992680843903 ->- God of Destruction>God of Destruction
+31 p11>p12 1347.2799635771071 1343.9554435606165 God of Destruction>God of Destruction God of Destruction>God of Destruction
+32 p01>p11 946.43857950849895 1331.2799635771071 ->- God of Destruction>God of Destruction
+33 p10>p12 1282.2847218245663 1327.9554435606165 God of Destruction>God of Destruction God of Destruction>God of Destruction
+34 p12>p08 1338.2739433219019 1188.6478353191628 God of Destruction>God of Destruction ->-
+35 p03>p06 1087.3564129359781 1147.6268183309905 ->- ->-
+36 p10>p08 1294.0740410287096 1176.8585161150195 God of Destruction>God of Destruction ->-
+37 p01>p04 966.58724480726323 1022.6301871558596 ->- ->-
+38 p02>p05 994.38454935559059 1141.6453264269235 ->- ->-
+39 p08>p03 1188.8256099922046 1075.389319058793 ->- ->-
+40 p06>p01 1155.9703650104461 958.24369812780765 ->- ->-
+41 p07>p06 1263.6720125207839 1144.2827510608918 ->God of Destruction ->-
+42 p03>p02 1087.7250673733179 982.04880104106576 ->- ->-
+43 p06>p08 1162.3228603754724 1172.8256099922046 ->God of Destruction ->-
+44 p08>p12 1195.9167143645293 1322.2739433219019 ->God of Destruction God of Destruction>God of Destruction
+45 p12>p05 1330.6320898289696 1133.2871799198558 God of Destruction>God of Destruction ->-
+46 p11>p03 1337.5998549771405 1081.4051759732845 God of Destruction>God of Destruction ->-
+47 p11>p01 1340.8388726866899 955.0046804182582 God of Destruction>God of Destruction ->-
+48 p10>p05 1303.1564613595112 1124.2047595890542 God of Destruction>God of Destruction ->-
+49 p12>p01 1333.9341310052962 951.70263924193148 God of Destruction>God of Destruction ->-
+50 p06>p01 1169.6595587063593 944.36594091104439 God of Destruction>God of Destruction ->-
+51 p07>p03 1271.9720572809006 1073.1051312131679 God of Destruction>God of Destruction ->-
+52 p10>p05 1311.5743536457182 1115.7868673028472 God of Destruction>God of Destruction ->-
+53 p12>p09 1347.1085432943682 1258.7528016044434 God of Destruction>God of Destruction ->-
+54 p08>p01 1202.0064099312906 938.2762453442831 God of Destruction>God of Destruction ->-
+55 p04>p06 1045.02394471292 1153.6595587063593 ->- God of Destruction>God of Destruction
+56 p02>p06 1005.3661510027841 1137.6595587063593 ->- God of Destruction>God of Destruction
+57 p02>p03 1024.4467114124932 1057.1051312131679 ->- ->-
+58 p11>p02 1345.2957684983362 1019.989815600847 God of Destruction>God of Destruction ->-
+59 p01>p05 961.80679082619542 1099.7868673028472 ->- ->-
+60 p12>p11 1363.0250626874572 1329.3792491052473 God of Destruction>God of Destruction God of Destruction>God of Destruction
+61 p09>p11 1277.9611980348468 1313.3792491052473 ->- God of Destruction>God of Destruction
+62 p12>p03 1367.7182803818621 1052.411913518763 God of Destruction>God of Destruction ->-
+63 p11>p05 1320.6196505243806 1092.5464658837138 God of Destruction>God of Destruction ->-
+64 p05>p02 1105.2528503917347 1007.283431092826 ->- ->-
+65 p10>p03 1317.4509256901822 1046.535341474299 God of Destruction>God of Destruction ->-
+66 p11>p04 1326.0559077886735 1039.5876874486271 God of Destruction>God of Destruction ->-
+67 p12>p06 1374.4414712991118 1130.9363677891097 God of Destruction>God of Destruction God of Destruction>God of Destruction
+68 p11>p07 1339.585179042472 1258.4427860271021 God of Destruction>God of Destruction God of Destruction>God of Destruction
+69 p01>p04 981.33006885417615 1023.5876874486271 ->- ->-
+70 p01>p03 1000.2981170898822 1030.535341474299 ->- ->-
+71 p04>p08 1047.1507485598618 1186.0064099312906 ->- God of Destruction>God of Destruction
+72 p06>p01 1141.1886100455256 990.04587483346631 God of Destruction>God of Destruction ->-
+73 p12>p06 1381.067536032818 1134.5625453118193 God of Destruction>God of Destruction God of Destruction>God of Destruction
+74 p04>p03 1062.3861635759229 1015.2999264582379 ->- ->-
+75 p12>p05 1386.4981071465256 1099.8222792780271 God of Destruction>God of Destruction ->-
+76 p12>p05 1391.6525611808938 1094.6678252436589 God of Destruction>God of Destruction ->-
+77 p05>p06 1112.4970127375962 1118.5625453118193 ->God of Destruction God of Destruction>God of Destruction
+78 p12>p09 1402.5960866249284 1267.0176725908123 God of Destruction>God of Destruction ->-
+79 p04>p03 1076.2309411189451 1001.4551489152158 ->- ->-
+80 p01>p02 1006.8390429430227 991.28343109282605 ->- ->-
+81 p09>p02 1272.4503320112897 985.85077167234851 ->God of Destruction ->-
+82 p02>p09 1012.6944189004711 1256.4503320112897 ->- God of Destruction>God of Destruction
+83 p12>p03 1405.4878548421821 998.5633806979622 God of Destruction>God of Destruction ->-
+84 p06>p10 1142.8370082654912 1301.4509256901822 God of Destruction>God of Destruction God of Destruction>God of Destruction
+85 p03>p05 1019.6298956425254 1096.4970127375962 ->- God of Destruction>God of Destruction
+86 p10>p08 1312.3218952455948 1175.135440375878 God of Destruction>God of Destruction God of Destruction>God of Destruction
+87 p01>p10 1034.1357398494702 1296.3218952455948 ->- God of Destruction>God of Destruction
+88 p10>p09 1310.4937602332559 1242.2784670236285 God of Destruction>God of Destruction God of Destruction>God of Destruction
+89 p10>p04 1317.0893311175357 1069.6353702346653 God of Destruction>God of Destruction ->-
+90 p12>p08 1412.2020718064016 1168.4212234116585 God of Destruction>God of Destruction God of Destruction>God of Destruction
+91 p01>p11 1061.4316650263024 1323.585179042472 ->- God of Destruction>God of Destruction
+92 p11>p06 1331.9390765222981 1134.4831107856651 God of Destruction>God of Destruction God of Destruction>God of Destruction
+93 p07>p10 1277.1181973202056 1301.0893311175357 God of Destruction>God of Destruction God of Destruction>God of Destruction
+94 p11>p08 1340.9195874738764 1159.4407124600802 God of Destruction>God of Destruction God of Destruction>God of Destruction
+95 p07>p02 1282.8508623549772 1006.9617538656994 God of Destruction>God of Destruction ->-
+96 p10>p02 1306.0609815422063 1001.9901034410289 God of Destruction>God of Destruction ->-
+97 p07>p06 1292.4053923007127 1124.9285808399295 God of Destruction>God of Destruction God of Destruction>God of Destruction
+98 p05>p03 1109.0137984020919 1007.1131099780297 God of Destruction>God of Destruction ->-
+99 p01>p11 1088.0957707448727 1324.9195874738764 ->- God of Destruction>God of Destruction
+100 p06>p02 1135.4920783654184 991.42660591553999 God of Destruction>God of Destruction ->-
+101 p07>p03 1297.594378647726 1001.9241236310165 God of Destruction>God of Destruction ->-
+102 p12>p05 1416.9586157844576 1104.2572544240359 God of Destruction>God of Destruction God of Destruction>God of Destruction
+103 p12>p11 1428.8165053607206 1313.0616978976134 God of Destruction>God of Destruction God of Destruction>God of Destruction
+104 p12>p03 1431.3412990675176 999.39932992421939 God of Destruction>God of Destruction ->-
+105 p07>p05 1305.5087328751424 1096.3429001966194 God of Destruction>God of Destruction God of Destruction>God of Destruction
+106 p04>p06 1088.632375747374 1119.4920783654184 ->- God of Destruction>God of Destruction
+107 p04>p02 1100.2691421906782 979.78983947223583 ->- ->-
+108 p01>p07 1112.9778357809073 1289.5087328751424 ->- God of Destruction>God of Destruction
+109 p11>p08 1322.4148088888194 1150.0876014688743 God of Destruction>God of Destruction God of Destruction>God of Destruction
+110 p01>p03 1123.9260398992678 988.45112580585885 ->God of Destruction ->-
+111 p02>p08 1003.0592878718763 1134.0876014688743 ->- God of Destruction>God of Destruction
+112 p04>p01 1117.3569020674479 1107.9260398992678 ->- God of Destruction>God of Destruction
+113 p10>p03 1310.4910553694303 984.02105197863477 God of Destruction>God of Destruction ->-
+114 p08>p12 1161.1910501490645 1415.3412990675176 God of Destruction>God of Destruction God of Destruction>God of Destruction
+115 p07>p01 1297.8330097945875 1099.6017629798228 God of Destruction>God of Destruction God of Destruction>God of Destruction
+116 p01>p05 1115.4516912036036 1080.4929719728386 God of Destruction>God of Destruction God of Destruction>God of Destruction
+117 p02>p01 1024.0618541123592 1099.4516912036036 ->- God of Destruction>God of Destruction
+118 p01>p08 1118.2653400587806 1145.1910501490645 God of Destruction>God of Destruction God of Destruction>God of Destruction
+119 p12>p11 1427.1610838372221 1310.5950241191149 God of Destruction>God of Destruction God of Destruction>God of Destruction
+120 p10>p05 1317.2161002204828 1073.7679271217862 God of Destruction>God of Destruction God of Destruction>God of Destruction
+121 p03>p04 1005.8767039383121 1101.3569020674479 ->- ->-
+122 p04>p10 1126.1893412697059 1301.2161002204828 ->God of Destruction God of Destruction>God of Destruction
+123 p02>p03 1039.2251609235084 990.71339712716281 ->- ->-
+124 p12>p09 1435.3689020267286 1234.070648834122 God of Destruction>God of Destruction God of Destruction>God of Destruction
+125 p04>p03 1136.2485278549525 980.65421054191609 God of Destruction>God of Destruction ->-
+126 p02>p04 1059.5806180789662 1120.2485278549525 ->- God of Destruction>God of Destruction
+127 p12>p02 1438.6682018376484 1056.2813182680463 God of Destruction>God of Destruction ->-
+128 p09>p02 1242.5301153299256 1047.8218517722428 God of Destruction>God of Destruction ->-
+129 p08>p05 1157.9474569421529 1061.0115203286978 God of Destruction>God of Destruction God of Destruction>God of Destruction
+130 p02>p03 1060.7666351495091 967.70942716464992 ->- ->-
+131 p08>p04 1172.2181385484514 1105.977846248654 God of Destruction>God of Destruction God of Destruction>God of Destruction
+132 p08>p06 1185.808483866083 1105.9017330477868 God of Destruction>God of Destruction God of Destruction>God of Destruction
+133 p12>p10 1448.6490955978559 1291.2352064602753 God of Destruction>God of Destruction God of Destruction>God of Destruction
+134 p11>p08 1321.0833773834827 1175.3201306017152 God of Destruction>God of Destruction God of Destruction>God of Destruction
+135 p06>p11 1130.7124548656741 1305.0833773834827 God of Destruction>God of Destruction God of Destruction>God of Destruction
+136 p10>p06 1300.3275192165331 1121.6201421094163 God of Destruction>God of Destruction God of Destruction>God of Destruction
+137 p10>p11 1316.5465209006934 1289.0833773834827 God of Destruction>God of Destruction God of Destruction>God of Destruction
+138 p10>p11 1331.2844239022031 1274.345474381973 God of Destruction>God of Destruction God of Destruction>God of Destruction
+139 p03>p09 994.25300732782125 1226.5301153299256 ->- God of Destruction>God of Destruction
+140 p08>p01 1188.7160268718169 1104.8694437886788 God of Destruction>God of Destruction God of Destruction>God of Destruction
+141 p10>p06 1338.652284878312 1114.2522811333074 God of Destruction>God of Destruction God of Destruction>God of Destruction
+142 p08>p01 1200.9280033692103 1092.6574672912855 God of Destruction>God of Destruction God of Destruction>God of Destruction
+143 p06>p05 1127.8194664088355 1047.4443350531697 God of Destruction>God of Destruction God of Destruction>-
+144 p05>p07 1073.3215861051224 1281.8330097945875 ->God of Destruction God of Destruction>God of Destruction
+145 p03>p11 1020.9325678858069 1258.345474381973 ->- God of Destruction>God of Destruction
+146 p12>p08 1454.8482356802672 1194.728863286799 God of Destruction>God of Destruction God of Destruction>God of Destruction
+147 p02>p06 1079.8167570396672 1111.8194664088355 ->God of Destruction God of Destruction>God of Destruction
+148 p11>p02 1266.7784802184497 1071.3837512031905 God of Destruction>God of Destruction God of Destruction>-
+149 p12>p01 1458.386457878504 1089.1192450930487 God of Destruction>God of Destruction God of Destruction>God of Destruction
+150 p12>p04 1462.1058140052971 1102.2584901218609 God of Destruction>God of Destruction God of Destruction>God of Destruction
+151 p03>p09 1045.4311007879498 1210.5301153299256 ->- God of Destruction>God of Destruction
+152 p04>p10 1127.7269189103285 1322.652284878312 God of Destruction>God of Destruction God of Destruction>God of Destruction
+153 p12>p01 1465.4531450115981 1085.7719140867478 God of Destruction>God of Destruction God of Destruction>God of Destruction
+154 p08>p01 1205.8694776326417 1074.631299740905 God of Destruction>God of Destruction God of Destruction>God of Destruction
+155 p11>p01 1274.7337093320339 1066.6760706273208 God of Destruction>God of Destruction God of Destruction>-
+156 p04>p05 1141.2417404570499 1059.806764558401 God of Destruction>God of Destruction God of Destruction>-
+157 p02>p03 1086.1908054390833 1030.6240465520571 God of Destruction>God of Destruction ->-
+158 p01>p10 1092.7109968924383 1306.652284878312 God of Destruction>God of Destruction God of Destruction>God of Destruction
+159 p03>p08 1054.0731353923395 1189.8694776326417 ->- God of Destruction>God of Destruction
+160 p03>p01 1071.8451755243798 1076.7109968924383 ->- God of Destruction>God of Destruction
+161 p03>p12 1100.8372983866377 1449.4531450115981 ->God of Destruction God of Destruction>God of Destruction
+162 p03>p02 1116.1632017314914 1070.8649020942296 God of Destruction>God of Destruction God of Destruction>-
+163 p02>p08 1092.1405452115182 1173.8694776326417 ->God of Destruction God of Destruction>God of Destruction
+164 p08>p11 1194.3882081864019 1258.7337093320339 God of Destruction>God of Destruction God of Destruction>God of Destruction
+165 p01>p11 1100.4023105920753 1242.7337093320339 ->God of Destruction God of Destruction>God of Destruction
+166 p01>p02 1116.0219139321418 1076.5209418714517 God of Destruction>God of Destruction ->-
+167 p07>p03 1290.7337118036494 1107.2624997224295 God of Destruction>God of Destruction God of Destruction>God of Destruction
+168 p10>p12 1328.8816167952934 1433.4531450115981 God of Destruction>God of Destruction God of Destruction>God of Destruction
+169 p01>p04 1133.1812942861268 1125.2417404570499 God of Destruction>God of Destruction God of Destruction>God of Destruction
+170 p01>p05 1145.8516276192668 1047.136431225261 God of Destruction>God of Destruction ->-
+171 p12>p03 1437.6980341555916 1103.017610578436 God of Destruction>God of Destruction God of Destruction>God of Destruction
+172 p07>p04 1299.6409926447734 1116.3344596159259 God of Destruction>God of Destruction God of Destruction>God of Destruction
+173 p07>p12 1321.683999123926 1421.6980341555916 God of Destruction>God of Destruction God of Destruction>God of Destruction
+174 p12>p03 1426.1046387713795 1098.6110059626481 God of Destruction>God of Destruction God of Destruction>God of Destruction
+175 p08>p07 1216.0014433095994 1305.683999123926 God of Destruction>God of Destruction God of Destruction>God of Destruction
+176 p02>p09 1098.4034292793194 1194.5301153299256 ->- God of Destruction>God of Destruction
+177 p07>p04 1313.7358830514563 1108.2825756883956 God of Destruction>God of Destruction God of Destruction>God of Destruction
+178 p05>p07 1073.4624643736506 1297.7358830514563 ->- God of Destruction>God of Destruction
+179 p01>p06 1160.2893819000942 1097.3817121280081 God of Destruction>God of Destruction God of Destruction>-
+180 p03>p08 1119.8202956999633 1200.0014433095994 God of Destruction>God of Destruction God of Destruction>God of Destruction
+181 p06>p07 1121.7055159578088 1281.7358830514563 ->God of Destruction God of Destruction>God of Destruction
+182 p07>p09 1293.8021723169313 1182.4638260644506 God of Destruction>God of Destruction God of Destruction>God of Destruction
+183 p02>p07 1122.5595577349197 1277.8021723169313 ->God of Destruction God of Destruction>God of Destruction
+184 p09>p04 1195.0986346733343 1095.6477670795121 God of Destruction>God of Destruction ->-
+185 p12>p04 1430.2599219532483 1091.4924838976433 God of Destruction>God of Destruction ->-
+186 p10>p08 1339.204501130173 1189.6785589747199 God of Destruction>God of Destruction God of Destruction>God of Destruction
+187 p10>p02 1346.3469352164404 1115.4171236486523 God of Destruction>God of Destruction God of Destruction>God of Destruction
+188 p09>p06 1207.7681490345176 1109.0360015966255 God of Destruction>God of Destruction God of Destruction>God of Destruction
+189 p12>p07 1439.6574184293713 1268.4046758408083 God of Destruction>God of Destruction God of Destruction>God of Destruction
+190 p05>p04 1090.2920329021817 1075.4924838976433 ->- ->-
+191 p08>p03 1202.5041312571509 1106.9947234175322 God of Destruction>God of Destruction God of Destruction>God of Destruction
+192 p10>p12 1366.5436221634538 1423.6574184293713 God of Destruction>God of Destruction God of Destruction>God of Destruction
+193 p12>p02 1428.2973944554774 1110.7771476225462 God of Destruction>God of Destruction God of Destruction>God of Destruction
+194 p09>p01 1221.5951806021112 1146.4623503325006 God of Destruction>God of Destruction God of Destruction>God of Destruction
+195 p08>p07 1221.5030846372426 1252.4046758408083 God of Destruction>God of Destruction God of Destruction>God of Destruction
+196 p01>p06 1160.7454391381707 1094.7529127909554 God of Destruction>God of Destruction God of Destruction>God of Destruction
+197 p11>p05 1252.1318199734214 1080.8939222607942 God of Destruction>God of Destruction ->-
+198 p05>p03 1098.0936524753561 1090.9947234175322 ->God of Destruction God of Destruction>-
+199 p07>p04 1260.895601657222 1067.0015580812296 God of Destruction>God of Destruction ->-
+200 p08>p06 1231.9118957441965 1084.3441016840015 God of Destruction>God of Destruction God of Destruction>-

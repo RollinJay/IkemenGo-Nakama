@@ -680,3 +680,63 @@ func TestNakamaLive_LobbyCancelledConnection(t *testing.T) {
 	})
 	_ = st
 }
+
+// A lobby keeps the rules its host's game sends with the settings
+// (settings.rules, ikemen_match_rules.lua normalize_lobby): clamped, unknown
+// fields left out, versioned; only the host changes them, and settings from
+// an older game, which sends none, keep them.
+func TestNakamaLive_LobbyHostRules(t *testing.T) {
+	fixedEnabled(t)
+	a, recA := liveClient(t)
+	b, recB := liveClient(t)
+	id, _ := createLobbyWith(t, a, map[string]any{"name": "rules", "rules": map[string]any{
+		"rounds": 3, "time": 40, "life": 130.0, "game_speed": 2, "red_life": false,
+		"max_draw_games": 50, "best_of": 7, "bogus": 1,
+	}})
+	joinWith(t, a, recA, id, nil)
+	joinWith(t, b, recB, id, nil)
+	rulesOf := func(st map[string]any) map[string]any {
+		set, _ := st["settings"].(map[string]any)
+		r, _ := set["rules"].(map[string]any)
+		return r
+	}
+	st := waitLobby(t, b, "rules", func(st map[string]any) bool { return rulesOf(st) != nil })
+	got, _ := json.Marshal(rulesOf(st))
+	t.Logf("lobby rules: %s", got)
+	want := map[string]any{"v": float64(1), "rounds": float64(3), "time": float64(40), "life": float64(130),
+		"game_speed": float64(2), "red_life": false, "max_draw_games": float64(10)}
+	r := rulesOf(st)
+	if len(r) != len(want) {
+		t.Fatalf("rules %s, want %v", got, want)
+	}
+	for k, v := range want {
+		if r[k] != v {
+			t.Fatalf("rules[%s] = %v, want %v (rules %s)", k, r[k], v, got)
+		}
+	}
+
+	_ = b.LobbyEvents()
+	if err := b.SendLobbyCommand("settings", map[string]any{"settings": map[string]any{"rules": map[string]any{"life": 300}}}); err != nil {
+		t.Fatal(err)
+	}
+	waitLobbyEvent(t, b, "non-host rules refused", func(ev map[string]any) bool {
+		return ev["kind"] == "error" && strings.Contains(fmt.Sprint(ev["error"]), "host")
+	})
+	if err := a.SendLobbyCommand("settings", map[string]any{"settings": map[string]any{"comment": "older game"}}); err != nil {
+		t.Fatal(err)
+	}
+	st = waitLobby(t, b, "comment", func(st map[string]any) bool {
+		s, _ := st["settings"].(map[string]any)
+		return s["comment"] == "older game"
+	})
+	if r := rulesOf(st); r["life"] != float64(130) || r["rounds"] != float64(3) {
+		t.Fatalf("settings without rules changed them: %v", r)
+	}
+	if err := a.SendLobbyCommand("settings", map[string]any{"settings": map[string]any{"rules": map[string]any{"life": 90, "time": -5}}}); err != nil {
+		t.Fatal(err)
+	}
+	st = waitLobby(t, b, "new rules", func(st map[string]any) bool { return rulesOf(st)["life"] == float64(90) })
+	if r := rulesOf(st); r["time"] != float64(-1) || r["rounds"] != nil {
+		t.Fatalf("the host's new rules: %v", r)
+	}
+}

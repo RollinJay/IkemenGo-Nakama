@@ -2711,6 +2711,34 @@ func systemScriptInit(l *lua.LState) {
 			sys.netConnection = nil
 		}
 		sys.rankedSet.Reset()
+		sys.pendingMatchRules, sys.pendingMatchRulesSource = nil, ""
+		return 0
+	})
+	luaRegister(l, "setNetplayMatchRules", func(l *lua.LState) int {
+		/*Sets the match rules the next netplay session applies when this game
+		hosts it: the host sends them in place of its own options, and both
+		games play by them (a lobby's rules). A ranked session plays by the
+		server's rules instead. Used once; nil clears them.
+		@function setNetplayMatchRules
+		@tparam table|nil rules `{rounds, time, life, game_speed,
+		max_draw_games, auto_guard, guard_break, dizzy, red_life}`, each
+		optional; values out of range are clamped.
+		@tparam[opt] string source What the rules are, for the log ("lobby").*/
+		t, ok := l.Get(1).(*lua.LTable)
+		if !ok {
+			sys.pendingMatchRules, sys.pendingMatchRulesSource = nil, ""
+			return 0
+		}
+		rules := netplayMatchRulesFromLua(t)
+		if rules.Empty() {
+			sys.pendingMatchRules, sys.pendingMatchRulesSource = nil, ""
+			return 0
+		}
+		sys.pendingMatchRules = &rules
+		sys.pendingMatchRulesSource = "script"
+		if l.GetTop() >= 2 && l.Get(2) != lua.LNil {
+			sys.pendingMatchRulesSource = l.CheckString(2)
+		}
 		return 0
 	})
 	luaRegister(l, "exitReplay", func(*lua.LState) int {
@@ -4625,38 +4653,9 @@ func systemScriptInit(l *lua.LState) {
 			p.RawSetString(key, t)
 			return t
 		}
-		// Requires PreserveSurroundedQuote=true when loading INI files.
-		normalizeMenuValue := func(v string) (string, bool) {
-			raw := v
-			if len(raw) >= 2 {
-				if (raw[0] == '"' && raw[len(raw)-1] == '"') ||
-					(raw[0] == '\'' && raw[len(raw)-1] == '\'') {
-					inner := raw[1 : len(raw)-1]
-					return inner, inner == ""
-				}
-			}
-			trimmed := strings.TrimSpace(raw)
-			return trimmed, trimmed == ""
-		}
-
 		isEmpty := func(v string) bool {
 			_, empty := normalizeMenuValue(v)
 			return empty
-		}
-		isSpacerKey := func(name string) bool {
-			n := strings.ToLower(name)
-			if !strings.HasPrefix(n, "spacer") {
-				return false
-			}
-			if len(n) == len("spacer") {
-				return true
-			}
-			for _, r := range n[len("spacer"):] {
-				if r < '0' || r > '9' {
-					return false
-				}
-			}
-			return true
 		}
 		eachIniKeys := func(file *ini.File, sec, pref string, fn func(rest, val string)) {
 			if file == nil || sec == "" {
@@ -4783,133 +4782,17 @@ func systemScriptInit(l *lua.LState) {
 			if dst == nil {
 				return
 			}
-			type entry struct {
-				flat, base string
-				disabled   bool
-			}
-			collect := func(file *ini.File, sec string) (out []entry) {
-				if file == nil || sec == "" {
-					return
-				}
-				lp := strings.ToLower(pref)
-				// Build effective entries per overlay semantics:
-				// [Section] then [<lang>.Section] overwriting values/disabled flags.
-				byFlat := map[string]entry{}
-				var order []string
-
-				addFrom := func(s *ini.Section) {
-					if s == nil {
-						return
+			user := collectMenuOrderEntries(sys.motif.UserIniFile, sec, pref)
+			defs := collectMenuOrderEntries(sys.motif.IniFile, sec, pref)
+			final, moved := menuItemOrder(user, defs)
+			// A default item moved into one of the user's submenus keeps its name.
+			if names, _ := dst.RawGetString("itemname").(*lua.LTable); names != nil {
+				for to, from := range moved {
+					if names.RawGetString(to) == lua.LNil {
+						names.RawSetString(to, names.RawGetString(from))
 					}
-					for _, k := range s.Keys() {
-						n := k.Name()
-						if !strings.HasPrefix(strings.ToLower(n), lp) {
-							continue
-						}
-						p := n[len(pref):]
-						base := p
-						if i := strings.LastIndex(base, "."); i >= 0 {
-							base = base[i+1:]
-						}
-						e := entry{
-							flat:     strings.ReplaceAll(p, ".", "_"),
-							base:     strings.ToLower(base),
-							disabled: isEmpty(k.Value()),
-						}
-						if _, ok := byFlat[e.flat]; !ok {
-							order = append(order, e.flat)
-						}
-						byFlat[e.flat] = e
-					}
-				}
-
-				for _, secName := range ResolveLangSectionNames(file, sec, SelectedLanguage()) {
-					s, err := file.GetSection(secName)
-					if err != nil || s == nil {
-						continue
-					}
-					addFrom(s)
-				}
-
-				for _, flat := range order {
-					out = append(out, byFlat[flat])
-				}
-				return
-			}
-
-			user := collect(sys.motif.UserIniFile, sec)
-			defs := collect(sys.motif.IniFile, sec)
-
-			seenFlat := map[string]bool{}     // exact items we've added (e.g. "menuversus_back")
-			seenBase := map[string]bool{}     // leafs seen among added items (e.g. "arcade", "survival")
-			disabledFlat := map[string]bool{} // exact items disabled
-			disabledBase := map[string]bool{} // leaf/suffix disabled via any user empty assignment
-
-			// Pre-seed disabledFlat with user-disabled keys so descendant suppression works
-			// even if children appear before the disabled parent key in INI ordering.
-			enabledBase := map[string]bool{}
-			userDisabledBase := map[string]bool{}
-			for _, e := range user {
-				if e.disabled {
-					disabledFlat[e.flat] = true
-					userDisabledBase[e.base] = true
-				} else {
-					enabledBase[e.base] = true
 				}
 			}
-			for b := range userDisabledBase {
-				// Only treat the leaf as globally disabled if the non-empty value for the same leaf is not defined somewhere else.
-				if !enabledBase[b] {
-					disabledBase[b] = true
-				}
-			}
-
-			// If a parent/submenu key is disabled, its descendants must be suppressed too.
-			isUnderDisabled := func(flat string) bool {
-				for p := range disabledFlat {
-					if strings.HasPrefix(flat, p+"_") {
-						return true
-					}
-				}
-				return false
-			}
-
-			var final []string
-			process := func(arr []entry, isDefault bool) {
-				for _, e := range arr {
-					if e.disabled {
-						disabledFlat[e.flat] = true
-						continue
-					}
-					// If the user disabled this leaf via any suffix match, suppress default entries for it.
-					if isDefault && disabledBase[e.base] {
-						continue
-					}
-					// If this key is disabled (directly) or is a descendant of a disabled submenu, skip it.
-					if disabledFlat[e.flat] || isUnderDisabled(e.flat) {
-						continue
-					}
-					// Never include the same *exact* key twice (including spacers).
-					if seenFlat[e.flat] {
-						continue
-					}
-					// For defaults, suppress items whose leaf was already added from user entries (or earlier), but do not suppress back or spacer*
-					if isDefault && e.base != "back" && !isSpacerKey(e.base) && seenBase[e.base] {
-						continue
-					}
-					seenFlat[e.flat] = true
-					seenBase[e.base] = true
-					final = append(final, e.flat)
-				}
-			}
-
-			process(user, false)
-			process(defs, true)
-
-			sort.SliceStable(final, func(i, j int) bool {
-				return strings.Count(final[i], "_") < strings.Count(final[j], "_")
-			})
-
 			t := l.NewTable()
 			for _, v := range final {
 				t.Append(lua.LString(v))
@@ -5089,6 +4972,7 @@ func systemScriptInit(l *lua.LState) {
 		}{
 			{"browser.menu.itemname.", []string{"lobby_info", "browser", "menu"}},
 			{"settings.menu.itemname.", []string{"lobby_info", "settings", "menu"}},
+			{"matchsettings.menu.itemname.", []string{"lobby_info", "matchsettings", "menu"}},
 			{"room.menu.itemname.", []string{"lobby_info", "room", "menu"}},
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
 		} {
@@ -6739,6 +6623,46 @@ func systemScriptInit(l *lua.LState) {
 			}
 		})
 		sys.uiResetTokenGuard()
+		return 0
+	})
+	luaRegister(l, "setKeyConfigDevice", func(l *lua.LState) int {
+		/*Set which device a player's bindings read, as config.ini has it:
+		the controller number and, for joystick bindings, the controller's
+		GUID and rumble. setKeyConfig sets only the buttons; the options
+		screen calls this too when it puts discarded bindings back.
+		@function setKeyConfigDevice
+		@tparam int playerNo Player number (1-based).
+		@tparam boolean joystick `true` for the joystick bindings, `false` for the keyboard's.
+		@tparam int controllerId The controller number (`Joystick` in config.ini).
+		@tparam[opt] string guid The controller's GUID (joystick bindings).
+		@tparam[opt] boolean rumbleOn Rumble (joystick bindings).*/
+		pn := int(numArg(l, 1))
+		joystick := boolArg(l, 2)
+		cfgs := sys.keyConfig
+		if joystick {
+			cfgs = sys.joystickConfig
+		}
+		if pn < 1 || pn > len(cfgs) {
+			return 0
+		}
+		joy := int(numArg(l, 3))
+		if joy < -1 || joy > len(sys.joystickConfig) {
+			l.RaiseError("\nInvalid controller number: %v\n", joy)
+		}
+		kc := &cfgs[pn-1]
+		kc.Joy = joy
+		if joystick {
+			if !nilArg(l, 4) {
+				kc.GUID = strArg(l, 4)
+			}
+			// config.ini's RumbleOn may come back as a number or a bool
+			switch v := l.Get(5).(type) {
+			case lua.LBool:
+				kc.rumbleOn = bool(v)
+			case lua.LNumber:
+				kc.rumbleOn = v != 0
+			}
+		}
 		return 0
 	})
 	luaRegister(l, "setLastInputController", func(l *lua.LState) int {

@@ -11,7 +11,8 @@
 --               over Arcade's select screen; its Back to Main Menu then
 --               returns to the title. An engine without the pop-up logs
 --               "SKIP selectpopup" instead and stays at the title.
---   touchbuttons  Options > Input Settings > On-screen Buttons is selected
+--   touchbuttons  Options > Input Settings > On-screen Buttons (in On-screen
+--               Controls, where the engine has that submenu) is selected
 --   layout-<name> On-screen Layout set to each value in turn (R, the menu's
 --               add key): default (the screenpack's), straight, vewlix,
 --               arch, staggered, grid, classic; the app has the new layout
@@ -342,6 +343,12 @@ local function drive(t, item, sec)
 	elseif ci.step == 'menuinput' and sec == motif.option_info then
 		if goToItem(t, item, sec, 'menuinput', true) then
 			nextStep('touchbuttons')
+		end
+	elseif ci.step == 'touchbuttons' and sec == motif.option_info and hasItem(t, 'menutouch') and not hasItem(t, 'touchbuttons') then
+		-- Input Settings > On-screen Controls, in an engine that groups them.
+		if goToItem(t, item, sec, 'menutouch', true) then
+			ci.moves = 0
+			ci.nextAction = ci.frame + 20
 		end
 	elseif ci.step == 'touchbuttons' and sec == motif.option_info then
 		if goToItem(t, item, sec, 'touchbuttons', false) and stepReached('touchbuttons') then

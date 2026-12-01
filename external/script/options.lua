@@ -74,6 +74,9 @@ function options.f_precision(v, decimal)
 	return tonumber(string.format(decimal, v))
 end
 
+-- Changes the open options screen made, from before (see options.f_trackChanges).
+local changes = nil -- {list = {{key, value before}}, seen = {[lowercase key] = true}}
+
 --- Save the current configuration to the config file and handle common file modifications
 local t_commonFilesOriginal = gameOption('Common')
 function options.f_saveCfg(reload)
@@ -94,6 +97,216 @@ function options.f_saveCfg(reload)
 	for _, k in ipairs({'Air', 'Cmd', 'Const', 'States', 'Fx', 'Modules', 'Lua'}) do
 		modifyGameOption('Common.' .. k, t_commonFiles[k][k:lower()] or {})
 	end
+	-- what is on disk now stays if the screen is then left without saving
+	if changes ~= nil then
+		options.f_trackChanges()
+		changes.modified, changes.needReload = false, false
+	end
+end
+
+--- Return Without Saving puts back what the screen changed. While a main
+-- options screen (Options, or the netplay settings screen) is open, the
+-- first change to each game option records the value it had before, and
+-- the key and joystick bindings of every player (Keys_Pn, Joystick_Pn) are
+-- kept as they were when it opened: Key Config applies its changes at once,
+-- and Input Settings' Default and Players change them from the engine,
+-- out of this wrapper's sight. Save and Return keeps the changes; Return
+-- Without Saving, or leaving with the cancel key, puts it all back, so a
+-- discarded change is not used for the rest of the session or written by
+-- a later save. The select screen's pop-up saves as it goes and records
+-- nothing. Common.* is left out: options.f_saveCfg puts it back itself.
+local modifyGameOptionRaw = modifyGameOption
+function modifyGameOption(key, value, ...)
+	if changes ~= nil and type(key) == 'string' then
+		local k = key:lower()
+		if not changes.seen[k] and k:sub(1, 7) ~= 'common.' then
+			local ok, old = pcall(gameOption, key)
+			if ok then
+				changes.seen[k] = true
+				table.insert(changes.list, {key, old})
+			end
+		end
+	end
+	return modifyGameOptionRaw(key, value, ...)
+end
+
+-- The bindings sections of players 1 to Config.Players, copied. (Asking
+-- gameOption for a section that isn't there makes an empty one, which would
+-- keep setPlayers from giving that player default bindings later.)
+local function f_bindingsSnapshot()
+	local t = {}
+	for _, cfgType in ipairs({'Keys', 'Joystick'}) do
+		for n = 1, gameOption('Config.Players') do
+			local section = cfgType .. '_P' .. n
+			local ok, c = pcall(gameOption, section)
+			if ok and type(c) == 'table' then
+				local copy = {}
+				for field, v in pairs(c) do
+					if type(v) ~= 'table' then
+						copy[field] = v
+					end
+				end
+				t[section] = copy
+			end
+		end
+	end
+	return t
+end
+
+-- Starts recording changes (a main options screen opened, or it saved).
+-- What was pending when the screen opened (e.g. a remap from the pause
+-- menu's Key Config, saved by the next Save and Return) stays pending after
+-- a discard.
+function options.f_trackChanges()
+	changes = {list = {}, seen = {}, bindings = f_bindingsSnapshot(),
+		modified = options.modified, needReload = options.needReload}
+end
+
+-- Stops recording and keeps the changes (Save and Return).
+function options.f_keepChanges()
+	changes = nil
+end
+
+-- The save flags the screen leaves with, set again when it closes: an item
+-- whose submenu held Save and Return / Return Without Saving sets them after
+-- that submenu returns.
+local closeFlags = nil
+
+-- Shows the shader items' ticks and order as Video.ExternalShaders has them.
+local function f_shaderItemsRefresh()
+	local list = gameOption('Video.ExternalShaders') or {}
+	local isShader = {}
+	for _, v in ipairs(options.t_shaders or {}) do
+		isShader[v.path .. v.filename] = true
+	end
+	local items = {}
+	local function collect(m)
+		for name, sub in pairs(m.submenu or {}) do
+			if name == 'shaders' then
+				for _, v in ipairs(sub.items or {}) do
+					table.insert(items, v)
+				end
+			end
+			collect(sub)
+		end
+	end
+	collect(options.menu or {})
+	for _, v in ipairs(items) do
+		if isShader[v.itemname] then
+			local idx = nil
+			for k, name in ipairs(list) do
+				if name == v.itemname then
+					idx = k
+					break
+				end
+			end
+			v.selected = idx ~= nil
+			v.vardisplay = options.f_boolDisplay(v.selected, tostring(idx), '')
+		end
+	end
+end
+
+-- Stops recording and puts every recorded option and the bindings back,
+-- applies again those that act at once, and refreshes the shown values.
+function options.f_discardChanges()
+	if changes == nil then
+		return
+	end
+	local list, bindings = changes.list, changes.bindings
+	local modified, needReload = changes.modified, changes.needReload
+	changes = nil
+	local touched = {}
+	local rebind = false
+	for i = #list, 1, -1 do
+		local key, old = list[i][1], list[i][2]
+		local k = key:lower()
+		touched[k] = true
+		-- the bindings come back from the snapshot, after Players
+		if k:match('^keys_p%d') or k:match('^joystick_p%d') then
+			rebind = true
+		else
+			local ok, err = pcall(modifyGameOptionRaw, key, old)
+			if not ok then
+				print('options: could not put back ' .. key .. ': ' .. tostring(err))
+			end
+		end
+	end
+	local function was(prefix)
+		for k in pairs(touched) do
+			if k:sub(1, #prefix) == prefix then
+				return true
+			end
+		end
+		return false
+	end
+	-- Players first: it makes or drops the bindings sections.
+	if touched['config.players'] then
+		setPlayers()
+	end
+	rebind = rebind or touched['config.players'] or false
+	-- sections whose device (controller number, GUID, rumble) needs setting
+	-- again: those setPlayers made anew, and those whose device fields come
+	-- back changed (Input Settings' Default resets them)
+	local device = {}
+	for section, saved in pairs(bindings or {}) do
+		local ok, now = pcall(gameOption, section)
+		if touched['config.players'] then
+			device[section] = true
+		end
+		for field, v in pairs(saved) do
+			if not ok or type(now) ~= 'table' or now[field] ~= v then
+				if pcall(modifyGameOptionRaw, section .. '.' .. field, v) then
+					rebind = true
+					local f = field:lower()
+					if f == 'joystick' or f == 'guid' or f == 'rumbleon' then
+						device[section] = true
+					end
+				end
+			end
+		end
+	end
+	if rebind then
+		options.f_setKeyConfig('Keys')
+		if getCommandLineValue("-nojoy") == nil then
+			options.f_setKeyConfig('Joystick')
+		end
+		-- the device each player reads, where Default or Players reset it
+		-- (left alone otherwise: on macOS the engine swaps pads by GUID)
+		for section in pairs(device) do
+			local cfgType, n = section:match('^(%a+)_P(%d+)$')
+			local ok, c = pcall(gameOption, section)
+			if n ~= nil and ok and type(c) == 'table' and tonumber(n) <= gameOption('Config.Players') then
+				if cfgType == 'Joystick' then
+					pcall(setKeyConfigDevice, tonumber(n), true, c.Joystick, c.GUID, c.RumbleOn)
+				else
+					pcall(setKeyConfigDevice, tonumber(n), false, c.Joystick)
+				end
+			end
+		end
+	end
+	if touched['video.fullscreen'] then
+		toggleFullscreen(gameOption('Video.Fullscreen'))
+	end
+	if touched['video.vsync'] then
+		toggleVSync(gameOption('Video.VSync'))
+	end
+	if was('sound.') then
+		updateVolume()
+	end
+	if touched['config.lifebar'] then
+		reloadFightScreen()
+	end
+	for _, v in ipairs(options.t_vardisplayPointers or {}) do
+		if options.t_vardisplay[v.itemname] ~= nil then
+			v.vardisplay = options.f_vardisplay(v.itemname)
+		end
+	end
+	if touched['video.externalshaders'] then
+		f_shaderItemsRefresh()
+	end
+	options.modified = modified or false
+	options.needReload = needReload or false
+	closeFlags = {options.modified, options.needReload}
 end
 
 --;===========================================================
@@ -1675,6 +1888,10 @@ options.t_itemname = {
 		return true
 	end,
 	--Ranked Best Of
+	-- The Netplay.Ranked options, for screenpacks that still list these
+	-- items: they no longer change ranked play, whose rules are the server's
+	-- (IKEMEN_RANKED_RULES; nakama/README.md, Ranked rules). The default
+	-- motif has no such items.
 	['rankedbestof'] = function(t, item, cursorPosY, moveTxt)
 		if getInput(-1, motif.option_info.menu.add.key) then
 			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
@@ -1718,19 +1935,20 @@ options.t_itemname = {
 			if options.modified then
 				options.f_saveCfg(options.needReload)
 			end
+			options.f_keepChanges()
+			options.modified = false
+			closeFlags = {false, false}
 			fadeOutInit(motif.option_info.fadeout.FadeData)
 			main.close = true
 			--return false
 		end
 		return true
 	end,
-	--Return Without Saving
+	--Return Without Saving: what this screen changed is put back
 	['return'] = function(t, item, cursorPosY, moveTxt)
 		if getInput(-1, motif.option_info.menu.done.key) then
 			sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
-			if options.needReload then
-				main.f_warning(motif.warning_info.text.text.noreload, motif.option_info, motif.optionbgdef)
-			end
+			options.f_discardChanges()
 			fadeOutInit(motif.option_info.fadeout.FadeData)
 			main.close = true
 			--return false
@@ -1744,6 +1962,7 @@ options.t_itemname = {
 			if options.modified then
 				options.f_saveCfg(options.needReload)
 			end
+			options.modified = false
 		end
 		return true
 	end,
@@ -1764,6 +1983,8 @@ function options.f_createMenu(tbl, bool_main)
 			fadeInInit(motif.option_info.fadein.FadeData)
 			playBgm({source = "motif.option"})
 			main.close = false
+			options.f_trackChanges()
+			closeFlags = nil
 		end
 		while true do
 			if tbl.reset then
@@ -1785,20 +2006,25 @@ function options.f_createMenu(tbl, bool_main)
 				textImgReset(motif.option_info.title.TextSpriteData)
 				textImgSetText(motif.option_info.title.TextSpriteData, tbl.title)
 				if main.close then
-					bgReset(motif[main.background].BGDef)
-					fadeInInit(motif[main.group].fadein.FadeData)
-					playBgm({source = "motif.title", interrupt = true})
-					main.close = false
+					-- A Save and Return / Return Without Saving item in a
+					-- submenu closes the whole screen: the submenu just leaves,
+					-- and the main screen it is in closes after it.
+					if bool_main then
+						bgReset(motif[main.background].BGDef)
+						fadeInInit(motif[main.group].fadein.FadeData)
+						playBgm({source = "motif.title", interrupt = true})
+						main.close = false
+						if closeFlags ~= nil then
+							options.modified, options.needReload = closeFlags[1], closeFlags[2]
+							closeFlags = nil
+						end
+					end
 					break
 				elseif esc() or getInput(-1, motif.option_info.menu.cancel.key) then
 					sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
 					if bool_main then
-						if options.modified then
-							--options.f_saveCfg(options.needReload)
-						end
-						if options.needReload then
-							main.f_warning(motif.warning_info.text.text.noreload, motif.option_info, motif.optionbgdef)
-						end
+						-- leaving with the cancel key is Return Without Saving
+						options.f_discardChanges()
 						fadeOutInit(motif.option_info.fadeout.FadeData)
 						main.close = true
 					else
@@ -1833,6 +2059,12 @@ function options.f_createMenu(tbl, bool_main)
 					end
 				end
 			end
+		end
+		-- however the screen was left (e.g. a screenpack's own Back item),
+		-- stop recording: what wasn't put back stays, as it always did
+		if bool_main then
+			options.f_keepChanges()
+			closeFlags = nil
 		end
 	end
 end
@@ -2113,6 +2345,93 @@ function options.f_vardisplay(itemname, player)
 	return ''
 end
 
+-- Removes from menu table tbl, and its submenus, the items that open a
+-- submenu with nothing in it but Back and spacers: one whose items were all
+-- hidden, moved elsewhere by the screenpack or left out on this platform.
+-- Spacers at the start or the end of a menu go too (a default spacer that a
+-- screenpack's own menu leaves out is added after its Back).
+function options.f_pruneEmptySubmenus(tbl)
+	local function isSpacer(v)
+		return v.itemname:match('^spacer%d*$') ~= nil
+	end
+	for i = #tbl.items, 1, -1 do
+		local name = tbl.items[i].itemname
+		local sub = tbl.submenu[name]
+		if sub ~= nil and #sub.items > 0 then
+			options.f_pruneEmptySubmenus(sub)
+		end
+		if sub ~= nil and options.t_itemname[name] == nil and #sub.items > 0 then
+			local empty = true
+			for _, v in ipairs(sub.items) do
+				if v.itemname ~= 'back' and not v.itemname:match('^spacer%d*$') then
+					empty = false
+					break
+				end
+			end
+			if empty then
+				table.remove(tbl.items, i)
+				tbl.submenu[name] = nil
+			end
+		end
+	end
+	while #tbl.items > 0 and isSpacer(tbl.items[#tbl.items]) do
+		table.remove(tbl.items)
+	end
+	while #tbl.items > 0 and isSpacer(tbl.items[1]) do
+		table.remove(tbl.items, 1)
+	end
+end
+
+-- The netplay settings ([Option Info] menunetplay) leave the Options menu
+-- for a screen of their own when the title menu shows a netplaysettings
+-- item (main.t_itemname.netplaysettings opens options.netplayMenu). The
+-- screen keeps the menunetplay items, values and saving, with Save and
+-- Return and Return Without Saving in place of Back, and the options
+-- background and music. Otherwise they stay in Options, as they were.
+function options.f_netplayStart()
+	options.netplayMenu = nil
+	local sub = options.menu.submenu.menunetplay
+	if sub == nil or not main.f_menuShowsItem(main.menu, 'netplaysettings') then
+		-- nothing to show there: no title item that opens nothing
+		if sub == nil then
+			main.f_pruneMenu(main.menu, {netplaysettings = true})
+		end
+		return
+	end
+	for i = #options.menu.items, 1, -1 do
+		if options.menu.items[i].itemname == 'menunetplay' then
+			table.remove(options.menu.items, i)
+		end
+	end
+	local m = {title = sub.title, submenu = sub.submenu, items = {}, name = 'netplaysettings'}
+	local hasSave = false
+	for _, v in ipairs(sub.items) do
+		if v.itemname == 'savereturn' or v.itemname == 'return' then
+			hasSave = true
+		end
+		if v.itemname ~= 'back' then
+			table.insert(m.items, v)
+		end
+	end
+	if not hasSave then
+		local names = motif.option_info.menu.itemname
+		local last = m.items[#m.items]
+		if last == nil or not last.itemname:match('^spacer%d*$') then
+			local name = 'spacer'
+			while m.submenu[name] ~= nil do
+				name = name .. '0'
+			end
+			m.submenu[name] = {title = '', submenu = {}, items = {}}
+			m.submenu[name].loop = options.f_createMenu(m.submenu[name], false)
+			table.insert(m.items, {itemname = name, displayname = '-', paramname = name, vardisplay = '', selected = false})
+		end
+		table.insert(m.items, {itemname = 'savereturn', displayname = names.savereturn or 'Save and Return', paramname = 'savereturn', vardisplay = '', selected = false})
+		table.insert(m.items, {itemname = 'return', displayname = names['return'] or 'Return Without Saving', paramname = 'return', vardisplay = '', selected = false})
+	end
+	m.loop = options.f_createMenu(m, true)
+	options.netplayMenu = m
+end
+
 -- Dynamically generates all menus and submenus
 function options.f_start()
 	-- external shaders
@@ -2247,7 +2566,12 @@ function options.f_start()
 	local t_pos = {} --for storing current options.menu table position
 	local lastNum = 0
 	for i, suffix in ipairs(motif.option_info.menu.itemname_order) do
-		for j, c in ipairs(main.f_strsplit('_', suffix)) do --split using "_" delimiter
+		local parts = main.f_strsplit('_', suffix) --split using "_" delimiter
+		--a bordered resolution item is one name with "_" in it (outer WxH _ game WxH)
+		if suffix:match('_borderedresolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') then
+			parts[#parts - 1] = parts[#parts - 1] .. '_' .. table.remove(parts)
+		end
+		for j, c in ipairs(parts) do
 			--populate shaders submenu
 			if suffix:match('_shaders_back$') and c == 'back' then
 				for k = #options.t_shaders, 1, -1 do
@@ -2313,7 +2637,7 @@ function options.f_start()
 	end
 	-- Runtime platform filtering
 	local runtimeOS = getRuntimeOS()
-	local excluded = {gles32 = true, touchbuttons = true, touchlayout = true, touchsticks = true, touchedit = true}
+	local excluded = {gles32 = true, menutouch = true, touchbuttons = true, touchlayout = true, touchsticks = true, touchedit = true}
 	if runtimeOS == 'android' then
 		excluded = {keyboard = true, gl33 = true}
 	elseif runtimeOS == 'ios' then
@@ -2321,6 +2645,8 @@ function options.f_start()
 	end
 	main.f_pruneMenu(options.menu, excluded)
 	main.f_prunePointers(options.t_vardisplayPointers, excluded)
+	options.f_pruneEmptySubmenus(options.menu)
+	options.f_netplayStart()
 	-- Menu windows
 	textImgSetWindow(motif.option_info.menu.item.selected.active.TextSpriteData, w[1], w[2], w[3], w[4])
 	textImgSetWindow(motif.option_info.menu.item.active.TextSpriteData, w[1], w[2], w[3], w[4])
@@ -2363,6 +2689,7 @@ function options.f_start()
 	end
 	-- log
 	if gameOption('Debug.DumpLuaTables') then main.f_printTable(options.menu, 'debug/t_optionsMenu.txt') end
+	if gameOption('Debug.DumpLuaTables') and options.netplayMenu ~= nil then main.f_printTable(options.netplayMenu, 'debug/t_netplayMenu.txt') end
 end
 
 --;===========================================================

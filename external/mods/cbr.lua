@@ -69,7 +69,7 @@
 -- learned only once a command has been seen bringing it about, and is then
 -- tested the same way.
 --
--- The main settings are in Options > Game Settings > CBR AI Settings: CBR AI,
+-- The main settings are in Options > Game Settings > CPU Settings > CBR AI Settings: CBR AI,
 -- Knowledge, Take-Over Margin, Training Dummy, Learn From Replays and Ask
 -- Before Modes. All twelve settings are in the [CBR] section of
 -- save/config.ini:

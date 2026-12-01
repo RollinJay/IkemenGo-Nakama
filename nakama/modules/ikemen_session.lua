@@ -135,6 +135,7 @@ local function start_next_set(state)
         game = state.game,
         build = state.build,
         best_of = state.ranked_best_of,
+        rules = state.ranked_rules,
         players = state.order,
     })
 end
@@ -378,6 +379,9 @@ local function match_init(context, params)
         ranked_best_of = params.ranked_best_of or "3",
         ranked_switch_sides = params.ranked_switch_sides or "false",
         ranked_winner_keeps_selection = params.ranked_winner_keeps_selection or "false",
+        -- The server's match rules of a ranked session (ikemen_match_rules.lua),
+        -- nil for other sessions.
+        ranked_rules = type(params.ranked_rules) == "table" and params.ranked_rules or nil,
         players = {},
         expected = {},
         rematch_round = 1,
@@ -419,6 +423,7 @@ local function match_init(context, params)
         ranked_best_of = state.ranked_best_of,
         ranked_switch_sides = state.ranked_switch_sides,
         ranked_winner_keeps_selection = state.ranked_winner_keeps_selection,
+        ranked_rules = state.ranked_rules,
         max_players = MAX_PLAYERS,
     })
 end

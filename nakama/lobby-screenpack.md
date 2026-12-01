@@ -90,6 +90,26 @@ Lobby settings creates a lobby (title `settings.title.text.create`) or, for the 
 
 The host opens this screen from the room menu while no match is being played or shown and, in the tournament formats, while no tournament is running. The room keeps running behind it: the screen closes by itself when this player's match starts or the room closes.
 
+### Match settings
+
+The match settings screen comes before a quick match search (title menu item `onlinematch`, title `matchsettings.title.text.quickmatch`) and before hosting a host/join netplay game (`serverhost`, title `matchsettings.title.text.host`): the casual rules both players play by. Before a ranked search (`onlineranked`, title `matchsettings.title.text.ranked`) it shows only the `matching` item, `confirm` and `back`: whom the search may meet, as the server sets ranked rules. It is not a lobby screen, but it is drawn in the lobby settings' style, with `settings.panel`, the fonts and positions of `settings.title`, `settings.menu` and `settings.info`, and `settings.menu`'s cursor and keys; only its texts are its own (`matchsettings.*`). A screenpack that styles lobby settings styles this screen too.
+
+| Item | Rule | Values offered |
+|---|---|---|
+| `rounds` | Rounds to win a match | Not set, 1 to 5 |
+| `time` | Round time in seconds | Not set, 30, 45, 60, 90, 99, no limit |
+| `life` | Life in percent | Not set, 50, 75, 100, 125, 150, 200 |
+| `speed` | Game speed | Not set, slow 3 to fast 3 |
+| `draws` | Draw games before a match ends in a draw | Not set, 0 to 3 |
+| `autoguard`, `guardbreak`, `dizzy`, `redlife` | The game options of those names | Not set, off, on |
+| `matching` | Ranked search only (always its first item): whom it may meet | Near my level (`valuename.matchnear`), open (`valuename.matchopen`) |
+| `confirm` | Starts: hosts the game, or searches | |
+| `back` | Back to the title menu | |
+
+On the host's screen "not set" is **Default**, the host's own option, shown as `valuename.defaultvalue` (`DEFAULT (%s)`, with the option's value). On the quick match's it is **Any** (`valuename.any`): the player meets players whatever their value, and plays theirs (a rule both players leave at Any uses the host's option); players with different values never meet (see [README.md, Quick match rules](README.md#quick-match-rules)). The line at the bottom is `matchsettings.info.text.<item>`, with `matchsettings.info.text.default` (host) or `matchsettings.info.text.any` (quick match) under a rule's text. The screen remembers the last choices of each in `save/lobby.json`. Ranked searches show only `matching`, **Near my level** (players near the player's level, the default) or **Open** (any ranked player); the server decides how near is near and may turn open matching off (see [README.md, Ranked matching scope](README.md#ranked-matching-scope)); the choice is kept in `save/lobby.json` too. Joining a host/join game has no screen (the host decides), nor has the command line (`-ip`, `-nakama-match` and a `-menu` path that ends on one of these items start at once; a ranked search then searches near).
+
+An empty name hides an item. An empty `matchsettings.menu.itemname.confirm` turns the screen off: the items then start at once, with the host's options, as before the screen, and ranked searches near the player's level; an empty `matchsettings.menu.itemname.matching` turns off the ranked search's screen alone. Do not put a `;` in these texts: it starts an INI comment. The value lists come from `lobby.matchChoices` (see [Script hooks and tunables](#script-hooks-and-tunables)).
+
 ### Lobby room
 
 The room shows:
@@ -190,7 +210,7 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `cursor.move.snd`, `cursor.done.snd`, `cancel.snd` | sound | Menu sounds. |
 | `event.<event>.snd` | sound | `join` (a member joined), `leave` (a member left or was removed), `ready` (this player readied up), `chat` (a message from another member), `match` (this player's match is starting), `error`. |
 | `status` | text | Full-screen message while waiting on the server or the other player. |
-| `status.text.<key>` | text map | `connecting`, `searching`, `creating`, `finding` (looking up a room ID), `joining`, `pairing` (%s: the opponent), `session` (%s: the opponent), `account` (saving the online name), `watching` (%s, %s: the two players, while watching waits for the match). |
+| `status.text.<key>` | text map | `connecting`, `searching`, `creating`, `finding` (looking up a room ID), `joining`, `pairing` (%s: the opponent), `session` (%s: the opponent), `account` (saving the online name), `watching` (%s, %s: the two players, while watching waits for the match), `rankings` (loading a page of the RANKINGS screen). |
 | `status.overlay.col`, `status.overlay.alpha` | | Overlay drawn under the message. |
 | `textinput` | text | Text entry for the lobby name, comment, room ID and online name. |
 | `textinput.text.<key>` | text map | Prompts: `name`, `comment`, `code`, `account` (a new online name), `firstaccount` (the online name, on the first visit). |
@@ -217,6 +237,9 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `apply` | The confirm item while editing an existing lobby. |
 | `off` | Spectators off. |
 | `size`, `maxgames`, `rounds`, `time`, `interval`, `watch` | Setting values (%d). |
+| `on`, `off`, `life` (%d), `normal`, `slow` (%d), `fast` (%d), `draws` (%d) | Match settings values: on/off rules, life in percent, game speed, draw games. |
+| `matchnear`, `matchopen` | The ranked search's matching values (NEAR MY LEVEL, OPEN). `open` is another value: the lobby search's filter. |
+| `defaultvalue` | A match setting left to the host's own option, with its value (%s). |
 | `streak_rule` (%d), `rounds_rule` (%d), `time_rule` (%d), `infinite_rule`, `single_rule`, `random_rule`, `private_rule`, `nowatch_rule`, `separator` | Parts of the rules summary. |
 
 The rules summary is the format's name (with `streak_rule` added for winner stays), followed by `rounds_rule` when rounds are set, `time_rule` or `infinite_rule` when the round time is set, and `single_rule`, `random_rule`, `private_rule` and `nowatch_rule` (spectators off) when those settings apply. The room header joins the parts with `separator` and a space (for example `WINNER STAYS (3), FIRST TO 2, 99 SEC`); the lobby search details put each part on its own line. `separator` and a space also join the names in `room.status.text.finishedtie`.
@@ -258,6 +281,15 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 | `settings.title.text.create`, `settings.title.text.edit` | text map | Title when creating and when editing. |
 | `settings.menu` | menu | Items as listed under [Lobby settings](#lobby-settings); `item.value` shows each value; `add.key` and `subtract.key` change it. |
 | `settings.info.text.<item>` | text map | Description of the highlighted item. |
+
+### Match settings
+
+| Key | Type | Meaning |
+|---|---|---|
+| `matchsettings.title.text.host`, `matchsettings.title.text.quickmatch`, `matchsettings.title.text.ranked` | text | Title before hosting, before a quick match search and before a ranked search, drawn with `settings.title`'s font. |
+| `matchsettings.menu.itemname.<item>` | | Items as listed under [Match settings](#match-settings), in the lobby settings' menu style (`settings.menu`). An empty `confirm` turns the screen off. |
+| `matchsettings.info.text.<item>` | | Description of the highlighted item, drawn with `settings.info`'s font. |
+| `matchsettings.info.text.default`, `matchsettings.info.text.any` | | Under a rule's description: what not set means on the host's screen and on the quick match's. |
 
 ### Lobby room: header and menus
 
@@ -362,9 +394,74 @@ The match window and the room's layout while the window shows a match or waits f
 
 The rest of the room (header, panels, status line, in-game panel, chat) keeps its usual layout, so a screenpack places those around the window too. While the match plays, the room is drawn behind the window (the background, the window's frame and its texts) and around it (everything else): elements that overlap the window are drawn over the match.
 
+### Rankings
+
+The RANKINGS screen (title menu item `onlinerankings`, see [README.md, Rankings](README.md#rankings)) lists a page of the game's ranked leaderboard, best first, and the player's own row under it. It is drawn from these `[Lobby Info]` keys, over `[LobbyBgDef]`, with the lobby's `localcoord`, fades, sounds and `status` texts (`status.text.rankings` while a page loads). Its names are players' online names, so `rankings.list.name` needs a font that has every character the lifebar's name fonts have (see [Fonts](#fonts)), and so does `rankings.list.title` for the titles the server's creator names. Confirm, cancel (the lobby search menu's keys) and Esc go back.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `rankings.panel.<name>` | box | Boxes drawn behind the screen in name order, in screen coordinates. |
+| `rankings.title` | text | Screen title. |
+| `rankings.page` | text | Page number (%d). |
+| `rankings.hint` | text | A line about the keys. |
+| `rankings.list.pos`, `rankings.list.spacing` | | The first row, and the step from one row to the next. |
+| `rankings.list.visibleitems` | | Players per page, 1 to 100 (default 10): each page asks the server for this many. |
+| `rankings.list.next.key`, `rankings.list.previous.key` | | Keys that show the next and the previous page (default `D, R` and `U, L`; empty: lobby search's list keys). |
+| `rankings.list.box` | box | Behind the whole list, relative to `rankings.list.pos`. |
+| `rankings.list.header.rank`, `.name`, `.level`, `.wins`, `.title` | text | Column headings, relative to `rankings.list.pos`. `header.level` receives the server's name for the number (%s, such as `Power level`). |
+| `rankings.list.row`, `rankings.list.self` | element | Behind each row, and behind the player's own row instead. |
+| `rankings.list.rank` | text | Rank (%d), counting from 1. |
+| `rankings.list.name` | text | Online name (%s). |
+| `rankings.list.level` | text | Level (%s), as the server writes it (`1,000,000,000`). |
+| `rankings.list.wins` | text | Ranked sets won (%d). |
+| `rankings.list.title` | text | Title (%s); not drawn for a player who holds none. The default puts it under the name. |
+| `rankings.list.empty` | text | Shown when no ranked set has settled, relative to `rankings.list.pos`. |
+| `rankings.list.arrow.up`, `rankings.list.arrow.down` | sprite | Shown when there is a previous or a next page, in screen coordinates. |
+| `rankings.mine.pos` | | The player's own row: the columns of `rankings.list` at this position, whichever page shows. |
+| `rankings.mine.bg` | element | Behind the player's own row. |
+| `rankings.mine.header` | text | A heading for the player's own row, relative to `rankings.mine.pos`. Not shown by default. |
+| `rankings.mine.empty` | text | Shown in place of the row when the player has no ranked set, relative to `rankings.mine.pos`. |
+
+In a game with tiers (the server's ranking settings, see [README.md, Tiers](README.md#tiers)) the screen also draws these. Nothing of them shows in a game without tiers, so a screenpack without them looks the same as before.
+
+| Key | Type | Description |
+|---|---|---|
+| `rankings.list.tier` | text | The player's tier (%s: `Gold II`), or the placement text of a placing player (`Placement 1/3`). The default puts it under the level. |
+| `rankings.list.tier.icon.<tier key>` | sprite | A sprite or animation per tier, by the tier's `key` (`rankings.list.tier.icon.gold.spr = 9000, 2`), relative to the row. No icons by default. |
+| `rankings.list.header.tier` | text | Drawn in place of `header.level` in a game with tiers (%s: the server's name for the number). Default `%s / TIER`. |
+| `rankings.mine.next` | text | The player's next tier (%s, %s: its name and the level it starts at), in screen coordinates. Default `NEXT: %s AT %s`, top right. |
+| `rankings.mine.progress` | text | How far the player is from the next tier (%d: percent), in screen coordinates. |
+| `rankings.mine.placement` | text | Shown in place of `rankings.mine.empty` while the player is placing (%s, %d, %d: the label, sets played, sets needed), relative to `rankings.mine.pos`. |
+
+HOW RANKING WORKS is a panel over the list with the game's placement, tiers and titles, from the server's `ikemen_ranking_info` (see [README.md, How ranking works](README.md#how-ranking-works)). On a server without it, its hint does not show and its key does nothing. The key opens and closes it; while it is open, the list's page keys scroll it, and confirm and cancel close it.
+
+| Key | Type | Description |
+|---|---|---|
+| `rankings.info.key` | | Keys that open and close the panel (default `s`, the start button). It is checked before the confirm keys, so a key in both opens the panel. |
+| `rankings.info.hint` | text | A line about the key, in screen coordinates, once the server has answered. Default `START: HOW RANKING WORKS`. |
+| `rankings.info.panel.<name>` | box | Boxes drawn behind the panel, in name order, in screen coordinates. |
+| `rankings.info.title` | text | The panel's title, in screen coordinates. |
+| `rankings.info.pos`, `rankings.info.spacing` | | The first line, and the step from one line to the next. |
+| `rankings.info.visibleitems` | | Lines shown at a time (default 16). |
+| `rankings.info.system` | text | The rating system (%s: its name, such as `Glicko-2`), shown for Glicko-2 or a game ranked by the conservative score. Default `RATING: %s`. |
+| `rankings.info.conservative` | text | Shown under the system line when the game ranks by the conservative score. Default `RANKED BY RATING LESS ITS UNCERTAINTY`. |
+| `rankings.info.repeat` | text | Shown when repeat sets against one opponent count less (%d, %s: the sets that count fully, the window in hours). Default `SAME OPPONENT: %d SETS IN %s HOURS COUNT FULLY`. |
+| `rankings.info.points` | text | Shown in place of the system line in a game ranked by ladder points (%d, %d: the points of a win and of a loss). Default `LADDER POINTS: A WIN +%d, A LOSS -%d`. |
+| `rankings.info.bonus` | text | Shown under the points line when beating a higher rating adds points (%d: the most it adds). Default `BEAT A HIGHER RATING: UP TO +%d MORE`. |
+| `rankings.info.kept` | text | Shown after the tiers when a tier reached is kept (`tier_floor`). Default `A TIER REACHED IS KEPT`. |
+| `rankings.info.placement` | text | The placement line (%s, %d: label, sets). |
+| `rankings.info.tiers.header`, `rankings.info.titles.header` | text | Headings before the tiers and the titles. |
+| `rankings.info.floor` | text | The lowest tier (%s: its name). |
+| `rankings.info.tier` | text | A tier (%s, %s: its name, the level it starts at). |
+| `rankings.info.apex` | text | A tier for the top players (%s, %s, %d: name, level, the rank needed). |
+| `rankings.info.titleitem` | text | A title (%s, %s: its name, its conditions or description). Long lines are cut at the right edge. |
+| `rankings.info.empty` | text | Shown when the game has no placement, tiers or titles. |
+
+The texts of the ranked search, found and result screens are `online.text` entries in `external/script/online.lua` (see [README.md, The screen after a ranked set](README.md#the-screen-after-a-ranked-set)), which a module can replace; those for tiers are `searching_tier`, `searching_placement`, `found_ranked`, `found_retry`, `ranked_placed`, `ranked_promoted`, `ranked_demoted`, `ranked_placement`, `ranked_title_earned`, `ranked_streak` and `ranked_damped`.
+
 ## Background, music and related screens
 
-- `[LobbyBgDef]` is the background of all lobby screens. A screenpack without it gets its `[OptionBgDef]`, or its title background when that is missing too.
+- `[LobbyBgDef]` is the background of all lobby screens, and of the RANKINGS screen. A screenpack without it gets its `[OptionBgDef]`, or its title background when that is missing too.
 - Message boxes (a failed request, a room that closed) use `[Warning Info]`. Backing out of a connection uses the title menu's cancel key and `cancel.snd` (`[Title Info]`).
 - `[Music]` `lobby.bgm` (with the usual `.loop`, `.volume` and other bgm keys) plays in the lobby screens and again after each match. Without it, the title music keeps playing, and starts again after each match.
 - The character select title of a lobby match is `[Select Info]` `title.netplaylobby.text` (default `Online Lobby`).
@@ -467,6 +564,7 @@ room.slot.ping.level.4.spr = 720, 4
 | Field | Default | Meaning |
 |---|---|---|
 | `lobby.choices.<item>` | see [Lobby settings](#lobby-settings) | Values offered for each settings item. The server accepts size 2–8, max games 1–99, rounds 0–9, round time 10–999 seconds (0 default, -1 no limit), interval 3–30 seconds and spectators 0–10 seconds (0 off). |
+| `lobby.matchChoices.<rule>` | see [Match settings](#match-settings) | Values offered for each match settings rule after not set (by rule key: `rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy`, `red_life`); `lobby.matchRuleItems` maps the items to the keys. The game clamps values as the ranked rules are (rounds 1–10, time 10–999 or -1, life 10–300, speed -9–9, draws -1–10). |
 | `lobby.defaultSettings` | queue, 8 players, spectators 3 seconds | Settings a new lobby starts from. After the first lobby, lobby settings starts from the last settings used. |
 | `lobby.requestFrames` | 720 | Frames to wait for the server before giving up. |
 | `lobby.pingInterval` | 180 | Frames between round-trip measurements. |

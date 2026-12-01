@@ -971,14 +971,51 @@ function main.f_commandLine()
 	local ref = #main.t_selChars
 	local t_teamMode = {0, 0}
 	local t_numChars = {0, 0}
-	local t_matchWins = {
-		draw = {gameOption('Options.Match.MaxDrawGames'), gameOption('Options.Match.MaxDrawGames')},
-		simul = {gameOption('Options.Simul.Match.Wins'), gameOption('Options.Simul.Match.Wins')},
-		single = {gameOption('Options.Match.Wins'), gameOption('Options.Match.Wins')},
-		tag = {gameOption('Options.Tag.Match.Wins'), gameOption('Options.Tag.Match.Wins')},
-	}
-	local roundTime = gameOption('Options.Time')
-	setFightScreenElements({guardbar = gameOption('Options.GuardBreak'), stunbar = gameOption('Options.Dizzy'), redlifebar = gameOption('Options.RedLife')})
+	-- The rounds to win, draw games, round time and fight screen elements:
+	-- the options, or the -rounds, -draws and -time flags. They are read
+	-- again once a netplay session (-ip, -nakama-match) has applied its
+	-- rules, which replace the options: the host's settings, or a ranked
+	-- session's server rules. Values read before would differ between the
+	-- two games and desync the match. In a netplay session the flags are
+	-- the host's rules (setNetplayMatchRules, which a ranked session with
+	-- the server's rules ignores), never one game's own: read again, the
+	-- rules are the session's alone.
+	local t_matchWins, roundTime
+	local function flagRules()
+		return {
+			rounds = tonumber(flags['-rounds'] or ''),
+			time = tonumber(flags['-time'] or ''),
+			max_draw_games = tonumber(flags['-draws'] or ''),
+		}
+	end
+	local function readRules(session)
+		t_matchWins = {
+			draw = {gameOption('Options.Match.MaxDrawGames'), gameOption('Options.Match.MaxDrawGames')},
+			simul = {gameOption('Options.Simul.Match.Wins'), gameOption('Options.Simul.Match.Wins')},
+			single = {gameOption('Options.Match.Wins'), gameOption('Options.Match.Wins')},
+			tag = {gameOption('Options.Tag.Match.Wins'), gameOption('Options.Tag.Match.Wins')},
+		}
+		roundTime = gameOption('Options.Time')
+		if session then
+			setFightScreenElements({guardbar = gameOption('Options.GuardBreak'), stunbar = gameOption('Options.Dizzy'), redlifebar = gameOption('Options.RedLife')})
+			return
+		end
+		if flags['-time'] ~= nil then
+			roundTime = tonumber(flags['-time'])
+		end
+		for i = 1, 2 do
+			if flags['-rounds'] ~= nil then
+				t_matchWins.single[i] = tonumber(flags['-rounds'])
+				t_matchWins.simul[i] = tonumber(flags['-rounds'])
+				t_matchWins.tag[i] = tonumber(flags['-rounds'])
+			end
+			if flags['-draws'] ~= nil then
+				t_matchWins.draw[i] = tonumber(flags['-draws'])
+			end
+		end
+		setFightScreenElements({guardbar = gameOption('Options.GuardBreak'), stunbar = gameOption('Options.Dizzy'), redlifebar = gameOption('Options.RedLife')})
+	end
+	readRules()
 	local frames = fightScreenVar("time.framespercount")
 	local t = {}
 	local t_assignedPals = {}
@@ -1032,18 +1069,6 @@ function main.f_commandLine()
 			t_teamMode[1] = tonumber(v)
 		elseif k:match('^-tmode2$') then
 			t_teamMode[2] = tonumber(v)
-		elseif k:match('^-time$') then
-			roundTime = tonumber(v)
-		elseif k:match('^-rounds$') then
-			for i = 1, 2 do
-				t_matchWins.single[i] = tonumber(v)
-				t_matchWins.simul[i] = tonumber(v)
-				t_matchWins.tag[i] = tonumber(v)
-			end
-		elseif k:match('^-draws$') then
-			for i = 1, 2 do
-				t_matchWins.draw[i] = tonumber(v)
-			end
 		end
 	end
 	--Ensure proper team modes and prepare time scaling
@@ -1060,23 +1085,26 @@ function main.f_commandLine()
 			start.p[side].numChars = t_numChars[side]
 		end
 	end
-	--Rounds to win. Determined by enemy team mode
-	for side = 1, 2 do
-		local enemy = 3 - side
-		if t_teamMode[enemy] == 1 then --Simul
-			setMatchWins(side, t_matchWins.simul[enemy])
-		elseif t_teamMode[enemy] == 2 then --Turns
-			setMatchWins(side, t_numChars[enemy])
-		elseif t_teamMode[enemy] == 3 then --Tag
-			setMatchWins(side, t_matchWins.tag[enemy])
-		else --Single
-			setMatchWins(side, t_matchWins.single[enemy])
-		end
-		setMatchMaxDrawGames(side, t_matchWins.draw[side])
-	end
 	frames = frames * math.max(t_framesMul[1], t_framesMul[2])
-	setTimeFramesPerCount(frames)
-	setRoundTime(math.max(-1, roundTime * frames))
+	local function applyRules()
+		--Rounds to win. Determined by enemy team mode
+		for side = 1, 2 do
+			local enemy = 3 - side
+			if t_teamMode[enemy] == 1 then --Simul
+				setMatchWins(side, t_matchWins.simul[enemy])
+			elseif t_teamMode[enemy] == 2 then --Turns
+				setMatchWins(side, t_numChars[enemy])
+			elseif t_teamMode[enemy] == 3 then --Tag
+				setMatchWins(side, t_matchWins.tag[enemy])
+			else --Single
+				setMatchWins(side, t_matchWins.single[enemy])
+			end
+			setMatchMaxDrawGames(side, t_matchWins.draw[side])
+		end
+		setTimeFramesPerCount(frames)
+		setRoundTime(math.max(-1, roundTime * frames))
+	end
+	applyRules()
 	local stage = gameOption('Debug.StartStage')
 	if flags['-s'] ~= nil then
 		for _, v in ipairs({flags['-s'], 'stages/' .. flags['-s'], 'stages/' .. flags['-s'] .. '.def'}) do
@@ -1162,6 +1190,9 @@ function main.f_commandLine()
 			refresh()
 		end
 		refresh()
+		if setNetplayMatchRules ~= nil then
+			setNetplayMatchRules(flagRules(), 'command line')
+		end
 		if not synchronize() then
 			replayStop()
 			exitNetPlay()
@@ -1169,13 +1200,17 @@ function main.f_commandLine()
 			print(getSessionWarning())
 			os.exit()
 		end
+		readRules(true)
+		applyRules()
 		if loadMotif then
 			main.f_clearShuffleTables()
 		end
 		refresh()
 	elseif flags['-nakama-match'] ~= nil then
-		-- Same as -ip, with the opponent found by Nakama matchmaking.
-		local ok, reason = online.f_connect(flags['-nakama-match'], false)
+		-- Same as -ip, with the opponent found by Nakama matchmaking. In a
+		-- quick match the flags are the player's rules: the ticket carries
+		-- them, and the session plays by both players' (online.f_sessionRules).
+		local ok, reason = online.f_connect(flags['-nakama-match'], false, flagRules())
 		if not ok then
 			print('Online match failed: ' .. online.f_reasonText(reason))
 			online.f_leave()
@@ -1183,6 +1218,9 @@ function main.f_commandLine()
 		end
 		online.f_setMatchNames()
 		refresh()
+		if setNetplayMatchRules ~= nil then
+			setNetplayMatchRules(online.f_sessionRules(flagRules()), 'command line')
+		end
 		if not synchronize() then
 			replayStop()
 			exitNetPlay()
@@ -1191,6 +1229,8 @@ function main.f_commandLine()
 			online.f_leave()
 			os.exit()
 		end
+		readRules(true)
+		applyRules()
 		if replayable then
 			replay.f_describe({
 				p1teammode = replay.f_teamModeName(t_teamMode[1]),
@@ -1219,7 +1259,7 @@ function main.f_commandLine()
 	end
 	if flags['-nakama-match'] ~= nil and nakama.rankedSet ~= nil and nakama.rankedSet().active then
 		-- A ranked quick match plays the set's first match: a set of more
-		-- matches (Netplay.Ranked.BestOf above 1) is left undecided. A
+		-- matches (the server's ranked rules, best_of above 1) is left undecided. A
 		-- decided set is claimed with the server before quitting, and the
 		-- screen after the set waits for its result (the player's level
 		-- before and after it, or a dispute) as in the menus, 10 seconds at
@@ -2625,6 +2665,15 @@ main.t_itemname = {
 		hook.run("main.t_itemname", t, item)
 		return options.menu.loop
 	end,
+	--NETPLAY SETTINGS (the Options netplay settings, as a screen of their own)
+	['netplaysettings'] = function(t, item)
+		if options.netplayMenu == nil then
+			return nil
+		end
+		options.netplayMenu.title = main.f_itemnameUpper(t[item].displayname, motif.option_info.menu.title.uppercase)
+		hook.run("main.t_itemname", t, item)
+		return options.netplayMenu.loop
+	end,
 	--RANDOMTEST
 	['randomtest'] = function(t, item)
 		main.pauseMenu = false
@@ -2657,13 +2706,28 @@ main.t_itemname = {
 		return nil
 	end,
 	--SERVER HOST
+	-- The match settings come first (lobby.f_matchSettings): the rules both
+	-- players play by, each the host's own option unless changed. Back
+	-- returns to the menu. Joining has no such screen: the host's rules
+	-- apply.
 	['serverhost'] = function(t, item)
 		main.f_waitForPreloads(true)
 		local doneSnd = motif[main.group].cursor.done.snd.serverhost or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
+		local rules = {}
+		if not main.f_menuPathSelected(t[item].itemname) then
+			rules = lobby.f_matchSettings('host')
+			if rules == nil then
+				esc(false)
+				return nil
+			end
+		end
 		main.f_menuPathEnd()
 		if main.f_connect("", gameOption('Netplay.ListenPort')) then
+			if setNetplayMatchRules ~= nil then
+				setNetplayMatchRules(rules, 'host menu')
+			end
 			if synchronize() then
 				enterSyncedNetplayMenu()
 			end
@@ -2688,6 +2752,11 @@ main.t_itemname = {
 	['onlinelobby'] = function(t, item)
 		main.f_menuPathEnd()
 		return lobby.f_menu(t, item)
+	end,
+	--RANKINGS (the ranked leaderboard of the online server)
+	['onlinerankings'] = function(t, item)
+		main.f_menuPathEnd()
+		return lobby.f_rankingsMenu(t, item)
 	end,
 	--STORY MODE ARC
 	['storyarc'] = function(t, item)
@@ -3055,6 +3124,8 @@ local function menuPathList(tbl, items, prefix, list)
 			local sub = tbl.submenu ~= nil and tbl.submenu[v.itemname] or nil
 			if v.itemname == 'options' and tbl ~= options.menu and (sub == nil or sub.items == nil or #sub.items == 0) then
 				sub = options.menu
+			elseif v.itemname == 'netplaysettings' and options.netplayMenu ~= nil and tbl ~= options.netplayMenu then
+				sub = options.netplayMenu
 			end
 			if sub ~= nil and sub.items ~= nil and #sub.items > 0 then
 				menuPathList(sub, sub.items, prefix .. v.itemname .. '.', list)
@@ -3121,10 +3192,20 @@ end
 
 -- -menu: the item that main.f_menuPathItem returned is being selected.
 function main.f_menuPathNext()
-	table.remove(main.menuPath, 1)
+	local name = table.remove(main.menuPath, 1)
 	if #main.menuPath == 0 then
 		main.menuPath = nil
+		main.menuPathLast = name
 	end
+end
+
+-- -menu: true when the path's last item selected the item itemname. An item
+-- that would ask the player something first (the match settings of
+-- serverhost and onlinematch) starts at once instead. Answers once.
+function main.f_menuPathSelected(itemname)
+	local last = main.menuPathLast
+	main.menuPathLast = nil
+	return last ~= nil and itemname ~= nil and last:lower() == tostring(itemname):lower()
 end
 
 -- -menu: ends the path before a netplay or replay session. Its menus run in
@@ -3464,6 +3545,46 @@ function main.f_prunePointers(ptrs, excluded)
 	end
 end
 
+-- In menu table tbl and its submenus: an item named name that comes after
+-- its menu's Back is moved to just before that Back.
+function main.f_moveBeforeBack(tbl, name)
+	if type(tbl) ~= 'table' or type(tbl.items) ~= 'table' then
+		return
+	end
+	local back, idx = nil, nil
+	for i, v in ipairs(tbl.items) do
+		if v.itemname == 'back' and back == nil then
+			back = i
+		elseif v.itemname == name then
+			idx = i
+		end
+	end
+	if back ~= nil and idx ~= nil and idx > back then
+		table.insert(tbl.items, back, table.remove(tbl.items, idx))
+	end
+	for _, sub in pairs(tbl.submenu or {}) do
+		main.f_moveBeforeBack(sub, name)
+	end
+end
+
+-- Returns true if menu table tbl, or a submenu that its items open, shows
+-- an item named name.
+function main.f_menuShowsItem(tbl, name)
+	if type(tbl) ~= 'table' or type(tbl.items) ~= 'table' then
+		return false
+	end
+	for _, v in ipairs(tbl.items) do
+		if v.itemname == name then
+			return true
+		end
+		local sub = tbl.submenu ~= nil and tbl.submenu[v.itemname] or nil
+		if sub ~= nil and sub ~= tbl and main.f_menuShowsItem(sub, name) then
+			return true
+		end
+	end
+	return false
+end
+
 -- Dynamically generates all menus and submenus
 function main.f_start()
 	main.menu = {title = main.f_itemnameUpper(motif[main.group].title.text, motif[main.group].menu.title.uppercase), submenu = {}, items = {}}
@@ -3560,6 +3681,9 @@ function main.f_start()
 			end
 		end
 	end
+	-- A screenpack that names its own menunetwork items gets the default
+	-- netplaysettings item after them, so after its Back: put it before Back.
+	main.f_moveBeforeBack(main.menu, 'netplaysettings')
 	textImgSetWindow(motif[main.group].menu.item.selected.active.TextSpriteData, w[1], w[2], w[3], w[4])
 	textImgSetWindow(motif[main.group].menu.item.active.TextSpriteData, w[1], w[2], w[3], w[4])
 	textImgSetWindow(motif[main.group].menu.item.value.active.TextSpriteData, w[1], w[2], w[3], w[4])

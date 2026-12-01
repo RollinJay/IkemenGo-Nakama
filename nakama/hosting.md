@@ -59,7 +59,18 @@ nakama-matchmaker-server add mygame --kinds ikemen --title "My Game Online" --bi
 Optional settings, at creation or later with `set mygame ...` (a running server takes them at its next start):
 
 - **Levels** players see for their ratings, such as "Power level 9,001" for a new player: `--level-start 9001 --level-top 1e9 --level-label "Power level"` ([Levels](README.md#levels)).
+- **Ranking**: how ranked sets change the ratings, the levels players see, tiers and titles ([Set up your ranking](#set-up-your-ranking) below). Without it, ratings are classic Elo, levels are the `--level-*` ones, and there are no tiers or titles.
 - **Ranked settings**, as Nakama runtime values ([Ranked settings](README.md#ranked-settings)), for example `--nakama-arg=--runtime.env --nakama-arg=IKEMEN_RANKED_REPLAY_DAYS=7`.
+- **Ranked rules**: the set length and the rules of every ranked match (rounds, time, life and so on) are yours to set, never the players' ([Ranked rules](README.md#ranked-rules)). Without them, ranked sets are best of 3, 2 rounds of 99 seconds. They are a JSON value, which is easiest in a Nakama settings file of its own, say `ranked-rules.yml`:
+
+  ```yaml
+  runtime:
+    env:
+      - 'IKEMEN_RANKED_RULES={"default":{"best_of":5,"rounds":2,"time":99,"switch_sides":true}}'
+  ```
+
+  given with `set mygame --nakama-arg=--config --nakama-arg=/path/to/ranked-rules.yml`. Nakama merges the `runtime.env` lists of all its settings files. `--nakama-arg` replaces the server's earlier ones, so repeat any you gave before. The server logs the rules in effect when it starts. The server kit's window has a Ranked rules row that writes this file for you ([server-kit/README.md](server-kit/README.md)).
+- **Ranked matching**: before a ranked search, players choose **Near my level** or **Open** ([Ranked matching scope](README.md#ranked-matching-scope)). Near pairs players at most 200 Elo apart; open pairs any two open searchers, and never takes a near player outside their 200. The ranking settings set the windows (`IKEMEN_RANKING`'s `matching`: `near_range`, `open` `false` to turn open matching off, and under Glicko-2 a window widened by the player's rating deviation; see [Matching windows](README.md#matching-windows)).
 
 Start it once in a terminal:
 
@@ -233,6 +244,92 @@ For you, as the server's host:
 - A fight that falls back to the relay runs through a relay match that only its two players can join, once your server has this fork's `ikemen_relay.lua` module and both players' games are current. A known limit until then: a fight where either game is older, or on a server without that module, runs through a Nakama relayed match instead, which any signed-in player can find and join. They can neither read nor change the fight, but they can flood the two players with data of their own and spoil that fight.
 
 For your players, [Security and privacy](README.md#security-and-privacy) says what the game protects and what it shows to whom; it is worth telling them.
+
+## Set up your ranking
+
+Your server decides how ranked sets change the ratings. Players cannot change it. You pick a preset, then change only what you need. Without settings, the server runs classic Elo and shows the plain ratings. The fields are in [Ranking settings](README.md#ranking-settings).
+
+**1. Pick a preset.** Each block is a whole Nakama settings file. Copy one into a file of its own, say `ranking.yml`.
+
+Classic Elo: the loser of a set loses what the winner gains. This is what a server does with no settings.
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"classic_elo"}}'
+```
+
+Elo with the upset rule, Power levels and a title. A player who beats a much stronger one gains up to 32, but the stronger one loses only 16. Ratings slowly rise over time. This is what HDBZ runs.
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"elo_upset_rule","levels":{"label":"Power level","start":9001,"top":1000000000},"titles":[{"name":"God of Destruction","top":10,"min_wins":100}]}}'
+```
+
+Glicko-2 with metal tiers. New and returning players move fast. New players play 5 placement sets before they get a tier and a place on the leaderboard. Sets against the same opponent count less after 3 a day.
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"glicko2","tiers":{"preset":"metals"}}}'
+```
+
+Ladder points. Players are ranked by points (here 25 a win and 12 a loss), with metal tiers whose floors hold. Matching still uses a hidden Elo rating, so losing on purpose buys no easier opponents.
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"ladder_points","points":{"win":25,"loss":12}}}'
+```
+
+Other settings for one game of your server:
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"classic_elo"},"games":{"event_game":{"preset":"ladder_points"}}}'
+```
+
+**2. Check it.** The game's program checks the file with the server modules' own rules and prints what the server will log:
+
+```bash
+Ikemen_GO -server-check-ranking ranking.yml -server-modules /path/to/the/server/modules
+```
+
+Fix each `WARNING` line. The modules are the ones your server runs (`~/.config/nakama-matchmaker/servers/mygame/modules`).
+
+**3. Preview it (optional).** With the server running, ask it what its leaderboard would look like. It writes nothing. The HTTP key is the one `show mygame --secrets` prints.
+
+```bash
+curl "http://127.0.0.1:7350/v2/rpc/ikemen_ranking_preview?http_key=<the HTTP key>&unwrap" \
+  -d '{"game": "mygame", "ranking": "{\"default\":{\"preset\":\"glicko2\"}}"}'
+```
+
+The answer has the top 20 players now and after, the players in each tier, and warnings about what would need a reset ([Previewing a change](README.md#previewing-a-change)).
+
+**4. Give it to the server, and restart it.**
+
+```bash
+nakama-matchmaker-server set mygame --nakama-arg=--config --nakama-arg=/path/to/ranking.yml
+```
+
+`--nakama-arg` replaces the server's earlier ones, so repeat any you gave before (the ranked rules file, for example). Nakama reads the settings when it starts. Its log then has one line per game, starting `ikemen ranking: default:`. Levels set here win over the server's `--level-*` options; keep both the same, so that `show mygame` prints what players see.
+
+**Changing the base later.** Some changes alter what the stored numbers mean: the rating system (Elo to Glicko-2, or back), `initial_rating`, `rating_scale`, and turning ladder points on or off. The server never converts stored ratings. If your players already have ratings, reset the game's ranked data together with such a change. Stop the server, then run this in its database (`psql`), with your game's id in place of `mygame`:
+
+```sql
+DELETE FROM storage WHERE collection = 'ikemen_rating' AND key = 'mygame';
+DELETE FROM storage WHERE collection = 'ikemen_rating_pairs' AND value->>'game' = 'mygame';
+DELETE FROM storage WHERE collection = 'ikemen_ranking_state' AND key = 'mygame';
+DELETE FROM leaderboard_record WHERE leaderboard_id = 'ikemen_rating.mygame';
+```
+
+Then start the server. Every player starts again at the initial rating. The records of past sets stay, for the moderators. Other changes need no reset: K, the upset rule, levels, tiers, titles, placement, the repeat limit and the matching windows take effect at the next start. One exception: turning on hidden placement (or raising `placement.sets`) does not remove the leaderboard entries players already have. To hide players who are placing again at once, stop the server and run only the last line above (`DELETE FROM leaderboard_record ...`). Each player who is not placing gets their entry back at their next set, or when they next look at their rating.
+
+**With the server kit.** The kit's window has a **Ranking** row that does all of this with a form: a preset, levels, tiers, titles and tuning, with Check, Preview and Save buttons ([server-kit/README.md](server-kit/README.md#ranking)).
+
+**Old and new games.** Older game builds keep working with these settings: the answers only gain fields, and with `"show_tier_as_title": true` they show tiers as titles. Newer builds on a server with older modules show no tiers and hide HOW RANKING WORKS.
 
 ## Troubleshooting
 

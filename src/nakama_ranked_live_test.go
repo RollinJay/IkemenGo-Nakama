@@ -122,6 +122,10 @@ type rankedPairing struct {
 	matchID    string
 	game       string
 	order      [2]string // user ids in the matchmaker's order
+	// The first matched ticket's properties: the set's rules, the server's
+	// on a server with ikemen_match_rules.lua (whatever bestOf asked for).
+	props  map[string]any
+	bestOf float64
 }
 
 // rankedPairOf matchmakes two clients into a ranked session of a game of
@@ -146,6 +150,8 @@ func rankedPairOf(t *testing.T, a, b *NakamaClient, recA, recB *evRecorder, game
 		}
 		p.matchID = ev.Matchmaker.MatchID
 		p.order = [2]string{ev.Matchmaker.Users[0].Presence.UserID, ev.Matchmaker.Users[1].Presence.UserID}
+		p.props = ev.Matchmaker.Users[0].Properties
+		p.bestOf = float64(rankedRulesFromProperties(p.props).BestOf)
 	}
 	return p
 }
@@ -203,13 +209,13 @@ func TestNakamaLive_RankedSetRecorded(t *testing.T) {
 	if len(players) != 2 || players[0].(map[string]any)["user_id"] != p.order[0] || players[1].(map[string]any)["user_id"] != p.order[1] {
 		t.Fatalf("players %v, matchmaker order %v", players, p.order)
 	}
-	if set["status"] != "open" || set["best_of"] != float64(5) || set["game"] != p.game || set["build"] != "1.0.0" || set["set"] != float64(1) {
-		t.Fatalf("record %v", set)
+	if set["status"] != "open" || set["best_of"] != p.bestOf || set["game"] != p.game || set["build"] != "1.0.0" || set["set"] != float64(1) {
+		t.Fatalf("record %v, tickets' set length %v", set, p.bestOf)
 	}
 	if name, _ := players[0].(map[string]any)["username"].(string); name == "" {
 		t.Fatalf("no username: %v", players)
 	}
-	t.Logf("ranked session %s recorded: players in matchmaker order, best of 5, open", p.matchID[:8])
+	t.Logf("ranked session %s recorded: players in matchmaker order, best of %v, open", p.matchID[:8], p.bestOf)
 }
 
 func TestNakamaLive_RankedRejectsUnknownMatch(t *testing.T) {
@@ -887,6 +893,32 @@ func TestNakamaLive_RankedLeftEarly(t *testing.T) {
 	t.Logf("left early %s; replays incomplete; set open with one claim", ida[:8])
 }
 
+// A ranked set is played by the server's rules (IKEMEN_RANKED_RULES), which
+// the matchmaker writes into both tickets over what the games sent: the
+// set's record and the session agree with them, and a game's own set length
+// (best of 7 here) changes nothing. Needs the modules with
+// ikemen_match_rules.lua.
+func TestNakamaLive_RankedServerRules(t *testing.T) {
+	fixedEnabled(t)
+	p := rankedPair(t, 7)
+	if p.props["ranked_rules"] != rankedMatchRulesVersion {
+		t.Skip("the server's modules have no ranked rules (ikemen_match_rules.lua)")
+	}
+	rules := rankedRulesFromProperties(p.props)
+	if !rules.FromServer || rules.Match.Rounds == nil || rules.Match.Time == nil || p.props["ranked_gen"] != rankedClientGeneration {
+		t.Fatalf("ticket %v", p.props)
+	}
+	if p.props["ranked_best_of"] == "7" {
+		t.Fatalf("the game's own set length stayed: %v", p.props)
+	}
+	set := rankedSet(t, p.matchID)
+	r, _ := set["rules"].(map[string]any)
+	if set["best_of"] != p.bestOf || r == nil || r["rounds"] != float64(*rules.Match.Rounds) || r["time"] != float64(*rules.Match.Time) {
+		t.Fatalf("record %v, ticket rules best of %v %s", set, p.bestOf, rules.Match)
+	}
+	t.Logf("ranked set by the server's rules: best of %v, %s", p.bestOf, rules.Match)
+}
+
 // "Play Another Set": the session records the next set, whose claims and
 // replays are its own, while the first set's last stream still belongs to
 // the first set.
@@ -909,7 +941,7 @@ func TestNakamaLive_RankedNextSet(t *testing.T) {
 	}
 	second := p.matchID + "#2"
 	set2 := waitSet(t, second, "second set recorded", func(s map[string]any) bool { return s["status"] == "open" })
-	if set2["set"] != float64(2) || set2["session"] != p.matchID || set2["best_of"] != float64(1) {
+	if set2["set"] != float64(2) || set2["session"] != p.matchID || set2["best_of"] != p.bestOf {
 		t.Fatalf("second set %v", set2)
 	}
 	if set1 := rankedSet(t, p.matchID); set1["ended"] == nil {

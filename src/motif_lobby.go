@@ -94,6 +94,36 @@ type LobbySettingsProperties struct {
 	Info TextMapProperties `ini:"info"` // text.<item>: description of the highlighted item
 }
 
+// LobbyMatchSettingsProperties is the match settings screen shown before
+// hosting a P2P game (serverhost), before a quick match search (onlinematch)
+// and, with only its matching item, before a ranked search (onlineranked):
+// external/script/lobby.lua, lobby.f_matchSettings. It is
+// drawn in the lobby settings' style (settings.panel, settings.title's font,
+// settings.menu's fonts, positions, cursor and keys, settings.info's font);
+// only its texts are its own.
+type LobbyMatchSettingsProperties struct {
+	// text.host, text.quickmatch, text.ranked: the title of each screen.
+	Title struct {
+		Text map[string]string `ini:"text"`
+	} `ini:"title"`
+	// Menu items: matching (the ranked screen's only rule: valuename.matchnear
+	// or valuename.matchopen), rounds, time, life, speed, draws, autoguard,
+	// guardbreak, dizzy, redlife, confirm, back. Order and hiding follow the
+	// INI; an empty itemname.confirm turns the screen off (hosting and
+	// searching start at once, with the host's options and Any rules, as
+	// before; ranked searches near the player's level), an empty
+	// itemname.matching the ranked screen alone.
+	Menu struct {
+		Itemname map[string]string `ini:"itemname"`
+	} `ini:"menu"`
+	// text.<item>: description of the highlighted item. Under a rule's text
+	// comes what its first value means: text.default on the host's screen,
+	// text.any on the quick match's.
+	Info struct {
+		Text map[string]string `ini:"text"`
+	} `ini:"info"`
+}
+
 type LobbyPingProperties struct {
 	// thresholds: the highest round trip (ms) that still shows 4, 3, 2 and 1
 	// bars; slower connections show 0 bars.
@@ -312,6 +342,124 @@ type LobbyRoomProperties struct {
 	} `ini:"watching"`
 }
 
+// LobbyRankingsColumns are the texts of one leaderboard row: rank (%d),
+// name (%s: the player's online name), level (%s: the level as the server
+// writes it, 9,001), wins (%d: ranked sets won), title (%s: the title the
+// player holds; not drawn when none) and tier (%s: the player's tier, Gold
+// II, or the placement text; drawn only in a game with tiers, with
+// tier.icon.<tier key>, a sprite or animation per tier, when the
+// screenpack has one). Offsets are relative to the row.
+type LobbyRankingsColumns struct {
+	Rank  TextProperties `ini:"rank"`
+	Name  TextProperties `ini:"name"`
+	Level TextProperties `ini:"level"`
+	Wins  TextProperties `ini:"wins"`
+	Title TextProperties `ini:"title"`
+	Tier  struct {
+		TextProperties
+		Icon map[string]*AnimationProperties `ini:"icon"`
+	} `ini:"tier"`
+}
+
+// LobbyRankingsProperties is the RANKINGS screen (the title menu item
+// onlinerankings, external/script/lobby.lua): a page of the game's ranked
+// leaderboard, best first, and the player's own row under it. It shares
+// [Lobby Info]'s localcoord, fonts lookup, fades, sounds, status texts and
+// [LobbyBgDef] background.
+type LobbyRankingsProperties struct {
+	// panel.<name>: boxes drawn behind everything else, in name order;
+	// coords are screen coordinates.
+	Panel map[string]*LobbyBoxProperties `ini:"panel"`
+	Title TextProperties                 `ini:"title"`
+	Page  TextProperties                 `ini:"page"` // %d: the page number
+	Hint  TextProperties                 `ini:"hint"`
+	List  struct {
+		Pos          [2]float32         `ini:"pos"`
+		Spacing      [2]float32         `ini:"spacing"`
+		VisibleItems int32              `ini:"visibleitems" default:"10"` // rows per page (1 to 100)
+		Box          LobbyBoxProperties `ini:"box"`                       // panel behind the whole list
+		// Column headings, at list.pos; header.level receives the server's
+		// name for the number (%s: "Power level").
+		Header LobbyRankingsColumns   `ini:"header"`
+		Row    LobbyElementProperties `ini:"row"`  // behind each row
+		Self   LobbyElementProperties `ini:"self"` // behind the player's own row, in place of row
+		LobbyRankingsColumns
+		Empty TextProperties `ini:"empty"` // no player has a ranked set yet
+		// Keys that show the next and the previous page.
+		Next struct {
+			Key []string `ini:"key"`
+		} `ini:"next"`
+		Previous struct {
+			Key []string `ini:"key"`
+		} `ini:"previous"`
+		Arrow struct {
+			Up   AnimationProperties `ini:"up"`
+			Down AnimationProperties `ini:"down"`
+		} `ini:"arrow"`
+	} `ini:"list"`
+	// The player's own row, whichever page shows: the list's columns at
+	// mine.pos, over mine.bg; mine.empty when the player has no ranked set.
+	Mine struct {
+		Pos    [2]float32             `ini:"pos"`
+		Bg     LobbyElementProperties `ini:"bg"`
+		Header TextProperties         `ini:"header"`
+		Empty  TextProperties         `ini:"empty"`
+		// In a game with tiers: the next tier (%s, %s: its name and the
+		// level it starts at) and the way there (%d: percent), in screen
+		// coordinates (like title and page, not relative to mine.pos);
+		// placement (%s, %d, %d: label, sets played, sets needed) in place
+		// of empty while the player is placing.
+		Next      TextProperties `ini:"next"`
+		Progress  TextProperties `ini:"progress"`
+		Placement TextProperties `ini:"placement"`
+	} `ini:"mine"`
+	// Info: how ranking works in the game (the server's
+	// ikemen_ranking_info), a panel that info.key opens and closes over the
+	// list: placement (%s, %d: label, sets), then the tiers under
+	// tiers.header (floor: %s, the lowest tier's name; tier: %s, %s: name,
+	// the level it starts at; apex: %s, %s, %d: name, level, top), then the
+	// titles (titleitem: %s, %s: name, conditions) under titles.header,
+	// info.visibleitems lines at a time from info.pos, info.spacing apart,
+	// turned with the list's page keys; empty when the game has neither.
+	// hint (drawn once the server has answered) tells which key opens it.
+	// Nothing of it shows on a server without that RPC.
+	Info struct {
+		Key          []string                       `ini:"key"`
+		Hint         TextProperties                 `ini:"hint"`
+		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
+		Title        TextProperties                 `ini:"title"`
+		Pos          [2]float32                     `ini:"pos"`
+		Spacing      [2]float32                     `ini:"spacing"`
+		VisibleItems int32                          `ini:"visibleitems" default:"16"`
+		Tiers        struct {
+			Header TextProperties `ini:"header"`
+		} `ini:"tiers"`
+		Titles struct {
+			Header TextProperties `ini:"header"`
+		} `ini:"titles"`
+		// The rating system (%s: its name; Glicko-2, or a game not ranked
+		// by its rating), the conservative score, and repeat opponents
+		// (%d: free sets, %s: their window in hours): lines a classic
+		// game does not show.
+		System       TextProperties `ini:"system"`
+		Conservative TextProperties `ini:"conservative"`
+		Repeat       TextProperties `ini:"repeat"`
+		// Ladder points (a game ranked by points, in place of the system
+		// line): a win's and a loss's points (%d, %d), the most an upset
+		// win adds (%d; left out when there is no bonus), and a tier
+		// reached being kept (after the tiers; with tier_floor).
+		Points    TextProperties `ini:"points"`
+		Bonus     TextProperties `ini:"bonus"`
+		Kept      TextProperties `ini:"kept"`
+		Placement TextProperties `ini:"placement"`
+		Floor     TextProperties `ini:"floor"`
+		Tier      TextProperties `ini:"tier"`
+		Apex      TextProperties `ini:"apex"`
+		TitleItem TextProperties `ini:"titleitem"`
+		Empty     TextProperties `ini:"empty"`
+	} `ini:"info"`
+}
+
 type LobbyInfoProperties struct {
 	// Coordinate space of every lobby position, offset and box. An element
 	// may still set its own localcoord.
@@ -346,5 +494,8 @@ type LobbyInfoProperties struct {
 	Message  map[string]string       `ini:"message"`
 	Browser  LobbyBrowserProperties  `ini:"browser"`
 	Settings LobbySettingsProperties `ini:"settings"`
-	Room     LobbyRoomProperties     `ini:"room"`
+	// matchsettings: before a P2P host or a quick match search.
+	MatchSettings LobbyMatchSettingsProperties `ini:"matchsettings"`
+	Room          LobbyRoomProperties          `ini:"room"`
+	Rankings      LobbyRankingsProperties      `ini:"rankings"`
 }

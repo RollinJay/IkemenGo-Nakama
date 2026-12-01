@@ -11,15 +11,24 @@ package main
 // NAKAMA_LEVELS says which IKEMEN_LEVELS the server's runtime.env has:
 //   (empty)   none: the plain Elo ratings, as for the other live tests;
 //   example   liveLevelsExample below;
-//   bad       liveLevelsBad below, which is not valid.
+//   bad       liveLevelsBad below, which is not valid;
+//   titles    liveLevelsTitles below: the README's levels with a title for
+//             the leaderboard's first player with a ranked set won.
 // Most tests run in every mode and expect its levels; those of one mode
 // skip the others. With NAKAMA_LOG naming the server's log file, they also
 // check the line the server logs about the settings when it starts.
 //
+// NAKAMA_UPSET_LOSS says which rating rule the server runs (IKEMEN_RANKING,
+// ikemen_ranking.lua): empty or "elo" for classic Elo, the default;
+// "regular" for a server whose runtime.env turns the upset rule on, such
+// as IKEMEN_RANKING={"default":{"preset":"elo_upset_rule"}}. The expected
+// ratings (eloAfter) follow it.
+//
 // TestNakamaLive_LeaderboardEntryRestored deletes a leaderboard record with
-// Nakama's console API: NAKAMA_CONSOLE_PORT (7351), NAKAMA_CONSOLE_USER and
+// Nakama's console API: NAKAMA_CONSOLE_PORT (by default the port after
+// NAKAMA_PORT's; never 7351), NAKAMA_CONSOLE_USER and
 // NAKAMA_CONSOLE_PASSWORD (Nakama's defaults: admin, password). It skips
-// when it cannot sign in.
+// when the console port would be 7351 or when it cannot sign in.
 
 import (
 	"bytes"
@@ -45,6 +54,11 @@ const liveLevelsExample = `{"default":{"start":9001,"top":1000000000,"label":"Po
 // start.
 const liveLevelsBad = `{"default":{"start":9001,"top":10,"label":"Power level"}}`
 
+// The IKEMEN_LEVELS of a server for NAKAMA_LEVELS=titles: HDBZNakama2's
+// levels, with a title that the first set of a new game earns its winner
+// (rank 1, 1 win) where HDBZNakama2's needs the top ten and 100 wins.
+const liveLevelsTitles = `{"default":{"start":9001,"top":1000000000,"label":"Power level","titles":[{"name":"God of Destruction","top":1,"min_wins":1}]}}`
+
 func levelsMode() string {
 	return os.Getenv("NAKAMA_LEVELS")
 }
@@ -63,6 +77,9 @@ type liveLevelEntry struct {
 
 // liveLevelsOf is the entry a game's levels come from in this mode.
 func liveLevelsOf(game string) liveLevelEntry {
+	if levelsMode() == "titles" {
+		return liveLevelEntry{9001, 1e9, "Power level"}
+	}
 	if levelsMode() == "example" {
 		switch game {
 		case "lv-small":
@@ -98,11 +115,17 @@ func signedDigits(v float64) string {
 }
 
 // eloAfter is the winner's and the loser's new rating, as ikemen_rating.lua
-// computes them.
+// computes them on the server (NAKAMA_UPSET_LOSS).
 func eloAfter(w, l float64) (float64, float64) {
 	ew := 1 / (1 + math.Pow(10, (l-w)/400))
-	el := 1 - ew
-	return w + 32*(1-ew), l + 32*(0-el)
+	gain := 32 * (1 - ew)
+	loss := gain
+	if w < l && os.Getenv("NAKAMA_UPSET_LOSS") == "regular" {
+		// An upset under the upset rule: the loser loses the regular
+		// amount, K / 2, at most (ikemen_rating.lua, upset_loss "regular").
+		loss = math.Min(loss, 16)
+	}
+	return w + gain, l - loss
 }
 
 // num reads a JSON number: float64 (json.Unmarshal) or json.Number (the
@@ -239,7 +262,11 @@ func checkRecord(t *testing.T, what string, r any, userID, name, game string, el
 		num(m["wins"]) != float64(wins) || num(m["losses"]) != float64(losses) || (rank > 0 && num(m["rank"]) != float64(rank)) {
 		t.Fatalf("%s: record %v, want %s %q level %v %q %d-%d rank %d", what, r, userID, name, lv, text, wins, losses, rank)
 	}
-	if len(m) != 7 {
+	fields := 7
+	if _, ok := m["title"]; ok && levelsMode() == "titles" {
+		fields = 8
+	}
+	if len(m) != fields {
 		t.Fatalf("%s: record fields %v", what, m)
 	}
 }
@@ -337,7 +364,18 @@ func TestNakamaLive_LevelsAnswer(t *testing.T) {
 			t.Fatalf("%s: %v", game, r)
 		}
 		checkLevelFields(t, game, r, game, 1000, "")
-		if len(r) != 7 {
+		// The fields of before the ranking settings, and stats, system and
+		// rank_by (and titles_held, on a server with titles), which they
+		// added.
+		old := 0
+		for k := range r {
+			switch k {
+			case "stats", "system", "rank_by", "titles_held":
+			default:
+				old++
+			}
+		}
+		if old != 7 || r["stats"] == nil || r["system"] != "elo" || r["rank_by"] != "rating" {
 			t.Fatalf("%s: fields %v", game, r)
 		}
 		t.Logf("%s: %v %v", game, r["label"], r["level_text"])
@@ -518,11 +556,12 @@ func TestNakamaLive_LeaderboardOrderPaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	play := func(w, l int) { lad.play(t, w, l) }
-	// 1 beats 2, 1 beats 3, 3 beats 4: 1, 3, 2, 4, all apart.
+	// 1 beats 2, 1 beats 3, 4 beats 3: 1, 4, 2, 3, all apart. No set is an
+	// upset, so the ratings are the same with the upset rule or without.
 	play(0, 1)
 	play(0, 2)
-	play(2, 3)
-	order := []int{0, 2, 1, 3}
+	play(3, 2)
+	order := []int{0, 3, 1, 2}
 	t.Logf("ratings %v", elo)
 	names := make([]string, 4)
 	for i := range c {
@@ -547,11 +586,11 @@ func TestNakamaLive_LeaderboardOrderPaging(t *testing.T) {
 	check("second page", page[0], order[2], 3)
 	check("second page", page[1], order[3], 4)
 	// Every record at once (the default limit is 20).
-	all := leaderboardOf(t, c[3], map[string]any{"game": game})
+	all := leaderboardOf(t, c[2], map[string]any{"game": game})
 	if records := all["records"].([]any); len(records) != 4 || all["cursor"] != "" {
 		t.Fatalf("all %v", all)
 	}
-	check("mine", all["mine"], 3, 4)
+	check("mine", all["mine"], 2, 4)
 	// With the http_key: no player, no record of one's own.
 	server, err := serverRPC(t, "ikemen_leaderboard", map[string]any{"game": game, "limit": 3})
 	if err != nil {
@@ -623,9 +662,12 @@ func TestNakamaLive_LeaderboardRefusesPlayers(t *testing.T) {
 
 func consoleRequest(t *testing.T, method, path, token string, payload any) (int, []byte) {
 	t.Helper()
-	port := 7351
+	port := livePort() + 1
 	if p, err := strconv.Atoi(os.Getenv("NAKAMA_CONSOLE_PORT")); err == nil && p > 0 {
 		port = p
+	}
+	if port == 7351 {
+		t.Skip("set NAKAMA_PORT (or NAKAMA_CONSOLE_PORT) to a scratch server's console port, not 7351")
 	}
 	var body io.Reader
 	if payload != nil {
@@ -715,6 +757,11 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 			t.Fatalf("lv-label: %v", s)
 		}
 		line = `"ikemen levels: levels are start 9001, top 1000000000, labelled \"Power level\"; game \"lv-cap\": start 8900000000000000, top 9000000000000000, labelled \"Power level\"; game \"lv-label\": start 9001, top 1000000000, labelled \"Score\"; game \"lv-small\": start 100, top 10000, labelled \"Rank\""`
+	case "titles":
+		if r["level"] != float64(9001) || r["label"] != "Power level" || r["title"] != nil {
+			t.Fatalf("titles: %v", r)
+		}
+		line = `"ikemen levels: levels are start 9001, top 1000000000, labelled \"Power level\", titles \"God of Destruction\" (top 1, 1 wins)"`
 	case "bad":
 		// Not valid: the plain Elo ratings.
 		if r["level"] != float64(1000) || r["level_text"] != "1,000" || r["label"] != "Rating" {
@@ -722,7 +769,7 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 		}
 		line = `"ikemen levels: IKEMEN_LEVELS is not valid (default: top must be more than start): levels are the plain Elo ratings, labelled \"Rating\", for every game"`
 	default:
-		t.Fatalf("NAKAMA_LEVELS=%s: example, bad or nothing", levelsMode())
+		t.Fatalf("NAKAMA_LEVELS=%s: example, bad, titles or nothing", levelsMode())
 	}
 	path := os.Getenv("NAKAMA_LOG")
 	if path == "" {
@@ -737,4 +784,95 @@ func TestNakamaLive_LevelsSettings(t *testing.T) {
 		t.Fatalf("the log has %d lines %s", n, line)
 	}
 	t.Logf("logged once: %s", line)
+}
+
+// The rating rule the server logs when it starts (with NAKAMA_LOG), in its
+// line of the default's ranking settings: classic Elo without settings,
+// the upset rule with NAKAMA_UPSET_LOSS=regular (a server whose
+// IKEMEN_RANKING default has the preset elo_upset_rule).
+func TestNakamaLive_RatingSettings(t *testing.T) {
+	fixedEnabled(t)
+	path := os.Getenv("NAKAMA_LOG")
+	if path == "" {
+		t.Skip("NAKAMA_LOG not set: the server's log is not checked")
+	}
+	line := `"ikemen ranking: default: classic Elo (start 1000, K 32, scale 400); `
+	switch mode := os.Getenv("NAKAMA_UPSET_LOSS"); mode {
+	case "", "elo":
+	case "regular":
+		line = `"ikemen ranking: default: Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400); `
+	default:
+		t.Fatalf("NAKAMA_UPSET_LOSS=%s: elo, regular or nothing", mode)
+	}
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), `"msg":`+line); n != 1 {
+		t.Fatalf("the log has %d lines starting %s", n, line)
+	}
+	t.Logf("logged once: %s...", line)
+}
+
+// Titles (NAKAMA_LEVELS=titles): the winner of a new game's first set ranks
+// first with one set won and earns the title; the loser, second without a
+// win, holds none. The claim's answers, the notifications, ikemen_get_rating
+// and the leaderboard say so.
+func TestNakamaLive_LevelsTitles(t *testing.T) {
+	fixedEnabled(t)
+	levelsModeOnly(t, "titles")
+	const title = "God of Destruction"
+	game := "lv-" + randID()
+	a, recA := liveClient(t)
+	b, recB := liveClient(t)
+	ida, idb := a.Session().UserID, b.Session().UserID
+	if r := ratingOf(t, a, game); r["title"] != nil {
+		t.Fatalf("a new player's rating: %v", r)
+	}
+	p := rankedPairOf(t, a, b, recA, recB, game, 1)
+	if out, err := claim(a, p.matchID, 1, ida); err != nil || out["status"] != "open" {
+		t.Fatalf("first claim: %v %v", out, err)
+	}
+	out, err := claim(b, p.matchID, 1, ida)
+	if err != nil || out["status"] != "settled" {
+		t.Fatalf("second claim: %v %v", out, err)
+	}
+	result, _ := out["result"].(map[string]any)
+	if out["title"] != nil || result == nil || result["title"] != nil || result["title_before"] != nil {
+		t.Fatalf("the loser's answer: %v", out)
+	}
+	again, err := claim(a, p.matchID, 1, ida)
+	if err != nil || again["title"] != title {
+		t.Fatalf("the winner's claim sent again: %v %v", again, err)
+	}
+	ca := waitNotification(t, recA, "ikemen_ranked_settled", p.matchID)
+	cb := waitNotification(t, recB, "ikemen_ranked_settled", p.matchID)
+	if ca["title"] != title || ca["title_before"] != nil {
+		t.Fatalf("the winner's notification: %v", ca)
+	}
+	if cb["title"] != nil || cb["title_before"] != nil {
+		t.Fatalf("the loser's notification: %v", cb)
+	}
+	if r := ratingOf(t, a, game); r["title"] != title {
+		t.Fatalf("the winner's rating: %v", r)
+	}
+	if r := ratingOf(t, b, game); r["title"] != nil {
+		t.Fatalf("the loser's rating: %v", r)
+	}
+	board := leaderboardOf(t, b, map[string]any{"game": game})
+	records, _ := board["records"].([]any)
+	if len(records) != 2 {
+		t.Fatalf("leaderboard %v", board)
+	}
+	first, _ := records[0].(map[string]any)
+	second, _ := records[1].(map[string]any)
+	mine, _ := board["mine"].(map[string]any)
+	if first["user_id"] != ida || first["title"] != title || second["user_id"] != idb || second["title"] != nil ||
+		mine == nil || mine["user_id"] != idb || mine["title"] != nil || num(mine["rank"]) != 2 {
+		t.Fatalf("leaderboard %v", board)
+	}
+	if mineA, _ := leaderboardOf(t, a, map[string]any{"game": game})["mine"].(map[string]any); mineA == nil || mineA["title"] != title {
+		t.Fatalf("the winner's own record: %v", mineA)
+	}
+	t.Logf("%s holds %q; the leaderboard: %v", ida, title, records)
 }

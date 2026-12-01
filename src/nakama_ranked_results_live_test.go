@@ -205,7 +205,7 @@ func TestNakamaLive_RankedClaimQueue(t *testing.T) {
 	// As after a restart: the queue has the server and the device id alone.
 	q.add(rankedPendingClaim{
 		SetID: p.matchID, MatchID: p.matchID, Set: 1, Winner: ida, UserID: ida,
-		Server: rankedPendingServer{Host: "127.0.0.1", Port: livePort(), ServerKey: "defaultkey", DeviceID: p.a.cfg.DeviceID},
+		Server: rankedPendingServer{Host: "127.0.0.1", Port: livePort(), ServerKey: liveServerKey(), DeviceID: p.a.cfg.DeviceID},
 	}, nil)
 	if a := next(); a.Status != "open" || a.Final {
 		t.Fatalf("first: %+v %s", a, a.Body)
@@ -231,7 +231,7 @@ func TestNakamaLive_RankedClaimQueue(t *testing.T) {
 	// Another account cannot send it: refused (final), not sent as someone else.
 	q.add(rankedPendingClaim{
 		SetID: p.matchID, MatchID: p.matchID, Set: 1, Winner: ida, UserID: "00000000-0000-0000-0000-00000000beef",
-		Server: rankedPendingServer{Host: "127.0.0.1", Port: livePort(), ServerKey: "defaultkey", DeviceID: p.a.cfg.DeviceID},
+		Server: rankedPendingServer{Host: "127.0.0.1", Port: livePort(), ServerKey: liveServerKey(), DeviceID: p.a.cfg.DeviceID},
 	}, nil)
 	if a := next(); a.Status != "refused" || !a.Final {
 		t.Fatalf("another account: %+v %v", a, a.Err)
