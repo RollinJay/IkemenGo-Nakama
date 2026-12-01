@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
@@ -35,6 +36,12 @@ var (
 	// ErrNoDefaultServer means the list has no default server yet (SetDefaultServer).
 	ErrNoDefaultServer = errors.New("creator: no default server for the list yet")
 )
+
+// pubMu serializes publishing and the key operations: two lists published in the same second
+// must never get the same seq with different payloads (clients refuse an equal seq with
+// another payload), and the publisher job must never slip an ordinary list in between the
+// steps of a key change. Exported functions that publish take it; publish expects it held.
+var pubMu sync.Mutex
 
 // listSigning says how a list is signed: by the publishing key with its delegation (the usual
 // case), or directly by unlocked root and recovery keys (key changes, §3.1).
@@ -186,6 +193,8 @@ func currentDelegation(st *store.Store, listID string, now time.Time) (ed25519.P
 // seq = max(previous + 1, unix now); expires_at = issued_at + 30 days. It refuses while the
 // delegation is expired, and refuses a list holding a known secret.
 func Publish(st *store.Store) (hostproto.ServerList, error) {
+	pubMu.Lock()
+	defer pubMu.Unlock()
 	return publish(st, listSigning{}, time.Now())
 }
 
@@ -294,10 +303,15 @@ func publish(st *store.Store, sg listSigning, now time.Time) (hostproto.ServerLi
 	if err == nil {
 		cur.Seq = l.Seq
 		cur.PublishedAt = now
-		cur.PublishedHash = contentHash(l, deleg)
+		cur.PublishedHash, cur.PublishedKeyChange = contentHash(l, deleg), false
 		if len(sg.direct) > 0 {
-			// A key-change list: the next ordinary publish carries no keys, so it differs.
-			cur.PublishedHash = ""
+			// A key-change list stays the served list until the list itself changes or is
+			// RepublishAfter old: players who fetch only now and then must still see the
+			// revocation (or the new root), which an ordinary list cannot carry. Its hash is
+			// that of the same list without keys, compared without the delegation.
+			held := l
+			held.Keys = hostproto.ListKeys{}
+			cur.PublishedHash, cur.PublishedKeyChange = contentHash(held, nil), true
 		}
 		if cur.OwnAdded == nil {
 			cur.OwnAdded = map[string]time.Time{}
@@ -336,7 +350,8 @@ func publish(st *store.Store, sg listSigning, now time.Time) (hostproto.ServerLi
 }
 
 // NeedsPublish tells whether the list differs from the last one published, or the last publish
-// is RepublishAfter old.
+// is RepublishAfter old. After a key-change list (signed directly by a root or recovery key)
+// a new delegation alone is not a change: that list keeps being served (see publish).
 func NeedsPublish(st *store.Store, now time.Time) (bool, error) {
 	mu.Lock()
 	ls, err := loadList(st)
@@ -351,6 +366,9 @@ func NeedsPublish(st *store.Store, now time.Time) (bool, error) {
 	_, deleg, err := st.PublishingKey()
 	if err != nil && !errors.Is(err, store.ErrNoPublishingKey) {
 		return false, err
+	}
+	if ls.PublishedKeyChange {
+		deleg = nil
 	}
 	if ls.Seq == 0 || contentHash(l, deleg) != ls.PublishedHash {
 		return true, nil
@@ -384,6 +402,10 @@ func (j *publisherJob) Run(ctx context.Context) error {
 }
 
 func (j *publisherJob) tick(now time.Time) {
+	// The check and the publish happen under one lock, so a key operation running meanwhile
+	// is never overwritten by a list decided on before it.
+	pubMu.Lock()
+	defer pubMu.Unlock()
 	need, err := NeedsPublish(j.st, now)
 	if errors.Is(err, ErrNoDefaultServer) {
 		return
@@ -392,7 +414,7 @@ func (j *publisherJob) tick(now time.Time) {
 		return
 	}
 	if err == nil {
-		_, err = Publish(j.st)
+		_, err = publish(j.st, listSigning{}, time.Now())
 	}
 	if err != nil {
 		Log("publish: %v", err)

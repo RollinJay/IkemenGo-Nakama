@@ -58,8 +58,11 @@ type ListState struct {
 	RevokedKeys   []string  `json:"revoked_keys,omitempty"` // keys this creator revoked (display, never delegated again)
 	PublishedAt   time.Time `json:"published_at,omitzero"`
 	PublishedHash string    `json:"published_hash,omitempty"` // content hash of the last list published
-	LastError     string    `json:"last_error,omitempty"`     // the publisher job's last failure
-	LastErrorAt   time.Time `json:"last_error_at,omitzero"`
+	// PublishedKeyChange: the last list published was a key change (signed directly by a root
+	// or recovery key); it stays served until the list content changes (NeedsPublish).
+	PublishedKeyChange bool      `json:"published_key_change,omitempty"`
+	LastError          string    `json:"last_error,omitempty"` // the publisher job's last failure
+	LastErrorAt        time.Time `json:"last_error_at,omitzero"`
 }
 
 // RemovedEntry is a host the creator removed.

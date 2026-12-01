@@ -277,3 +277,88 @@ func TestCaddySnippet(t *testing.T) {
 		t.Fatalf("%v %q", err, s)
 	}
 }
+
+// TestConcurrentPublishes: publishes racing in the same second (the publisher job, an approval,
+// a pause) must each get their own seq; an equal seq with another payload is refused by every
+// client, and a later file must never overwrite an earlier list of the same seq.
+func TestConcurrentPublishes(t *testing.T) {
+	st, id, _, _ := unitCreator(t)
+	if _, err := Publish(st); err != nil {
+		t.Fatal(err)
+	}
+	setRanking(t, st, id, `{"default":{"preset":"glicko2"}}`) // so the racing lists differ from the last one
+	const n = 8
+	seqs := make(chan int64, n)
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			l, err := Publish(st)
+			errs <- err
+			seqs <- l.Seq
+		}()
+	}
+	seen := map[int64]bool{}
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+		s := <-seqs
+		if seen[s] {
+			t.Fatalf("two publishes got seq %d", s)
+		}
+		seen[s] = true
+	}
+}
+
+// TestKeyChangeListStaysServed: after a root-signed revocation (and after a recovery) the
+// publisher job leaves the key-change list in place until the list itself changes.
+func TestKeyChangeListStaysServed(t *testing.T) {
+	st, id, rootFile, recFile := unitCreator(t)
+	if _, err := Publish(st); err != nil {
+		t.Fatal(err)
+	}
+	served := filepath.Join(publicinfo.PublicDir(st, id), "servers.json")
+	keysOf := func() hostproto.ListKeys {
+		b, err := os.ReadFile(served)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := hostproto.UnmarshalEnvelope(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := env.PayloadBytes()
+		var l hostproto.ServerList
+		if err := json.Unmarshal(p, &l); err != nil {
+			t.Fatal(err)
+		}
+		return l.Keys
+	}
+	job := &publisherJob{st: st}
+	if err := RevokePublishing(st, open(t, rootFile, rootPass)); err != nil {
+		t.Fatal(err)
+	}
+	job.tick(time.Now())
+	if k := keysOf(); len(k.Revoked) != 1 {
+		t.Fatalf("the publisher replaced the revocation list: %+v", k)
+	}
+	// Seven days later it is re-signed as an ordinary list.
+	job.tick(time.Now().Add(RepublishAfter + time.Hour))
+	if k := keysOf(); len(k.Revoked) != 0 {
+		t.Fatalf("the revocation list was never replaced: %+v", k)
+	}
+
+	if _, err := Recover(st, open(t, recFile, recPass), nil, true, "unit-new-root-passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	job.tick(time.Now())
+	if k := keysOf(); len(k.Next) != 1 || len(k.Revoked) != 1 {
+		t.Fatalf("the publisher replaced the recovery list: %+v", k)
+	}
+	// A change to the list publishes an ordinary list with the new delegation.
+	setRanking(t, st, id, `{"default":{"preset":"glicko2"}}`)
+	job.tick(time.Now())
+	if k := keysOf(); len(k.Next) != 0 || len(k.Revoked) != 0 {
+		t.Fatalf("a changed list was not published: %+v", k)
+	}
+}

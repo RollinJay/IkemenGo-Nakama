@@ -177,6 +177,8 @@ func checkSigners(st *store.Store, ls ListState, signers []*store.Unlocked, forD
 // use ship (ErrRecoveryCosign), the mitigation for players who install an old zip after a key
 // change. Without a publishing key yet, a new one is made.
 func Delegate(st *store.Store, root *store.Unlocked, days int, cosigners ...*store.Unlocked) error {
+	pubMu.Lock()
+	defer pubMu.Unlock()
 	ls, err := EnsureListState(st)
 	if err != nil {
 		return err
@@ -226,8 +228,12 @@ func publishIfReady(st *store.Store, sg listSigning) error {
 // RevokePublishing handles a stolen publishing key (§3.1, §6.2 7): it makes a new publishing
 // key with a delegation signed by root (and cosigners), then publishes a list signed directly
 // by root that revokes the old publishing key. Root-signed revocations may reset seq, so
-// players follow even if the thief pushed seq ahead.
+// players follow even if the thief pushed seq ahead; the revocation list stays the served list
+// until the list changes (NeedsPublish), because players who took the thief's higher seq
+// accept only it.
 func RevokePublishing(st *store.Store, root *store.Unlocked, cosigners ...*store.Unlocked) error {
+	pubMu.Lock()
+	defer pubMu.Unlock()
 	ls, err := EnsureListState(st)
 	if err != nil {
 		return err
@@ -265,12 +271,15 @@ func RevokePublishing(st *store.Store, root *store.Unlocked, cosigners ...*store
 // adds a new root key (encrypted with passphrase; its file is returned for the creator to keep)
 // through keys.next. A new publishing key is delegated by the new root (or by the recovery key
 // when no new root is made); the recovery key co-signs that delegation, so players whose zip
-// does not ship the new root still accept the lists (see ErrRecoveryCosign). The local
-// root.ikkey is replaced by the new root when one was kept, and deleted when it is revoked.
+// does not ship the new root still accept the lists (see ErrRecoveryCosign). The recovery list
+// stays the served list until the list changes (NeedsPublish). The local root.ikkey is
+// replaced by the new root when one was kept, and deleted when it is revoked.
 func Recover(st *store.Store, recovery *store.Unlocked, revoke []string, newRoot bool, passphrase string) (newRootFile []byte, err error) {
 	if recovery == nil || recovery.Kind != store.KindRecoveryKey {
 		return nil, errors.New("creator: Recover needs the recovery key file")
 	}
+	pubMu.Lock()
+	defer pubMu.Unlock()
 	ls, err := EnsureListState(st)
 	if err != nil {
 		return nil, err
@@ -381,10 +390,9 @@ func Recover(st *store.Store, recovery *store.Unlocked, revoke []string, newRoot
 		_ = saveList(st, cur)
 	}
 	mu.Unlock()
-	// The first ordinary list with the new delegation.
-	if _, err := publish(st, listSigning{}, time.Now()); err != nil {
-		return newRootFile, err
-	}
+	// No ordinary list follows at once: the recovery list stays the served list until the
+	// list changes (or for RepublishAfter), so players who fetch only now and then still see
+	// the revocations and the new root. Ordinary lists after it carry the new delegation.
 	return newRootFile, nil
 }
 
@@ -410,6 +418,8 @@ func AddRoot(st *store.Store, signers []*store.Unlocked, passphrase string) (new
 	if len(signers) == 0 {
 		return nil, errors.New("creator: AddRoot needs at least one unlocked root or recovery key")
 	}
+	pubMu.Lock()
+	defer pubMu.Unlock()
 	ls, err := EnsureListState(st)
 	if err != nil {
 		return nil, err

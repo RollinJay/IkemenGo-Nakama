@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -369,6 +368,10 @@ func TestFlow(t *testing.T) {
 	if err := creator.RevokePublishing(c.St, root); err != nil {
 		t.Fatal(err)
 	}
+	// The revocation list stays served: a new delegation alone is no reason to replace it.
+	if need, err := creator.NeedsPublish(c.St, time.Now()); err != nil || need {
+		t.Fatalf("the publisher would replace the revocation list at once: %v %v", need, err)
+	}
 	mr = mustMirror(t, v, vcfg.ID, sv)
 	trust, _ := regional.LoadTrust(v.St, vcfg.ID)
 	if mr.Seq >= stolen.Seq || !slices.Contains(trust.Revoked, thiefKey) || !mr.Listed {
@@ -393,7 +396,7 @@ func TestFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := mustList(t, c.St)
-	recEnv, recList := readList(t, previousPublished(t, c.St))
+	recEnv, recList := readList(t, served)
 	if !slices.Contains(recList.Keys.Revoked, oldRoot) || len(recList.Keys.Next) != 1 {
 		t.Fatalf("recovery list keys %+v", recList.Keys)
 	}
@@ -407,8 +410,21 @@ func TestFlow(t *testing.T) {
 	if !mr.Listed || mr.Seq != ls.Seq {
 		t.Fatalf("after recovery: %+v", mr)
 	}
-	// A new player with the first zip (old root only) never saw the recovery list: the
-	// recovery key's co-signature on the new delegation is what lets it follow.
+	// The recovery list stays served until the list changes, so players who fetch later
+	// still learn the revocation; a player with the first zip accepts it directly.
+	if need, err := creator.NeedsPublish(c.St, time.Now()); err != nil || need {
+		t.Fatalf("the publisher would replace the recovery list at once: %v %v", need, err)
+	}
+	if _, _, err := hostproto.VerifyList(recEnv, anchors, hostproto.TrustState{}, time.Now()); err != nil {
+		t.Fatalf("an old zip refuses the recovery list: %v", err)
+	}
+	// The next ordinary list (here forced, as after a change): a new player with the first
+	// zip (old root only) who never saw the recovery list follows thanks to the recovery
+	// key's co-signature on the new delegation.
+	if _, err := creator.Publish(c.St); err != nil {
+		t.Fatal(err)
+	}
+	mustMirror(t, v, vcfg.ID, sv)
 	latest, _ := readList(t, served)
 	if _, _, err := hostproto.VerifyList(latest, anchors, hostproto.TrustState{}, time.Now()); err != nil {
 		t.Fatalf("an old zip refuses the list after recovery: %v", err)
@@ -544,27 +560,6 @@ func TestFlow(t *testing.T) {
 	secrets = append(secrets, creatortest.RootPass, creatortest.RecoveryPass, "test-new-root-passphrase",
 		relaySecret, "existing-http-key-secret", "existing-console-password")
 	out.grep(t, secrets)
-}
-
-// previousPublished is the path of the list published just before the latest one.
-func previousPublished(t *testing.T, st *store.Store) string {
-	t.Helper()
-	ents, err := os.ReadDir(st.Path("creator", "published"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var seqs []int64
-	for _, e := range ents {
-		n, err := strconv.ParseInt(strings.TrimSuffix(e.Name(), ".json"), 10, 64)
-		if err == nil {
-			seqs = append(seqs, n)
-		}
-	}
-	slices.Sort(seqs)
-	if len(seqs) < 2 {
-		t.Fatal("fewer than two lists published")
-	}
-	return st.Path("creator", "published", strconv.FormatInt(seqs[len(seqs)-2], 10)+".json")
 }
 
 func mustDecode(t *testing.T, code string) []byte {
