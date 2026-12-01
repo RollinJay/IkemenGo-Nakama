@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -143,10 +144,11 @@ func isPublicHost(host string) bool {
 
 // zipJob is what one PackageZip run checked and will write.
 type zipJob struct {
-	dir     string
-	build   string
-	files   []string // included files, relative with "/" (the shared set; platforms filter it)
-	secrets []string
+	dir      string
+	dataRoot string // the ikemen-host data folder (links into it are refused)
+	build    string
+	files    []string // included files, relative with "/" (the shared set; platforms filter it)
+	secrets  []string
 }
 
 // PackageZip makes the zips players download from the game folder dir (§1.1 step 11), a port
@@ -207,7 +209,7 @@ func PackageZip(dir string, opt ZipOptions) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	job := &zipJob{dir: abs, build: prof.Build, secrets: secrets}
+	job := &zipJob{dir: abs, dataRoot: root, build: prof.Build, secrets: secrets}
 	if err := job.walk(opt.Exclude); err != nil {
 		return nil, err
 	}
@@ -366,6 +368,9 @@ func checkDirectory(st *store.Store, f hostproto.ClientProfilesFile) error {
 	if len(ck.Roots) == 0 {
 		return refuse("%s has a directory, but this computer holds no creator keys to check it with", ServersJSONPath)
 	}
+	if err := d.Validate(); err != nil {
+		return refuse("%s's directory is not valid (%v): write the game profile again", ServersJSONPath, err)
+	}
 	if !sameSet(d.Keys, ck.Roots) || !sameSet(d.RecoveryKeys, ck.Recovery) {
 		return refuse("%s's directory keys are not this computer's creator keys: write the game profile again", ServersJSONPath)
 	}
@@ -396,6 +401,9 @@ func checkDirectory(st *store.Store, f hostproto.ClientProfilesFile) error {
 	}
 	if d.MinSeq != l.Seq {
 		return refuse("%s's directory min_seq is not the snapshot's seq", ServersJSONPath)
+	}
+	if d.ListID != l.ListID {
+		return refuse("%s's directory list_id is not the signed list's", ServersJSONPath)
 	}
 	return nil
 }
@@ -429,19 +437,91 @@ func sameSet(a, b []string) bool {
 	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }
 
+// containsFold tells whether list holds s, ignoring case: on Windows and macOS "Save/Stats.json"
+// is the same file as "save/stats.json", and leaving out more never ships a per-PC file.
+func containsFold(list []string, s string) bool {
+	return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, s) })
+}
+
+// pattern is one zip-exclude.txt line, matched like Python's fnmatch.fnmatch (which the
+// script uses): "*" also matches "/", "?" one character, "[...]" a set ("[!...]" negated);
+// case is ignored on Windows, as os.path.normcase does there. dir: the line ends in "/".
+type pattern struct {
+	re  *regexp.Regexp
+	dir bool
+}
+
+func compilePatterns(lines []string) []pattern {
+	var out []pattern
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		out = append(out, pattern{re: regexp.MustCompile(fnmatchRegexp(l)), dir: strings.HasSuffix(l, "/")})
+	}
+	return out
+}
+
+// fnmatchRegexp is Python's fnmatch.translate.
+func fnmatchRegexp(pattern string) string {
+	pat := []rune(pattern)
+	var b strings.Builder
+	b.WriteString(`(?s`)
+	if runtime.GOOS == "windows" {
+		b.WriteString(`i`)
+	}
+	b.WriteString(`)^`)
+	for i := 0; i < len(pat); {
+		c := pat[i]
+		i++
+		switch c {
+		case '*':
+			b.WriteString(`.*`)
+		case '?':
+			b.WriteString(`.`)
+		case '[':
+			j := i
+			if j < len(pat) && pat[j] == '!' {
+				j++
+			}
+			if j < len(pat) && pat[j] == ']' {
+				j++
+			}
+			for j < len(pat) && pat[j] != ']' {
+				j++
+			}
+			if j >= len(pat) {
+				b.WriteString(`\[`)
+				continue
+			}
+			set := string(pat[i:j])
+			i = j + 1
+			b.WriteByte('[')
+			if strings.HasPrefix(set, "!") {
+				b.WriteByte('^')
+				set = set[1:]
+			} else if strings.HasPrefix(set, "^") {
+				b.WriteString(`\^`)
+				set = set[1:]
+			}
+			b.WriteString(strings.NewReplacer(`\`, `\\`, `[`, `\[`).Replace(set))
+			b.WriteByte(']')
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	b.WriteString(`$`)
+	return b.String()
+}
+
 // excluded is the script's excluded(): a per-PC file, or a user pattern.
-func excluded(rel, name string, patterns []string) bool {
-	if slices.Contains(excludedFiles, rel) || backupNameRe.MatchString(name) || strings.HasPrefix(name, "servers.json.bak-") {
+func excluded(rel, name string, patterns []pattern) bool {
+	if containsFold(excludedFiles, rel) || backupNameRe.MatchString(name) || strings.HasPrefix(strings.ToLower(name), "servers.json.bak-") {
 		return true
 	}
 	for _, p := range patterns {
-		if strings.HasSuffix(p, "/") {
-			continue
-		}
-		if m, _ := path.Match(p, rel); m {
-			return true
-		}
-		if m, _ := path.Match(p, name); m {
+		if !p.dir && (p.re.MatchString(rel) || p.re.MatchString(name)) {
 			return true
 		}
 	}
@@ -449,15 +529,13 @@ func excluded(rel, name string, patterns []string) bool {
 }
 
 // excludedDir is the script's excluded_dir() (the Android desktop folders are the zip's filter).
-func excludedDir(rel string, patterns []string) bool {
-	if slices.Contains(excludedDirs, rel) {
+func excludedDir(rel string, patterns []pattern) bool {
+	if containsFold(excludedDirs, rel) {
 		return true
 	}
 	for _, p := range patterns {
-		if strings.HasSuffix(p, "/") {
-			if m, _ := path.Match(p, rel+"/"); m {
-				return true
-			}
+		if p.dir && p.re.MatchString(rel+"/") {
+			return true
 		}
 	}
 	return false
@@ -473,7 +551,8 @@ func refusedName(name string) bool {
 }
 
 // walk lists the files to ship and runs the refusal guards on them.
-func (j *zipJob) walk(patterns []string) error {
+func (j *zipJob) walk(lines []string) error {
+	patterns := compilePatterns(lines)
 	return filepath.WalkDir(j.dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -506,6 +585,11 @@ func (j *zipJob) walk(patterns []string) error {
 			}
 			if fi.IsDir() {
 				return refuse("%s is a link to a folder: replace it with the folder itself", rel)
+			}
+			// A link is stored as the file it names: never one of this app's own files
+			// (an encrypted root key, a key or secret file under any name).
+			if target, err := filepath.EvalSymlinks(p); err != nil || within(target, j.dataRoot) {
+				return refuse("%s is a link into the ikemen-host data folder", rel)
 			}
 		} else if !d.Type().IsRegular() {
 			return nil
@@ -599,12 +683,14 @@ func (j *zipJob) write(name, top string, keep func(rel string) bool, extra func(
 		if !keep(rel) {
 			continue
 		}
+		// rw-r--r--, or rwxr-xr-x for programs: never group- or world-writable (on Windows
+		// every file reads as 0666).
 		mode := fs.FileMode(0o644)
-		if fi, err := os.Stat(filepath.Join(j.dir, filepath.FromSlash(rel))); err == nil {
-			mode = fi.Mode().Perm()
+		if fi, err := os.Stat(filepath.Join(j.dir, filepath.FromSlash(rel))); err == nil && fi.Mode().Perm()&0o111 != 0 {
+			mode = 0o755
 		}
 		if slices.Contains(executables, rel) || strings.Contains("/"+rel, "/Contents/MacOS/") {
-			mode |= 0o755
+			mode = 0o755
 		}
 		if err := addFile(zw, filepath.Join(j.dir, filepath.FromSlash(rel)), top+"/"+rel, mode); err != nil {
 			return err

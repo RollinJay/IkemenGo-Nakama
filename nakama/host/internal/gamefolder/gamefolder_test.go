@@ -2,6 +2,7 @@ package gamefolder
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -271,6 +273,15 @@ func TestWriteServersJSON(t *testing.T) {
 	if _, _, err := hostproto.VerifyList(*got.Directory.Snapshot, a, hostproto.TrustState{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// Written again at once: a backup made in the same second keeps the user's own file.
+	orig, _ := os.ReadFile(backup)
+	backup2, err := WriteServersJSON(dir, []hostproto.ClientProfile{ownProfile("play.ikemen.test")}, f.directory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2, _ := os.ReadFile(backup); backup2 == backup && !bytes.Equal(b2, orig) {
+		t.Fatal("the second write in the same second replaced the first backup")
+	}
 	// Refusals: a default server outside the list, a snapshot the keys do not verify.
 	other := ownProfile("play.ikemen.test")
 	other.ID = "demo-other"
@@ -385,7 +396,15 @@ func zipNames(t *testing.T, p string) map[string]fs.FileMode {
 
 func TestPackageZip(t *testing.T) {
 	w := newZipWorld(t)
-	zips, err := PackageZip(w.game, ZipOptions{OutDir: w.out, Store: w.st, Exclude: []string{"chars/kfm/"}})
+	writeFiles(t, w.game, map[string]string{
+		"save/Nakama_Device_ID":  "device", // the same file on Windows and macOS
+		"art/src/big.psd":        "psd",    // "*.psd" matches below folders, as fnmatch does
+		"stages/old/x/stage.def": "[Info]", // "stages/old*" matches below folders too
+		"stages/new/stage.def":   "[Info]",
+		"data/world.txt":         "rw",
+	})
+	os.Chmod(filepath.Join(w.game, "data", "world.txt"), 0o666)
+	zips, err := PackageZip(w.game, ZipOptions{OutDir: w.out, Store: w.st, Exclude: []string{"chars/kfm/", "*.psd", "stages/old*", "# comment"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +414,8 @@ func TestPackageZip(t *testing.T) {
 	win, lin := zipNames(t, zips[0]), zipNames(t, zips[1])
 	for _, n := range []string{"save/nakama_device_id", "save/stats.json", "save/ranked_pending.json", "save/online_servers_cache.json",
 		"save/online_server_choice.json", "save/logs/game.log", "save/replays/r.replay", "cache/shader.bin", "nakama/modules/main.lua",
-		"data/online/servers-local.json", "data/online/servers.json.bak-1", "Thumbs.db", "chars/kfm/kfm.def"} {
+		"data/online/servers-local.json", "data/online/servers.json.bak-1", "Thumbs.db", "chars/kfm/kfm.def",
+		"save/Nakama_Device_ID", "art/src/big.psd", "stages/old/x/stage.def"} {
 		if _, ok := lin["DemoOnline1/"+n]; ok {
 			t.Errorf("%s is in the zip", n)
 		}
@@ -407,6 +427,12 @@ func TestPackageZip(t *testing.T) {
 	}
 	if m := lin["DemoOnline1/Ikemen_GO_Linux"]; m&0o111 == 0 {
 		t.Errorf("Ikemen_GO_Linux mode %v", m)
+	}
+	if _, ok := lin["DemoOnline1/stages/new/stage.def"]; !ok {
+		t.Error("stages/new/stage.def is missing")
+	}
+	if m := lin["DemoOnline1/data/world.txt"]; m.Perm() != 0o644 {
+		t.Errorf("data/world.txt mode %v, want 0644", m.Perm())
 	}
 	for n, want := range map[string][2]bool{ // name: in windows, in linux
 		"Ikemen_GO.exe": {true, false}, "Ikemen_GO_Linux": {false, true}, "Ikemen_GO.desktop": {false, true},
@@ -506,6 +532,19 @@ func TestPackageZipRefusals(t *testing.T) {
 			w.writeServers(t, ownProfile("play.ikemen.test"), nil)
 			return ZipOptions{}
 		}},
+		{"a link to a file in the data folder", func(t *testing.T, w *zipWorld) ZipOptions {
+			// creator/keys.json holds no secret value, so only the link rule can catch it.
+			if err := os.Symlink(w.st.Path("creator", "keys.json"), filepath.Join(w.game, "data", "keys.bin")); err != nil {
+				t.Skip("no symlinks here")
+			}
+			return ZipOptions{}
+		}},
+		{"directory list_id not the signed list's", func(t *testing.T, w *zipWorld) ZipOptions {
+			d := w.fix.directory()
+			d.ListID = "lst_0000000000000000"
+			w.writeServers(t, ownProfile("play.ikemen.test"), &d)
+			return ZipOptions{}
+		}},
 		{"a link to a folder", func(t *testing.T, w *zipWorld) ZipOptions {
 			if err := os.Symlink(filepath.Join(w.game, "data"), filepath.Join(w.game, "datalink")); err != nil {
 				t.Skip("no symlinks here")
@@ -594,6 +633,32 @@ func TestPackageZipAndroid(t *testing.T) {
 			if _, ok := a[n]; ok != want {
 				t.Errorf("%s in the Android zip: %v", n, ok)
 			}
+		}
+	}
+}
+
+// TestFnmatch: zip-exclude patterns match as Python's fnmatch.fnmatch does in the script.
+func TestFnmatch(t *testing.T) {
+	for _, tc := range []struct {
+		pat, name string
+		want      bool
+	}{
+		{"*.psd", "a/b/c.psd", true},
+		{"*.psd", "c.psd.bak", false},
+		{"chars/*", "chars/kfm/kfm.def", true},
+		{"chars/k?m/", "chars/kfm/", true},
+		{"[!a]bc", "xbc", true},
+		{"[!a]bc", "abc", false},
+		{"[a-c]x", "bx", true},
+		{"[]]x", "]x", true},
+		{"[x", "[x", true},
+		{"a.b", "aXb", false},
+		{"ünï*.def", "ünïcode.def", true},
+		{"(x)+", "(x)+", true},
+	} {
+		re := regexp.MustCompile(fnmatchRegexp(tc.pat))
+		if got := re.MatchString(tc.name); got != tc.want {
+			t.Errorf("fnmatch(%q, %q) = %v, want %v", tc.name, tc.pat, got, tc.want)
 		}
 	}
 }

@@ -102,7 +102,7 @@ func WriteServersJSON(dir string, own []hostproto.ClientProfile, d hostproto.Dir
 	}
 	if old != nil {
 		backup = path + ".bak-" + time.Now().Format("20060102-150405")
-		if err := writeAtomic(backup, old, 0o644); err != nil {
+		if err := writeBackup(backup, old, 0o644); err != nil {
 			return "", err
 		}
 	}

@@ -46,7 +46,7 @@ func AddOnlineMenuItems(dir string, items []string) (backup string, err error) {
 		return "", fmt.Errorf("gamefolder: %w", err)
 	}
 	backup = motif + ".bak-" + time.Now().Format("20060102-150405")
-	if err := writeAtomic(backup, text, fi.Mode().Perm()); err != nil {
+	if err := writeBackup(backup, text, fi.Mode().Perm()); err != nil {
 		return "", err
 	}
 	if err := writeAtomic(motif, out, fi.Mode().Perm()); err != nil {
@@ -154,6 +154,15 @@ func insertMenuItems(text []byte, items []string) ([]byte, bool, error) {
 		b.WriteString(eol)
 	}
 	return b.Bytes(), true, nil
+}
+
+// writeBackup writes a .bak-<date> copy, unless one with that name exists: two edits in the
+// same second must keep the older backup, the one closer to the user's own file.
+func writeBackup(path string, data []byte, perm os.FileMode) error {
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	return writeAtomic(path, data, perm)
 }
 
 // writeAtomic writes data through a temporary file and a rename, with perm.
