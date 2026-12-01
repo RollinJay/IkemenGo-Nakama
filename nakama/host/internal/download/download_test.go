@@ -366,3 +366,59 @@ func TestExtractJarNeedsOneTxz(t *testing.T) {
 		t.Error("missing archive accepted")
 	}
 }
+
+// A link whose text stays inside but whose real target, through another link, is outside and
+// missing at unpack time must not survive: the target could be created there later.
+func TestExtractRemovesDanglingLinks(t *testing.T) {
+	if copyLinks {
+		t.Skip("links are copied on this OS")
+	}
+	base := t.TempDir()
+	dest := filepath.Join(base, "out")
+	ents := []entry{linkE("y", "."), linkE("x", "y/../evil"), linkE("pkg/missing", "nothing"),
+		fileE("pkg/f", "f"), linkE("pkg/ok", "f")}
+	if err := Extract(writeTarGz(t, ents), TarGz, dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"x", "pkg/missing"} {
+		if _, err := os.Lstat(filepath.Join(dest, filepath.FromSlash(gone))); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("dangling link %s kept (%v)", gone, err)
+		}
+	}
+	os.WriteFile(filepath.Join(base, "evil"), []byte("secret"), 0o600)
+	if b, err := os.ReadFile(filepath.Join(dest, "x")); err == nil {
+		t.Fatalf("link reads %q from outside the folder", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "pkg", "ok")); err != nil || string(b) != "f" {
+		t.Fatalf("good link: %q %v", b, err)
+	}
+}
+
+// With copyLinks (Windows) the copies are made after unpacking, so archive order does not matter,
+// and a later entry with the same name replaces a link.
+func TestExtractCopiesLinksAfterUnpacking(t *testing.T) {
+	old := copyLinks
+	copyLinks = true
+	t.Cleanup(func() { copyLinks = old })
+	dest := filepath.Join(t.TempDir(), "out")
+	ents := []entry{linkE("lib/a.so", "a.so.1"), linkE("lib/a.so.1", "a.so.1.2"), fileE("lib/a.so.1.2", "lib"),
+		linkE("b", "lib/a.so.1.2"), fileE("b", "file wins"), linkE("dirlink", "lib")}
+	err := Extract(writeTarGz(t, ents), TarGz, dest)
+	if !errors.Is(err, ErrUnsafeArchive) || !strings.Contains(err.Error(), "dirlink") {
+		t.Fatalf("link to a folder = %v", err)
+	}
+	dest = filepath.Join(t.TempDir(), "out")
+	if err := Extract(writeTarGz(t, ents[:5]), TarGz, dest); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"lib/a.so": "lib", "lib/a.so.1": "lib", "b": "file wins"} {
+		p := filepath.Join(dest, filepath.FromSlash(name))
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			t.Fatalf("%s: %v %v", name, fi, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != want {
+			t.Errorf("%s = %q, want %q", name, b, want)
+		}
+	}
+}

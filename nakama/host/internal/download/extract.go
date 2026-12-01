@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ulikunitz/xz"
@@ -27,7 +28,8 @@ const (
 
 // copyLinks makes Extract copy the file a symbolic link names instead of creating the link.
 // On Windows links need privileges and Lstat may not report them (seen under Wine), so the
-// archives Windows hosts unpack get plain copies; links to folders are refused there.
+// archives Windows hosts unpack get plain copies; links to folders are refused there. The
+// copies are made after every entry is unpacked, so a link may come before the file it names.
 var copyLinks = runtime.GOOS == "windows"
 
 // ErrUnsafeArchive is returned (wrapped) for an entry that would land outside the destination
@@ -79,6 +81,9 @@ func Extract(archive string, kind Kind, destDir string) error {
 	default:
 		return fmt.Errorf("download: unknown archive kind %q", kind)
 	}
+	if err := x.copyPending(); err != nil {
+		return err
+	}
 	return x.checkLinks()
 }
 
@@ -86,7 +91,43 @@ type extractor struct {
 	root    string
 	entries int
 	total   int64
-	links   []string // symlinks created, checked again at the end
+	links   []string      // symlinks created, checked again at the end
+	pending []pendingCopy // links to copy once everything is unpacked (copyLinks)
+}
+
+// pendingCopy is a symbolic link that copyLinks turns into a copy of the file it names.
+type pendingCopy struct{ rel, src string }
+
+// dropPending forgets a pending link copy at rel: a later entry with the same name wins.
+func (x *extractor) dropPending(rel string) {
+	x.pending = slices.DeleteFunc(x.pending, func(p pendingCopy) bool { return p.rel == rel })
+}
+
+// copyPending makes the link copies, in passes so that a link to another link works too.
+func (x *extractor) copyPending() error {
+	todo := x.pending
+	x.pending = nil
+	for len(todo) > 0 {
+		var rest []pendingCopy
+		for _, p := range todo {
+			st, err := x.target(p.src)
+			if err != nil {
+				return err
+			}
+			if fi, err := os.Lstat(st); err != nil || !fi.Mode().IsRegular() {
+				rest = append(rest, p)
+				continue
+			}
+			if err := x.copyFrom(p.rel, p.src, "link"); err != nil {
+				return err
+			}
+		}
+		if len(rest) == len(todo) {
+			return fmt.Errorf("%w: link %q -> %q: target is not an extracted file", ErrUnsafeArchive, rest[0].rel, rest[0].src)
+		}
+		todo = rest
+	}
+	return nil
 }
 
 // entryPath validates an archive entry name and returns its slash-cleaned relative form.
@@ -151,6 +192,7 @@ func (x *extractor) mkdir(rel string) error {
 	if rel == "" {
 		return nil
 	}
+	x.dropPending(rel)
 	t, err := x.target(rel)
 	if err != nil {
 		return err
@@ -168,6 +210,7 @@ func (x *extractor) file(rel string, r io.Reader, executable bool) error {
 	if rel == "" {
 		return fmt.Errorf("%w: file entry without a name", ErrUnsafeArchive)
 	}
+	x.dropPending(rel)
 	t, err := x.target(rel)
 	if err != nil {
 		return err
@@ -216,7 +259,12 @@ func (x *extractor) symlink(rel, linkname string) error {
 		return fmt.Errorf("%w: link %q -> %q leaves the folder", ErrUnsafeArchive, rel, linkname)
 	}
 	if copyLinks {
-		return x.copyFrom(rel, dest, "link")
+		if _, err := x.target(rel); err != nil {
+			return err
+		}
+		x.dropPending(rel)
+		x.pending = append(x.pending, pendingCopy{rel: rel, src: dest})
+		return nil
 	}
 	t, err := x.target(rel)
 	if err != nil {
@@ -267,7 +315,9 @@ func (x *extractor) copyFrom(rel, src, what string) error {
 }
 
 // checkLinks resolves every symlink made and refuses any that leads outside the root (for
-// example through a chain of links that each looked harmless on its own).
+// example through a chain of links that each looked harmless on its own). A link whose target
+// does not exist is removed: its text may look inside while a link it passes through leads
+// out (l -> "a/../x" with a -> "."), and the missing target could appear there later.
 func (x *extractor) checkLinks() error {
 	if len(x.links) == 0 {
 		return nil
@@ -279,7 +329,10 @@ func (x *extractor) checkLinks() error {
 	for _, l := range x.links {
 		r, err := filepath.EvalSymlinks(l)
 		if errors.Is(err, fs.ErrNotExist) {
-			continue // dangling, but inside by the textual check
+			if err := os.Remove(l); err != nil {
+				return fmt.Errorf("download: %w", err)
+			}
+			continue
 		}
 		if err != nil {
 			return fmt.Errorf("%w: %s: %v", ErrUnsafeArchive, filepath.Base(l), err)
