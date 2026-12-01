@@ -18,14 +18,17 @@ import (
 // firewall profiles and the inbound rules on our programs; PowerShell's enum names are the same
 // in every Windows language. When PowerShell fails, the rules come from
 // "netsh advfirewall firewall show rule name=all dir=in verbose", whose labels are English only
-// on English Windows.
+// on English Windows. The script writes UTF-8 (the console's code page would turn a non-ASCII
+// user name in a path into "?") and rules' program paths with their %VARIABLES% expanded, as
+// the filter compares them.
 
 const psScript = `$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $progs = @(%s)
 $o = [ordered]@{}
 $o.profiles = @(Get-NetConnectionProfile | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; interface = [string]$_.InterfaceAlias; category = [string]$_.NetworkCategory } })
 $o.firewall = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; enabled = [string]$_.Enabled } })
-$o.rules = @(Get-NetFirewallApplicationFilter | Where-Object { $progs -contains [Environment]::ExpandEnvironmentVariables($_.Program) } | ForEach-Object { $f = $_; $_ | Get-NetFirewallRule | Where-Object { [string]$_.Direction -eq 'Inbound' } | ForEach-Object { [pscustomobject]@{ program = [string]$f.Program; name = [string]$_.DisplayName; enabled = [string]$_.Enabled; action = [string]$_.Action; profile = [string]$_.Profile } } })
+$o.rules = @(Get-NetFirewallApplicationFilter | Where-Object { $progs -contains [Environment]::ExpandEnvironmentVariables($_.Program) } | ForEach-Object { $f = $_; $_ | Get-NetFirewallRule | Where-Object { [string]$_.Direction -eq 'Inbound' } | ForEach-Object { [pscustomobject]@{ program = [Environment]::ExpandEnvironmentVariables($f.Program); name = [string]$_.DisplayName; enabled = [string]$_.Enabled; action = [string]$_.Action; profile = [string]$_.Profile } } })
 $o | ConvertTo-Json -Compress -Depth 4`
 
 // psQuote quotes s as a PowerShell single-quoted string.
@@ -184,6 +187,37 @@ func normAction(s string) string {
 	return "unknown"
 }
 
+// expandWinEnv expands the %VARIABLE%s in a rule's program path (rules made through the
+// "Allow an app" dialog or a policy may keep %USERPROFILE% and the like); an unknown variable
+// stays as it is.
+func expandWinEnv(s string, getenv func(string) string) string {
+	if getenv == nil || !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(s, '%')
+		if i < 0 {
+			break
+		}
+		j := strings.IndexByte(s[i+1:], '%')
+		if j < 0 {
+			break
+		}
+		name := s[i+1 : i+1+j]
+		if v := getenv(name); name != "" && v != "" {
+			b.WriteString(s[:i])
+			b.WriteString(v)
+			s = s[i+j+2:]
+			continue
+		}
+		b.WriteString(s[:i+1])
+		s = s[i+1:]
+	}
+	b.WriteString(s)
+	return b.String()
+}
+
 // samePath compares Windows paths: case-insensitive, either slash, %LOCALAPPDATA%-style
 // variables left as they are.
 func samePath(a, b string) bool {
@@ -251,6 +285,9 @@ func checkWindows(ctx context.Context, p Params, e env) Report {
 				Text: "Could not read the Windows firewall rules. If players can't connect, check Windows Security > Firewall & network protection > Allow an app through firewall."})
 		} else {
 			rules = parseNetsh(out)
+			for i := range rules {
+				rules[i].Program = expandWinEnv(rules[i].Program, e.getenv)
+			}
 		}
 	}
 

@@ -90,10 +90,11 @@ type env struct {
 	goos     string
 	run      runner
 	lookPath func(string) (string, error)
+	getenv   func(string) string // Windows: expands %VARIABLES% in netsh's program paths
 }
 
 func realEnv() env {
-	return env{goos: runtime.GOOS, run: runCommand, lookPath: lookPath}
+	return env{goos: runtime.GOOS, run: runCommand, lookPath: lookPath, getenv: os.Getenv}
 }
 
 // realReadersAllowed reports whether the real system may be read: always outside test mode,

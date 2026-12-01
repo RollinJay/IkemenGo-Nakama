@@ -356,3 +356,54 @@ func TestHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestExpandWinEnv(t *testing.T) {
+	getenv := func(k string) string {
+		return map[string]string{"LOCALAPPDATA": `C:\Users\Example\AppData\Local`, "USERPROFILE": `C:\Users\Example`}[k]
+	}
+	for in, want := range map[string]string{
+		`%LOCALAPPDATA%\ikemen-host\bin\ikemen-host.exe`: `C:\Users\Example\AppData\Local\ikemen-host\bin\ikemen-host.exe`,
+		`%NOPE%\%USERPROFILE%\x`:                         `%NOPE%\C:\Users\Example\x`,
+		`C:\plain\caddy.exe`:                             `C:\plain\caddy.exe`,
+		`50%\x%`:                                         `50%\x%`,
+		`%%`:                                             `%%`,
+		`%USERPROFILE`:                                   `%USERPROFILE`,
+	} {
+		if got := expandWinEnv(in, getenv); got != want {
+			t.Errorf("expandWinEnv(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A rule netsh lists with a %VARIABLE% in its program path counts for that program.
+func TestWindowsNetshExpandsVariables(t *testing.T) {
+	out := strings.Replace(netshOut, "%s", "Block", 1)
+	out = strings.Replace(out, winRoot, `%LOCALAPPDATA%\ikemen-host`, 1)
+	f := &fakeEnv{goos: "windows", out: map[string]string{
+		"powershell <script>": "not available",
+		"netsh advfirewall firewall show rule name=all dir=in verbose": out,
+	}, fail: map[string]bool{"powershell <script>": true}}
+	e := f.env()
+	e.getenv = func(k string) string {
+		if k == "LOCALAPPDATA" {
+			return `C:\Users\Example\AppData\Local`
+		}
+		return ""
+	}
+	r := check(context.Background(), Params{Root: winRoot, CaddyPort: 8443}, e)
+	if r.Programs[0].State != "blocked" || !slices.Contains(ids(r), "block_rule") {
+		t.Fatalf("programs %+v, findings %v", r.Programs, ids(r))
+	}
+}
+
+// The script writes UTF-8 and expands the rules' program paths, so a non-ASCII user name or a
+// %VARIABLE% in a rule still matches.
+func TestWindowsScriptOutput(t *testing.T) {
+	f := &fakeEnv{goos: "windows", out: map[string]string{"powershell <script>": psJSON("Private", `[]`)}}
+	check(context.Background(), winParams, f.env())
+	for _, want := range []string{"[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false", "program = [Environment]::ExpandEnvironmentVariables($f.Program)"} {
+		if !strings.Contains(f.called[0], want) {
+			t.Fatalf("script lacks %q:\n%s", want, f.called[0])
+		}
+	}
+}
