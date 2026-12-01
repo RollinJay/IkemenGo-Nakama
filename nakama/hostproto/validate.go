@@ -22,7 +22,7 @@ var (
 	hexSHA256Re  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	commitRe     = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 	repoRe       = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
-	envDigitsRe  = regexp.MustCompile(`^[0-9]{1,12}$`)
+	envDigitsRe  = regexp.MustCompile(`^[0-9]{1,10}$`) // nakamarun refuses more (spec §3.11)
 	// replyKeyRe is the server key rule for replies (§3.4); list entries
 	// accept any key an existing server may already use (entryKeyRe).
 	replyKeyRe = regexp.MustCompile(`^[A-Za-z0-9]{16,64}$`)

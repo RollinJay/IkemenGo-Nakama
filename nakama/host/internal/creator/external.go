@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/caddy"
 	"os"
 	"path/filepath"
 	"strings"
@@ -252,15 +253,8 @@ func CaddySnippet(exportDir string) (string, error) {
 		"}\n", nil
 }
 
-// caddyQuote writes s as a Caddyfile quoted token (backslash before `"` and `\`), refusing
-// newlines, `{` and `}` so no placeholder or block can be injected (spec §3.11).
-//
-// MERGE: this follows the spec's caddy.Quote (T2b, nakama/host/internal/caddy); switch to it
-// once that package exists.
+// caddyQuote writes s as a Caddyfile quoted token (spec §3.11), through caddy.Quote, which was
+// checked against Caddy's own lexer.
 func caddyQuote(s string) (string, error) {
-	if strings.ContainsAny(s, "\r\n{}") {
-		return "", fmt.Errorf("creator: %q cannot be written into a Caddyfile (newline or brace)", s)
-	}
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	return `"` + r.Replace(s) + `"`, nil
+	return caddy.Quote(s)
 }
