@@ -1423,8 +1423,6 @@ func nakamaScriptInit(l *lua.LState) {
 	l.SetGlobal("nakama", api)
 }
 
-// rpcAnswer is an RPC's JSON answer as an event payload (a Lua table), or
-// nil when there is none.
 // nakamaServerListInit adds the server list functions to the nakama table
 // (nakama_serverlist.go, spec §2.3):
 //
@@ -1563,6 +1561,8 @@ func serverListLuaTable(l *lua.LState, v serverListView) *lua.LTable {
 	return t
 }
 
+// rpcAnswer is an RPC's JSON answer as an event payload (a Lua table), or
+// nil when there is none.
 func rpcAnswer(body []byte) any {
 	var v any
 	if len(body) == 0 || json.Unmarshal(body, &v) != nil {

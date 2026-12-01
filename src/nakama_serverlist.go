@@ -202,9 +202,12 @@ type serverDirectory struct {
 	choice   serverChoice
 	hasFile  bool // the choice file exists (or was written)
 	pings    map[string]int
-	state    string // "idle", "fetching", "pinging", "ready"
-	busy     bool   // a refresh or a pick is running
-	picking  bool   // an automatic pick is running (serverReady is false)
+	busy     bool // a refresh is running (startRefresh)
+	wantPing bool // a refresh asked for pings while another one ran
+	fetching bool // the refresh downloads the list
+	pinging  bool // the refresh pings the servers (not for a pick)
+	picking  bool // an automatic pick is running (serverReady is false)
+	ran      bool // a refresh or a pick has ended: the state is "ready"
 	notice   string
 	noticeID int
 	names    map[string]string // id -> name of every server seen, for notices
@@ -271,7 +274,7 @@ func currentServerDirectory() *serverDirectory {
 func newServerDirectory(path string, raw []byte, profiles *NakamaServerProfiles, saveDir string, now func() time.Time, netw serverNetwork, notify func()) *serverDirectory {
 	d := &serverDirectory{
 		path: path, raw: raw, saveDir: saveDir, now: now, netw: netw, notify: notify,
-		profiles: profiles, state: "idle", pings: map[string]int{}, names: map[string]string{},
+		profiles: profiles, pings: map[string]int{}, names: map[string]string{},
 	}
 	for _, p := range profiles.Servers {
 		d.names[p.ID] = p.Name
@@ -303,7 +306,18 @@ func newServerDirectory(path string, raw []byte, profiles *NakamaServerProfiles,
 		// The snapshot then, from the cached state (a newer zip over an
 		// older save folder), else from its key changes alone: a revoked
 		// key is never trusted again. With neither, the cached state stays.
-		if !d.useSnapshot(st) && !d.useSnapshot(hostproto.TrustState{LearnedRoots: st.LearnedRoots, Revoked: st.Revoked}) {
+		switch {
+		case d.useSnapshot(st):
+		case d.useSnapshot(hostproto.TrustState{LearnedRoots: st.LearnedRoots, Revoked: st.Revoked}):
+			// The snapshot is older than the list the damaged cache held:
+			// it is shown, but no list older than that one is taken again
+			// (unless its seq cannot be a real one: at most 2 days ahead,
+			// §3.1). Seq one below with no payload hash accepts that list,
+			// whose hash may be what was damaged, and any newer one.
+			if st.Seq > d.trust.Seq+1 && st.Seq <= d.now().Unix()+2*86400 {
+				d.trust.Seq, d.trust.PayloadHash, d.trust.Signer = st.Seq-1, "", st.Signer
+			}
+		default:
 			d.trust = st
 		}
 	default:
@@ -992,25 +1006,51 @@ func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[
 	}
 }
 
+// stateLocked is nakama.serverList()'s state: "pinging" while a pick or
+// the refresh's pings run, "fetching" while the list downloads, "ready"
+// once one of them ended, "idle" before. d.mu is held.
+func (d *serverDirectory) stateLocked() string {
+	switch {
+	case d.picking || d.pinging:
+		return "pinging"
+	case d.fetching:
+		return "fetching"
+	case d.ran:
+		return "ready"
+	}
+	return "idle"
+}
+
 // refresh is one background run: the list download when fetch (and due,
 // or force), then the pings when ping, or when an automatic pick is due;
 // pings run only with a directory and once the player allowed them. A due
 // pick is made from those pings; otherwise the closer-server count moves.
+// When a pick already runs (serverReady started it), the refresh leaves
+// the pick and its pings to it.
 func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) {
 	if fetch {
 		d.mu.Lock()
-		d.state = "fetching"
+		d.fetching = true
 		d.mu.Unlock()
 		d.changed()
 		d.refreshList(ctx, force)
+		d.mu.Lock()
+		d.fetching = false
+		d.mu.Unlock()
 	}
 	d.mu.Lock()
+	ping = ping || d.wantPing
+	d.wantPing = false
 	cands := d.candidatesLocked()
 	_, needPick := d.resolveLocked(cands)
-	doPing := (ping || needPick) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
+	ownPick := needPick && !d.picking
+	if needPick && !ownPick {
+		ping = false
+	}
+	doPing := (ping || ownPick) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
 	if doPing {
-		d.state = "pinging"
-		d.picking = needPick
+		d.pinging = !ownPick
+		d.picking = d.picking || ownPick
 	}
 	d.mu.Unlock()
 	if doPing {
@@ -1021,39 +1061,44 @@ func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) 
 			d.pings[id] = ms
 		}
 		cands = d.candidatesLocked()
-		if _, needPick = d.resolveLocked(cands); needPick {
+		_, needPick = d.resolveLocked(cands)
+		switch {
+		case needPick && (ownPick || !d.picking):
 			d.pickLocked(cands, pings)
-		} else {
+		case !needPick:
 			d.updateBetterLocked(cands, pings)
 			d.choice.PingsMs = pings
 			if d.hasFile {
 				d.saveChoiceLocked()
 			}
 		}
+		d.pinging = false
+		if ownPick {
+			d.picking = false
+		}
 		d.mu.Unlock()
 	}
 	d.mu.Lock()
-	d.state = "ready"
 	d.busy = false
-	d.picking = false
+	d.ran = true
 	d.mu.Unlock()
 	d.changed()
 }
 
 // startRefresh runs refresh in the background unless one runs already or
 // the game has no directory; delay postpones it (the start-up refresh).
-// Returns whether it started.
+// When one runs already, a request for pings is passed on to it (the
+// server menu opened during the start-up refresh). Returns whether it
+// started.
 func (d *serverDirectory) startRefresh(fetch, ping, force bool, delay time.Duration) bool {
 	d.mu.Lock()
 	if d.dir == nil || d.busy {
 		// Without a directory there is nothing to download or ping.
+		d.wantPing = d.wantPing || (ping && d.dir != nil)
 		d.mu.Unlock()
 		return false
 	}
 	d.busy = true
-	if _, needPick := d.resolveLocked(d.candidatesLocked()); needPick && delay == 0 {
-		d.picking = true
-	}
 	d.mu.Unlock()
 	SafeGo(func() {
 		if delay > 0 {
@@ -1064,31 +1109,61 @@ func (d *serverDirectory) startRefresh(fetch, ping, force bool, delay time.Durat
 	return true
 }
 
+// startPickLocked starts an automatic pick in the background, unless one
+// runs already. It does not wait for a list download that may be running:
+// it pings the servers offered now, so it ends within serverPingDeadline.
+// d.mu is held.
+func (d *serverDirectory) startPickLocked() {
+	if d.picking {
+		return
+	}
+	d.picking = true
+	SafeGo(func() { d.runPick(context.Background()) })
+}
+
+// runPick is startPickLocked's pick: the pings, then the pick when one is
+// still due.
+func (d *serverDirectory) runPick(ctx context.Context) {
+	d.mu.Lock()
+	cands := d.candidatesLocked()
+	_, needPick := d.resolveLocked(cands)
+	d.mu.Unlock()
+	if needPick {
+		d.changed()
+		pings := d.pingAll(ctx, cands)
+		d.mu.Lock()
+		for id, ms := range pings {
+			d.pings[id] = ms
+		}
+		cands = d.candidatesLocked()
+		if _, needPick = d.resolveLocked(cands); needPick {
+			d.pickLocked(cands, pings)
+		}
+		d.mu.Unlock()
+	}
+	d.mu.Lock()
+	d.picking = false
+	d.ran = true
+	d.mu.Unlock()
+	d.changed()
+}
+
 // ready is nakama.serverReady(): false while an automatic pick runs. When
-// one is due (and allowed) it starts it, or lets the running refresh make
-// it, and returns false; a pick ends within serverPingDeadline.
+// one is due (and allowed) it starts it and returns false; a pick ends
+// within serverPingDeadline, also while the list downloads.
 func (d *serverDirectory) ready() bool {
 	if flagServer() != "" {
 		return true
 	}
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.picking {
-		d.mu.Unlock()
 		return false
 	}
-	_, needPick := d.resolveLocked(d.candidatesLocked())
-	if !needPick {
-		d.mu.Unlock()
+	if _, needPick := d.resolveLocked(d.candidatesLocked()); !needPick {
 		return true
 	}
-	if d.busy {
-		// The running refresh picks when it ends.
-		d.picking = true
-		d.mu.Unlock()
-		return false
-	}
-	d.mu.Unlock()
-	d.startRefresh(false, false, false, 0)
+	d.startPickLocked()
 	return false
 }
 
@@ -1107,11 +1182,10 @@ func (d *serverDirectory) selectServer(id string) error {
 		d.choice.Mode = serverModeAuto
 		d.choice.Better.ID, d.choice.Better.Count = "", 0
 		d.saveChoiceLocked()
-		_, needPick := d.resolveLocked(cands)
-		d.mu.Unlock()
-		if needPick {
-			d.startRefresh(false, false, false, 0)
+		if _, needPick := d.resolveLocked(cands); needPick {
+			d.startPickLocked()
 		}
+		d.mu.Unlock()
 		d.changed()
 		return nil
 	}
@@ -1234,7 +1308,7 @@ func (d *serverDirectory) view() serverListView {
 		}
 	}
 	v := serverListView{
-		State:         d.state,
+		State:         d.stateLocked(),
 		Auto:          flagServer() == "" && d.choice.Mode != serverModeManual,
 		AutoAllowed:   d.choice.AutoAllowed,
 		AutoAvailable: d.autoAvailableLocked(cands),

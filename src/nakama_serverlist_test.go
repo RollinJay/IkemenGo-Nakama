@@ -558,8 +558,23 @@ func TestServerListCache(t *testing.T) {
 	json.Unmarshal(good, &c)
 	c.Trust.PayloadHash = "sha256:" + strings.Repeat("0", 64)
 	os.WriteFile(cachePath, slMustJSON(t, c), 0644)
-	if d4 := g.open(t); d4.source != "snapshot" {
+	d4 := g.open(t)
+	if d4.source != "snapshot" {
 		t.Fatalf("source %q", d4.source)
+	}
+	// The damaged cache's seq stays the floor: an older list than the one
+	// it held is refused, that list itself or a newer one is taken.
+	if d4.trust.Seq != slT0.Unix()+9 {
+		t.Fatalf("trust after a damaged cache %+v", d4.trust)
+	}
+	older := slList(t, slListOpts{seq: slT0.Unix() + 5, title: "Older"})
+	d4.netw = serveOne(t, older)
+	if d4.refreshList(context.Background(), true) || d4.list.Title == "Older" {
+		t.Fatalf("an older list was taken after a damaged cache: %q", d4.list.Title)
+	}
+	d4.netw = serveOne(t, newer)
+	if !d4.refreshList(context.Background(), true) || d4.list.Title != "Newer List" {
+		t.Fatalf("the list the cache held was refused: %q", d4.list.Title)
 	}
 
 	// A newer zip (min_seq above the cache's seq) over the old save folder:
@@ -570,6 +585,14 @@ func TestServerListCache(t *testing.T) {
 	if d5 := g.open(t); d5.source != "snapshot" || d5.list.Title != "Zip Snapshot" {
 		t.Fatalf("source %q title %q", d5.source, d5.list.Title)
 	}
+}
+
+// serveOne is a test network whose list URL serves env.
+func serveOne(t *testing.T, env hostproto.Envelope) serverNetwork {
+	t.Helper()
+	n := newSLNet(t)
+	n.serve(t, "list.ikemen.test", serveEnvelope(env))
+	return n.network()
 }
 
 // Revoked keys survive a cache that no longer parses: the revoked root's
@@ -786,7 +809,7 @@ func TestServerListTrustScenarios(t *testing.T) {
 				profiles: &NakamaServerProfiles{Default: "home", Servers: []NakamaServerProfile{slHome()}},
 				dir:      &hostproto.Directory{V: 1, ListID: sc.Anchors.ListID, URLs: []string{slListURL}},
 				anchors:  hostproto.TrustAnchors{Roots: roots, Recovery: recovery, ListID: sc.Anchors.ListID, MinSeq: sc.Anchors.MinSeq},
-				trust:    sc.State, pings: map[string]int{}, names: map[string]string{}, state: "idle",
+				trust:    sc.State, pings: map[string]int{}, names: map[string]string{},
 			}
 			for i, st := range sc.Steps {
 				mu.Lock()
@@ -979,6 +1002,83 @@ func TestServerListAutoPick(t *testing.T) {
 		t.Fatal("an old unsticky choice is kept")
 	}
 	slWaitReady(t, d2)
+}
+
+// serverReady's pick does not wait for a list download that hangs: it
+// ends within the ping deadline, so online.lua's 7-second wait never runs
+// out because of a slow list URL (and the game never signs in on the
+// default only because the download was slow).
+func TestServerListPickDoesNotWaitForFetch(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	slShortTimes(t, 10*time.Second, time.Second, time.Second)
+	g := newPickGame(t, map[string]time.Duration{"home": 100 * time.Millisecond, "a": 0, "b": 50 * time.Millisecond})
+	release := make(chan struct{})
+	g.n.serve(t, "list.ikemen.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	if !d.startRefresh(true, false, true, 0) {
+		t.Fatal("no refresh")
+	}
+	start := time.Now()
+	for !d.ready() {
+		if time.Since(start) > 3*time.Second {
+			t.Fatal("serverReady waited for the list download")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if p, _ := d.chosen(); p.ID != "a" {
+		t.Fatalf("chosen %s", p.ID)
+	}
+	if v := d.view(); v.State != "fetching" {
+		t.Fatalf("state %q: the download ended first, so the test proves nothing", v.State)
+	}
+	close(release)
+	for {
+		d.mu.Lock()
+		busy := d.busy
+		d.mu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if v := d.view(); v.State != "ready" || v.Selected != "a" {
+		t.Fatalf("after the download: %+v", v)
+	}
+}
+
+// The server menu asks for pings while the start-up refresh (no pings)
+// runs: that refresh pings when its download ends.
+func TestServerListPingRequestWhileBusy(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, nil)
+	release := make(chan struct{})
+	g.n.serve(t, "list.ikemen.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	d := g.open(t)
+	d.choice.AutoAllowed = ptrTo(true)
+	d.choice.ServerID, d.choice.LoggedIn = "home", true // sticky: no pick
+	if !d.startRefresh(true, false, true, 0) {
+		t.Fatal("no refresh")
+	}
+	if d.startRefresh(true, true, false, 0) {
+		t.Fatal("a second refresh started")
+	}
+	close(release)
+	slWaitReady(t, d)
+	for id, ps := range g.pings {
+		if ps.hits.Load() != 1+serverPingTimed {
+			t.Errorf("%s: %d requests", id, ps.hits.Load())
+		}
+	}
 }
 
 func TestServerListPingRules(t *testing.T) {
