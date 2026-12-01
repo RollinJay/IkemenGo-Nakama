@@ -45,9 +45,9 @@ var engineBinaries = []struct{ name, platform string }{
 // Report is what Inspect found in a game folder.
 type Report struct {
 	Dir            string
-	EngineBinaries []string // engine programs found at the top level
-	ForkEngine     bool     // external/script/online.lua contains nakama.connect
-	Motif          string   // the screenpack's system.def, relative to Dir ("/" separators)
+	EngineBinaries []string        // engine programs found at the top level
+	ForkEngine     bool            // external/script/online.lua contains nakama.connect
+	Motif          string          // the screenpack's system.def, relative to Dir ("/" separators)
 	MenuItems      map[string]bool // onlinematch, onlineranked, onlinelobby, onlinerankings, onlineserver
 	HasMenuNetwork bool            // the title menu has a menunetwork submenu
 	ServersJSON    *hostproto.ClientProfilesFile

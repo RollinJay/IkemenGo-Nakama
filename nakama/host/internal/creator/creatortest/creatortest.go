@@ -168,7 +168,20 @@ const DefaultRanking = `{"default":{"preset":"elo_upset_rule","levels":{"label":
 // bundle, settings, the default server, the creator keys and the first published list.
 func NewCreator(t testing.TB, env *probetest.Env, name string) *Creator {
 	t.Helper()
+	return NewCreatorForList(t, env, name, "")
+}
+
+// NewCreatorForList is NewCreator with a chosen list id (another creator claiming a game's
+// list, for the replace-creator tests); "" means a new one.
+func NewCreatorForList(t testing.TB, env *probetest.Env, name, listID string) *Creator {
+	t.Helper()
 	st := OpenStore(t, "creator")
+	if listID != "" {
+		b, _ := json.Marshal(map[string]any{"v": 1, "list_id": listID})
+		if err := os.WriteFile(st.Path("creator", "list.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h := NewHost(t, env, name)
 	c := &Creator{St: st, ID: "demo-main", Host: h}
 	cfg := store.ServerConfig{ID: c.ID, Role: store.RoleCreator, Enabled: true, Title: "Demo Fighters Online",

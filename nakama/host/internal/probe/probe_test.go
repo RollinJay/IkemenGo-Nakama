@@ -80,13 +80,13 @@ func TestCheck(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		host      fakeHost
+		host      *fakeHost
 		serverKey string
 		point     string // resolve the host to this address
 		check     func(t *testing.T, r probe.ProbeResult)
 	}{
 		{
-			name: "all good", host: fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey}, serverKey: testKey,
+			name: "all good", host: &fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey}, serverKey: testKey,
 			check: func(t *testing.T, r probe.ProbeResult) {
 				if !r.OK() || r.RTT <= 0 || r.PortWarning == "" {
 					t.Fatalf("result %+v", r)
@@ -97,7 +97,7 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
-			name: "wrong server key", host: fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey}, serverKey: "ffffffffffffffffffffffff",
+			name: "wrong server key", host: &fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey}, serverKey: "ffffffffffffffffffffffff",
 			check: func(t *testing.T, r probe.ProbeResult) {
 				if r.Key != probe.KeyWrong || r.OK() {
 					t.Fatalf("key %q, result %+v", r.Key, r)
@@ -105,7 +105,7 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
-			name: "info signed by another key", host: fakeHost{info: signedInfo(t, otherKey, time.Now()), key: testKey}, serverKey: testKey,
+			name: "info signed by another key", host: &fakeHost{info: signedInfo(t, otherKey, time.Now()), key: testKey}, serverKey: testKey,
 			check: func(t *testing.T, r probe.ProbeResult) {
 				if r.Info != nil || r.InfoError == "" {
 					t.Fatalf("info accepted: %+v", r)
@@ -113,7 +113,7 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
-			name: "redirect refused", host: fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey, redirect: true}, serverKey: testKey,
+			name: "redirect refused", host: &fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey, redirect: true}, serverKey: testKey,
 			check: func(t *testing.T, r probe.ProbeResult) {
 				if r.HealthOK || !strings.Contains(r.HealthError, "redirect") {
 					t.Fatalf("redirect followed: %+v", r)
@@ -121,7 +121,7 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
-			name: "private address refused at dial", host: fakeHost{key: testKey}, serverKey: testKey, point: "192.168.1.20",
+			name: "private address refused at dial", host: &fakeHost{key: testKey}, serverKey: testKey, point: "192.168.1.20",
 			check: func(t *testing.T, r probe.ProbeResult) {
 				if r.HealthOK || r.Info != nil || r.Key == probe.KeyOK || !strings.Contains(r.HealthError, "not allowed") {
 					t.Fatalf("private address reached: %+v", r)
@@ -132,7 +132,7 @@ func TestCheck(t *testing.T) {
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			host := "volunteer" + string(rune('a'+i)) + ".ikemen.test"
-			fh := &tc.host
+			fh := tc.host
 			_, port := env.Server(t, fh)
 			if tc.point != "" {
 				env.Point(host, tc.point)

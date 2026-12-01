@@ -96,7 +96,9 @@ var platformLeaveOut = map[string]struct {
 	"linux": {
 		files: []string{"Ikemen_GO.exe", "Ikemen_GO.command", "Ikemen_GO_MacOS", "Ikemen_GO_MacOSARM"},
 		dirs:  []string{"I.K.E.M.E.N-Go.app"},
-		libs:  func(n string) bool { return strings.HasSuffix(strings.ToLower(n), ".dll") || strings.HasSuffix(n, ".dylib") },
+		libs: func(n string) bool {
+			return strings.HasSuffix(strings.ToLower(n), ".dll") || strings.HasSuffix(n, ".dylib")
+		},
 	},
 	"macos": {
 		files: []string{"Ikemen_GO.exe", "Ikemen_GO_Linux", "Ikemen_GO.desktop", "ikemen-go.png"},
@@ -429,7 +431,7 @@ func sameSet(a, b []string) bool {
 
 // excluded is the script's excluded(): a per-PC file, or a user pattern.
 func excluded(rel, name string, patterns []string) bool {
-	if slices.Contains(excludedFiles, rel) || backupNameRe.MatchString(name) {
+	if slices.Contains(excludedFiles, rel) || backupNameRe.MatchString(name) || strings.HasPrefix(name, "servers.json.bak-") {
 		return true
 	}
 	for _, p := range patterns {

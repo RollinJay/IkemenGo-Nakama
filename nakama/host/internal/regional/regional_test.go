@@ -1,0 +1,354 @@
+package regional_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator/creatortest"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/probe"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/probe/probetest"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
+)
+
+func setup(t *testing.T) *probetest.Env {
+	t.Helper()
+	env := probetest.New(t)
+	oldHTTP, oldEmb := regional.HTTPClient, regional.EmbeddedModules
+	regional.HTTPClient = env.Client
+	regional.EmbeddedModules = os.DirFS(creatortest.ModulesDir())
+	t.Cleanup(func() { regional.HTTPClient, regional.EmbeddedModules = oldHTTP, oldEmb })
+	return env
+}
+
+// countingTransport fails every request and counts them.
+type countingTransport struct{ n atomic.Int32 }
+
+func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return nil, errors.New("no network in this test")
+}
+
+func TestParseInviteFingerprintFirst(t *testing.T) {
+	env := setup(t)
+	c := creatortest.NewCreator(t, env, "creator.ikemen.test")
+	code, _, err := creator.NewInvite(c.St, c.ID, hostproto.InviteRegion{ID: "sa", Label: "South America"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := c.Fingerprint(t)
+	flat := strings.ReplaceAll(fp, "-", "")
+	wrong := []byte(flat)
+	wrong[3] = map[bool]byte{true: 'A', false: 'B'}[wrong[3] != 'A']
+	tests := []struct {
+		name, prefix string
+		ok           bool
+	}{
+		{"wrong character", string(wrong[:12]), false},
+		{"11 characters", flat[:11], false},
+		{"empty", "", false},
+		{"12 characters", flat[:12], true},
+		{"dashes and lower case", strings.ToLower(fp[:14]), true},
+		{"whole fingerprint", fp, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &countingTransport{}
+			_, err := regional.ParseInvite(context.Background(), &http.Client{Transport: tr}, code, tc.prefix)
+			if tc.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tr.n.Load() == 0 {
+					t.Fatal("no list fetch was tried")
+				}
+				return
+			}
+			if !errors.Is(err, hostproto.ErrFingerprint) {
+				t.Fatalf("err %v", err)
+			}
+			if tr.n.Load() != 0 {
+				t.Fatalf("%d network requests before the fingerprint check", tr.n.Load())
+			}
+		})
+	}
+	// Without the list the volunteer may continue (with a warning).
+	sum, err := regional.ParseInvite(context.Background(), &http.Client{Transport: &countingTransport{}}, code, fp)
+	if err != nil || sum.List != nil || sum.ListWarning == "" || sum.ModulesError == "" {
+		t.Fatalf("offline summary: %v %+v", err, sum)
+	}
+}
+
+// joined is a creator and a volunteer listed by it.
+type joined struct {
+	env *probetest.Env
+	c   *creatortest.Creator
+	v   *creatortest.Volunteer
+	id  string
+	sv  *creatortest.Restarter
+}
+
+func join(t *testing.T) *joined {
+	t.Helper()
+	env := setup(t)
+	j := &joined{env: env, sv: &creatortest.Restarter{}}
+	j.c = creatortest.NewCreator(t, env, "creator.ikemen.test")
+	code, _, err := creator.NewInvite(j.c.St, j.c.ID, hostproto.InviteRegion{ID: "eu", Label: "Europe", Locked: true}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.v = creatortest.NewVolunteer(t, env, "volunteer.ikemen.test")
+	if _, err := regional.SetupFromInvite(context.Background(), j.v.St, code, j.c.Fingerprint(t), regional.JoinAnswers{
+		Region: "us-east", Operator: "Volunteer", PublicHost: j.v.Host.Name, PublicPort: j.v.Host.Port}); err == nil {
+		t.Fatal("a locked region was changed")
+	}
+	cfg, err := regional.SetupFromInvite(context.Background(), j.v.St, code, j.c.Fingerprint(t), regional.JoinAnswers{
+		Operator: "Volunteer", PublicHost: j.v.Host.Name, PublicPort: j.v.Host.Port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.id = cfg.ID
+	j.v.Serve(t, j.id)
+	if _, err := regional.Reply(j.v.St, j.id); err == nil {
+		t.Fatal("a reply was made without the publish consent")
+	}
+	if err := regional.SetPublishConsent(j.v.St, j.id, true); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := regional.Reply(j.v.St, j.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creator.AcceptReply(context.Background(), j.c.St, reply, probe.NewProber(env.Client()), false); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func (j *joined) mirror(t *testing.T) regional.MirrorResult {
+	t.Helper()
+	mr, err := regional.MirrorOnce(context.Background(), j.v.St, j.id, j.sv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mr
+}
+
+// editEntries changes the creator's regional entries and publishes.
+func (j *joined) editEntries(t *testing.T, f func(e *hostproto.ServerEntry)) {
+	t.Helper()
+	p := j.c.St.Path("creator", "list.json")
+	b, _ := os.ReadFile(p)
+	var ls map[string]json.RawMessage
+	json.Unmarshal(b, &ls)
+	var entries []hostproto.ServerEntry
+	json.Unmarshal(ls["entries"], &entries)
+	for i := range entries {
+		f(&entries[i])
+	}
+	ls["entries"], _ = json.Marshal(entries)
+	b, _ = json.Marshal(ls)
+	os.WriteFile(p, b, 0o600)
+	if _, err := creator.Publish(j.c.St); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApprovalByHostKeyAndID(t *testing.T) {
+	j := join(t)
+	if mr := j.mirror(t); !mr.Listed {
+		t.Fatalf("not listed: %+v", mr)
+	}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	other := hostproto.FormatPublicKey(pub)
+	// Same id, another host key: not ours.
+	var saved string
+	j.editEntries(t, func(e *hostproto.ServerEntry) { saved, e.HostKey = e.HostKey, other })
+	if mr := j.mirror(t); mr.Listed || mr.Paused {
+		t.Fatalf("listed by id alone: %+v", mr)
+	}
+	// Our host key, another id: not this server.
+	j.editEntries(t, func(e *hostproto.ServerEntry) { e.HostKey, e.ID = saved, "demo-other" })
+	if mr := j.mirror(t); mr.Listed {
+		t.Fatalf("listed by host key alone: %+v", mr)
+	}
+	j.editEntries(t, func(e *hostproto.ServerEntry) { e.ID, e.Status = j.id, hostproto.StatusPaused })
+	if mr := j.mirror(t); mr.Listed || !mr.Paused {
+		t.Fatalf("paused: %+v", mr)
+	}
+	m, _ := publicinfo.LoadMirrorState(j.v.St, j.id)
+	if m.CreatorSeenAt.IsZero() || m.Source == "" {
+		t.Fatalf("mirror state %+v", m)
+	}
+}
+
+func TestMirrorFollowRules(t *testing.T) {
+	j := join(t)
+	j.mirror(t)
+	mods := j.c.St.Path("servers", j.c.ID, "modules")
+
+	// Auto-apply off: even a ranking change waits.
+	cfg, _ := j.v.St.LoadServer(j.id)
+	cfg.AutoApplySettings = false
+	j.v.St.SaveServer(cfg)
+	j.c.SetSettings(t, mods, json.RawMessage(`{"default":{"preset":"glicko2"}}`))
+	creator.Publish(j.c.St)
+	mr := j.mirror(t)
+	if mr.AutoApplied || !mr.Pending || j.sv.Count() != 0 {
+		t.Fatalf("auto-apply off: %+v", mr)
+	}
+	// Back on: the same pending data change now applies.
+	cfg, _ = j.v.St.LoadServer(j.id)
+	cfg.AutoApplySettings = true
+	j.v.St.SaveServer(cfg)
+	if mr := j.mirror(t); !mr.AutoApplied || j.sv.Count() != 1 {
+		t.Fatalf("auto-apply on: %+v", mr)
+	}
+	if cfg, _ = j.v.St.LoadServer(j.id); cfg.PendingSettings != "" {
+		t.Fatal("pending left after applying")
+	}
+
+	// nakama_version: waits, and ApplyPending wants the version installed.
+	raw, gs, _ := j.c.St.Settings(j.c.ID)
+	gs.NakamaVersion = "3.42.0"
+	raw, err := creator.CompactValidSettings(gs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.c.St.SaveSettings(j.c.ID, raw)
+	creator.Publish(j.c.St)
+	mr = j.mirror(t)
+	if !mr.Pending || !slices.Equal(mr.Changed, []string{"nakama_version"}) || j.sv.Count() != 1 {
+		t.Fatalf("nakama version: %+v", mr)
+	}
+	hc, _ := j.v.St.LoadHost()
+	hc.Programs["nakama"] = store.ProgramRef{Version: "3.41.0", Path: "/nonexistent", Source: "download"}
+	j.v.St.SaveHost(hc)
+	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, j.sv); err == nil {
+		t.Fatal("applied a Nakama version that is not installed")
+	}
+	hc.Programs["nakama"] = store.ProgramRef{Version: "3.42.0", Path: "/nonexistent", Source: "download"}
+	j.v.St.SaveHost(hc)
+	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, j.sv); err != nil || j.sv.Count() != 2 {
+		t.Fatalf("apply: %v", err)
+	}
+
+	// The creator's list unreachable: the error is recorded, nothing changes.
+	j.c.Host.SetOverride("/.well-known/ikemen/servers.json", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	})
+	if _, err := regional.MirrorOnce(context.Background(), j.v.St, j.id, j.sv); err == nil {
+		t.Fatal("no error without a list")
+	}
+	if m, _ := publicinfo.LoadMirrorState(j.v.St, j.id); !strings.Contains(m.LastError, "500") {
+		t.Fatalf("last error %q", m.LastError)
+	}
+}
+
+func TestReplaceCreator(t *testing.T) {
+	j := join(t)
+	ls, _ := creator.LoadListState(j.c.St)
+	// Another creator claims the same list id with other keys.
+	b := creatortest.NewCreatorForList(t, j.env, "newcreator.ikemen.test", ls.ListID)
+	code, _, err := creator.NewInvite(b.St, b.ID, hostproto.InviteRegion{ID: "eu", Label: "Europe"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bfp := b.Fingerprint(t)
+	// An ordinary invite for the same list with another root is refused.
+	_, err = regional.SetupFromInvite(context.Background(), j.v.St, code, bfp, regional.JoinAnswers{
+		ServerID: "demo-eu2", Operator: "Volunteer", PublicHost: "other.ikemen.test", PublishConsent: true})
+	if !errors.Is(err, regional.ErrDifferentCreator) {
+		t.Fatalf("ordinary invite with another root: %v", err)
+	}
+	for _, tc := range []struct{ fp, confirm string }{
+		{bfp, "replace"},
+		{bfp, ""},
+		{strings.ReplaceAll(bfp, "-", "")[:12], regional.ReplaceConfirm},
+		{j.c.Fingerprint(t), regional.ReplaceConfirm},
+	} {
+		if err := regional.ReplaceCreator(context.Background(), j.v.St, j.id, code, tc.fp, tc.confirm); err == nil {
+			t.Fatalf("replaced with fingerprint %q and %q", tc.fp, tc.confirm)
+		}
+	}
+	if err := regional.ReplaceCreator(context.Background(), j.v.St, j.id, code, strings.ToLower(bfp), regional.ReplaceConfirm); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := j.v.St.LoadServer(j.id)
+	ck, _ := b.St.LoadCreatorKeys()
+	if cfg.Creator.Fingerprint != bfp || !slices.Equal(cfg.Creator.CreatorKeys, ck.Roots) {
+		t.Fatalf("link %+v", cfg.Creator)
+	}
+	// It now follows the new creator's list (where it is not listed).
+	if mr := j.mirror(t); mr.Listed {
+		t.Fatalf("after replace: %+v", mr)
+	}
+}
+
+func TestScanModules(t *testing.T) {
+	embedded := fstest.MapFS{
+		"a.lua": {Data: []byte("local x = os.time()\nreturn x\n")},
+		"b.lua": {Data: []byte("return 2\n")},
+		"c.lua": {Data: []byte("return 3\n")},
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"a.lua": "local x = os.time()\nreturn x\n", // unchanged: not flagged although it uses os.
+		"b.lua": "return 2\nlocal r = nk.http_request('http://192.168.1.1/', 'GET')\n-- nk.sql_exec in a comment\n",
+		"d.lua": "local s = ctx.env.IKEMEN_UDP_RELAY_SECRET\nnk.sql_exec('DROP')\nio.open('/etc/passwd')\nload('x')()\nnk.run_once(f)\n",
+	}
+	for n, c := range files {
+		os.WriteFile(filepath.Join(dir, n), []byte(c), 0o644)
+	}
+	rev, err := regional.ScanModules(dir, embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rev.Added, []string{"d.lua"}) || !slices.Equal(rev.Changed, []string{"b.lua"}) || !slices.Equal(rev.Removed, []string{"c.lua"}) {
+		t.Fatalf("review %+v", rev)
+	}
+	got := map[string]bool{}
+	for _, f := range rev.Flags {
+		got[f.File+":"+f.Pattern] = true
+		if f.File == "a.lua" || (f.File == "b.lua" && f.Line == 3) {
+			t.Errorf("flagged %+v", f)
+		}
+	}
+	for _, want := range []string{"b.lua:nk.http_request", "d.lua:env read", "d.lua:nk.sql_exec", "d.lua:io.", "d.lua:code loading", "d.lua:nk.run_once"} {
+		if !got[want] {
+			t.Errorf("not flagged: %s (flags %+v)", want, rev.Flags)
+		}
+	}
+}
+
+func TestSettingsChanges(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want []string
+	}{
+		{`{"v":1,"ranking":{"x":1,"y":2}}`, `{"v":1,"ranking":{"y":2,"x":1}}`, nil},
+		{`{"v":1,"ranking":null}`, `{"v":1}`, nil},
+		{`{"v":1,"title":"A","modules":{"digest":"1"}}`, `{"v":1,"title":"B","modules":{"digest":"2"}}`, []string{"modules", "title"}},
+		{`{"game":"a"}`, `{"game":"b","build":"x"}`, []string{"build", "game"}},
+	}
+	for _, tc := range tests {
+		got, err := regional.SettingsChanges([]byte(tc.a), []byte(tc.b))
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s -> %s: %v %v", tc.a, tc.b, got, err)
+		}
+	}
+}
