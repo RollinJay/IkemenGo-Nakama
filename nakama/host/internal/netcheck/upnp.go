@@ -129,6 +129,11 @@ func (p *PortMapper) Run(ctx context.Context) error {
 }
 
 func (p *PortMapper) mapOne(ctx context.Context, r PortRequest) (*portmap.Mapping, MapStatus) {
+	if r.ExternalPort == 0 {
+		// No external port named: the same as inside, and still only that one (portmap's
+		// ExternalPort 0 would take any port the router picks, which players can't use).
+		r.ExternalPort = r.InternalPort
+	}
 	opt := p.Router
 	opt.Protocol, opt.ExternalPort = r.Protocol, r.ExternalPort
 	if opt.Description == "" {

@@ -414,29 +414,41 @@ func TestPortMapper(t *testing.T) {
 
 func TestPortMapperReportsAnotherPort(t *testing.T) {
 	t.Setenv("IKEMEN_HOST_TEST", "1")
-	f := newFakeNATPMP(t, "203.0.113.91")
-	f.mu.Lock()
-	f.grantPort = 41000
-	f.mu.Unlock()
-	p := &PortMapper{Requests: []PortRequest{{"tcp", 40443, 18443}}, Router: fakeRouter(t, f.port()), RetryEvery: time.Hour}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- p.Run(ctx) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for p.Status()[0].Problem == "" {
-		if time.Now().After(deadline) {
-			t.Fatal("no result")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	cancel()
-	<-done
-	st := p.Status()[0]
-	if st.Mapped || st.Problem != "other_port" || !strings.Contains(st.Message, "offered port 41000 instead of 40443") {
-		t.Fatalf("status = %+v", st)
-	}
-	if lifetimes, _, _ := f.seen(); len(lifetimes) != 2 || lifetimes[1] != 0 {
-		t.Fatalf("lifetimes %v: want the mapping removed at once", lifetimes)
+	for _, c := range []struct {
+		name string
+		req  PortRequest
+		want string
+	}{
+		{"external port named", PortRequest{"tcp", 40443, 18443}, "offered port 41000 instead of 40443"},
+		// No external port: the internal one, and only that one.
+		{"external port 0", PortRequest{"udp", 0, 17363}, "offered port 41000 instead of 17363"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeNATPMP(t, "203.0.113.91")
+			f.mu.Lock()
+			f.grantPort = 41000
+			f.mu.Unlock()
+			p := &PortMapper{Requests: []PortRequest{c.req}, Router: fakeRouter(t, f.port()), RetryEvery: time.Hour}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- p.Run(ctx) }()
+			deadline := time.Now().Add(5 * time.Second)
+			for p.Status()[0].Problem == "" {
+				if time.Now().After(deadline) {
+					t.Fatal("no result")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			cancel()
+			<-done
+			st := p.Status()[0]
+			if st.Mapped || st.Problem != "other_port" || !strings.Contains(st.Message, c.want) {
+				t.Fatalf("status = %+v", st)
+			}
+			if lifetimes, _, _ := f.seen(); len(lifetimes) != 2 || lifetimes[1] != 0 {
+				t.Fatalf("lifetimes %v: want the mapping removed at once", lifetimes)
+			}
+		})
 	}
 }
 
