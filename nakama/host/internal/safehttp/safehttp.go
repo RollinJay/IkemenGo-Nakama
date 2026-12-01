@@ -39,7 +39,7 @@ var (
 
 // Options configures NewClient.
 type Options struct {
-	AllowPrivate bool           // test mode: also allow loopback and private addresses
+	AllowPrivate bool           // test mode: also allow loopback addresses (127/8, ::1), nothing else
 	RootCAs      *x509.CertPool // nil: the system roots (tests pass their test CA)
 	MaxBody      int64          // response cap in bytes; 0 means DefaultMaxBody
 	Timeout      time.Duration  // whole request; 0 means 30 s
@@ -52,7 +52,8 @@ type Options struct {
 }
 
 // Client returns a client for hosts named by codes, lists and replies. allowPrivate is only for
-// test mode (IKEMEN_HOST_TEST=1, local test servers).
+// test mode (IKEMEN_HOST_TEST=1, local test servers): it lets loopback addresses through, while
+// LAN, link-local and the other blocked ranges stay blocked (spec §6.2 2(e)).
 func Client(allowPrivate bool) *http.Client {
 	return NewClient(Options{AllowPrivate: allowPrivate})
 }
@@ -216,13 +217,13 @@ var blockedPrefixes = func() []netip.Prefix {
 		"198.18.0.0/15",  // benchmarking
 		"224.0.0.0/4",    // multicast
 		"240.0.0.0/4",    // reserved, broadcast
-		"::/128",         // unspecified
-		"::1/128",        // loopback
+		"::/96",          // unspecified, loopback and the deprecated IPv4-compatible form
 		"fc00::/7",       // unique local
 		"fe80::/10",      // link-local
 		"fec0::/10",      // site-local (deprecated)
 		"ff00::/8",       // multicast
 		"100::/64",       // discard
+		"64:ff9b:1::/48", // local-use NAT64 (RFC 8215): reaches IPv4 through a local translator
 	} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
@@ -230,18 +231,18 @@ var blockedPrefixes = func() []netip.Prefix {
 }()
 
 var (
-	nat64Prefix  = netip.MustParsePrefix("64:ff9b::/96")
-	sixToFour    = netip.MustParsePrefix("2002::/16")
-	privateLocal = []netip.Prefix{
+	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour   = netip.MustParsePrefix("2002::/16")
+	// testModeAllowed is what AllowPrivate lets through: loopback only (spec §6.2 2(e)), so a
+	// test run can never reach the LAN or the router.
+	testModeAllowed = []netip.Prefix{
 		netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
-		netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
-		netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("fc00::/7"),
 	}
 )
 
 // checkAddr refuses addresses that are not public unicast. IPv4-mapped, NAT64 and 6to4 forms
-// are checked by the IPv4 address they carry. With allowPrivate, loopback and RFC 1918 / ULA
-// addresses pass (test mode), the rest stays blocked.
+// are checked by the IPv4 address they carry. With allowPrivate, loopback addresses pass (test
+// mode); RFC 1918, ULA and the rest stay blocked.
 func checkAddr(ip netip.Addr, allowPrivate bool) error {
 	ip = ip.Unmap().WithZone("")
 	if !ip.IsValid() {
@@ -257,7 +258,7 @@ func checkAddr(ip netip.Addr, allowPrivate bool) error {
 		}
 	}
 	if allowPrivate {
-		for _, p := range privateLocal {
+		for _, p := range testModeAllowed {
 			if p.Contains(ip) {
 				return nil
 			}

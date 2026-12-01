@@ -19,18 +19,18 @@ func TestCheckAddr(t *testing.T) {
 	tests := []struct {
 		ip           string
 		blocked      bool
-		blockedTestM bool // with allowPrivate
+		blockedTestM bool // with allowPrivate (test mode: loopback only)
 	}{
 		{"203.0.113.7", false, false},
 		{"8.8.4.4", false, false},
 		{"2606:4700::1111", false, false},
 		{"127.0.0.1", true, false},
 		{"127.8.9.10", true, false},
-		{"10.1.2.3", true, false},
-		{"172.16.0.1", true, false},
-		{"172.31.255.255", true, false},
+		{"10.1.2.3", true, true},
+		{"172.16.0.1", true, true},
+		{"172.31.255.255", true, true},
 		{"172.32.0.1", false, false},
-		{"192.168.1.1", true, false},
+		{"192.168.1.1", true, true},
 		{"169.254.169.254", true, true},
 		{"100.64.0.1", true, true},
 		{"100.127.255.255", true, true},
@@ -41,13 +41,17 @@ func TestCheckAddr(t *testing.T) {
 		{"::1", true, false},
 		{"::", true, true},
 		{"fe80::1", true, true},
-		{"fd12:3456::1", true, false},
+		{"fd12:3456::1", true, true},
 		{"ff02::1", true, true},
-		{"::ffff:192.168.1.1", true, false},
+		{"::ffff:192.168.1.1", true, true},
 		{"::ffff:127.0.0.1", true, false},
 		{"::ffff:203.0.113.7", false, false},
-		{"64:ff9b::a00:1", true, false},   // NAT64 form of 10.0.0.1
-		{"2002:c0a8:101::1", true, false}, // 6to4 form of 192.168.1.1
+		{"64:ff9b::a00:1", true, true},       // NAT64 form of 10.0.0.1
+		{"2002:c0a8:101::1", true, true},     // 6to4 form of 192.168.1.1
+		{"64:ff9b::7f00:1", true, false},     // NAT64 form of 127.0.0.1
+		{"64:ff9b:1::cb00:7107", true, true}, // local-use NAT64
+		{"::7f00:1", true, true},             // IPv4-compatible 127.0.0.1
+		{"::cb00:7107", true, true},          // IPv4-compatible, deprecated
 		{"2002:cb00:7107::1", false, false},
 	}
 	for _, tc := range tests {
