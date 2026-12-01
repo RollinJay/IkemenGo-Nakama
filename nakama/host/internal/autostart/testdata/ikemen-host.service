@@ -1,0 +1,13 @@
+[Unit]
+Description=IKEMEN Server Host
+
+[Service]
+Type=simple
+ExecStart="/home/example/.local/share/ikemen host/bin/ikemen-host" --data "/home/example/.local/share/ikemen host" run --no-browser
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
