@@ -1136,6 +1136,13 @@ jobs:
           MODULES_BUNDLE: ${{ needs.hostapp.outputs.modulesBundle }}
         run: |
           set -euo pipefail
+          # ikemen-host fetches only tags of this form (forkrel's tag rule). A
+          # branch release with a longer name cannot be used by it, so it is
+          # left unsigned rather than failing the game's release.
+          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "::warning title=Release not signed::The tag $RELEASE_TAG is longer than 64 characters or has other characters, so ikemen-host cannot use this release; it was not signed."
+            exit 0
+          fi
           args=(-sums ../release-assets/SHA256SUMS.txt -out ../release-assets/SHA256SUMS.txt.sig
                 -repo "$GITHUB_REPOSITORY" -tag "$RELEASE_TAG" -commit "$GITHUB_SHA"
                 -bundle "../release-assets/$MODULES_BUNDLE")

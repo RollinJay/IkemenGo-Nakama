@@ -96,6 +96,11 @@ jobs:
           IKEMEN_HOST_TEST: "1"
         run: go test -count=1 -timeout 20m ./nakama/host/...
 
+      # Router port mapping (UPnP, NAT-PMP, PCP), which the Ports page uses,
+      # against fake routers on loopback only.
+      - name: Port mapping package
+        run: go test -count=1 -timeout 10m ./src/portmap/...
+
       - name: Race detector (host packages)
         if: ${{ matrix.os == 'ubuntu-24.04' }}
         env:
@@ -112,6 +117,26 @@ jobs:
           set -euo pipefail
           go test -count=1 -timeout 30m -run '^TestRealDownloads$' -v ./nakama/host/internal/programs 2>&1 | tee downloads.log
           grep -q -- '--- PASS: TestRealDownloads' downloads.log
+          if [ "$RUNNER_OS" = Windows ]; then
+            # The PE import check on the real PostgreSQL, not a runtime proof
+            # (the runner has the VC++ runtime in System32): every runtime DLL
+            # it imports must be one that the release's Windows zips ship next
+            # to ikemen-host (releases.yml, job hostapp-vcruntime).
+            line="$(sed -n 's/.*VC++ runtime imports: //p' downloads.log | head -n 1)"
+            echo "VC++ runtime imports: $line"
+            case "$line" in
+              '['*'] <nil>') ;;
+              *) echo "::error title=VC++ runtime check::TestRealDownloads did not report PostgreSQL's VC++ runtime imports."; exit 1 ;;
+            esac
+            dlls="${line#'['}"
+            dlls="${dlls%'] <nil>'}"
+            for dll in $dlls; do
+              case "$dll" in
+                vcruntime140.dll|vcruntime140_1.dll|msvcp140.dll) ;;
+                *) echo "::error title=VC++ runtime check::PostgreSQL imports $dll, which the Windows zips do not ship."; exit 1 ;;
+              esac
+            done
+          fi
 
       - name: Live server smoke
         env:

@@ -298,3 +298,34 @@ func TestGenKey(t *testing.T) {
 		t.Fatal("the key file changed")
 	}
 }
+
+// The release job skips signing a tag that forkrel would refuse (a long branch-release name)
+// instead of failing the game's release. Its check must be forkrel's tag rule: a tag it lets
+// through is signed (64 characters), one it stops is refused here too (65).
+func TestWorkflowTagRule(t *testing.T) {
+	const rule = `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
+	wf, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "releases.yml"))
+	if err != nil {
+		t.Skipf("releases.yml: %v", err)
+	}
+	if !strings.Contains(string(wf), `"$RELEASE_TAG" =~ `+rule) {
+		t.Fatalf("releases.yml's Sign checksums step no longer checks the tag with %s", rule)
+	}
+	dir, bundle, _ := release(t)
+	key := env(map[string]string{KeyEnv: hex.EncodeToString(testSeed)})
+	for _, c := range []struct {
+		tag  string
+		code int
+	}{
+		{"branch-" + strings.Repeat("a", 57), 0}, // 64 characters
+		{"branch-" + strings.Repeat("a", 58), 1}, // 65
+		{"-branch", 1},
+	} {
+		args := []string{"-sums", filepath.Join(dir, "SHA256SUMS.txt"), "-repo", testRepo, "-tag", c.tag,
+			"-commit", testCommit, "-bundle", filepath.Join(dir, bundle)}
+		var stdout, stderr bytes.Buffer
+		if code := run(args, key, &stdout, &stderr); code != c.code {
+			t.Errorf("tag %q (%d characters): exit %d, want %d: %s", c.tag, len(c.tag), code, c.code, stderr.String())
+		}
+	}
+}

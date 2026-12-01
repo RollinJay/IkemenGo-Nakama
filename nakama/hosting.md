@@ -56,7 +56,7 @@ You also need about 2 GB of free disk space.
 
 Download the file for your computer from the fork's [Releases page](https://github.com/RollinJay/IkemenGo-Nakama/releases): `ikemen-host-<version>-<os>-<arch>`, where `<os>` is `windows`, `macos` or `linux` and `<arch>` is `amd64` (Intel and AMD) or `arm64` (Apple silicon, Windows on Arm, Raspberry Pi). Choose a tagged release; `nightly` (files named `ikemen-host-dev-…`) changes every day.
 
-Every release lists the SHA-256 of each file in `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` signs that list with the fork's release key. IKEMEN Server Host itself checks that signature before it uses any game file from the fork.
+Every release lists the SHA-256 of each file in `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` signs that list with the fork's release key. IKEMEN Server Host itself checks that signature before it uses any game file from the fork. To check the file you downloaded against `SHA256SUMS.txt`: on Windows, run `Get-FileHash <file>` in PowerShell and compare the hash with the file's line; on Linux, `sha256sum <file>`; on macOS, see below.
 
 The program is not code-signed, so Windows and macOS warn the first time. The steps below get past the warning; they are the same for every unsigned program.
 
@@ -170,9 +170,9 @@ On the first page, choose **Make a server for my game**. The wizard saves after 
 8. **Start the server.** A live checklist: the database, Nakama, Caddy, and then **The internet reached this computer**, which turns green when Let's Encrypt has reached your computer through the router and issued the certificate. Until then the page shows what to check. The last line, **Players on your own network can reach it**, is explained in [Hairpin NAT](#hairpin-nat-playing-on-the-servers-own-network).
 9. **Start with this computer** ([section 5](#5-keep-the-server-online)).
 10. **Add multiplayer to your game.**
-    - (a) **Root key**: your game's master key. Choose a passphrase of 12 characters or more and **download the backup file** (`root.ikkey`). The page shows the key's **fingerprint**, such as `K7QX-M2PA-9DFE-WJ3R`.
+    - (a) **Root key**: your game's master key. Choose a passphrase of 12 characters or more and **download the backup file** (`root.ikkey`). The page shows the key's **fingerprint**, such as `K7QX-M2PA-5DFE-WJ3R`.
     - (b) **Recovery key**: a second key for emergencies, in a file of its own with its own passphrase. Save it **somewhere other than this computer** (a USB stick in a drawer, a password manager). This computer then forgets it.
-    - (c) **Publishing key**: signs your server list every day, without asking you for a passphrase. The root key allows it for 120 days at a time.
+    - (c) **Publishing key**: signs your server list whenever it changes (and at least once a week), without asking you for a passphrase. The root key allows it for 120 days at a time.
     - (d) and (e): IKEMEN Server Host publishes your first server list and writes your game's `data/online/servers.json`: your server, plus the list's address and your public keys, so every copy of the game checks that a list really comes from you. The old file is kept as `servers.json.bak-<date>`.
     - (f) **Screenpack check**: the online menu items your screenpack names (QUICK MATCH (ONLINE), RANKED MATCH (ONLINE), ONLINE LOBBIES, ONLINE RANKINGS, and ONLINE SERVER for the server menu). **Add the missing items** adds them to the screenpack's online submenu, before its Back item, after a backup. See [Screenpack integration](README.md#screenpack-integration).
 
@@ -250,7 +250,7 @@ This one has to be run again after every Caddy update (the dashboard shows the c
 
 Some internet providers block incoming port 443 at home. Let's Encrypt then cannot reach your computer, and neither can players. With a DuckDNS name, choose **My internet provider blocks incoming port 443** on the Public name page:
 
-- forward the outside port **8443** (or another between 1024 and 65535 that you choose) instead of 443, to the same inside port;
+- forward the outside port **8443** (or another between 1024 and 65535 that you choose) instead of 443, to the same inside port as before (Caddy's, 8443 unless the Ports page names another);
 - the certificate then comes through DuckDNS (a DNS check), with the fork's build of Caddy that has the DuckDNS plugin;
 - the game's server profile carries the port, so players need nothing extra; regional hosts' approval checks mark the port as unusual, which is expected.
 
@@ -362,7 +362,7 @@ Every copy of your game carries your **public** keys. It accepts a server list o
 |---|---|---|
 | **Root key** | Your game's master key. Its fingerprint is what regional hosts confirm. It renews the publishing key's permission and changes keys. | Encrypted in the data folder with your passphrase (unless you chose not to keep it on this computer), and in the backup file you downloaded. |
 | **Recovery key** | The emergency key: it can replace a lost or stolen root key. Nothing can take its power away. | Only in the file you saved, away from this computer. |
-| **Publishing key** | Signs the server list and invites every day, unattended. It works only with a permission from the root key that lasts at most 120 days. | In the data folder. |
+| **Publishing key** | Signs the server list (whenever it changes, and at least once a week) and invites, unattended. It works only with a permission from the root key that lasts at most 120 days. | In the data folder. |
 | **Host key** | Every IKEMEN Server Host's own key: it signs a regional host's reply and its server's info file. | In the data folder. |
 
 **Passphrases** are never stored anywhere. Write them down or keep them in a password manager. Without the passphrase, the key file is useless, to you as well.
@@ -376,7 +376,7 @@ Every copy of your game carries your **public** keys. It accepts a server list o
 
 **When something goes wrong.**
 
-- **You lost the root key** (the computer died, the file is gone, you forgot the passphrase): the publishing key keeps working until its permission ends. Before then, on **Keys**, choose **Use the recovery key…**: it makes a new root key and gives the publishing key a new permission. Players follow without a new zip.
+- **You lost the root key** (the computer died, the file is gone, you forgot the passphrase): the publishing key keeps working until its permission ends. Before then, on **Keys**, choose **Use the recovery key…**: it makes a new root key and a new publishing key, and tells every game to stop trusting the old publishing key. Revoke the lost root key in the same step if anyone else could have its file. Players follow without a new zip.
 - **The server computer was broken into** (the publishing key may be stolen): on **Keys**, revoke the publishing key with the root key (its passphrase, or its backup file if you did not keep it on the computer). IKEMEN Server Host makes a new publishing key and publishes a list, signed by the root key, that tells every game to stop trusting the old one. Then look after the computer itself: anything else on it may be stolen too.
 - **The root key was stolen** (the file *and* its passphrase): use the recovery key to revoke the root key and anything the thief added, and to make a new root key. Games trust the recovery key from their first start, so even old copies of your game follow.
 - **The recovery key was stolen**: it outranks everything, so the only remedy is a new zip with new keys. This is why it never stays on the computer.
@@ -409,7 +409,7 @@ The **Dashboard** shows one card per server:
 
 **Back up** on a server's card (or `ikemen-host backup <id>`) stops that server, copies its database and settings into `backups/<id>-<date>.zip` in the data folder, and starts it again. Players are disconnected for a few seconds. This is the backup method of this version: stop, copy the folder. Keep copies on another computer, and try restoring one now and then.
 
-That zip restores the server into the same data folder: stop the server, replace `servers/<id>/pg` and `servers/<id>/settings.json` with the copies from the zip, and start it. It does not hold the server's passwords (`secrets/`), which the database needs. To keep everything, or to move to another computer, stop IKEMEN Server Host and copy the **whole data folder**, which keeps its permissions on Windows and macOS; on Linux use `tar` (PostgreSQL refuses a database folder that others can read). That copy holds every key and password: keep it as private as the folder itself.
+That zip restores the server into the same data folder: stop the server, replace `servers/<id>/pg`, `servers/<id>/server.json` and `servers/<id>/settings.json` with the copies from the zip, and start it. It does not hold the server's passwords (`secrets/`), which the database needs. To keep everything, or to move to another computer, stop IKEMEN Server Host and copy the **whole data folder**, which keeps its permissions on Windows and macOS; on Linux use `tar` (PostgreSQL refuses a database folder that others can read). That copy holds every key and password: keep it as private as the folder itself.
 
 Separately, keep the root key's backup and the recovery file ([section 9](#9-your-keys-in-plain-words)).
 
