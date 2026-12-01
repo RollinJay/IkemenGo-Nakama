@@ -317,6 +317,27 @@ func buildTrustFile(t testing.TB) trustFile {
 	p = g.list(s0+1, t0.Add(time.Second), nil, nil)
 	g.accept("a publishing key delegated by root2", t0, g.delegated(p, kPub2, g.deleg(kRoot2, kPub2)), g.st(p, s0+1, kPub2, keys(kRoot2), nil))
 
+	g.scenario("shipped root cannot revoke a learned root", roots, rec, 0)
+	p = g.list(s0, t0, keys(kRoot2), nil)
+	g.accept("recovery adds root2", t0, g.signed(p, kRecovery), g.st(p, s0, kRecovery, keys(kRoot2), nil))
+	p = g.list(s0+1, t0.Add(time.Second), nil, keys(kRoot2))
+	g.reject("shipped root1 revokes learned root2", t0, g.signed(p, kRoot1))
+
+	g.scenario("the strongest signer decides", roots, rec, 0)
+	p = g.list(s0, t0, keys(kRoot2), keys(kRoot1))
+	g.accept("root1 and the recovery key sign a list revoking root1: the recovery key decides", t0, g.signed(p, kRoot1, kRecovery), g.st(p, s0, kRecovery, keys(kRoot2), keys(kRoot1)))
+
+	// A client of an old zip never fetches the recovery list that taught
+	// other clients root2; a delegation that the recovery key co-signs is
+	// what it can follow.
+	g.scenario("recovery-co-signed delegation for clients that never learned the new root", roots, rec, 0)
+	p = g.list(s0, t0, nil, nil)
+	both := mustSign(t, KindDelegation, mustJSON(t, Delegation{V: 1, ListID: testListID, Key: keyText(kPub2),
+		IssuedAt: t0.Add(-day), ExpiresAt: t0.Add(100 * day), Scope: []string{ScopeList}}), kRoot2, kRecovery)
+	g.accept("delegation signed by root2 (unknown here) and the recovery key", t0, g.delegated(p, kPub2, &both), g.st(p, s0, kPub2, nil, nil))
+	p = g.list(s0+1, t0.Add(time.Second), nil, nil)
+	g.reject("a delegation by root2 alone", t0.Add(time.Second), g.delegated(p, kPub2, delegationEnv(t, kRoot2, kPub2, testListID, t0.Add(-day), t0.Add(100*day), ScopeList)))
+
 	return trustFile{
 		Comment: "VerifyList scenarios (nakama/hostproto). For each scenario: build TrustAnchors from anchors, start from state, " +
 			"and for each step call VerifyList(envelope, anchors, state, now); the result must be accepted iff accept, " +
@@ -368,6 +389,10 @@ func TestTrustScenarios(t *testing.T) {
 					}
 				} else {
 					st = next
+					// The engine's cache load must take what VerifyList took.
+					if _, err := VerifyCached(step.Envelope, a, st); err != nil {
+						t.Fatalf("step %d (%s): VerifyCached refused the accepted list: %v", i+1, step.Note, err)
+					}
 				}
 				if !reflect.DeepEqual(st, step.State) {
 					t.Fatalf("step %d (%s): state\n got %+v\nwant %+v", i+1, step.Note, st, step.State)
@@ -407,6 +432,22 @@ func TestVerifyCached(t *testing.T) {
 	revoked.Revoked = []string{keyText(kPub1)}
 	if _, err := VerifyCached(e, a, revoked); err == nil {
 		t.Fatal("a cached list by a revoked key was taken")
+	}
+	otherSeq := st
+	otherSeq.Seq++
+	if _, err := VerifyCached(e, a, otherSeq); err == nil {
+		t.Fatal("a cached list whose seq differs from the trust state was taken")
+	}
+	// A new zip whose snapshot is newer than the cached list (min_seq
+	// above the cached seq): the cache is not used.
+	newer := a
+	newer.MinSeq = s0 + 1
+	if _, err := VerifyCached(e, newer, st); !errors.Is(err, ErrRejected) {
+		t.Fatalf("a cached list below min_seq was taken: %v", err)
+	}
+	newer.MinSeq = s0
+	if _, err := VerifyCached(e, newer, st); err != nil {
+		t.Fatalf("a cached list at min_seq refused: %v", err)
 	}
 	b := a
 	b.ListID = "lst_0000000000000009"

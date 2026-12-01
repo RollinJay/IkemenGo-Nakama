@@ -318,8 +318,10 @@ func VerifyList(e Envelope, a TrustAnchors, st TrustState, now time.Time) (Serve
 // state VerifyList returned then (the engine's cache load, §3.9): the
 // payload hash must equal st.PayloadHash, the signatures (and delegation)
 // must still be good under st and the anchors, judged at the list's
-// issued_at for the delegation's validity, and the list_id must match. It
-// does not re-apply key changes or seq rules (st already holds them).
+// issued_at for the delegation's validity, and the list_id must match. Its
+// seq must be st.Seq and at least a.MinSeq, so a cache older than the
+// game's snapshot (a new zip over an old save folder) is not used. It does
+// not re-apply key changes or the other seq rules (st already holds them).
 func VerifyCached(e Envelope, a TrustAnchors, st TrustState) (ServerList, error) {
 	learned, revoked, err := st.parse()
 	if err != nil {
@@ -338,6 +340,12 @@ func VerifyCached(e Envelope, a TrustAnchors, st TrustState) (ServerList, error)
 	}
 	if l.ListID != a.ListID {
 		return ServerList{}, rejectf("list_id %q is not this game's %q", l.ListID, a.ListID)
+	}
+	if l.Seq != st.Seq {
+		return ServerList{}, rejectf("the cached list's seq %d is not the trust state's %d", l.Seq, st.Seq)
+	}
+	if l.Seq < a.MinSeq {
+		return ServerList{}, rejectf("seq %d is lower than the game's min_seq %d", l.Seq, a.MinSeq)
 	}
 	if err := l.Validate(); err != nil {
 		return ServerList{}, rejectf("%v", err)
