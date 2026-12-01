@@ -122,6 +122,8 @@ func TestLiveServer(t *testing.T) {
 		t.Skip("the test ports are in use (another test instance runs)")
 	}
 	t.Logf("test ports: %+v", ports)
+	minBackoff = time.Second // the crash restarts below
+	defer func() { minBackoff = MinBackoff }()
 	root := filepath.Join(t.TempDir(), "data")
 	st, err := store.Open(root)
 	if err != nil {
@@ -327,37 +329,65 @@ func TestLiveServer(t *testing.T) {
 
 	// Nakama ends on its own (killed by its pid, which this test's supervisor started): the
 	// server is marked failed, stopped and started again after the backoff.
-	minBackoff = time.Second
-	defer func() { minBackoff = MinBackoff }()
-	pidText, err := os.ReadFile(st.Path("run", id+"-nakama.pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	line, _, _ := strings.Cut(string(pidText), "\n")
-	pid, _ := strconv.Atoi(strings.TrimSpace(line))
-	proc, err := os.FindProcess(pid)
-	if err != nil || pid <= 0 {
-		t.Fatalf("nakama pid %d: %v", pid, err)
-	}
-	proc.Kill()
-	sawFailed := false
-	deadline := time.Now().Add(20 * time.Second)
-	for !sawFailed && time.Now().Before(deadline) {
-		for _, s := range sv.Status() {
-			sawFailed = sawFailed || (s.ID == id && s.Components[Nakama] != Running)
+	killNakama := func() {
+		t.Helper()
+		pidText, err := os.ReadFile(st.Path("run", id+"-nakama.pid"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		line, _, _ := strings.Cut(string(pidText), "\n")
+		pid, _ := strconv.Atoi(strings.TrimSpace(line))
+		proc, err := os.FindProcess(pid)
+		if err != nil || pid <= 0 {
+			t.Fatalf("nakama pid %d: %v", pid, err)
+		}
+		proc.Kill()
+		sawFailed := false
+		deadline := time.Now().Add(20 * time.Second)
+		for !sawFailed && time.Now().Before(deadline) {
+			for _, s := range sv.Status() {
+				sawFailed = sawFailed || (s.ID == id && s.Components[Nakama] != Running)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !sawFailed {
+			t.Error("a killed Nakama was not noticed")
+		}
+		waitRunning("after Nakama was killed", true)
 	}
-	if !sawFailed {
-		t.Error("a killed Nakama was not noticed")
-	}
-	waitRunning("after Nakama was killed", true)
+	killNakama()
+	killNakama() // a second crash soon after waits twice as long
 	if sup, _ := os.ReadFile(st.Path("logs", "supervisor.log")); !strings.Contains(string(sup), "nakama exited unexpectedly") ||
-		!strings.Contains(string(sup), "starting it again in") {
-		t.Error("the crash and the restart are not in the supervisor log")
+		!strings.Contains(string(sup), "starting it again in 1s") || !strings.Contains(string(sup), "starting it again in 2s") {
+		t.Error("the crashes and the restarts with backoff are not in the supervisor log")
 	}
 	if code, _ := httpDo(t, tlsClient, "GET", base+"/healthcheck", "", nil); code != 200 {
 		t.Errorf("healthcheck after restarts: %d", code)
+	}
+
+	// Caddy ends on its own: it is started again after the backoff.
+	if b, err := os.ReadFile(st.Path("run", "caddy.pid")); err != nil {
+		t.Error(err)
+	} else {
+		line, _, _ := strings.Cut(string(b), "\n")
+		pid, _ := strconv.Atoi(strings.TrimSpace(line))
+		if p, err := os.FindProcess(pid); err == nil && pid > 0 {
+			p.Kill()
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			time.Sleep(200 * time.Millisecond)
+			b2, _ := os.ReadFile(st.Path("run", "caddy.pid"))
+			if st, _ := sv.MachineStatus(); st[Caddy] == Running && len(b2) > 0 && !bytes.Equal(b, b2) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("Caddy was not started again")
+			}
+		}
+		if code, _ := httpDo(t, tlsClient, "GET", base+"/healthcheck", "", nil); code != 200 {
+			t.Errorf("healthcheck through the restarted Caddy: %d", code)
+		}
 	}
 
 	// A scratch server for the engine's live tests turns the guard off (runtime.env

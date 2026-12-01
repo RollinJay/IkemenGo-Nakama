@@ -349,6 +349,12 @@ func (s *Supervisor) watch(sv *server, c Component, exited <-chan struct{}) {
 		return
 	}
 	err := fmt.Errorf("%s exited unexpectedly", c)
+	s.mu.Lock()
+	ranFor := time.Since(sv.started) // read before stopLocked clears it
+	if sv.started.IsZero() {
+		ranFor = 0
+	}
+	s.mu.Unlock()
 	s.logf(sv.id, "%v; stopping the server", err)
 	s.stopLocked(sv)
 	s.setError(sv, err)
@@ -357,7 +363,7 @@ func (s *Supervisor) watch(sv *server, c Component, exited <-chan struct{}) {
 
 	s.mu.Lock()
 	want, stopping := sv.want, s.stopping
-	if time.Since(sv.started) > recoverResetTime {
+	if ranFor > recoverResetTime {
 		sv.backoff = minBackoff
 	}
 	wait := sv.backoff

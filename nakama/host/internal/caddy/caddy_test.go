@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -113,10 +114,18 @@ func TestQuote(t *testing.T) {
 	}
 }
 
+// abs makes a POSIX test path absolute on this OS (a drive letter on Windows).
+func abs(p string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(p)
+	}
+	return p
+}
+
 func TestGenerateRefuses(t *testing.T) {
 	base := func() Options {
-		return Options{HTTPSPort: 8443, HTTPPort: 8080, StorageDir: "/data/caddy/data", ACME: ACMETLSALPN,
-			Sites: []Site{{ID: "a", Host: "a.example.org", APIPort: 7350, PublicDir: "/data/public/a"}}}
+		return Options{HTTPSPort: 8443, HTTPPort: 8080, StorageDir: abs("/data/caddy/data"), ACME: ACMETLSALPN,
+			Sites: []Site{{ID: "a", Host: "a.example.org", APIPort: 7350, PublicDir: abs("/data/public/a")}}}
 	}
 	cases := []struct {
 		name string
@@ -132,7 +141,7 @@ func TestGenerateRefuses(t *testing.T) {
 		{"relative public dir", func(o *Options) { o.Sites[0].PublicDir = "public/a" }},
 		{"storage placeholder", func(o *Options) { o.StorageDir = "/data/{file./etc/passwd}" }},
 		{"same host twice", func(o *Options) {
-			o.Sites = append(o.Sites, Site{ID: "b", Host: "A.example.org", APIPort: 7360, PublicDir: "/data/public/b"})
+			o.Sites = append(o.Sites, Site{ID: "b", Host: "A.example.org", APIPort: 7360, PublicDir: abs("/data/public/b")})
 		}},
 		{"bad acme", func(o *Options) { o.ACME = "http-01" }},
 		{"bad email", func(o *Options) { o.Email = "x@y}\n" }},
@@ -207,10 +216,11 @@ func TestCertObtained(t *testing.T) {
 
 func TestEnv(t *testing.T) {
 	base := []string{"PATH=/usr/bin", "HOME=/home/someone", "XDG_DATA_HOME=/x", "DUCKDNS_TOKEN=old", "LANG=C"}
-	env := Env(base, "/data/caddy", "tok-123")
+	dir := abs("/data/caddy")
+	env := Env(base, dir, "tok-123")
 	joined := "\n" + strings.Join(env, "\n") + "\n"
-	for _, want := range []string{"\nPATH=/usr/bin\n", "\nLANG=C\n", "\nHOME=/data/caddy\n", "\nXDG_DATA_HOME=/data/caddy/xdg-data\n",
-		"\nXDG_CONFIG_HOME=/data/caddy/xdg-config\n", "\nDUCKDNS_TOKEN=tok-123\n"} {
+	for _, want := range []string{"\nPATH=/usr/bin\n", "\nLANG=C\n", "\nHOME=" + dir + "\n", "\nXDG_DATA_HOME=" + filepath.Join(dir, "xdg-data") + "\n",
+		"\nXDG_CONFIG_HOME=" + filepath.Join(dir, "xdg-config") + "\n", "\nDUCKDNS_TOKEN=tok-123\n"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("env lacks %q: %v", strings.TrimSpace(want), env)
 		}
@@ -220,7 +230,7 @@ func TestEnv(t *testing.T) {
 			t.Errorf("env keeps %q", bad)
 		}
 	}
-	if strings.Contains(strings.Join(Env(base, "/data/caddy", ""), "\n"), "DUCKDNS_TOKEN") {
+	if strings.Contains(strings.Join(Env(base, dir, ""), "\n"), "DUCKDNS_TOKEN") {
 		t.Error("a token variable without a token")
 	}
 	if args := strings.Join(Args("/data/caddy/Caddyfile"), " "); args != "run --config /data/caddy/Caddyfile --adapter caddyfile" {

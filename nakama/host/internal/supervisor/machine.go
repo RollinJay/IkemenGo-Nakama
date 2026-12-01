@@ -122,6 +122,8 @@ type caddyState struct {
 	file    []byte
 	sites   map[string]bool // public hosts in the Caddyfile
 	backoff time.Duration
+	quit    chan struct{} // closed when this Caddy is stopped on purpose
+	started time.Time
 }
 
 // caddyOptions builds the Caddyfile inputs from host.json and the servers: one site for every
@@ -211,10 +213,7 @@ func (s *Supervisor) ReloadCaddy() error {
 	for _, site := range o.Sites {
 		sites[site.Host] = true
 	}
-	cs := &caddyState{file: file, sites: sites, backoff: minBackoff}
-	if s.caddyRun != nil {
-		cs.backoff = s.caddyRun.backoff
-	}
+	cs := &caddyState{file: file, sites: sites, backoff: minBackoff, quit: make(chan struct{})}
 	s.caddyRun = cs
 	return s.startCaddyLocked(cs, exe, path, token, o.HTTPSPort)
 }
@@ -233,7 +232,7 @@ func (s *Supervisor) startCaddyLocked(cs *caddyState, exe, path, token string, p
 		s.setMachine(Caddy, Failed, err.Error())
 		return err
 	}
-	cs.p = p
+	cs.p, cs.started = p, time.Now()
 	if err := waitListening(port, 15*time.Second, p.done); err != nil {
 		p.stop(10 * time.Second)
 		s.setMachine(Caddy, Failed, err.Error())
@@ -245,25 +244,39 @@ func (s *Supervisor) startCaddyLocked(cs *caddyState, exe, path, token string, p
 	return nil
 }
 
-// watchCaddy restarts Caddy with backoff when it exits on its own.
+// watchCaddy restarts Caddy with backoff (5 s doubling to 5 min; back to 5 s after it ran for
+// 10 min) when it exits on its own, until it is stopped on purpose.
 func (s *Supervisor) watchCaddy(cs *caddyState, exe, path, token string, port int) {
 	<-cs.p.done
 	if cs.p.wasExpected() {
 		return
 	}
-	s.setMachine(Caddy, Failed, fmt.Sprintf("caddy exited: %v", cs.p.err))
-	s.logf("", "caddy exited: %v (again in %s)", cs.p.err, cs.backoff)
-	time.Sleep(cs.backoff)
-	cs.backoff = nextBackoff(cs.backoff)
-	s.caddyMu.Lock()
-	defer s.caddyMu.Unlock()
-	s.mu.Lock()
-	stopping := s.stopping
-	s.mu.Unlock()
-	if s.caddyRun != cs || stopping {
-		return
+	if time.Since(cs.started) > recoverResetTime {
+		cs.backoff = minBackoff
 	}
-	if err := s.startCaddyLocked(cs, exe, path, token, port); err != nil {
+	s.setMachine(Caddy, Failed, fmt.Sprintf("caddy exited: %v", cs.p.err))
+	s.logf("", "caddy exited: %v", cs.p.err)
+	for {
+		s.logf("", "caddy: starting it again in %s", cs.backoff)
+		select {
+		case <-time.After(cs.backoff):
+		case <-cs.quit:
+			return
+		}
+		cs.backoff = nextBackoff(cs.backoff)
+		s.caddyMu.Lock()
+		s.mu.Lock()
+		stopping := s.stopping
+		s.mu.Unlock()
+		if s.caddyRun != cs || stopping {
+			s.caddyMu.Unlock()
+			return
+		}
+		err := s.startCaddyLocked(cs, exe, path, token, port) // on success it watches the new process
+		s.caddyMu.Unlock()
+		if err == nil {
+			return
+		}
 		s.logf("", "caddy: %v", err)
 	}
 }
@@ -275,9 +288,12 @@ func (s *Supervisor) stopCaddy() {
 }
 
 func (s *Supervisor) stopCaddyLocked() {
-	if cs := s.caddyRun; cs != nil && cs.p != nil {
-		cs.p.stop(10 * time.Second)
-		<-cs.p.done
+	if cs := s.caddyRun; cs != nil {
+		close(cs.quit)
+		if cs.p != nil {
+			cs.p.stop(10 * time.Second)
+			<-cs.p.done
+		}
 	}
 	s.caddyRun = nil
 	s.setMachine(Caddy, Stopped, "")
