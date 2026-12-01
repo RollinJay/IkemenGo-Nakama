@@ -152,7 +152,7 @@ func MirrorOnce(ctx context.Context, st *store.Store, serverID string, sv Restar
 	if err != nil {
 		return res, err
 	}
-	now := time.Now()
+	now := timeNow()
 	m.LastTry = now.UTC().Truncate(time.Second)
 
 	// Candidate URLs: the creator's, then the mirrors the current list names (not our own).
@@ -474,3 +474,6 @@ func ApplyPending(ctx context.Context, st *store.Store, serverID string, sv Rest
 	}
 	return nil
 }
+
+// timeNow is the mirror's clock (a variable so tests can replay dated scenarios).
+var timeNow = time.Now
