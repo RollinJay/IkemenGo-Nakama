@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/safehttp"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
@@ -74,6 +75,13 @@ func PublishModules(st *store.Store, id, modulesDir string) (hostproto.ModulesRe
 	sum, digest, err := BuildModulesBundle(modulesDir, filepath.Join(PublicDir(st, id), "modules"))
 	if err != nil {
 		return hostproto.ModulesRef{}, err
+	}
+	// Volunteers fetch the bundle through safehttp, whose answers are capped: a bigger bundle
+	// would pass every check here and then fail on every volunteer's machine.
+	if fi, err := os.Stat(filepath.Join(PublicDir(st, id), "modules", sum+".tar.gz")); err != nil {
+		return hostproto.ModulesRef{}, fmt.Errorf("publicinfo: %w", err)
+	} else if fi.Size() > safehttp.DefaultMaxBody {
+		return hostproto.ModulesRef{}, fmt.Errorf("%w: the bundle is %d bytes; volunteers can download at most %d", ErrBadBundle, fi.Size(), safehttp.DefaultMaxBody)
 	}
 	if cfg.Role == store.RoleCreatorExternal && cfg.ExportDir != "" {
 		if _, _, err := BuildModulesBundle(modulesDir, filepath.Join(cfg.ExportDir, "modules")); err != nil {

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -273,5 +274,26 @@ func TestKnownSecrets(t *testing.T) {
 		if !found {
 			t.Fatalf("a secret is missing from KnownSecrets")
 		}
+	}
+}
+
+// TestPublishModulesTooBig: a bundle larger than volunteers' capped downloads is refused when
+// the creator builds it, not on every volunteer's machine later.
+func TestPublishModulesTooBig(t *testing.T) {
+	st := openStore(t)
+	cfg := store.ServerConfig{ID: "demo-main", Role: store.RoleCreator, Title: "Demo Online", Region: "eu", RegionLabel: "Europe",
+		PublicHost: "creator.ikemen.test", PublicPort: 443, ServerKey: "0123456789abcdef01234567", ModulesSource: "embedded"}
+	if err := st.SaveServer(cfg); err != nil {
+		t.Fatal(err)
+	}
+	mods := st.Path("servers", cfg.ID, "modules")
+	// 3 MiB of incompressible text (hex of random bytes) stays under the 4 MiB module limit.
+	noise := make([]byte, 3<<19)
+	if _, err := rand.Read(noise); err != nil {
+		t.Fatal(err)
+	}
+	writeModules(t, mods, map[string]string{"main.lua": "-- " + hex.EncodeToString(noise) + "\nreturn 1\n"})
+	if _, err := PublishModules(st, cfg.ID, mods); !errors.Is(err, ErrBadBundle) {
+		t.Fatalf("a bundle volunteers cannot download was published: %v", err)
 	}
 }
