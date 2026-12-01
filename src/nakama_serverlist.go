@@ -1,0 +1,1353 @@
+package main
+
+// The game's signed server list (nakama/hostproto, spec §2.3): a game's
+// data/online/servers.json may hold a "directory" with the creator's keys,
+// the list's URLs and a signed snapshot of the list. The game then offers
+// the creator's regional servers beside the shipped profiles: it checks
+// every list it downloads with hostproto.VerifyList, keeps the last one in
+// save/online_servers_cache.json, pings the servers (only once the player
+// agreed to), picks the nearest and remembers the player's choice in
+// save/online_server_choice.json. A file without a directory works as it
+// always did: the shipped profiles only, and no network request.
+//
+// Players sign in on a listed server with a device id derived for its host
+// and port (nakamaDeviceIDFor), never with the install's own id, unless the
+// entry is one of the shipped install-scoped servers.
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
+)
+
+const (
+	serverListCachePath   = "save/online_servers_cache.json"
+	serverListRevokedPath = "save/online_servers_revoked.json"
+	serverChoicePath      = "save/online_server_choice.json"
+
+	// List downloads: at most serverListParallel at once, each within
+	// serverListTimeout and serverListMaxBytes, no redirects.
+	serverListParallel = 3
+	serverListMaxBytes = 256 << 10
+	// A refresh downloads the list at most once per serverListInterval
+	// unless forced.
+	serverListInterval = 30 * time.Minute
+	// After expires_at a list is shown as not updated; after this much
+	// more its own entries are hidden and only the shipped servers stay.
+	serverListHideAfter = 30 * 24 * time.Hour
+
+	// Pings: a warm-up GET of /healthcheck, then serverPingTimed timed
+	// GETs (the result is the fastest), each within serverPingTimeout; at
+	// most serverPingParallel servers at once and serverPingDeadline for
+	// all of them.
+	serverPingTimed    = 3
+	serverPingParallel = 8
+
+	// An automatic choice that never signed in is kept this long.
+	serverChoiceKeep = 7 * 24 * time.Hour
+	// A server this many ms faster than the chosen one, in serverBetterRuns
+	// refreshes in a row, is shown as a closer server.
+	serverBetterMs   = 40
+	serverBetterRuns = 3
+
+	serverSourceShipped = "shipped"
+	serverSourceList    = "list"
+)
+
+// The time limits (variables so that tests can shorten them).
+var (
+	serverListTimeout  = 6 * time.Second
+	serverPingTimeout  = 3 * time.Second
+	serverPingDeadline = 6 * time.Second
+)
+
+// errServerListRedirect refuses redirects: a list or a ping goes only
+// where the directory or the list says.
+var errServerListRedirect = errors.New("redirects are not followed")
+
+// nakamaTestNetwork maps host names to local addresses and trusts a test
+// CA. It is set only in builds with -tags nakamatest, from
+// IKEMEN_NAKAMA_TEST_RESOLVE and IKEMEN_NAKAMA_TEST_CA
+// (nakama_serverlist_nakamatest.go); release builds never have it.
+type nakamaTestNetwork struct {
+	// resolve maps "host:port" or "host" (lower case) to "ip:port".
+	resolve map[string]string
+	roots   *x509.CertPool
+}
+
+var nakamaTestNet *nakamaTestNetwork
+
+// dialContext dials addr, or the address resolve maps it to.
+func (t *nakamaTestNetwork) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil {
+		host = strings.ToLower(host)
+		if to, ok := t.resolve[host+":"+port]; ok {
+			addr = to
+		} else if to, ok := t.resolve[host]; ok {
+			addr = to
+		}
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
+// dialTLS is the Nakama socket's dial in a test build: through
+// dialContext, with TLS against the test CA when useTLS.
+func (t *nakamaTestNetwork) dialTLS(ctx context.Context, addr, serverName string, useTLS bool) (net.Conn, error) {
+	conn, err := t.dialContext(ctx, "tcp", addr)
+	if err != nil || !useTLS {
+		return conn, err
+	}
+	tc := tls.Client(conn, &tls.Config{ServerName: serverName, RootCAs: t.roots, MinVersion: tls.VersionTLS12})
+	if err := tc.HandshakeContext(ctx); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return tc, nil
+}
+
+// serverListCache is save/online_servers_cache.json (§3.9): the last list
+// accepted and the trust state VerifyList returned with it.
+type serverListCache struct {
+	V         int                  `json:"v"`
+	ListID    string               `json:"list_id"`
+	FetchedAt time.Time            `json:"fetched_at"`
+	Source    string               `json:"source"`
+	Envelope  *hostproto.Envelope  `json:"envelope"`
+	Trust     hostproto.TrustState `json:"trust"`
+}
+
+// serverListRevoked is save/online_servers_revoked.json: the revoked keys
+// of a list, kept apart so that a cache discarded for a parse error cannot
+// bring a revoked key back.
+type serverListRevoked struct {
+	V       int      `json:"v"`
+	ListID  string   `json:"list_id"`
+	Revoked []string `json:"revoked"`
+}
+
+// serverChoice is save/online_server_choice.json (§3.9).
+type serverChoice struct {
+	V    int    `json:"v"`
+	Mode string `json:"mode"` // "auto" or "manual"
+	// AutoAllowed is the answer to the first-run notice: nil until asked.
+	AutoAllowed *bool          `json:"auto_allowed,omitempty"`
+	ServerID    string         `json:"server_id"`
+	PickedAt    time.Time      `json:"picked_at,omitzero"`
+	ListSeq     int64          `json:"list_seq"`
+	LoggedIn    bool           `json:"logged_in"`
+	PingsMs     map[string]int `json:"pings_ms,omitempty"`
+	Better      struct {
+		ID    string `json:"id"`
+		Count int    `json:"count"`
+	} `json:"better"`
+}
+
+const (
+	serverModeAuto   = "auto"
+	serverModeManual = "manual"
+)
+
+// serverCandidate is a server the player may play on: a shipped profile of
+// the game's build, or an active entry of the signed list.
+type serverCandidate struct {
+	Profile     NakamaServerProfile
+	RegionLabel string
+	Operator    string
+	Source      string // serverSourceShipped or serverSourceList
+}
+
+// serverDirectory is the client side of a game's server list: the shipped
+// profiles, the directory and the list accepted last, the pings and the
+// player's choice. serverDirectoryFor returns the one of the profiles file
+// in use. Its methods are safe for concurrent use: refreshes and pings run
+// in their own goroutines.
+type serverDirectory struct {
+	path    string // resolved profiles file
+	raw     []byte // its contents, to notice a change
+	saveDir string // the game's save/ folder
+
+	// now, netw and notify are fixed after creation (tests set them).
+	now    func() time.Time
+	netw   serverNetwork
+	notify func() // after the state changed (the "servers" event)
+
+	mu       sync.Mutex
+	profiles *NakamaServerProfiles
+	dir      *hostproto.Directory // nil: no directory, or an invalid one
+	anchors  hostproto.TrustAnchors
+	trust    hostproto.TrustState
+	list     *hostproto.ServerList // the list in use, nil when none
+	source   string                // where it came from ("snapshot", a URL, "cache")
+	fetched  time.Time             // the last download attempt
+	choice   serverChoice
+	hasFile  bool // the choice file exists (or was written)
+	pings    map[string]int
+	busy     bool // a refresh is running (startRefresh)
+	wantPing bool // a refresh asked for pings while another one ran
+	fetching bool // the refresh downloads the list
+	pinging  bool // the refresh pings the servers (not for a pick)
+	picking  bool // an automatic pick is running (serverReady is false)
+	ran      bool // a refresh or a pick has ended: the state is "ready"
+	notice   string
+	noticeID int
+	names    map[string]string // id -> name of every server seen, for notices
+}
+
+// serverNetwork is how the directory reaches servers: the dialer and the
+// trusted CAs (nil: the system's). Tests and nakamatest builds replace
+// them.
+type serverNetwork struct {
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
+	roots *x509.CertPool
+}
+
+var (
+	serverDirMu sync.Mutex
+	serverDir   *serverDirectory
+	// serverDirNotify is called when a directory's state changes; the Lua
+	// API sets it to emit the "servers" event.
+	serverDirNotify func()
+)
+
+// serverDirectoryFor returns the server directory of a profiles file
+// (data/online/servers.json or -nakama-config), loading it again when the
+// file changed. The file is read on every call, as the profiles always
+// were on every nakama.connect().
+func serverDirectoryFor(profilesPath string) (*serverDirectory, error) {
+	resolved := resolveNakamaProfilePath(profilesPath)
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("read Nakama server profiles %q: %w", resolved, err)
+	}
+	serverDirMu.Lock()
+	defer serverDirMu.Unlock()
+	if serverDir != nil && serverDir.path == resolved && bytes.Equal(serverDir.raw, data) {
+		return serverDir, nil
+	}
+	profiles, err := parseNakamaServerProfiles(resolved, data)
+	if err != nil {
+		return nil, err
+	}
+	netw := serverNetwork{}
+	if nakamaTestNet != nil {
+		netw = serverNetwork{dial: nakamaTestNet.dialContext, roots: nakamaTestNet.roots}
+	}
+	serverDir = newServerDirectory(resolved, data, profiles, filepath.Join(sys.baseDir, "save"), time.Now, netw, func() {
+		if serverDirNotify != nil {
+			serverDirNotify()
+		}
+	})
+	return serverDir, nil
+}
+
+// currentServerDirectory is the directory last loaded, or nil.
+func currentServerDirectory() *serverDirectory {
+	serverDirMu.Lock()
+	defer serverDirMu.Unlock()
+	return serverDir
+}
+
+// newServerDirectory sets up the directory of profiles (§2.3 Load): the
+// anchors from its directory, then the cached list checked again with
+// hostproto.VerifyCached, or else the directory's snapshot verified like a
+// download; and the player's choice. Nothing here uses the network.
+func newServerDirectory(path string, raw []byte, profiles *NakamaServerProfiles, saveDir string, now func() time.Time, netw serverNetwork, notify func()) *serverDirectory {
+	d := &serverDirectory{
+		path: path, raw: raw, saveDir: saveDir, now: now, netw: netw, notify: notify,
+		profiles: profiles, pings: map[string]int{}, names: map[string]string{},
+	}
+	for _, p := range profiles.Servers {
+		d.names[p.ID] = p.Name
+	}
+	d.loadChoice()
+	if profiles.Directory == nil {
+		return d
+	}
+	anchors, err := profiles.Directory.Anchors()
+	if err != nil {
+		log.Printf("Server list: the directory of %s is not usable: %v", path, err)
+		return d
+	}
+	d.dir = profiles.Directory
+	d.anchors = anchors
+	revoked := d.loadRevoked()
+	cache, cacheErr := d.loadCache()
+	switch {
+	case cacheErr == nil && cache.Envelope != nil:
+		st := cache.Trust
+		st.LearnedRoots = validKeys(st.LearnedRoots)
+		st.Revoked = unionStrings(validKeys(st.Revoked), revoked)
+		l, err := hostproto.VerifyCached(*cache.Envelope, anchors, st)
+		if err == nil {
+			d.setList(&l, st, "cache")
+			break
+		}
+		log.Printf("Server list: the cached list is not used: %v", err)
+		// The snapshot then, from the cached state (a newer zip over an
+		// older save folder), else from its key changes alone: a revoked
+		// key is never trusted again. With neither, the cached state stays.
+		switch {
+		case d.useSnapshot(st):
+		case d.useSnapshot(hostproto.TrustState{LearnedRoots: st.LearnedRoots, Revoked: st.Revoked}):
+			// The snapshot is older than the list the damaged cache held:
+			// it is shown, but no list older than that one is taken again
+			// (unless its seq cannot be a real one: at most 2 days ahead,
+			// §3.1). Seq one below with no payload hash accepts that list,
+			// whose hash may be what was damaged, and any newer one.
+			if st.Seq > d.trust.Seq+1 && st.Seq <= d.now().Unix()+2*86400 {
+				d.trust.Seq, d.trust.PayloadHash, d.trust.Signer = st.Seq-1, "", st.Signer
+			}
+		default:
+			d.trust = st
+		}
+	default:
+		if cacheErr != nil && !errors.Is(cacheErr, os.ErrNotExist) {
+			log.Printf("Server list: the cache is not used: %v", cacheErr)
+		}
+		st := hostproto.TrustState{Revoked: revoked}
+		if !d.useSnapshot(st) {
+			d.trust = st
+		}
+	}
+	return d
+}
+
+// useSnapshot takes the directory's snapshot as the list in use when
+// VerifyList accepts it from st, and tells whether it did.
+func (d *serverDirectory) useSnapshot(st hostproto.TrustState) bool {
+	if d.dir.Snapshot == nil {
+		return false
+	}
+	l, nst, err := hostproto.VerifyList(*d.dir.Snapshot, d.anchors, st, d.now())
+	if err != nil {
+		log.Printf("Server list: the snapshot in %s is not used: %v", d.path, err)
+		return false
+	}
+	d.setList(&l, nst, "snapshot")
+	return true
+}
+
+// setList makes l (accepted with st) the list in use. d.mu is held, or d
+// is not shared yet.
+func (d *serverDirectory) setList(l *hostproto.ServerList, st hostproto.TrustState, source string) {
+	d.list = l
+	d.trust = st
+	d.source = source
+	for _, s := range l.Servers {
+		d.names[s.ID] = s.Name
+	}
+}
+
+func unionStrings(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, s := range b {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
+
+// validKeys drops the entries of a key list from a save file that are not
+// public keys, so a damaged file cannot make every list fail to verify.
+func validKeys(keys []string) []string {
+	out := []string{}
+	for _, k := range keys {
+		if _, err := hostproto.ParsePublicKey(k); err == nil && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (d *serverDirectory) file(rel string) string {
+	return filepath.Join(d.saveDir, filepath.Base(rel))
+}
+
+func (d *serverDirectory) loadCache() (serverListCache, error) {
+	var c serverListCache
+	data, err := os.ReadFile(d.file(serverListCachePath))
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return c, fmt.Errorf("parse %s: %w", serverListCachePath, err)
+	}
+	if c.V != 1 {
+		return c, fmt.Errorf("%s: version %d", serverListCachePath, c.V)
+	}
+	if c.ListID != d.anchors.ListID {
+		return c, fmt.Errorf("%s is of list %q, not %q: %w", serverListCachePath, c.ListID, d.anchors.ListID, os.ErrNotExist)
+	}
+	return c, nil
+}
+
+// loadRevoked reads the revoked keys kept for this list, even from a cache
+// that no longer parses.
+func (d *serverDirectory) loadRevoked() []string {
+	var out []string
+	var r serverListRevoked
+	if data, err := os.ReadFile(d.file(serverListRevokedPath)); err == nil && json.Unmarshal(data, &r) == nil && r.ListID == d.anchors.ListID {
+		out = unionStrings(out, validKeys(r.Revoked))
+	}
+	// A cache whose envelope is broken may still hold its trust state.
+	var partial struct {
+		ListID string `json:"list_id"`
+		Trust  struct {
+			Revoked []string `json:"revoked"`
+		} `json:"trust"`
+	}
+	if data, err := os.ReadFile(d.file(serverListCachePath)); err == nil && json.Unmarshal(data, &partial) == nil && partial.ListID == d.anchors.ListID {
+		out = unionStrings(out, validKeys(partial.Trust.Revoked))
+	}
+	return out
+}
+
+func (d *serverDirectory) loadChoice() {
+	data, err := os.ReadFile(d.file(serverChoicePath))
+	if err != nil {
+		// A player who signed in before this game had a server list has an
+		// account on the shipped default: keep them there (sticky), as if
+		// they had signed in on a choice, rather than move them to a new
+		// account on a nearer server. Kept in memory until a choice is saved.
+		if d.profiles.Directory != nil {
+			if id, err := os.ReadFile(d.file("save/nakama_device_id")); err == nil && len(strings.TrimSpace(string(id))) >= 10 {
+				d.choice = serverChoice{V: 1, Mode: serverModeAuto, ServerID: d.shippedDefault().ID, LoggedIn: true}
+			}
+		}
+		return
+	}
+	var c serverChoice
+	if err := json.Unmarshal(data, &c); err != nil || c.V != 1 {
+		log.Printf("Server list: %s is not used: %v", serverChoicePath, err)
+		return
+	}
+	d.choice = c
+	d.hasFile = true
+	for id, ms := range c.PingsMs {
+		d.pings[id] = ms
+	}
+}
+
+// writeJSON writes v to the save file rel through a temporary file.
+func (d *serverDirectory) writeJSON(rel string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := d.file(rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// saveChoiceLocked writes the choice file. d.mu is held.
+func (d *serverDirectory) saveChoiceLocked() {
+	d.choice.V = 1
+	if d.choice.Mode == "" {
+		d.choice.Mode = serverModeAuto
+	}
+	if err := d.writeJSON(serverChoicePath, d.choice); err != nil {
+		log.Printf("Server list: cannot save the server choice: %v", err)
+		return
+	}
+	d.hasFile = true
+}
+
+func (d *serverDirectory) changed() {
+	if d.notify != nil {
+		d.notify()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Candidates and the choice
+
+// shippedDefault is the shipped default profile.
+func (d *serverDirectory) shippedDefault() NakamaServerProfile {
+	p, _ := d.profiles.Find("")
+	return p
+}
+
+// listUsableLocked tells whether the list's entries may be offered: there
+// is a list, the directory is not disabled, the list is of this game and
+// build, and not more than serverListHideAfter past its expiry.
+func (d *serverDirectory) listUsableLocked() (hostproto.GameSettings, bool) {
+	if d.list == nil || d.disabledLocked() {
+		return hostproto.GameSettings{}, false
+	}
+	gs, err := d.list.GameSettings()
+	if err != nil {
+		return gs, false
+	}
+	def := d.shippedDefault()
+	if gs.Game != def.Game || gs.Build != def.Build {
+		return gs, false
+	}
+	if d.now().After(d.list.ExpiresAt.Add(serverListHideAfter)) {
+		return gs, false
+	}
+	return gs, true
+}
+
+// disabledLocked tells whether every key the directory trusted is revoked.
+func (d *serverDirectory) disabledLocked() bool {
+	return d.dir != nil && d.anchors.Disabled(d.trust)
+}
+
+// entryScope is a list entry's device id scope: "install" only when its
+// host and port are those of a shipped install-scoped profile, so a list
+// can never send the install's id to a new host, whatever id it uses.
+func (d *serverDirectory) entryScope(host string, port int) string {
+	for _, p := range d.profiles.Servers {
+		if p.DeviceIDScope != "" && p.DeviceIDScope != hostproto.DeviceIDScopeInstall {
+			continue
+		}
+		pp := p.Port
+		if pp == 0 {
+			pp = 7350
+		}
+		if strings.EqualFold(strings.TrimSpace(p.Host), host) && pp == port {
+			return hostproto.DeviceIDScopeInstall
+		}
+	}
+	return hostproto.DeviceIDScopeServer
+}
+
+// candidatesLocked are the servers the player may play on (§2.3
+// Candidates): the shipped profiles of the default's game and build, then
+// the list's active entries when the list is usable; a list entry replaces
+// a shipped profile of the same id.
+func (d *serverDirectory) candidatesLocked() []serverCandidate {
+	def := d.shippedDefault()
+	var out []serverCandidate
+	index := map[string]int{}
+	add := func(c serverCandidate) {
+		if i, ok := index[c.Profile.ID]; ok {
+			out[i] = c
+			return
+		}
+		index[c.Profile.ID] = len(out)
+		out = append(out, c)
+	}
+	for _, p := range d.profiles.Servers {
+		if p.ID == def.ID || (p.Game == def.Game && p.Build == def.Build) {
+			add(serverCandidate{Profile: p, Source: serverSourceShipped})
+		}
+	}
+	gs, ok := d.listUsableLocked()
+	if !ok {
+		return out
+	}
+	for _, s := range d.list.Servers {
+		if s.Status != hostproto.StatusActive {
+			continue
+		}
+		add(serverCandidate{
+			Profile: NakamaServerProfile{
+				ID: s.ID, Name: s.Name, Host: s.Host, Port: s.Port, ServerKey: s.ServerKey, SSL: s.SSL,
+				Status: true, Game: gs.Game, Build: gs.Build, Region: s.Region,
+				STUNServers:   slices.Clone(gs.StunServers),
+				DeviceIDScope: d.entryScope(s.Host, s.Port),
+			},
+			RegionLabel: s.RegionLabel,
+			Operator:    s.Operator,
+			Source:      serverSourceList,
+		})
+	}
+	return out
+}
+
+func findCandidate(cands []serverCandidate, id string) (serverCandidate, bool) {
+	for _, c := range cands {
+		if c.Profile.ID == id {
+			return c, true
+		}
+	}
+	return serverCandidate{}, false
+}
+
+// flagServer is the -nakama-server flag's profile id, or "".
+func flagServer() string {
+	return strings.TrimSpace(sys.cmdFlags["-nakama-server"])
+}
+
+// autoAvailableLocked tells whether an automatic pick can run: a usable
+// directory, two servers or more, and no -nakama-server.
+func (d *serverDirectory) autoAvailableLocked(cands []serverCandidate) bool {
+	return d.dir != nil && !d.disabledLocked() && len(cands) >= 2 && flagServer() == ""
+}
+
+func (d *serverDirectory) autoAllowedLocked() bool {
+	return d.choice.AutoAllowed != nil && *d.choice.AutoAllowed
+}
+
+// resolveLocked applies the choice rules (§2.3 Choice) except the flag:
+// the candidate to use, and whether an automatic pick should run first. A
+// manual choice whose server is still a candidate; an automatic one that
+// signed in (sticky) or is less than serverChoiceKeep old, whose server is
+// still a candidate; else a new pick when one is available and allowed;
+// else the shipped default.
+func (d *serverDirectory) resolveLocked(cands []serverCandidate) (serverCandidate, bool) {
+	cand, due := d.resolveDueLocked(cands)
+	return cand, due && d.autoAllowedLocked()
+}
+
+// resolveDueLocked is resolveLocked, with whether a pick is due whatever
+// the player answered (or not yet) about the automatic choice.
+func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandidate, bool) {
+	c := d.choice
+	if c.ServerID != "" {
+		if cand, ok := findCandidate(cands, c.ServerID); ok {
+			switch {
+			case c.Mode == serverModeManual, c.LoggedIn, d.now().Sub(c.PickedAt) < serverChoiceKeep:
+				return cand, false
+			}
+		}
+	}
+	def := d.shippedDefault()
+	cand, ok := findCandidate(cands, def.ID)
+	if !ok {
+		cand = serverCandidate{Profile: def, Source: serverSourceShipped}
+	}
+	return cand, d.autoAvailableLocked(cands)
+}
+
+// lookup finds a server by id for -nakama-server and nakama.connect's
+// server_id: a candidate (a list entry with its computed scope), else any
+// shipped profile.
+func (d *serverDirectory) lookup(id string) (NakamaServerProfile, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c, ok := findCandidate(d.candidatesLocked(), id); ok {
+		return c.Profile, true
+	}
+	return d.profiles.Find(id)
+}
+
+// chosen is the profile nakama.connect() uses: -nakama-server's, else the
+// choice (resolveLocked). It never waits for a pick: until one ran, it is
+// the shipped default.
+func (d *serverDirectory) chosen() (NakamaServerProfile, error) {
+	if id := flagServer(); id != "" {
+		p, ok := d.lookup(id)
+		if !ok {
+			return NakamaServerProfile{}, fmt.Errorf("Nakama server profile %q not found", id)
+		}
+		return p, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c, _ := d.resolveLocked(d.candidatesLocked())
+	if c.Profile.ID == "" {
+		return NakamaServerProfile{}, fmt.Errorf("Nakama server profile %q not found", "")
+	}
+	return c.Profile, nil
+}
+
+// ---------------------------------------------------------------------------
+// Refresh: download and verify the list
+
+// httpClient is a client for the list or the pings: no redirects, the
+// directory's network, timeout per request.
+func (d *serverDirectory) httpClient(timeout time.Duration, keepAlive bool) *http.Client {
+	dial := d.netw.dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: timeout}).DialContext
+	}
+	tr := &http.Transport{
+		DialContext:           dial,
+		TLSClientConfig:       &tls.Config{RootCAs: d.netw.roots, MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		DisableKeepAlives:     !keepAlive,
+		MaxIdleConnsPerHost:   1,
+	}
+	return &http.Client{
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errServerListRedirect },
+	}
+}
+
+// fetchList downloads one list envelope.
+func (d *serverDirectory) fetchList(ctx context.Context, client *http.Client, rawURL string) (hostproto.Envelope, error) {
+	if !strings.HasPrefix(rawURL, "https://") {
+		return hostproto.Envelope{}, fmt.Errorf("%s: not an https URL", rawURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return hostproto.Envelope{}, err
+	}
+	req.Header.Set("User-Agent", "IKEMEN-GO/"+Version)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return hostproto.Envelope{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return hostproto.Envelope{}, fmt.Errorf("%s: HTTP %d", rawURL, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, serverListMaxBytes+1))
+	if err != nil {
+		return hostproto.Envelope{}, err
+	}
+	if len(body) > serverListMaxBytes {
+		return hostproto.Envelope{}, fmt.Errorf("%s: more than %d bytes", rawURL, serverListMaxBytes)
+	}
+	return hostproto.UnmarshalEnvelope(body)
+}
+
+// fetchedList is one downloaded envelope and where it came from.
+type fetchedList struct {
+	url string
+	env hostproto.Envelope
+	seq int64
+}
+
+// fetchAll downloads urls, serverListParallel at a time; the ones that
+// failed are logged and left out.
+func (d *serverDirectory) fetchAll(ctx context.Context, urls []string) []fetchedList {
+	client := d.httpClient(serverListTimeout, false)
+	defer client.CloseIdleConnections()
+	sem := make(chan struct{}, serverListParallel)
+	out := make([]*fetchedList, len(urls))
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			env, err := d.fetchList(ctx, client, u)
+			if err != nil {
+				log.Printf("Server list: %v", err)
+				return
+			}
+			f := &fetchedList{url: u, env: env}
+			if payload, err := env.PayloadBytes(); err == nil {
+				var head struct {
+					Seq int64 `json:"seq"`
+				}
+				if json.Unmarshal(payload, &head) == nil {
+					f.seq = head.Seq
+				}
+			}
+			out[i] = f
+		}()
+	}
+	wg.Wait()
+	var res []fetchedList
+	for _, f := range out {
+		if f != nil {
+			res = append(res, *f)
+		}
+	}
+	return res
+}
+
+// applyFetched runs VerifyList over lists in seq order (a recovery reset,
+// which may have a lower seq, is seen before the lists after it), each from
+// the state the one before left; the last accepted list wins. Returns
+// whether a new list was accepted, and whether any list verified (the
+// same list again included). d.mu is held.
+func (d *serverDirectory) applyFetchedLocked(lists []fetchedList) (accepted, verified bool) {
+	sort.SliceStable(lists, func(i, j int) bool { return lists[i].seq < lists[j].seq })
+	for _, f := range lists {
+		l, st, err := hostproto.VerifyList(f.env, d.anchors, d.trust, d.now())
+		if err != nil {
+			log.Printf("Server list from %s refused: %v", f.url, err)
+			continue
+		}
+		verified = true
+		if st.PayloadHash == d.trust.PayloadHash && d.list != nil && d.source != "snapshot" {
+			// The same list again.
+			d.trust = st
+			continue
+		}
+		d.setList(&l, st, f.url)
+		accepted = true
+		env := f.env
+		cache := serverListCache{V: 1, ListID: d.anchors.ListID, FetchedAt: d.now().UTC(), Source: f.url, Envelope: &env, Trust: st}
+		if err := d.writeJSON(serverListCachePath, cache); err != nil {
+			log.Printf("Server list: cannot save the cache: %v", err)
+		}
+		if err := d.writeJSON(serverListRevokedPath, serverListRevoked{V: 1, ListID: d.anchors.ListID, Revoked: st.Revoked}); err != nil {
+			log.Printf("Server list: cannot save the revoked keys: %v", err)
+		}
+		log.Printf("Server list: seq %d from %s (%d servers)", l.Seq, f.url, len(l.Servers))
+	}
+	return accepted, verified
+}
+
+// refreshList downloads the list (§2.3 Refresh): directory.urls first,
+// then the current list's mirrors, when the player allowed contacting the
+// listed servers or no directory URL gave a list that verifies. At most once per
+// serverListInterval unless force. Returns whether a new list was
+// accepted.
+func (d *serverDirectory) refreshList(ctx context.Context, force bool) bool {
+	d.mu.Lock()
+	if d.dir == nil || d.disabledLocked() || (!force && !d.fetched.IsZero() && d.now().Sub(d.fetched) < serverListInterval) {
+		d.mu.Unlock()
+		return false
+	}
+	d.fetched = d.now()
+	urls := slices.Clone(d.dir.URLs)
+	d.mu.Unlock()
+
+	primary := d.fetchAll(ctx, urls)
+	d.mu.Lock()
+	ok, verified := d.applyFetchedLocked(primary)
+	var mirrors []string
+	if d.list != nil && (d.autoAllowedLocked() || !verified) {
+		for _, m := range d.list.Mirrors {
+			if !slices.Contains(urls, m) {
+				mirrors = append(mirrors, m)
+			}
+		}
+	}
+	d.mu.Unlock()
+	if len(mirrors) == 0 {
+		return ok
+	}
+	more := d.fetchAll(ctx, mirrors)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fromMirrors, _ := d.applyFetchedLocked(more)
+	return fromMirrors || ok
+}
+
+// ---------------------------------------------------------------------------
+// Pings and the automatic pick
+
+// pingOne is a server's ping in ms: a warm-up GET of /healthcheck (not
+// counted; when it fails the result is -1), then serverPingTimed timed
+// GETs on the same connection, the fastest.
+func (d *serverDirectory) pingOne(ctx context.Context, p NakamaServerProfile) int {
+	client := d.httpClient(serverPingTimeout, true)
+	defer client.CloseIdleConnections()
+	port := p.Port
+	if port == 0 {
+		port = 7350
+	}
+	scheme := "http"
+	if p.SSL {
+		scheme = "https"
+	}
+	u := scheme + "://" + net.JoinHostPort(p.Host, strconv.Itoa(port)) + "/healthcheck"
+	get := func() bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return false
+		}
+		req.Header.Set("User-Agent", "IKEMEN-GO/"+Version)
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		return resp.StatusCode >= 200 && resp.StatusCode < 300
+	}
+	if !get() {
+		return -1
+	}
+	best := -1
+	for i := 0; i < serverPingTimed; i++ {
+		start := time.Now()
+		if !get() {
+			continue
+		}
+		ms := int(time.Since(start).Milliseconds())
+		if best < 0 || ms < best {
+			best = ms
+		}
+	}
+	return best
+}
+
+// pingAll pings cands, serverPingParallel at a time, within
+// serverPingDeadline: a server without a result by then counts as -1.
+func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) map[string]int {
+	ctx, cancel := context.WithTimeout(ctx, serverPingDeadline)
+	defer cancel()
+	type result struct {
+		id string
+		ms int
+	}
+	results := make(chan result, len(cands))
+	sem := make(chan struct{}, serverPingParallel)
+	for _, c := range cands {
+		go func() {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results <- result{c.Profile.ID, -1}
+				return
+			}
+			defer func() { <-sem }()
+			results <- result{c.Profile.ID, d.pingOne(ctx, c.Profile)}
+		}()
+	}
+	out := make(map[string]int, len(cands))
+	for _, c := range cands {
+		out[c.Profile.ID] = -1
+	}
+	for range cands {
+		select {
+		case r := <-results:
+			out[r.id] = r.ms
+		case <-ctx.Done():
+			return out
+		}
+	}
+	return out
+}
+
+// pickLocked chooses the candidate with the lowest ping ≥ 0; a tie or no
+// answer at all is the shipped default. It saves the choice. d.mu is held.
+func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]int) {
+	prev := d.choice
+	best, bestMs, tie := "", -1, false
+	for _, c := range cands {
+		ms, ok := pings[c.Profile.ID]
+		if !ok || ms < 0 {
+			continue
+		}
+		switch {
+		case bestMs < 0 || ms < bestMs:
+			best, bestMs, tie = c.Profile.ID, ms, false
+		case ms == bestMs:
+			tie = true
+		}
+	}
+	if best == "" || tie {
+		best = d.shippedDefault().ID
+	}
+	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PickedAt: d.now().UTC(), PingsMs: pings}
+	if d.list != nil {
+		c.ListSeq = d.list.Seq
+	}
+	if prev.ServerID != "" && prev.ServerID != best && prev.LoggedIn {
+		name := d.names[best]
+		if cand, ok := findCandidate(cands, best); ok {
+			name = cand.Profile.Name
+		}
+		d.notice = fmt.Sprintf("Your server %s is no longer listed; now using %s. Your account there is new.", d.nameOf(prev.ServerID), name)
+		d.noticeID++
+	}
+	d.choice = c
+	d.saveChoiceLocked()
+	log.Printf("Server list: picked %s (%d ms)", best, pings[best])
+}
+
+func (d *serverDirectory) nameOf(id string) string {
+	if n := d.names[id]; n != "" {
+		return n
+	}
+	return id
+}
+
+// updateBetterLocked counts the refreshes in a row in which another server
+// was at least serverBetterMs faster than the automatic choice.
+func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[string]int) {
+	if d.choice.Mode == serverModeManual || d.choice.ServerID == "" {
+		d.choice.Better.ID, d.choice.Better.Count = "", 0
+		return
+	}
+	cur, ok := pings[d.choice.ServerID]
+	best, bestMs := "", -1
+	for _, c := range cands {
+		ms, ok := pings[c.Profile.ID]
+		if c.Profile.ID == d.choice.ServerID || !ok || ms < 0 {
+			continue
+		}
+		if bestMs < 0 || ms < bestMs {
+			best, bestMs = c.Profile.ID, ms
+		}
+	}
+	if best != "" && (!ok || cur < 0 || bestMs+serverBetterMs <= cur) {
+		if d.choice.Better.ID == best {
+			d.choice.Better.Count++
+		} else {
+			d.choice.Better.ID, d.choice.Better.Count = best, 1
+		}
+	} else {
+		d.choice.Better.ID, d.choice.Better.Count = "", 0
+	}
+}
+
+// stateLocked is nakama.serverList()'s state: "pinging" while a pick or
+// the refresh's pings run, "fetching" while the list downloads, "ready"
+// once one of them ended, "idle" before. d.mu is held.
+func (d *serverDirectory) stateLocked() string {
+	switch {
+	case d.picking || d.pinging:
+		return "pinging"
+	case d.fetching:
+		return "fetching"
+	case d.ran:
+		return "ready"
+	}
+	return "idle"
+}
+
+// refresh is one background run: the list download when fetch (and due,
+// or force), then the pings when ping, or when an automatic pick is due;
+// pings run only with a directory and once the player allowed them. A due
+// pick is made from those pings; otherwise the closer-server count moves.
+// When a pick already runs (serverReady started it), the refresh leaves
+// the pick and its pings to it.
+func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) {
+	if fetch {
+		d.mu.Lock()
+		d.fetching = true
+		d.mu.Unlock()
+		d.changed()
+		d.refreshList(ctx, force)
+		d.mu.Lock()
+		d.fetching = false
+		d.mu.Unlock()
+	}
+	d.mu.Lock()
+	ping = ping || d.wantPing
+	d.wantPing = false
+	cands := d.candidatesLocked()
+	_, needPick := d.resolveLocked(cands)
+	ownPick := needPick && !d.picking
+	if needPick && !ownPick {
+		ping = false
+	}
+	doPing := (ping || ownPick) && d.dir != nil && d.autoAllowedLocked() && flagServer() == "" && len(cands) > 0
+	if doPing {
+		d.pinging = !ownPick
+		d.picking = d.picking || ownPick
+	}
+	d.mu.Unlock()
+	if doPing {
+		d.changed()
+		pings := d.pingAll(ctx, cands)
+		d.mu.Lock()
+		for id, ms := range pings {
+			d.pings[id] = ms
+		}
+		cands = d.candidatesLocked()
+		_, needPick = d.resolveLocked(cands)
+		switch {
+		case needPick && (ownPick || !d.picking):
+			d.pickLocked(cands, pings)
+		case !needPick:
+			d.updateBetterLocked(cands, pings)
+			d.choice.PingsMs = pings
+			if d.hasFile {
+				d.saveChoiceLocked()
+			}
+		}
+		d.pinging = false
+		if ownPick {
+			d.picking = false
+		}
+		d.mu.Unlock()
+	}
+	d.mu.Lock()
+	d.busy = false
+	d.ran = true
+	d.mu.Unlock()
+	d.changed()
+}
+
+// startRefresh runs refresh in the background unless one runs already or
+// the game has no directory; delay postpones it (the start-up refresh).
+// When one runs already, a request for pings is passed on to it (the
+// server menu opened during the start-up refresh). Returns whether it
+// started.
+func (d *serverDirectory) startRefresh(fetch, ping, force bool, delay time.Duration) bool {
+	d.mu.Lock()
+	if d.dir == nil || d.busy {
+		// Without a directory there is nothing to download or ping.
+		d.wantPing = d.wantPing || (ping && d.dir != nil)
+		d.mu.Unlock()
+		return false
+	}
+	d.busy = true
+	d.mu.Unlock()
+	SafeGo(func() {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		d.refresh(context.Background(), fetch, ping, force)
+	})
+	return true
+}
+
+// startPickLocked starts an automatic pick in the background, unless one
+// runs already. It does not wait for a list download that may be running:
+// it pings the servers offered now, so it ends within serverPingDeadline.
+// d.mu is held.
+func (d *serverDirectory) startPickLocked() {
+	if d.picking {
+		return
+	}
+	d.picking = true
+	SafeGo(func() { d.runPick(context.Background()) })
+}
+
+// runPick is startPickLocked's pick: the pings, then the pick when one is
+// still due.
+func (d *serverDirectory) runPick(ctx context.Context) {
+	d.mu.Lock()
+	cands := d.candidatesLocked()
+	_, needPick := d.resolveLocked(cands)
+	d.mu.Unlock()
+	if needPick {
+		d.changed()
+		pings := d.pingAll(ctx, cands)
+		d.mu.Lock()
+		for id, ms := range pings {
+			d.pings[id] = ms
+		}
+		cands = d.candidatesLocked()
+		if _, needPick = d.resolveLocked(cands); needPick {
+			d.pickLocked(cands, pings)
+		}
+		d.mu.Unlock()
+	}
+	d.mu.Lock()
+	d.picking = false
+	d.ran = true
+	d.mu.Unlock()
+	d.changed()
+}
+
+// ready is nakama.serverReady(): false while an automatic pick runs. When
+// one is due (and allowed) it starts it and returns false; a pick ends
+// within serverPingDeadline, also while the list downloads.
+func (d *serverDirectory) ready() bool {
+	if flagServer() != "" {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.picking {
+		return false
+	}
+	if _, needPick := d.resolveLocked(d.candidatesLocked()); !needPick {
+		return true
+	}
+	d.startPickLocked()
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// The player's choices
+
+// selectServer is nakama.selectServer(id): "auto" for the automatic
+// choice, else a candidate's id (a manual choice). It is saved.
+func (d *serverDirectory) selectServer(id string) error {
+	d.mu.Lock()
+	cands := d.candidatesLocked()
+	if id == serverModeAuto {
+		if d.choice.Mode == serverModeManual {
+			d.choice.ServerID, d.choice.LoggedIn = "", false
+		}
+		d.choice.Mode = serverModeAuto
+		d.choice.Better.ID, d.choice.Better.Count = "", 0
+		d.saveChoiceLocked()
+		if _, needPick := d.resolveLocked(cands); needPick {
+			d.startPickLocked()
+		}
+		d.mu.Unlock()
+		d.changed()
+		return nil
+	}
+	if _, ok := findCandidate(cands, id); !ok {
+		d.mu.Unlock()
+		return fmt.Errorf("server %q is not offered", id)
+	}
+	loggedIn := d.choice.ServerID == id && d.choice.LoggedIn
+	d.choice.Mode = serverModeManual
+	d.choice.ServerID = id
+	d.choice.PickedAt = d.now().UTC()
+	d.choice.LoggedIn = loggedIn
+	d.choice.Better.ID, d.choice.Better.Count = "", 0
+	if d.list != nil {
+		d.choice.ListSeq = d.list.Seq
+	}
+	d.saveChoiceLocked()
+	d.mu.Unlock()
+	d.changed()
+	return nil
+}
+
+// setAutoAllowed is nakama.setAutoAllowed: the answer to the first-run
+// notice (or the menu's toggle). Turning it off drops an automatic choice
+// that never signed in, so the shipped default is used.
+func (d *serverDirectory) setAutoAllowed(allowed bool) {
+	d.mu.Lock()
+	d.choice.AutoAllowed = &allowed
+	if !allowed && d.choice.Mode != serverModeManual && !d.choice.LoggedIn {
+		d.choice.ServerID = ""
+	}
+	d.saveChoiceLocked()
+	d.mu.Unlock()
+	d.changed()
+}
+
+// markLoggedIn records the first successful sign-in on the chosen server
+// (cfg is the client's): from then on an automatic choice is sticky. With
+// no choice yet, a sign-in on the default makes the default the sticky
+// choice. Only games with a directory keep a choice file.
+func (d *serverDirectory) markLoggedIn(cfg NakamaConfig) {
+	if flagServer() != "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.dir == nil && !d.hasFile {
+		return
+	}
+	cand, _ := d.resolveLocked(d.candidatesLocked())
+	p := cand.Profile
+	port := p.Port
+	if port == 0 {
+		port = 7350
+	}
+	if !strings.EqualFold(p.Host, cfg.Host) || port != cfg.Port {
+		return
+	}
+	if d.choice.ServerID == p.ID && d.choice.LoggedIn {
+		return
+	}
+	if d.choice.ServerID != p.ID {
+		d.choice.ServerID = p.ID
+		d.choice.PickedAt = d.now().UTC()
+		if d.choice.Mode == "" {
+			d.choice.Mode = serverModeAuto
+		}
+	}
+	d.choice.LoggedIn = true
+	d.saveChoiceLocked()
+}
+
+// ---------------------------------------------------------------------------
+// The view the Lua API returns
+
+type serverView struct {
+	ID          string
+	Name        string
+	Region      string
+	RegionLabel string
+	Operator    string
+	PingMs      int
+	Source      string
+	Selected    bool
+}
+
+type serverListView struct {
+	State         string
+	Auto          bool
+	AutoAllowed   *bool
+	AutoAvailable bool
+	PickDue       bool // an automatic pick would run once allowed (the first-run question)
+	Selected      string
+	SelectedName  string
+	Default       string
+	Title         string // the list's title, "" without a list
+	Sticky        bool
+	Better        string
+	BetterName    string
+	ListSeq       int64 // 0: no list
+	Stale         bool
+	Updated       string // the list's issued_at date
+	Disabled      bool
+	Notice        string
+	NoticeID      int
+	Servers       []serverView
+}
+
+// view is nakama.serverList()'s data.
+func (d *serverDirectory) view() serverListView {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cands := d.candidatesLocked()
+	sel, due := d.resolveDueLocked(cands)
+	if id := flagServer(); id != "" {
+		if c, ok := findCandidate(cands, id); ok {
+			sel = c
+		} else if p, ok := d.profiles.Find(id); ok {
+			sel = serverCandidate{Profile: p, Source: serverSourceShipped}
+		}
+	}
+	v := serverListView{
+		State:         d.stateLocked(),
+		Auto:          flagServer() == "" && d.choice.Mode != serverModeManual,
+		AutoAllowed:   d.choice.AutoAllowed,
+		AutoAvailable: d.autoAvailableLocked(cands),
+		PickDue:       due,
+		Selected:      sel.Profile.ID,
+		SelectedName:  sel.Profile.Name,
+		Default:       d.shippedDefault().ID,
+		Sticky:        d.choice.ServerID == sel.Profile.ID && d.choice.LoggedIn,
+		Disabled:      d.disabledLocked(),
+		Notice:        d.notice,
+		NoticeID:      d.noticeID,
+	}
+	if d.choice.Better.Count >= serverBetterRuns && d.choice.Better.ID != sel.Profile.ID {
+		if c, ok := findCandidate(cands, d.choice.Better.ID); ok {
+			v.Better, v.BetterName = c.Profile.ID, c.Profile.Name
+		}
+	}
+	if _, ok := d.listUsableLocked(); ok {
+		v.ListSeq = d.list.Seq
+		v.Stale = d.now().After(d.list.ExpiresAt)
+		v.Updated = d.list.IssuedAt.UTC().Format("2006-01-02")
+		v.Title = d.list.Title
+	}
+	for _, c := range cands {
+		ms, ok := d.pings[c.Profile.ID]
+		if !ok {
+			ms = -1
+		}
+		v.Servers = append(v.Servers, serverView{
+			ID: c.Profile.ID, Name: c.Profile.Name, Region: c.Profile.Region, RegionLabel: c.RegionLabel,
+			Operator: c.Operator, PingMs: ms, Source: c.Source, Selected: c.Profile.ID == sel.Profile.ID,
+		})
+	}
+	sort.SliceStable(v.Servers, func(i, j int) bool {
+		a, b := v.Servers[i].PingMs, v.Servers[j].PingMs
+		if (a < 0) != (b < 0) {
+			return a >= 0
+		}
+		return a >= 0 && a < b
+	})
+	return v
+}
