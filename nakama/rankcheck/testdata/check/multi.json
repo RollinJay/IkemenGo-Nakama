@@ -1,0 +1,1 @@
+{"default":{"preset":"ladder_points","tiers":{"preset":"metals_points"},"placement":{"sets":3}},"games":{"g2":{"preset":"glicko2","rank_by":"conservative","matching":{"near_range":300}}}}
