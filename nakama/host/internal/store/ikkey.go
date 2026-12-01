@@ -140,8 +140,9 @@ func parseKeyFile(file []byte) (ikkeyFile, ed25519.PublicKey, error) {
 	if f.Kind != KindRootKey && f.Kind != KindRecoveryKey {
 		return f, nil, fmt.Errorf("store: unknown key file kind %q", f.Kind)
 	}
-	// Bound the work and memory an untrusted file can ask for (N*r*128 bytes, at most 1 GiB).
-	if f.KDF != "scrypt" || f.N < 1<<14 || f.N > 1<<20 || f.N&(f.N-1) != 0 ||
+	// Bound the work and memory an untrusted file can ask for (N*r*128 bytes, at most 256 MiB,
+	// twice what the files this app writes need), so a crafted upload cannot exhaust a small host.
+	if f.KDF != "scrypt" || f.N < 1<<14 || f.N > 1<<18 || f.N&(f.N-1) != 0 ||
 		f.R < 1 || f.R > 8 || f.P < 1 || f.P > 4 {
 		return f, nil, errors.New("store: unsupported key file parameters")
 	}

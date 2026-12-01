@@ -43,6 +43,7 @@ func TestFreeServerPortsSkipsBusyBlocks(t *testing.T) {
 }
 
 func TestFreeServerPortsUsesStoredServers(t *testing.T) {
+	t.Setenv("IKEMEN_HOST_TEST", "") // checks the production defaults; nothing is bound
 	s := openTemp(t)
 	c := ServerConfig{ID: "one", Role: RoleCreator}
 	c.Ports.NakamaAPI, c.Ports.NakamaConsole, c.Ports.Postgres = 30350, 30351, 30500

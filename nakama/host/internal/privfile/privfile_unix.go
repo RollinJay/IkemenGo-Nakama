@@ -29,6 +29,10 @@ func Verify(path string) error {
 	if err != nil {
 		return err
 	}
+	return verifyInfo(path, fi)
+}
+
+func verifyInfo(path string, fi os.FileInfo) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return unsafeErr(path, "is a symbolic link")
 	}
@@ -41,7 +45,15 @@ func Verify(path string) error {
 	return nil
 }
 
-func verifyOpen(f *os.File) error { return Verify(f.Name()) }
+// verifyOpen checks the file Write just created through its descriptor, so the check is about
+// that file and not whatever the name points to by now.
+func verifyOpen(f *os.File) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return verifyInfo(f.Name(), fi)
+}
 
 func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {

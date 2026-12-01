@@ -81,6 +81,7 @@ func TestIkkeyErrors(t *testing.T) {
 		{"version 2", edit(func(m map[string]any) { m["v"] = 2 })},
 		{"unknown kind", edit(func(m map[string]any) { m["kind"] = "other" })},
 		{"huge n", edit(func(m map[string]any) { m["n"] = 1 << 24 })},
+		{"n over 256 MiB of memory", edit(func(m map[string]any) { m["n"] = 1 << 19 })},
 		{"n not power of two", edit(func(m map[string]any) { m["n"] = 100000 })},
 		{"other kdf", edit(func(m map[string]any) { m["kdf"] = "argon2" })},
 		{"public swapped", edit(func(m map[string]any) { m["public"] = other.Sigs[0].Key })},

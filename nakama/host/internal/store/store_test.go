@@ -83,6 +83,7 @@ func TestDefaultRoot(t *testing.T) {
 }
 
 func TestHostConfigDefaultsAndRoundTrip(t *testing.T) {
+	t.Setenv("IKEMEN_HOST_TEST", "") // checks the production defaults
 	s := openTemp(t)
 	c, err := s.LoadHost()
 	if err != nil {
