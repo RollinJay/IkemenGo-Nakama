@@ -895,6 +895,9 @@ hook.add('main.f_menuCommonDraw', 'online', function(t)
 	textImgSetText(c.TextSpriteData, text)
 	textImgSetPos(c.TextSpriteData, x, y)
 	textImgDraw(c.TextSpriteData)
+	-- textImgSetPos also changes the position textImgReset goes back to, so
+	-- put the screenpack's back for the connecting text (drawStatus).
+	textImgSetPos(c.TextSpriteData, c.offset[1], c.offset[2])
 	textImgReset(c.TextSpriteData)
 end)
 
