@@ -1,0 +1,130 @@
+// The setup wizards: the creator's (§1.1), the list-only creator's (§1.1a) and the volunteer's
+// (§1.3). Each step has a short "Why", its own content, a Check and Back/Next. Answers are
+// saved by the API after each step (wizard.json), so closing the browser loses nothing.
+import { h, replace, icon } from './dom.js';
+import { api, seg } from './api.js';
+import { why, checksList, allPassed, statusArea, showError, notice } from './ui.js';
+import * as S from './steps.js';
+
+export const FLOWS = {
+  creator: {
+    title: 'Make a server for my game',
+    steps: [
+      { id: 'computer', title: 'This computer', why: 'A server needs a computer that stays on, has room for the programs and the database, and can be reached from the internet. Checking now saves you a 100 MB download on a computer that can\'t host.', render: (c) => S.computerStep(c, { wan: true }) },
+      { id: 'programs', title: 'Programs', why: 'Your server is made of three free programs: Nakama (the game server), PostgreSQL (its database) and Caddy (the secure web front door). Each download is checked against a fingerprint built into this app.', render: S.programsStep },
+      { id: 'game', title: 'Your game folder', why: 'The game folder is what players download. This app writes the server address into it and makes the zips for you.', render: S.gameStep },
+      { id: 'identity', title: 'Game identity', why: 'These names tell servers and games apart. Players on different builds never meet, so the build changes whenever your game\'s content changes.', render: S.identityStep },
+      { id: 'ranking', title: 'Ranking', why: 'Ranked matches change ratings with these rules. Every regional server of your game uses the same settings, so a rating means the same everywhere.', render: (c) => S.rankingStep(c, false) },
+      { id: 'public', title: 'Public name (HTTPS)', why: 'Players\' games find your server by a name, not by your changing home address, and the connection is encrypted with a free certificate.', render: S.publicStep },
+      { id: 'ports', title: 'Ports and router', why: 'Your router blocks connections from outside unless you tell it where to send them. Only one port is needed.', render: S.portsStep },
+      { id: 'start', title: 'Start the server', why: 'This starts everything in order and checks each part, including whether the internet can reach this computer.', render: S.startStep },
+      { id: 'autostart', title: 'Start with this computer', why: 'The server is only online while this computer is on and awake. Starting with the computer means you don\'t have to remember.', render: S.autostartStep },
+      { id: 'keys', title: 'Your keys', why: 'Your game will trust only server lists signed with your key, so nobody else can add servers to it or change its address.', render: S.keysStep },
+      { id: 'gamefiles', title: 'Add multiplayer to your game', why: 'The game needs your server\'s address and your public key in its files, and menu items to reach the online modes.', render: S.gameFilesStep },
+      { id: 'zip', title: 'Make the zip', why: 'The zip is what you share with players. It leaves out your saves, logs and anything secret.', render: S.zipStep, final: true },
+    ],
+  },
+  listonly: {
+    title: 'I already run a server for my game (list only)',
+    steps: [
+      { id: 'computer', title: 'This computer', why: 'This app will only hold your keys and sign your server list here. Your existing server keeps running as it does now.', render: (c) => S.computerStep(c, { wan: false }) },
+      { id: 'game', title: 'Your game folder', why: 'This app writes your server list\'s address and your public key into the game folder and makes the zips.', render: S.gameStep },
+      { id: 'identity', title: 'Game identity', why: 'These names tell servers and games apart. They must match what your existing server uses.', render: S.identityStep },
+      { id: 'existing', title: 'Your existing server', why: 'The signed list describes the server you already run, and regional hosts copy its settings, so this app needs them exactly.', render: S.existingStep },
+      { id: 'ranking', title: 'Ranking (from your server)', why: 'Regional hosts copy these settings. Changing ranking stays your existing server\'s job: change it there, then import again.', render: (c) => S.rankingStep(c, true) },
+      { id: 'keys', title: 'Your keys', why: 'Your game will trust only server lists signed with your key, so nobody else can add servers to it.', render: S.keysStep },
+      { id: 'export', title: 'Where the list is served', why: 'Players\' games download the signed list from your existing web server, so it needs to serve the files this app writes.', render: S.exportStep },
+      { id: 'gamefiles', title: 'Add multiplayer to your game', why: 'The game needs your list\'s address and your public key in its files, and menu items to reach the online modes.', render: S.gameFilesStep },
+      { id: 'zip', title: 'Make the zip', why: 'The zip is what you share with players. It leaves out your saves, logs and anything secret.', render: S.zipStep, final: true },
+    ],
+  },
+  join: {
+    title: 'I have an invite code (regional host)',
+    steps: [
+      { id: 'invite', title: 'Your invite', why: 'The fingerprint you type proves the code really comes from the game\'s creator, the person you talked to, and not from someone pretending.', render: S.inviteStep },
+      { id: 'programs', title: 'Programs', why: 'Your server is made of three free programs: Nakama (the game server), PostgreSQL (its database) and Caddy (the secure web front door). The creator\'s game decides the Nakama version.', render: S.programsStep },
+      { id: 'server', title: 'Your server', why: 'Players see your region and your name in the game\'s server menu.', render: S.joinServerStep },
+      { id: 'public', title: 'Public name (HTTPS)', why: 'Players\' games find your server by a name, not by your changing home address, and the connection is encrypted with a free certificate.', render: S.publicStep },
+      { id: 'ports', title: 'Ports and router', why: 'Your router blocks connections from outside unless you tell it where to send them. Only one port is needed.', render: S.portsStep },
+      { id: 'start', title: 'Start the server', why: 'This downloads the creator\'s server code, checks it, then starts everything in order and checks each part.', render: S.startStep },
+      { id: 'autostart', title: 'Start with this computer', why: 'The server is only online while this computer is on and awake. Starting with the computer means you don\'t have to remember.', render: S.autostartStep },
+      { id: 'reply', title: 'Reply code', why: 'The creator adds your server to the game\'s list only after checking it from the outside. Your reply code tells them where it is.', render: S.replyStep, final: true },
+    ],
+  },
+};
+
+// renderWizard draws step index i of the flow into root.
+export async function renderWizard(root, flowID, i, app) {
+  const flow = FLOWS[flowID];
+  if (!flow) { replace(root, notice('bad', 'Unknown setup.')); return; }
+  i = Math.max(0, Math.min(flow.steps.length - 1, i));
+  const step = flow.steps[i];
+  const state = app.state;
+  const wz = state.wizard && state.wizard.flow === flowID ? state.wizard : { flow: flowID, answers: {} };
+  const ctx = {
+    app, flow: flowID, step: step.id, state, answers: wz.answers || {},
+    server: (wz.answers && (wz.answers.identity || wz.answers.server || wz.answers.existing || {}).server_id) || wz.server || '',
+    canNext: () => true,
+    nextLabel: null,
+  };
+
+  const progress = h('ol', { class: 'steps', 'aria-label': 'Steps' }, flow.steps.map((s, j) => h('li', {
+    class: j < i ? 'done' : j === i ? 'current' : '', 'aria-current': j === i ? 'step' : null,
+  }, j < i ? h('a', { href: '#/' + flowID + '/' + (j + 1) }, s.title) : s.title)));
+
+  const results = statusArea();
+  const body = h('div', { class: 'step-body' }, h('p', { class: 'loading' }, 'Loading…'));
+  const backB = h('a', { class: 'btn btn-secondary', href: i > 0 ? '#/' + flowID + '/' + i : '#/' }, icon('back'), h('span', null, i > 0 ? 'Back' : 'Home'));
+  const checkB = h('button', { type: 'button', class: 'btn btn-secondary' }, icon('check'), h('span', null, 'Check'));
+  const nextB = h('button', { type: 'button', class: 'btn btn-primary' }, h('span', null, step.final ? 'Finish' : 'Next'), icon('next'));
+
+  replace(root, h('div', { class: 'wizard' },
+    h('p', { class: 'flow-title' }, flow.title),
+    h('h1', { tabindex: '-1', id: 'page-title' }, h('span', { class: 'step-no' }, 'Step ' + (i + 1) + ' of ' + flow.steps.length + ': '), step.title),
+    h('details', { class: 'steps-box' }, h('summary', null, 'All steps'), progress),
+    why(step.why), body, results,
+    h('div', { class: 'buttons wizard-buttons' }, backB, checkB, nextB)));
+
+  let rendered;
+  try {
+    rendered = await step.render(ctx);
+    replace(body, rendered.el);
+  } catch (e) {
+    showError(e, body);
+    rendered = { el: null };
+  }
+  if (rendered.hideCheck) checkB.hidden = true;
+  if (rendered.nextLabel) nextB.querySelector('span').textContent = rendered.nextLabel;
+
+  let lastBody = {};
+  const post = async (checkOnly) => {
+    let extra = {};
+    if (rendered.collect) extra = await rendered.collect(checkOnly);
+    lastBody = extra;
+    const r = await api.post('/api/wizard/' + seg(step.id), { flow: flowID, check: !!checkOnly, ...extra });
+    const checks = r.checks || [];
+    replace(results, checks.length ? checksList(checks, { label: step.title + ' checks' }) : null,
+      r.ok === false && !checks.length ? notice('bad', r.detail || 'This step is not done yet.') : null);
+    if (rendered.onResult) await rendered.onResult(r, checkOnly);
+    return r;
+  };
+
+  const guard = (fn) => async () => {
+    if (checkB.disabled) return;
+    checkB.disabled = nextB.disabled = true;
+    try { await fn(); } catch (e) { showError(e, results); } finally { checkB.disabled = nextB.disabled = false; }
+  };
+  checkB.addEventListener('click', guard(() => post(true)));
+  nextB.addEventListener('click', guard(async () => {
+    if (rendered.canNext && !rendered.canNext()) return;
+    const r = await post(false);
+    if (r.ok === false || (r.checks && !allPassed(r.checks))) {
+      results.prepend(notice('warn', 'Fix the lines marked with a cross, then press ' + (step.final ? 'Finish' : 'Next') + ' again.'));
+      return;
+    }
+    if (rendered.afterNext) await rendered.afterNext(r, lastBody);
+    await app.refresh();
+    if (step.final) location.hash = '#/dashboard';
+    else location.hash = '#/' + flowID + '/' + (i + 2);
+  }));
+}
