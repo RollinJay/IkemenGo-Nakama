@@ -1,0 +1,51 @@
+//go:build !windows
+
+package privfile
+
+import (
+	"os"
+	"syscall"
+)
+
+// currentUID is a variable so tests can simulate a file owned by someone else.
+var currentUID = os.Getuid
+
+func createPrivate(name string) (*os.File, error) {
+	return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+func mkdirPrivate(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	// The folder is new and empty: undo a umask that removed owner bits.
+	return os.Chmod(dir, 0o700)
+}
+
+// Verify checks that path is a regular file or folder (not a symlink), has no group or other
+// permission bits, and is owned by the current user.
+func Verify(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return unsafeErr(path, "is a symbolic link")
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return unsafeErr(path, "readable or writable by other users (mode "+perm.String()+")")
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != currentUID() {
+		return unsafeErr(path, "owned by another user")
+	}
+	return nil
+}
+
+func verifyOpen(f *os.File) error { return Verify(f.Name()) }
+
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+}
