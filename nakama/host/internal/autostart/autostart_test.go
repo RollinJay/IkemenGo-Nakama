@@ -1,6 +1,7 @@
 package autostart
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -470,6 +471,78 @@ func TestWindowsRunKeyFallback(t *testing.T) {
 	}
 	if err := e.disable(context.Background()); err != nil || len(e.reg.(fakeReg)) != 0 {
 		t.Fatalf("disable: %v, %v", err, e.reg)
+	}
+}
+
+// bootstrap right after bootout can fail while launchd tears the old job down: it is tried
+// three times, then reported.
+func TestMacBootstrapRetries(t *testing.T) {
+	rec := &recorder{fail: map[string]bool{"launchctl bootstrap": true}}
+	e := testEnv(t, "darwin", rec)
+	exe, args := unixArgs(macRoot)
+	err := e.enable(context.Background(), exe, args)
+	if err == nil || !strings.Contains(err.Error(), "launchctl bootstrap") {
+		t.Fatalf("err = %v", err)
+	}
+	n := 0
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "launchctl bootstrap ") {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatalf("calls = %q, want three bootstrap attempts", rec.calls)
+	}
+}
+
+// TestTaskSchedulerReal registers the logon task for real from the generated XML under a unique
+// task name, reads it back and deletes it (spec §7.4: the CI Windows jobs). The program is
+// never run. Opt in with IKEMEN_HOST_AUTOSTART_TASK_TEST=1 on a disposable Windows machine.
+func TestTaskSchedulerReal(t *testing.T) {
+	if os.Getenv("IKEMEN_HOST_AUTOSTART_TASK_TEST") != "1" || runtime.GOOS != "windows" {
+		t.Skip("set IKEMEN_HOST_AUTOSTART_TASK_TEST=1 on a disposable Windows machine")
+	}
+	t.Setenv("IKEMEN_HOST_TEST", "")
+	t.Setenv("IKEMEN_HOST_AUTOSTART_DIR", "")
+	e, err := realEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 6)
+	rand.Read(b)
+	e.names.task = "IKEMEN Server Host test " + hex.EncodeToString(b)
+	e.names.runValue = e.names.task
+	e.mechanism = ""
+	root := `C:\ikemen-host-test ` + hex.EncodeToString(b)
+	exe := root + `\bin\ikemen-host-bg.exe`
+	args := []string{"--data", root, "run", "--no-browser"}
+	ctx := context.Background()
+	t.Cleanup(func() { e.disable(context.Background()) })
+	if err := e.enable(ctx, exe, args); err != nil {
+		t.Fatal(err)
+	}
+	if on, mech, err := e.status(ctx); !on || mech != TaskScheduler || err != nil {
+		t.Fatalf("status %v %s %v (the task was refused and the Run key used?)", on, mech, err)
+	}
+	out, err := e.run(ctx, "schtasks", "/Query", "/TN", e.names.task, "/XML")
+	if err != nil {
+		t.Fatalf("schtasks /Query /XML: %v: %s", err, out)
+	}
+	text := string(out)
+	if bytes.HasPrefix(out, []byte{0xff, 0xfe}) {
+		text = fromUTF16(t, out)
+	}
+	for _, want := range []string{"<LogonTrigger>", "<LogonType>InteractiveToken</LogonType>", "<RunLevel>LeastPrivilege</RunLevel>",
+		"<Command>" + exe + "</Command>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the registered task lacks %s:\n%s", want, text)
+		}
+	}
+	if err := e.disable(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if on, _, _ := e.status(ctx); on {
+		t.Fatal("the task is still there")
 	}
 }
 

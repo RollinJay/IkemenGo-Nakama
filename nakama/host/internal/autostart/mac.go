@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // launchAgentPlist is the LaunchAgent of spec §4.4. Its output goes to /dev/null: the
@@ -49,7 +50,8 @@ func (e env) launchdTarget() string { return "gui/" + e.uid + "/" + e.names.labe
 
 func (e env) enableMac(ctx context.Context, exe string, args []string) error {
 	path := e.plistPath()
-	if err := writeFile(path, []byte(launchAgentPlist(e.names.label, exe, args))); err != nil {
+	err := writeFile(path, []byte(launchAgentPlist(e.names.label, exe, args)))
+	if err != nil {
 		return err
 	}
 	if e.dir != "" {
@@ -57,10 +59,22 @@ func (e env) enableMac(ctx context.Context, exe string, args []string) error {
 	}
 	// An older version of the job may be loaded; bootstrap refuses a loaded label.
 	_, _ = e.run(ctx, "launchctl", "bootout", e.launchdTarget())
-	if out, err := e.run(ctx, "launchctl", "bootstrap", "gui/"+e.uid, path); err != nil {
-		return cmdError("launchctl bootstrap", out, err)
+	// launchd may still be tearing that job down, and bootstrap then fails ("5: Input/output
+	// error"); it succeeds a moment later.
+	var out []byte
+	for try := 0; ; try++ {
+		if out, err = e.run(ctx, "launchctl", "bootstrap", "gui/"+e.uid, path); err == nil {
+			return nil
+		}
+		if try == 2 {
+			return cmdError("launchctl bootstrap", out, err)
+		}
+		select {
+		case <-ctx.Done():
+			return cmdError("launchctl bootstrap", out, err)
+		case <-time.After(e.retryWait):
+		}
 	}
-	return nil
 }
 
 func (e env) disableMac(ctx context.Context) error {

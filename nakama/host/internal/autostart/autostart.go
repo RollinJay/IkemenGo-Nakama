@@ -84,6 +84,7 @@ type env struct {
 	winUser    string // Windows: DOMAIN\user, for the logon trigger
 	reg        regOps // Windows: the HKCU Run key
 	tempDir    string
+	retryWait  time.Duration // macOS: between bootstrap attempts
 }
 
 func realEnv() (env, error) {
@@ -95,6 +96,7 @@ func realEnv() (env, error) {
 		run:       runCommand,
 		reg:       realRegistry{},
 		tempDir:   os.TempDir(),
+		retryWait: time.Second,
 	}
 	e.hasSystemd = func(ctx context.Context) bool { return systemdAvailable(ctx, e.run) }
 	if u, err := user.Current(); err == nil {
