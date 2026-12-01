@@ -352,3 +352,32 @@ func TestSettingsChanges(t *testing.T) {
 		}
 	}
 }
+
+// TestJoinAgainAfterKeyChange: a second server for the same game on this machine may join
+// with an invite from a root the first server learned through the signed list, but not with
+// one from a root that list revoked.
+func TestJoinAgainAfterKeyChange(t *testing.T) {
+	j := join(t)
+	oldCode, _, err := creator.NewInvite(j.c.St, j.c.ID, hostproto.InviteRegion{ID: "sa", Label: "South America"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP := j.c.Fingerprint(t)
+	ck, _ := j.c.St.LoadCreatorKeys()
+	if _, err := creator.Recover(j.c.St, j.c.Recovery(t), []string{ck.Roots[0]}, true, "join-again-new-root-pass"); err != nil {
+		t.Fatal(err)
+	}
+	j.mirror(t) // the first server learns the new root and the revocation
+	answers := regional.JoinAnswers{ServerID: "demo-sa", Operator: "Volunteer", PublicHost: "second.ikemen.test", PublishConsent: true}
+	// An invite signed (through its delegation) by the revoked root is refused.
+	if _, err := regional.SetupFromInvite(context.Background(), j.v.St, oldCode, oldFP, answers); !errors.Is(err, regional.ErrDifferentCreator) {
+		t.Fatalf("invite by the revoked root: %v", err)
+	}
+	code, _, err := creator.NewInvite(j.c.St, j.c.ID, hostproto.InviteRegion{ID: "sa", Label: "South America"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := regional.SetupFromInvite(context.Background(), j.v.St, code, j.c.Fingerprint(t), answers); err != nil {
+		t.Fatalf("invite by the learned root: %v", err)
+	}
+}

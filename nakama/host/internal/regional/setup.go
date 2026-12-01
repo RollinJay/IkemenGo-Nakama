@@ -99,6 +99,24 @@ func anchorsOf(link *store.CreatorLink) (hostproto.TrustAnchors, error) {
 	return hostproto.TrustAnchors{Roots: roots, Recovery: recovery, ListID: link.ListID}, nil
 }
 
+// trustsRoot tells whether the existing server s trusts root for its creator's list: one of
+// its creator link's roots or a root it learned through a verified list, and not revoked.
+// A new invite for the same list must come from such a root (§6.2 5): after a key change the
+// creator's invites carry the new root, which this server learned from the signed list.
+func trustsRoot(st *store.Store, s store.ServerConfig, root string) bool {
+	a, err := anchorsOf(s.Creator)
+	if err != nil {
+		return false
+	}
+	trust, err := LoadTrust(st, s.ID)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(a.TrustedRoots(trust), func(k ed25519.PublicKey) bool {
+		return hostproto.FormatPublicKey(k) == root
+	})
+}
+
 func randomHex(n int) string {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
@@ -165,7 +183,7 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 		if s.ID == id {
 			return store.ServerConfig{}, fmt.Errorf("regional: a server %s already exists here", id)
 		}
-		if s.Creator != nil && s.Creator.ListID == inv.ListID && (len(s.Creator.CreatorKeys) == 0 || s.Creator.CreatorKeys[0] != inv.CreatorKeys[0]) {
+		if s.Creator != nil && s.Creator.ListID == inv.ListID && !trustsRoot(st, s, inv.CreatorKeys[0]) {
 			return store.ServerConfig{}, ErrDifferentCreator
 		}
 	}
