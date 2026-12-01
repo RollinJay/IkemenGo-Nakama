@@ -361,36 +361,51 @@ func (s *Supervisor) watch(sv *server, c Component, exited <-chan struct{}) {
 	s.setState(sv, c, Failed)
 	sv.opMu.Unlock()
 
-	s.mu.Lock()
-	want, stopping := sv.want, s.stopping
 	if ranFor > recoverResetTime {
+		s.mu.Lock()
 		sv.backoff = minBackoff
+		s.mu.Unlock()
 	}
-	wait := sv.backoff
-	sv.backoff = nextBackoff(sv.backoff)
-	sv.wake = make(chan struct{})
-	wake := sv.wake
-	ctx := s.runCtx
-	s.mu.Unlock()
-	if !want || stopping {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	s.logf(sv.id, "starting it again in %s", wait)
-	select {
-	case <-time.After(wait):
-	case <-wake:
-		return
-	case <-ctx.Done():
-		return
-	}
-	s.mu.Lock()
-	want = sv.want && !s.stopping
-	s.mu.Unlock()
-	if want {
-		s.StartServer(ctx, sv.id)
+	s.retryStart(sv)
+}
+
+// retryStart starts sv again after a crash or a failed start, waiting the server's backoff
+// (5 s doubling to 5 min) before each attempt, until an attempt succeeds or the user no
+// longer wants the server running (StopServer, the end of Run). A restart that fails is
+// tried again, so a passing problem (a slow disk, a port still held for a moment) never
+// leaves a server down.
+func (s *Supervisor) retryStart(sv *server) {
+	for {
+		s.mu.Lock()
+		want, stopping, ctx := sv.want, s.stopping, s.runCtx
+		wait := sv.backoff
+		sv.backoff = nextBackoff(sv.backoff)
+		sv.wake = make(chan struct{})
+		wake := sv.wake
+		s.mu.Unlock()
+		if !want || stopping {
+			return
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		s.logf(sv.id, "starting it again in %s", wait)
+		select {
+		case <-time.After(wait):
+		case <-wake:
+			return
+		case <-ctx.Done():
+			return
+		}
+		s.mu.Lock()
+		want = sv.want && !s.stopping
+		s.mu.Unlock()
+		if !want {
+			return
+		}
+		if err := s.StartServer(ctx, sv.id); err == nil || ctx.Err() != nil || errors.Is(err, ErrListOnly) {
+			return
+		}
 	}
 }
 
@@ -561,7 +576,12 @@ func (s *Supervisor) Backup(ctx context.Context, id string) (string, error) {
 	if err := s.StopServer(id); err != nil {
 		return "", err
 	}
+	// Hold the server's lock while copying, so a start from elsewhere (the UI) waits until
+	// the copy is complete instead of changing the database under it.
+	sv := s.serverFor(id)
+	sv.opMu.Lock()
 	path, err := backupZip(s.st, id, time.Now())
+	sv.opMu.Unlock()
 	if err == nil {
 		s.logf(id, "backup written: %s", path)
 	}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 // Log rotation: logs/<name>.log is rotated at RotateSize, keeping RotateKeep old files
@@ -147,7 +149,8 @@ func (k *sink) line(text string) {
 // LogTail returns the last n lines (at most 5000) of a component's log, oldest first. For the
 // machine-wide components (caddy, relay, ddns, supervisor) id is ignored.
 func (s *Supervisor) LogTail(id string, c Component, n int) []string {
-	if n <= 0 {
+	// Unknown components and invalid ids never become a path (the API passes them through).
+	if n <= 0 || !knownComponent(c) || (!machineWide(c) && !hostproto.ValidServerID(id)) {
 		return nil
 	}
 	if n > 5000 {
@@ -163,6 +166,15 @@ func (s *Supervisor) LogTail(id string, c Component, n int) []string {
 		lines = append(older, lines...)
 	}
 	return lines
+}
+
+// knownComponent reports whether c is one of the components that have a log.
+func knownComponent(c Component) bool {
+	switch c {
+	case Postgres, Nakama, Caddy, Relay, DDNS, SupervisorLog:
+		return true
+	}
+	return false
 }
 
 // tailLines reads the last n lines of a file, reading backwards in blocks.

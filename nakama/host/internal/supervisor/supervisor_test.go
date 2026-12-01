@@ -161,6 +161,17 @@ func TestRotationAndTail(t *testing.T) {
 	if logName("mygame", Caddy) != "caddy" || logName("mygame", Nakama) != "mygame-nakama" {
 		t.Error("log names")
 	}
+	// Names from the API never reach a path outside logs/<id>-<component>.log.
+	os.WriteFile(filepath.Join(st.Root, "outside-nakama.log"), []byte("secret\n"), 0o600)
+	os.WriteFile(filepath.Join(logs, "x.log"), []byte("other\n"), 0o600)
+	for _, c := range []struct {
+		id   string
+		comp Component
+	}{{"../outside", Nakama}, {"", Nakama}, {"mygame", Component("../outside-nakama")}, {"mygame", Component("x")}, {"", Component("x")}} {
+		if got := s.LogTail(c.id, c.comp, 3); len(got) != 0 {
+			t.Errorf("LogTail(%q, %q) read %v", c.id, c.comp, got)
+		}
+	}
 }
 
 // TestSinkRedactsAndEmits: a child's output reaches the log file and subscribers redacted.
@@ -413,9 +424,21 @@ func TestBackupZip(t *testing.T) {
 	if fi, _ := os.Stat(p1); fi.Mode().Perm()&0o077 != 0 {
 		t.Errorf("backup mode %v", fi.Mode().Perm())
 	}
-	os.WriteFile(filepath.Join(dir, "pg", "postmaster.pid"), []byte("1\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "pg", "postmaster.pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
 	if _, err := backupZip(st, "mygame", now); err == nil {
 		t.Error("backup of a running database")
+	}
+	// A postmaster.pid left by a power cut (its process is gone) does not stop a backup.
+	gone := exec.Command(os.Args[0], "-test.run=^$")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "pg", "postmaster.pid"), []byte(fmt.Sprintf("%d\n/data\n", gone.Process.Pid)), 0o600)
+	if alive(gone.Process.Pid) {
+		t.Skip("the pid was reused")
+	}
+	if _, err := backupZip(st, "mygame", now); err != nil {
+		t.Errorf("backup with a stale postmaster.pid: %v", err)
 	}
 }
 
@@ -459,6 +482,13 @@ func TestCleanStale(t *testing.T) {
 		return cmd
 	}
 	stale, other := start(ours), start("/bin/sleep")
+	// A program used from its own place is never ended, even when host.json names it: the
+	// same executable may run for something else that reused the pid.
+	h := store.DefaultHostConfig()
+	h.Programs["caddy"] = store.ProgramRef{Version: "2.11.9", Path: "/bin/sleep", Source: "existing"}
+	if err := st.SaveHost(h); err != nil {
+		t.Fatal(err)
+	}
 	exited := make(chan struct{})
 	go func() { stale.Wait(); close(exited) }()
 	os.WriteFile(st.Path("run", "mygame-nakama.pid"), []byte(fmt.Sprintf("%d\n%s\n", stale.Process.Pid, ours)), 0o600)
@@ -475,6 +505,61 @@ func TestCleanStale(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(st.Path("run", "*.pid")); len(left) != 0 {
 		t.Errorf("pid files left: %v", left)
+	}
+}
+
+// TestFailedStartIsRetried: an enabled server whose start fails is tried again with backoff
+// while the user wants it running, and StopServer (or the end of Run) ends the attempts.
+func TestFailedStartIsRetried(t *testing.T) {
+	t.Setenv("IKEMEN_HOST_TEST", "1")
+	minBackoff, maxBackoff = 20*time.Millisecond, 40*time.Millisecond
+	t.Cleanup(func() { minBackoff, maxBackoff = MinBackoff, MaxBackoff })
+	st := openStore(t)
+	h := store.DefaultHostConfig()
+	h.Relay.Enabled = false
+	if err := st.SaveHost(h); err != nil { // no programs: every start fails
+		t.Fatal(err)
+	}
+	c := store.ServerConfig{ID: "mygame", Role: store.RoleCreator, Enabled: true, ServerKey: "4f1e8c2a9b7d3e6f0a1c5b8d"}
+	c.Ports.NakamaAPI, c.Ports.NakamaConsole, c.Ports.Postgres = 17350, 17351, 54399
+	if err := st.SaveServer(c); err != nil {
+		t.Fatal(err)
+	}
+	s := New(st, nil)
+	attempts := func() int {
+		b, _ := os.ReadFile(s.logPath("", SupervisorLog))
+		return strings.Count(string(b), "[mygame] start failed")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- s.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for attempts() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := attempts(); n < 3 {
+		t.Fatalf("%d start attempts, want at least 3", n)
+	}
+	if err := s.StopServer("mygame"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // an attempt already under way may still finish
+	n := attempts()
+	time.Sleep(300 * time.Millisecond)
+	if m := attempts(); m != n {
+		t.Errorf("attempts went on after StopServer: %d, then %d", n, m)
+	}
+	if st := s.Status(); len(st) != 1 || st[0].Components[Nakama] != Failed && st[0].Components[Nakama] != Stopped {
+		t.Errorf("status: %+v", st)
+	}
+	if err := s.StartServer(context.Background(), "mygame"); err == nil {
+		t.Fatal("a start without programs worked")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return while a start was being retried")
 	}
 }
 

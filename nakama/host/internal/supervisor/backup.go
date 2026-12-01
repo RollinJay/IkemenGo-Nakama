@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/pg"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 )
 
@@ -91,8 +92,12 @@ func backupZip(st *store.Store, id string, now time.Time) (string, error) {
 		}
 	}
 	pgDir := filepath.Join(serverDir, "pg")
+	// A postmaster.pid whose process is gone (a power cut) is stale: PostgreSQL itself
+	// ignores it at the next start, so it does not stop a backup either.
 	if _, err := os.Stat(filepath.Join(pgDir, "postmaster.pid")); err == nil {
-		return "", errors.New("supervisor: PostgreSQL still runs (postmaster.pid exists)")
+		if pid := (pg.Instance{DataDir: pgDir}).PostmasterPID(); pid == 0 || alive(pid) {
+			return "", errors.New("supervisor: PostgreSQL still runs (postmaster.pid exists)")
+		}
 	}
 	err = filepath.WalkDir(pgDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

@@ -409,6 +409,47 @@ func TestLiveServer(t *testing.T) {
 		t.Error("ikemen-host itself wrote the guard switch")
 	}
 
+	// The ranked reset deletes the game's ratings, rating pairs and ranking state (written
+	// here by the player, with the guard off) and keeps another game's.
+	var acct struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	if code, b := httpDo(t, http.DefaultClient, "GET", api+"/v2/account", "", bearer); code != 200 || json.Unmarshal(b, &acct) != nil || acct.User.ID == "" {
+		t.Fatalf("account: %d %s", code, b)
+	}
+	seeded := []struct{ collection, key, value string }{
+		{"ikemen_rating", game, `{"rating":3000}`},
+		{"ikemen_rating", "othergame", `{"rating":3000}`},
+		{"ikemen_rating_pairs", "pair", `{"game":"` + game + `"}`},
+		{"ikemen_ranking_state", game, `{"x":1}`},
+	}
+	var writes, reads []map[string]string
+	for _, o := range seeded {
+		writes = append(writes, map[string]string{"collection": o.collection, "key": o.key, "value": o.value})
+		reads = append(reads, map[string]string{"collection": o.collection, "key": o.key, "user_id": acct.User.ID})
+	}
+	wb, _ := json.Marshal(map[string]any{"objects": writes})
+	if code, b := httpDo(t, http.DefaultClient, "PUT", api+"/v2/storage", string(wb), bearer); code != 200 {
+		t.Fatalf("seed ranked data: %d %s", code, b)
+	}
+	if err := sv.ResetRanked(ctx, id, game); err != nil {
+		t.Fatalf("ranked reset: %v", err)
+	}
+	waitRunning("after the second ranked reset")
+	rb, _ := json.Marshal(map[string]any{"object_ids": reads})
+	code, body = httpDo(t, http.DefaultClient, "POST", api+"/v2/storage", string(rb), bearer)
+	var left struct {
+		Objects []struct{ Collection, Key string }
+	}
+	if code != 200 || json.Unmarshal(body, &left) != nil {
+		t.Fatalf("read after the reset: %d %s", code, body)
+	}
+	if len(left.Objects) != 1 || left.Objects[0].Collection != "ikemen_rating" || left.Objects[0].Key != "othergame" {
+		t.Errorf("after the ranked reset the player still has %+v, want only ikemen_rating/othergame", left.Objects)
+	}
+
 	// Stop: everything goes, nothing listens, no process is left.
 	shutdown()
 	for _, s := range sv.Status() {

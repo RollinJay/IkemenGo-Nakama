@@ -201,25 +201,26 @@ func (s *Supervisor) cleanStale() {
 			continue
 		}
 		running, err := exePath(pid)
-		if err == nil && samePath(running, exe) && underAny(running, allowed) {
+		switch {
+		case err != nil || !samePath(running, exe):
+		case underAny(running, allowed):
 			s.logf("", "ending %s (pid %d), left running by an earlier ikemen-host", filepath.Base(exe), pid)
 			endStale(pid, strings.HasSuffix(filepath.Base(f), "-"+string(Postgres)+".pid"))
+		default:
+			// A program used from its own place ("existing"): the same executable may run for
+			// something else (a system Caddy or PostgreSQL that reused the pid), so it is
+			// never ended, only reported.
+			s.logf("", "%s (pid %d) may be left running by an earlier ikemen-host; it is not one of ikemen-host's own programs, so it was not ended (end it yourself if its port is busy)", exe, pid)
 		}
 		os.Remove(f)
 	}
 }
 
-// programPaths are the folders and files whose processes cleanStale may end.
+// programPaths are the folders whose processes cleanStale may end: only <root>/programs (spec
+// §2.4.2), where nothing but ikemen-host's own downloads lives. Programs configured from
+// their own place (Source "existing", such as /usr/bin/caddy) are left out on purpose.
 func (s *Supervisor) programPaths() []string {
-	paths := []string{s.st.Path("programs")}
-	if h, err := s.st.LoadHost(); err == nil {
-		for _, ref := range h.Programs {
-			if ref.Path != "" {
-				paths = append(paths, ref.Path)
-			}
-		}
-	}
-	return paths
+	return []string{s.st.Path("programs")}
 }
 
 func samePath(a, b string) bool {

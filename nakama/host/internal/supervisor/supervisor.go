@@ -279,8 +279,15 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			if !c.Enabled || c.Role == store.RoleCreatorExternal || ctx.Err() != nil {
 				continue
 			}
-			if err := s.StartServer(ctx, c.ID); err != nil {
-				s.logf(c.ID, "start failed: %v", err)
+			if err := s.StartServer(ctx, c.ID); err != nil && ctx.Err() == nil && !errors.Is(err, ErrListOnly) {
+				// An enabled server keeps being tried (with backoff) in the background, so a
+				// passing problem at boot does not leave it down until the user looks.
+				sv := s.serverFor(c.ID)
+				s.startWG.Add(1)
+				go func() {
+					defer s.startWG.Done()
+					s.retryStart(sv)
+				}()
 			}
 		}
 	}()
