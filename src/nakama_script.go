@@ -157,12 +157,10 @@ func nakamaScriptInit(l *lua.LState) {
 		if l.GetTop() >= 1 && l.Get(1) != lua.LNil {
 			t := tableArg(l, 1)
 			if serverID := luaStringField(t, "server_id", ""); serverID != "" {
-				path := defaultNakamaProfilePath
-				if val, ok := sys.cmdFlags["-nakama-config"]; ok && strings.TrimSpace(val) != "" {
-					path = val
-				}
-				if profiles, err := LoadNakamaServerProfiles(path); err == nil {
-					if profile, ok := profiles.Find(serverID); ok {
+				// A shipped profile or a listed server (with its device id
+				// scope).
+				if d, err := serverDirectoryFor(nakamaProfilesPath()); err == nil {
+					if profile, ok := d.lookup(serverID); ok {
 						cfg = profile.clientConfig()
 						stunServers = append([]string(nil), profile.STUNServers...)
 					}
@@ -211,12 +209,19 @@ func nakamaScriptInit(l *lua.LState) {
 				n.emit(NakamaEvent{Type: "error", Error: err})
 				return
 			}
+			// The first sign-in on the chosen server makes the choice
+			// sticky (nakama_serverlist.go).
+			if d := currentServerDirectory(); d != nil {
+				d.markLoggedIn(cfg)
+			}
 			n.emit(NakamaEvent{Type: "connected"})
 			// Claims that wait for an answer go again at once.
 			rankedClaims.reconnected()
 		})
 		return 0
 	}))
+
+	nakamaServerListInit(l, api, callbacks)
 
 	api.RawSetString("disconnect", l.NewFunction(func(*lua.LState) int {
 		if sys.nakama != nil {
@@ -1420,6 +1425,144 @@ func nakamaScriptInit(l *lua.LState) {
 
 // rpcAnswer is an RPC's JSON answer as an event payload (a Lua table), or
 // nil when there is none.
+// nakamaServerListInit adds the server list functions to the nakama table
+// (nakama_serverlist.go, spec §2.3):
+//
+//	serverList() -> {state, auto, auto_allowed, auto_available, pick_due, selected,
+//	    selected_name, default, title, sticky, better, better_name, list_seq,
+//	    stale, updated, disabled, notice, notice_id, servers = {{id, name,
+//	    region, region_label, operator, ping_ms, source, selected}, ...}}
+//	refreshServers(ping[, {force = bool, delay_ms = n}])  async; "servers" events
+//	selectServer(id)     id or "auto"; true, or false and the error
+//	setAutoAllowed(bool) the answer to the first-run notice
+//	serverReady() -> bool false only while an automatic pick runs
+//
+// Without a profiles file the functions answer as for a game with one
+// server: nothing to choose.
+func nakamaServerListInit(l *lua.LState, api *lua.LTable, callbacks *nakamaLuaHandlers) {
+	serverDirNotify = func() {
+		ev := NakamaEvent{Type: "servers"}
+		select {
+		case sys.mainThreadTask <- func() { nakamaDispatchLuaEvent(l, callbacks, ev) }:
+		default:
+		}
+	}
+	dir := func() *serverDirectory {
+		d, err := serverDirectoryFor(nakamaProfilesPath())
+		if err != nil {
+			return nil
+		}
+		return d
+	}
+	api.RawSetString("serverList", l.NewFunction(func(l *lua.LState) int {
+		var v serverListView
+		if d := dir(); d != nil {
+			v = d.view()
+		} else {
+			v.State = "idle"
+		}
+		l.Push(serverListLuaTable(l, v))
+		return 1
+	}))
+	api.RawSetString("refreshServers", l.NewFunction(func(l *lua.LState) int {
+		ping := optionalLuaBool(l, 1, false)
+		force, delay := false, 0
+		if t, ok := l.Get(2).(*lua.LTable); ok {
+			force = luaBoolField(t, "force", false)
+			delay = luaIntField(t, "delay_ms", 0)
+		}
+		if d := dir(); d != nil {
+			d.startRefresh(true, ping, force, time.Duration(max(0, delay))*time.Millisecond)
+		}
+		return 0
+	}))
+	api.RawSetString("selectServer", l.NewFunction(func(l *lua.LState) int {
+		id := strings.TrimSpace(optionalLuaString(l, 1, ""))
+		d := dir()
+		if d == nil {
+			l.Push(lua.LFalse)
+			l.Push(lua.LString("no server profiles"))
+			return 2
+		}
+		if err := d.selectServer(id); err != nil {
+			l.Push(lua.LFalse)
+			l.Push(lua.LString(err.Error()))
+			return 2
+		}
+		// A connection to another server than the one now chosen ends: the
+		// next nakama.connect() uses the new one.
+		if sys.nakama != nil && sys.nakama.IsConnected() {
+			p, err := d.chosen()
+			cfg := p.clientConfig()
+			if err != nil || id == serverModeAuto || !strings.EqualFold(cfg.Host, sys.nakama.cfg.Host) || cfg.Port != sys.nakama.cfg.Port {
+				sys.nakama.Disconnect()
+			}
+		}
+		l.Push(lua.LTrue)
+		return 1
+	}))
+	api.RawSetString("setAutoAllowed", l.NewFunction(func(l *lua.LState) int {
+		if d := dir(); d != nil {
+			d.setAutoAllowed(lua.LVAsBool(l.Get(1)))
+		}
+		return 0
+	}))
+	api.RawSetString("serverReady", l.NewFunction(func(l *lua.LState) int {
+		ready := true
+		if d := dir(); d != nil {
+			ready = d.ready()
+		}
+		l.Push(lua.LBool(ready))
+		return 1
+	}))
+}
+
+// serverListLuaTable is nakama.serverList()'s table for v.
+func serverListLuaTable(l *lua.LState, v serverListView) *lua.LTable {
+	t := l.NewTable()
+	t.RawSetString("state", lua.LString(v.State))
+	t.RawSetString("auto", lua.LBool(v.Auto))
+	if v.AutoAllowed != nil {
+		t.RawSetString("auto_allowed", lua.LBool(*v.AutoAllowed))
+	}
+	t.RawSetString("auto_available", lua.LBool(v.AutoAvailable))
+	t.RawSetString("pick_due", lua.LBool(v.PickDue))
+	t.RawSetString("selected", lua.LString(v.Selected))
+	t.RawSetString("selected_name", lua.LString(v.SelectedName))
+	t.RawSetString("default", lua.LString(v.Default))
+	t.RawSetString("title", lua.LString(v.Title))
+	t.RawSetString("sticky", lua.LBool(v.Sticky))
+	if v.Better != "" {
+		t.RawSetString("better", lua.LString(v.Better))
+		t.RawSetString("better_name", lua.LString(v.BetterName))
+	}
+	if v.ListSeq != 0 {
+		t.RawSetString("list_seq", lua.LNumber(v.ListSeq))
+		t.RawSetString("updated", lua.LString(v.Updated))
+	}
+	t.RawSetString("stale", lua.LBool(v.Stale))
+	t.RawSetString("disabled", lua.LBool(v.Disabled))
+	if v.Notice != "" {
+		t.RawSetString("notice", lua.LString(v.Notice))
+	}
+	t.RawSetString("notice_id", lua.LNumber(v.NoticeID))
+	servers := l.NewTable()
+	for _, s := range v.Servers {
+		e := l.NewTable()
+		e.RawSetString("id", lua.LString(s.ID))
+		e.RawSetString("name", lua.LString(s.Name))
+		e.RawSetString("region", lua.LString(s.Region))
+		e.RawSetString("region_label", lua.LString(s.RegionLabel))
+		e.RawSetString("operator", lua.LString(s.Operator))
+		e.RawSetString("ping_ms", lua.LNumber(s.PingMs))
+		e.RawSetString("source", lua.LString(s.Source))
+		e.RawSetString("selected", lua.LBool(s.Selected))
+		servers.Append(e)
+	}
+	t.RawSetString("servers", servers)
+	return t
+}
+
 func rpcAnswer(body []byte) any {
 	var v any
 	if len(body) == 0 || json.Unmarshal(body, &v) != nil {

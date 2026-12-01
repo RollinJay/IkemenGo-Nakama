@@ -2268,6 +2268,7 @@ start = require('external.script.start')
 options = require('external.script.options')
 menu = require('external.script.menu')
 lobby = require('external.script.lobby')
+servers = require('external.script.servers')
 exitconfirm = require('external.script.exitconfirm')
 
 if getCommandLineValue("-storyboard") ~= nil then
@@ -2757,6 +2758,11 @@ main.t_itemname = {
 	['onlinerankings'] = function(t, item)
 		main.f_menuPathEnd()
 		return lobby.f_rankingsMenu(t, item)
+	end,
+	--ONLINE SERVER (the game's servers: the nearest, or one the player picks)
+	['onlineserver'] = function(t, item)
+		main.f_menuPathEnd()
+		return servers.f_menu(t, item)
 	end,
 	--STORY MODE ARC
 	['storyarc'] = function(t, item)
@@ -4813,6 +4819,13 @@ if getCommandLineValue("-replay") ~= nil then
 end
 
 main.f_loadingRefresh()
+
+-- The game's signed server list is downloaded in the background 2 seconds
+-- after the title menu is up (nothing happens without a directory in
+-- data/online/servers.json).
+if nakama ~= nil and nakama.refreshServers ~= nil then
+	nakama.refreshServers(false, {delay_ms = 2000})
+end
 
 if motif.attract_mode.enabled then
 	main.f_attractMode()

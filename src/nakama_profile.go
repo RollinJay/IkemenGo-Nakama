@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 const defaultNakamaProfilePath = "data/online/servers.json"
@@ -25,12 +27,20 @@ type NakamaServerProfile struct {
 	Build       string   `json:"build"`
 	Region      string   `json:"region,omitempty"`
 	STUNServers []string `json:"stun_servers,omitempty"`
+	// DeviceIDScope is which device id the game signs in with on this
+	// server: "install" (the default) the install's own id, "server" one
+	// derived from it for this server's host and port (nakamaDeviceIDFor),
+	// which is useless on any other server.
+	DeviceIDScope string `json:"device_id_scope,omitempty"`
 }
 
 type NakamaServerProfiles struct {
 	Version int                   `json:"version"`
 	Default string                `json:"default"`
 	Servers []NakamaServerProfile `json:"servers"`
+	// Directory is where the game finds its signed server list and the keys
+	// it trusts (nakama_serverlist.go). Older builds ignore it.
+	Directory *hostproto.Directory `json:"directory,omitempty"`
 }
 
 func (p NakamaServerProfile) clientConfig() NakamaConfig {
@@ -54,6 +64,8 @@ func (p NakamaServerProfile) clientConfig() NakamaConfig {
 		GameBuild:  p.Build,
 		Region:     p.Region,
 		RequestTTL: defaultNakamaRequestTTL,
+		// Authenticate derives the id from the scope when DeviceID is empty.
+		DeviceIDScope: p.DeviceIDScope,
 	}
 }
 
@@ -73,6 +85,12 @@ func LoadNakamaServerProfiles(path string) (*NakamaServerProfiles, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read Nakama server profiles %q: %w", resolved, err)
 	}
+	return parseNakamaServerProfiles(resolved, data)
+}
+
+// parseNakamaServerProfiles parses the profiles file resolved holds data
+// of, with its checks and defaults.
+func parseNakamaServerProfiles(resolved string, data []byte) (*NakamaServerProfiles, error) {
 	var profiles NakamaServerProfiles
 	if err := json.Unmarshal(data, &profiles); err != nil {
 		return nil, fmt.Errorf("parse Nakama server profiles %q: %w", resolved, err)
@@ -113,22 +131,28 @@ func (p *NakamaServerProfiles) Find(id string) (NakamaServerProfile, bool) {
 	return NakamaServerProfile{}, false
 }
 
-func defaultNakamaClientConfig() (NakamaConfig, []string, error) {
-	path := defaultNakamaProfilePath
+// nakamaProfilesPath is the client profiles file: -nakama-config, or the
+// shipped data/online/servers.json.
+func nakamaProfilesPath() string {
 	if val, ok := sys.cmdFlags["-nakama-config"]; ok && strings.TrimSpace(val) != "" {
-		path = val
+		return val
 	}
-	profiles, err := LoadNakamaServerProfiles(path)
+	return defaultNakamaProfilePath
+}
+
+// defaultNakamaClientConfig is the profile nakama.connect() starts from:
+// the -nakama-server flag's, else the player's server choice
+// (serverDirectory.chosen: a manual choice, the automatic one, or the
+// shipped default). A file without a directory gives the shipped profile
+// the flag or the default names, as it always did.
+func defaultNakamaClientConfig() (NakamaConfig, []string, error) {
+	d, err := serverDirectoryFor(nakamaProfilesPath())
 	if err != nil {
 		return NakamaConfig{}, nil, err
 	}
-	id := ""
-	if val, ok := sys.cmdFlags["-nakama-server"]; ok {
-		id = val
-	}
-	profile, ok := profiles.Find(id)
-	if !ok {
-		return NakamaConfig{}, nil, fmt.Errorf("Nakama server profile %q not found", id)
+	profile, err := d.chosen()
+	if err != nil {
+		return NakamaConfig{}, nil, err
 	}
 	return profile.clientConfig(), append([]string(nil), profile.STUNServers...), nil
 }

@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
@@ -26,6 +28,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
 const defaultNakamaRequestTTL = 10 * time.Second
@@ -42,6 +46,10 @@ type NakamaConfig struct {
 	GameBuild  string
 	Region     string
 	RequestTTL time.Duration
+	// DeviceIDScope chooses the device id when DeviceID is empty
+	// (nakamaDeviceIDFor): "" or "install" is the install's id, "server" one
+	// derived for Host and Port; any other value is refused.
+	DeviceIDScope string
 }
 
 // NakamaSession mirrors /v2/account/authenticate/* responses: only created,
@@ -477,7 +485,7 @@ func (n *NakamaClient) Authenticate(ctx context.Context) error {
 		return errors.New("nakama server key is empty")
 	}
 	if strings.TrimSpace(n.cfg.DeviceID) == "" {
-		id, err := loadOrCreateNakamaDeviceID()
+		id, err := nakamaDeviceIDFor(NakamaServerProfile{Host: n.cfg.Host, Port: n.cfg.Port, DeviceIDScope: n.cfg.DeviceIDScope})
 		if err != nil {
 			return err
 		}
@@ -566,9 +574,13 @@ func (n *NakamaClient) Connect(ctx context.Context) error {
 	dialer := &net.Dialer{Timeout: n.cfg.RequestTTL}
 	var conn net.Conn
 	var err error
-	if n.cfg.UseTLS {
+	switch {
+	case nakamaTestNet != nil:
+		// Builds with -tags nakamatest only: test host names and test CA.
+		conn, err = nakamaTestNet.dialTLS(ctx, addr, n.cfg.Host, n.cfg.UseTLS)
+	case n.cfg.UseTLS:
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: n.cfg.Host, MinVersion: tls.VersionTLS12})
-	} else {
+	default:
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
@@ -2058,6 +2070,41 @@ func loadOrCreateNakamaDeviceID() (string, error) {
 		_ = os.WriteFile(path, []byte(id+"\n"), 0600)
 	}
 	return id, nil
+}
+
+// nakamaDeviceIDFor is the device id the game signs in with on profile's
+// server. Scope "install" (or unset, the shipped profiles' default) is the
+// install's own id (loadOrCreateNakamaDeviceID), as always. Scope "server"
+// is "s1" and 40 hex digits of HMAC-SHA256(install id,
+// "ikemen-device/v1\x00" + lower(host) + ":" + port): stable for one
+// server, different for every other host:port, and useless to sign in
+// with anywhere else, so a listed server's operator cannot take over the
+// player's accounts on other servers with it. Any other scope is refused
+// rather than falling back to the install id.
+func nakamaDeviceIDFor(profile NakamaServerProfile) (string, error) {
+	switch profile.DeviceIDScope {
+	case "", hostproto.DeviceIDScopeInstall:
+		return loadOrCreateNakamaDeviceID()
+	case hostproto.DeviceIDScopeServer:
+	default:
+		return "", fmt.Errorf("unknown device_id_scope %q", profile.DeviceIDScope)
+	}
+	install, err := loadOrCreateNakamaDeviceID()
+	if err != nil {
+		return "", err
+	}
+	port := profile.Port
+	if port == 0 {
+		port = 7350
+	}
+	return deriveNakamaDeviceID(install, profile.Host, port), nil
+}
+
+// deriveNakamaDeviceID is nakamaDeviceIDFor's "server" scope id.
+func deriveNakamaDeviceID(installID, host string, port int) string {
+	mac := hmac.New(sha256.New, []byte(installID))
+	mac.Write([]byte("ikemen-device/v1\x00" + strings.ToLower(strings.TrimSpace(host)) + ":" + strconv.Itoa(port)))
+	return "s1" + hex.EncodeToString(mac.Sum(nil))[:40]
 }
 
 func (n *NakamaClient) AttachReplaySink() {
