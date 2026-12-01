@@ -62,6 +62,9 @@ external/mods/*
 # Temp
 src/lua_triggers.go
 external/script/wip/*
+# Python bytecode (the server kit's scripts)
+__pycache__/
+*.pyc
 
 # IDE Files
 .vscode/*
