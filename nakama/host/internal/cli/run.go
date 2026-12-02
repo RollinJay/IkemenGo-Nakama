@@ -140,6 +140,9 @@ func cmdRun(a *app, args []string) int {
 		fmt.Fprintf(a.out, "IKEMEN Server Host is running for %s.\n", root)
 		fmt.Fprintf(a.out, "Open it (this link works once, for a minute): %s\n", auth.LaunchURL())
 		fmt.Fprintln(a.out, "Later, or from another terminal: ikemen-host open")
+		if runtime.GOOS == "linux" && !*noBrowser {
+			fmt.Fprintln(a.out, "If the browser that opens says it cannot open the file (a snap or flatpak browser), use the link above.")
+		}
 		if runtime.GOOS == "windows" {
 			fmt.Fprintln(a.out, windowsConsoleNote)
 		}
@@ -159,6 +162,11 @@ func cmdRun(a *app, args []string) int {
 	srv.Logf("stopped")
 	return 0
 }
+
+// launchFileNote is for browsers that cannot read the private launch file: a browser
+// installed as a snap or flatpak may not open files under a hidden folder such as
+// ~/.local/share. The printed link works there.
+const launchFileNote = "If the browser says it cannot open or find the file (a browser installed as a snap or flatpak), run: ikemen-host open --print and open that link."
 
 // openRunning opens (or with print, prints) a launch link of the supervisor that holds root.
 func (a *app) openRunning(root string, print bool) int {
@@ -182,6 +190,9 @@ func (a *app) openRunning(root string, print bool) int {
 	}
 	if a.stdoutTTY() {
 		fmt.Fprintln(a.out, "Opened IKEMEN Server Host in your browser.")
+		if runtime.GOOS == "linux" {
+			fmt.Fprintln(a.out, launchFileNote)
+		}
 	}
 	return 0
 }
