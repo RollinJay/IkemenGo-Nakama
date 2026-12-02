@@ -294,7 +294,7 @@ M.SCHEMA = {
         fields = {
             field("sets", "whole", { min = 0, max = M.PLACEMENT_SETS_MAX, help = "How many sets placement lasts (0: no placement)." }),
             field("label", "name", { help = "Shown in place of the tier while placing, as \"Placement 1/3\"." }),
-            field("hidden", "bool", { help = "true: placing players get no leaderboard entry." }),
+            field("hidden", "bool", { help = "Yes: players still placing don't appear on the leaderboard." }),
         },
     }),
     field("leaderboard", "object", {
@@ -305,26 +305,26 @@ M.SCHEMA = {
             field("sweep_minutes", "whole", { min = 5, max = 1440, help = "How often the leaderboard is checked for players who stopped being listed, or whose conservative score changed." }),
         },
     }),
-    field("tiers", "tiers", { help = "Skill tiers with divisions (Gold II), lowest first; false: none." }),
+    field("tiers", "tiers", { help = "Skill tiers with divisions (Gold II), lowest first, or none." }),
     field("titles", "titles", { help = "Titles for accomplishments (up to 32, hardest first)." }),
-    field("show_tier_as_title", "bool", { help = "true: a player who holds no title has their tier as their title (older games show it)." }),
+    field("show_tier_as_title", "bool", { help = "Yes: a player with no title shows their tier as their title (older games show it)." }),
     field("upset_margin", "number", { min = 0, max = 2000, help = "How far below the loser a winner must have been for the set to count as an upset win." }),
     field("matching", "object", {
         help = "The ranked search windows.",
         fields = {
             field("near_range", "whole", { min = 0, max = 2000, help = "A near search pairs players at most this far apart in rating." }),
-            field("open", "bool", { help = "false: open searches are near searches." }),
+            field("open", "bool", { help = "No: an open search looks no further than a near search." }),
             field("max_old_range", "whole", { min = 0, max = 100000, help = "The widest window an older game (one that sends no scope) may ask for." }),
-            field("widen_by_rd", "bool", { help = "Glicko-2: a near window is the player's RD when that is wider than near_range, up to max_near_range." }),
-            field("max_near_range", "whole", { min = 0, max = 5000, help = "widen_by_rd: the widest near window (at least near_range)." }),
+            field("widen_by_rd", "bool", { help = "Glicko-2: a near search widens to the player's rating uncertainty (RD) when that is larger than the near range, up to the widest near range." }),
+            field("max_near_range", "whole", { min = 0, max = 5000, help = "With Widen by RD: the widest a near search can get (at least the near range)." }),
         },
     }),
     field("repeat", "object", {
         help = "Repeat sets against the same opponent counting less.",
         fields = {
-            field("free_sets", "whole", { min = 0, max = 20, help = "Sets against the same opponent within window_hours that count fully (0: no limit)." }),
+            field("free_sets", "whole", { min = 0, max = 20, help = "How many sets against the same opponent within the window count fully (0: no limit)." }),
             field("window_hours", "number", { min = 1, max = 720, help = "The window: it starts at a pair's first set after the previous window ended." }),
-            field("factor", "number", { min = 0, max = 1, help = "Each set over free_sets counts this many times the one before." }),
+            field("factor", "number", { min = 0, max = 1, help = "Each set over the free sets counts this many times the one before." }),
             field("min_weight", "number", { min = 0.01, max = 1, help = "The least a set counts." }),
         },
     }),

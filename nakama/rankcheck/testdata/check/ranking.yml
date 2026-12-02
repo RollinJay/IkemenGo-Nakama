@@ -1,0 +1,4 @@
+runtime:
+  env:
+    - 'IKEMEN_RANKING={"default":{"preset":"elo_upset_rule","levels":{"label":"Saiyan''s power"}}}'
+    - "IKEMEN_LEVELS={\"default\":{\"start\":9001,\"top\":10}}"

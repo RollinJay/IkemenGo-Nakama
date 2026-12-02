@@ -40,7 +40,7 @@ esac
 load_server "$id"
 GAME_DIR=${GAME_DIR:-$S_GAME_DIR}
 if [ -z "$S_BUILD" ]; then
-	echo "servers/$id.env: set BUILD, the build your players' copies are paired by (nakama/hosting.md, step 8)" >&2
+	echo "servers/$id.env: set BUILD, the build your players' copies are paired by (nakama/server-kit/README.md; the build is explained in nakama/hosting.md, section 3, Game identity)" >&2
 	exit 2
 fi
 for value in "$S_GAME" "$S_BUILD" "$S_REGION"; do

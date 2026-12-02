@@ -212,8 +212,16 @@ def check_apk(game_dir, path):
                  "use the APK of the same release")
 
 
+def leftover(rel):
+    """A per-PC file's leftover (save/ranked_pending.json.tmp) or a save/ temp file."""
+    low = rel.lower()
+    if any(low.startswith(f.lower() + ".") for f in EXCLUDED_FILES):
+        return True
+    return low.startswith("save/") and (low.endswith(".tmp") or ".tmp-" in os.path.basename(low))
+
+
 def excluded(rel, rel_root, name, android, patterns):
-    if rel in EXCLUDED_FILES or any(fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(name, p)
+    if rel in EXCLUDED_FILES or leftover(rel) or any(fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(name, p)
                                     for p in patterns if not p.endswith("/")):
         return True
     return android and not rel_root and name in DESKTOP_FILES

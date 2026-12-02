@@ -1680,7 +1680,7 @@ Commands (`nakama.lobbySend(kind, fields)`):
 
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step. The runtime entrypoint is `nakama/modules/main.lua`. Install all thirteen files into Nakama's runtime module path:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (fourteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings), appends the mutual Elo window of the player's matching scope to the query, and writes the player's `rank_*` properties for the opponent's found screen over any a game sent (see [Ranked matching scope](#ranked-matching-scope)). It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
@@ -1695,6 +1695,7 @@ Commands (`nakama.lobbySend(kind, fields)`):
 - `ikemen_relay.lua` — the relay match of a P2P session's two players (see [The connection ladder](#the-connection-ladder)), which the session and lobby modules make, and the `ikemen_relay` RPC (`{match_id, peer_id}` → `{match_id}`): the caller's relay with `peer_id`, made by the session or lobby `match_id` when it paired the two, error 9 otherwise. It never answers "not found", which a game takes for a server without it. A relay ends when one of its players leaves it, and after 30 seconds without data.
 - `ikemen_telemetry.lua` — the route of each pairing's P2P session as the games report it, for the lobby and session modules, which log it (see [Connection telemetry](#connection-telemetry)); it registers nothing itself.
 - `ikemen_account.lua` — the `ikemen_account_name` RPC (`{name}` → `{display_name}`), which sets the player's online name, a before-hook that applies the same rules to Nakama's account update, and before-hooks that keep a username Nakama would refuse from failing a sign-in (see [Online names](#online-names)).
+- `ikemen_storage_guard.lua` — refuses players' own storage writes and deletes in every `ikemen_*` collection (ratings, ranked sets, replays, lobby codes), so nobody can write themselves a rating; the modules' own writes are not affected. `main.lua` loads it first. The runtime env value `IKEMEN_STORAGE_GUARD=off` turns it off, only for a scratch test server whose tests seed ratings through players' writes; never on a real server.
 
 The individual Lua modules explicitly import Nakama's `nakama` runtime module; they do not rely on an implicit global.
 
@@ -1732,6 +1733,7 @@ What the game protects when a player plays online, and what it shows to whom:
 
 - **The connection to the server.** With a server profile that sets `ssl` (as every server on the internet should, see [hosting.md](hosting.md)), the game talks to the server over HTTPS and a secure WebSocket and checks the server's certificate, so nobody on the way can read or change the sign-in, the chat or the matchmaking.
 - **The account.** A copy of the game signs in with a random device id it keeps in `save/nakama_device_id`. That file is the account: whoever has it signs in as that player, so it must never be shared, and a game must not ship its developer's.
+- **Regional servers.** On a server of a game's signed list that is not one of its shipped install-scoped servers, the game signs in with a device id derived for that server only, so its operator cannot use it on any other server (see [Regional servers: the signed server list](#regional-servers-the-signed-server-list)). Finding the nearest server shows each listed server's operator your IP address; the game asks first.
 - **The fights.** Every packet between the two players' games, on every way they connect (direct, IPv6, the relay through the server), is encrypted and authenticated (AES-256-GCM) with keys the two games agree on through an X25519 key exchange in their signals (see [P2P primitive](#p2p-primitive)). Nobody else, other members of a lobby included, can read a fight, change it or add to it, and only the paired player's game can complete the handshake. The server passes the signals on, so it could come between the two players; it is trusted.
 - **What the opponent learns.** A direct connection needs each game to know the other's addresses, so the opponent's game gets your public IP address and port, your addresses on your own network and, from the ladder's second step, your IPv6 addresses. A fight that runs through the relay keeps the two players' addresses from each other; the server sees them, as it always does.
 - **The router.** Only when no direct connection has worked after 4 seconds does the game ask the router (PCP, NAT-PMP, then UPnP) to forward one UDP port to it: for 15 minutes, renewed while the session lasts, and closed again when the session ends and when the game exits; never for good. Only the router itself is asked, and the forwarded port reaches only the game's own socket, which takes nothing but the opponent's sealed packets.
@@ -1810,6 +1812,76 @@ This file is a client connection profile, not a secret. Replace it per distribut
 
 A profile may also set `username` and `device_id`. The client signs in with a device ID, kept in `save/nakama_device_id` unless the profile gives one. `username` names the account when the device's account is first created; when Nakama would refuse it (taken, over 128 bytes, or with control characters or `[]`), the server generates one, and an existing account keeps its name. Players see a username only until they choose an online name (see [Online names](#online-names)). A shipped profile, which every player shares, normally leaves `username` out. Separate profile files with their own `username` and `device_id`, loaded with `-nakama-config <file>`, are useful for testing several clients on one machine.
 
+### Regional servers: the signed server list
+
+A game whose creator runs servers in several regions (with IKEMEN Server Host, see [hosting.md](hosting.md)) ships a `directory` in `data/online/servers.json` beside the usual profiles. The game then downloads the creator's signed server list, offers its servers beside the shipped ones, and finds the nearest. A file without `directory` works exactly as before: the shipped profiles only, and the game makes no request for a list and pings nothing. Older builds ignore the field.
+
+```json
+{
+  "version": 1,
+  "default": "home",
+  "servers": [
+    {"id": "home", "name": "Demo Online", "host": "online.example.org", "port": 443, "server_key": "...",
+     "ssl": true, "status": true, "game": "demo", "build": "DemoOnline1", "region": "us-west",
+     "stun_servers": ["stun.example.org:3478"], "device_id_scope": "install"}
+  ],
+  "directory": {
+    "v": 1,
+    "list_id": "lst_0123456789abcdef",
+    "urls": ["https://online.example.org/.well-known/ikemen/servers.json"],
+    "keys": ["ed25519:..."],
+    "recovery_keys": ["ed25519:..."],
+    "min_seq": 1796158800,
+    "snapshot": {"format": "ikemen-host/server-list/v1", "payload": "...", "sigs": [...]}
+  }
+}
+```
+
+- `keys` are the creator's root keys and `recovery_keys` their recovery keys (Ed25519). A list counts only when one of them signed it, or a publishing key they delegated (`nakama/hostproto`, the same code IKEMEN Server Host uses). A list with a lower sequence number than one already seen, or below `min_seq`, is refused, and keys the creator revokes stay revoked.
+- `snapshot` is the signed list when the zip was made. The game checks it like a download, so a first start offline already offers the regional servers, and any newer list replaces it.
+- The regional servers are never written into `servers`: older builds would offer them and sign in there with the install's device ID.
+
+The game downloads the list 2 seconds after the title menu is up, when the server menu opens and at most every 30 minutes otherwise, from `urls` (and from the list's mirrors once the player allowed contacting the listed servers, or when no URL answered): at most 3 requests at once, 6 seconds and 256 KiB each, no redirects. The list accepted last is kept in `save/online_servers_cache.json` (its revoked keys also in `save/online_servers_revoked.json`). The servers offered are the shipped profiles of the default's game and build, plus the list's active entries when the list is for the same game and build; paused entries are left out. After the list's `expires_at` the server menu says it was not updated since its date, and 30 days later its own entries are hidden, leaving the shipped servers. With every key revoked the server list is disabled and the shipped servers are used.
+
+**The automatic choice.** Before the first connection of a game whose list offers two servers or more, the game asks once whether it may contact each server to find the nearest ("Find the nearest" or "Always use <default>"); the answer can be changed in the server menu. With the player's yes it pings each server's `/healthcheck` (a warm-up, then the fastest of three; 8 at once, 6 seconds for all) and picks the lowest; a tie or no answer picks the shipped default. Meanwhile `online.f_ensureConnected` shows "Finding the nearest server..." (`online.text.finding_server`, at most 7 seconds). The choice is kept in `save/online_server_choice.json`. Once the player has signed in on the chosen server, the game never moves them by itself, since name, rating and friends are separate on each server: when another server is at least 40 ms faster three times in a row, the player is told "A closer server is available" instead. Only when their server leaves the list, or is paused, does the game pick again and say so. `-nakama-server <id>` (a shipped profile or a listed server) wins over all of this.
+
+**Players who already have an account.** A player who had signed in before the game had a list (`save/nakama_device_id` exists, no choice file yet) counts as signed in on the shipped default, so an update that adds regional servers never moves an existing account. They are still asked the same question once, when the list offers two servers or more, with one more sentence: they stay on their server, and the game only tells them when another one is closer (`servers.text.ask_auto_stay`). With their yes the game pings the servers once, before that connection ("Looking for a closer server...", `online.text.checking_server`), and when another server is closer by the same rule as above (at least 40 ms faster, or theirs did not answer) it says so once: "A closer server is available: <name>. Your name, rating and friends there would start fresh. You stay on <server> unless you switch in the SERVER menu." The game never switches for them. With their no, nothing is contacted: no ping and no mirror. The check is done once some server answered (`closer_check` in the choice file); when none did, it is tried again the next time they go online (in a later run) or when the server menu pings; the notice shows then, or in the server menu. The same one-time check runs for any player whose automatic choice is already signed in when they turn the automatic choice on in the server menu.
+
+**The choice file.** `save/online_server_choice.json` keeps the player's choice between runs: `v` (the file's format version), `mode` (`auto` or `manual`), `auto_allowed` (the answer to the question; missing until asked), `server_id` (the server chosen), `picked_at`, `list_seq` (the list it was chosen from), `logged_in` (signed in there, which makes an automatic choice stay put), `pings_ms` (the last pings, by server id), `better` (`id` and `count`: the server that was at least 40 ms faster, and in how many refreshes in a row) and `closer_check`, the one-time check for a player who already had an account: missing or `""` while it was not asked for, `due` once the player allowed the pings, and `done` once some server answered them.
+
+**Device IDs per server.** `device_id_scope` is `install` (the default) or `server`. On the shipped profiles of the `install` scope the game signs in with `save/nakama_device_id`, as always. On every other server, list entries included, it signs in with an ID derived for that server's host and port, `s1` and 40 hex digits of HMAC-SHA256(install ID, `ikemen-device/v1\0` + host + `:` + port): stable for that server, and useless anywhere else, so the operator of a listed server cannot take over the player's accounts on other servers with it. A list entry gets the `install` scope only when its host and port are those of a shipped `install` profile, whatever its id. A ranked claim keeps the ID it was played with.
+
+**The server menu.** The title menu item `onlineserver` (`;menu.itemname.onlineserver = ONLINE SERVER` in the default motif; put it in a screenpack's `menunetwork` submenu before its Back) opens `external/script/servers.lua`. It lists AUTOMATIC (NEAREST) and then each server with its region, operator and ping, and always says "Name, rating and friends are separate on each server."; switching asks first. It uses the lobby search screen's elements and keys (`[Lobby Info]` `browser.*`, `[LobbyBgDef]`), and its texts are in `servers.text`.
+
+**Privacy.** The automatic choice contacts each listed server's `/healthcheck`, which shows that server's operator, who may be another person than the game's creator, the player's IP address; no account data is sent. The game asks before it does so, and "Always use <default>" turns it off. The list's mirrors are run by the same operators and are fetched under the same answer.
+
+```lua
+nakama.serverList() -> {
+  state = "idle"|"fetching"|"pinging"|"ready",
+  auto = bool,             -- the automatic choice is in use (no manual choice)
+  auto_allowed = bool|nil, -- the answer to the question (nil: not asked yet)
+  auto_available = bool,   -- a directory, 2 servers or more, no -nakama-server
+  pick_due = bool,         -- the question applies: a pick, or for a sticky player the
+                           -- closer check, would run once allowed (online.lua asks then)
+  selected = "<id>", selected_name = "...", default = "<id>", title = "...",
+  sticky = bool,           -- signed in on the selected server
+  better = "<id>"|nil, better_name = "...",
+  list_seq = n|nil, updated = "YYYY-MM-DD"|nil, stale = bool, disabled = bool,
+  notice = "..."|nil, notice_id = n,  -- "Your server ... is no longer listed. ..." or the
+                                      -- closer check's "A closer server is available: ..."
+  servers = {{id, name, region, region_label, operator, ping_ms (-1: unknown),
+              source = "shipped"|"list", selected}, ...}  -- by ping, unknown last
+}
+nakama.refreshServers(ping[, {force = bool, delay_ms = n}])  -- in the background; "servers" events
+nakama.selectServer(id)       -- an id or "auto"; true, or false and the reason; disconnects
+                              -- from another server
+nakama.setAutoAllowed(bool)
+nakama.serverReady() -> bool  -- false only while an automatic pick, or a sticky player's
+                              -- closer check, runs
+```
+
+For tests, an engine built with `-tags nakamatest` reads `IKEMEN_NAKAMA_TEST_RESOLVE=name=127.0.0.1:port,...` (a host, or host:port, mapped to a local address for the list, the pings and the Nakama client) and `IKEMEN_NAKAMA_TEST_CA=<pem file>` (a test CA). Release builds never read them.
+
 ## Optional dedicated-server launcher
 
 Dedicated servers are optional. A normal player does not need a local Nakama process when the game ships with a remote profile. A community that wants to operate its own deployment can use IKEMEN's headless command-line server tools:
@@ -1842,6 +1914,6 @@ On Windows the game is a windowed program, which Command Prompt and PowerShell d
 
 A profile written before these settings existed, or by hand from `nakama/server.example.json`, which has no keys, gets them at its next start: random secrets, saved to the profile, which then only its owner can read, so that they stay the same from one start to the next; the console on `127.0.0.1`, with the user `operator`; and the modules from `nakama/modules`, or from `data/modules`, Nakama's own default, when the modules are there. `-server` says what it added and where the console is. It keeps the profile's server key, which the copies of the game carry, and warns when that is Nakama's default, `defaultkey`. It refuses to start with a secret set to Nakama's public default (`defaulthttpkey`, `defaultencryptionkey`, `defaultrefreshencryptionkey`, `password`, `defaultsigningkey`, or the MFA key `the-key-has-to-be-32-bytes-long!`), which would let anyone act as the server, and warns about a console that other computers can reach and about a profile that other users can read.
 
-IKEMEN is the launcher/manager; it does not embed the Nakama server or its database. The community server still supplies the Nakama binary and the database. [hosting.md](hosting.md) walks through running a server for the internet, step by step, with Nakama Matchmaker's `nakama-matchmaker-server`, which also runs the database and adds the community module (see [Server modules](#server-modules)).
+IKEMEN is the launcher/manager; it does not embed the Nakama server or its database. The community server still supplies the Nakama binary and the database. [hosting.md](hosting.md) walks through running a server for the internet, step by step, with IKEMEN Server Host (`ikemen-host`, for Windows, macOS and Linux), which downloads and runs Nakama, its database and Caddy with these modules. On Linux, the [server kit](server-kit/README.md) is the alternative: shell scripts and systemd services around Nakama Matchmaker's `nakama-matchmaker-server`, which also runs the database and adds the community module (see [Server modules](#server-modules)).
 
 The dedicated server configuration includes the intended matchmaking, lobby, ranked, spectator, chat, queue/winner-stays defaults and port assignments so the community deployment is documented in one place.

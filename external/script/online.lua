@@ -16,6 +16,9 @@ local online = {}
 online.connectFrames = 60 * 15
 online.p2pFrames = 60 * 35
 online.sessionFrames = 60 * 15
+-- The wait for the automatic choice of a server: longer than the engine's
+-- 6 seconds for all the pings.
+online.findServerFrames = 420
 
 -- Status and failure texts. A screenpack or module can replace them. In
 -- the texts of ranked levels, {name} stands for a value the server sends
@@ -24,6 +27,12 @@ online.sessionFrames = 60 * 15
 -- ASCII only, hence "->" for an arrow.
 online.text = {
 	connecting = 'Connecting to the online service...',
+	-- While the game pings the servers of its server list to pick the
+	-- nearest (nakama.serverReady).
+	finding_server = 'Finding the nearest server...',
+	-- The same wait for a player who stays on their server (it already
+	-- has their account): the one-time look for a closer server.
+	checking_server = 'Looking for a closer server...',
 	searching = 'Searching for an opponent...',
 	-- Under searching, in a ranked search: the player's level, and under it
 	-- the title they hold (on a server whose levels have titles).
@@ -292,6 +301,61 @@ local function wait(key, frames, interactive, step, draw)
 	return 'timeout'
 end
 
+-- The notices about the server choice already shown this run: the
+-- notice_id of nakama.serverList() and the closer server's id.
+local shownNotice = 0
+local shownBetter = nil
+
+-- Before the first connection of a game with a server list: the one-time
+-- question whether the game may contact the listed servers to find the
+-- nearest, then the wait while it pings them (nakama.serverReady), then,
+-- once each, a notice that the player's server left the list or that a
+-- closer one is available. A player who already has an account on their
+-- server (sl.sticky: they signed in there, also before the game had a
+-- server list) is asked too, but stays there: a yes only looks for a
+-- closer server, which the notice names. Returns false when the player
+-- cancelled.
+function online.f_chooseServer(interactive, draw)
+	if nakama.serverList == nil or servers == nil then
+		return true
+	end
+	local sl = nakama.serverList()
+	if interactive and sl.auto_allowed == nil and sl.pick_due then
+		local background = motif ~= nil and main.background ~= nil and motif[main.background] or nil
+		nakama.setAutoAllowed(servers.f_askAuto(sl, background) == true)
+	end
+	if nakama.serverReady ~= nil and not nakama.serverReady() then
+		local key = 'finding_server'
+		if sl.sticky and online.text.checking_server ~= nil then
+			key = 'checking_server'
+		end
+		local r = wait(key, online.findServerFrames, interactive, function()
+			if nakama.serverReady() then
+				return true
+			end
+		end, draw)
+		if r == 'cancel' then
+			return false
+		end
+	end
+	if not interactive or motif == nil or main.background == nil or motif[main.background] == nil then
+		return true
+	end
+	sl = nakama.serverList()
+	local text = nil
+	if sl.notice ~= nil and sl.notice_id ~= shownNotice then
+		shownNotice = sl.notice_id
+		text = sl.notice
+	elseif sl.better ~= nil and sl.better ~= shownBetter then
+		shownBetter = sl.better
+		text = string.format(servers.text.better, sl.better_name or sl.better)
+	end
+	if text ~= nil then
+		main.f_warning(servers.f_wrap(text, servers.messageWidth), motif.title_info, motif[main.background])
+	end
+	return true
+end
+
 -- Connects to the Nakama server from the client profile when needed.
 -- draw(key), when given, draws the frame while connecting.
 function online.f_ensureConnected(interactive, draw)
@@ -300,6 +364,9 @@ function online.f_ensureConnected(interactive, draw)
 	end
 	if status().connected then
 		return true
+	end
+	if not online.f_chooseServer(interactive, draw) then
+		return false
 	end
 	nakama.connect()
 	return wait('connecting', online.connectFrames, interactive, function()

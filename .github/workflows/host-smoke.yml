@@ -1,0 +1,257 @@
+# Runs IKEMEN Server Host (nakama/host) on every OS and architecture it ships
+# for (spec §7.4): Linux, Windows and macOS, each on amd64 and arm64.
+#
+# Each runner runs the unit tests of the host packages and the packages they
+# share with the engine, then the live smoke test (TestLiveServer): it installs
+# the real Nakama, PostgreSQL and Caddy from the programs manifest, starts a
+# creator server on the test ports with IKEMEN_HOST_TEST=1 (Caddy's internal
+# CA, no real router, no ACME), checks the healthcheck and the local TLS chain,
+# the relay and the storage guard, and stops it again. Downloads are cached
+# between runs. Linux runners also run the integration test (TestLive in
+# nakama/host/internal/itest): a creator, a regional host and a list-only
+# creator together.
+#
+# Windows runners also: the same live test in a data folder with a non-ASCII
+# name (its result is recorded, not required), the real Task Scheduler and
+# HKCU Run autostart tests under scratch names, the VC++ runtime import check
+# on the real PostgreSQL download, and the firewall and Smart App Control
+# readers. macOS runners also: the real wake lock (caffeinate) and loading the
+# generated LaunchAgent plist under a scratch label. Linux amd64 also runs the
+# host packages' tests with the race detector.
+#
+# Runs on demand, every Monday, and on pull requests that touch the host app,
+# the packages it uses or this workflow.
+name: host smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * 1'
+  pull_request:
+    paths:
+      - '.github/workflows/host-smoke.yml'
+      - 'go.mod'
+      - 'go.sum'
+      - 'nakama/host/**'
+      - 'nakama/hostproto/**'
+      - 'nakama/modules/**'
+      - 'nakama/rankcheck/**'
+      - 'nakama/udp-relay/**'
+      - 'src/portmap/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }}
+    strategy:
+      # Let every OS finish, so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - windows-2022
+          # Runs the amd64 Nakama and PostgreSQL under Windows' x64 emulation.
+          - windows-11-arm
+          - macos-15
+          - macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            **/go.sum
+
+      # The program archives (about 60 MB), keyed by the manifest.
+      - name: Programs cache folder
+        run: echo "IKEMEN_HOST_PROGRAMS_CACHE=$RUNNER_TEMP/host-programs-cache" >> "$GITHUB_ENV"
+
+      - name: Restore the programs cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/host-programs-cache
+          key: host-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('nakama/host/internal/programs/downloads.json') }}
+
+      - name: Unit tests
+        run: go test -count=1 -timeout 20m ./nakama/...
+
+      - name: Unit tests in test mode
+        env:
+          IKEMEN_HOST_TEST: "1"
+        run: go test -count=1 -timeout 20m ./nakama/host/...
+
+      # Router port mapping (UPnP, NAT-PMP, PCP), which the Ports page uses,
+      # against fake routers on loopback only.
+      - name: Port mapping package
+        run: go test -count=1 -timeout 10m ./src/portmap/...
+
+      - name: Race detector (host packages)
+        if: ${{ matrix.os == 'ubuntu-24.04' }}
+        env:
+          CGO_ENABLED: "1"
+        run: go test -count=1 -race -timeout 30m ./nakama/host/...
+
+      # Installs the real programs (into the cache) and reports what they are:
+      # their versions, PostgreSQL's bin/ and, on Windows, the VC++ runtime
+      # DLLs PostgreSQL imports (programs.VCRuntimeImports, spec §3.8 note 3).
+      - name: Real program downloads
+        env:
+          IKEMEN_HOST_NET_TEST: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout 30m -run '^TestRealDownloads$' -v ./nakama/host/internal/programs 2>&1 | tee downloads.log
+          grep -q -- '--- PASS: TestRealDownloads' downloads.log
+          if [ "$RUNNER_OS" = Windows ]; then
+            # The PE import check on the real PostgreSQL, not a runtime proof
+            # (the runner has the VC++ runtime in System32): every runtime DLL
+            # it imports must be one that the release's Windows zips ship next
+            # to ikemen-host (releases.yml, job hostapp-vcruntime).
+            line="$(sed -n 's/.*VC++ runtime imports: //p' downloads.log | head -n 1)"
+            echo "VC++ runtime imports: $line"
+            case "$line" in
+              '['*'] <nil>') ;;
+              *) echo "::error title=VC++ runtime check::TestRealDownloads did not report PostgreSQL's VC++ runtime imports."; exit 1 ;;
+            esac
+            dlls="${line#'['}"
+            dlls="${dlls%'] <nil>'}"
+            for dll in $dlls; do
+              case "$dll" in
+                vcruntime140.dll|vcruntime140_1.dll|msvcp140.dll) ;;
+                *) echo "::error title=VC++ runtime check::PostgreSQL imports $dll, which the Windows zips do not ship."; exit 1 ;;
+              esac
+            done
+          fi
+
+      - name: Live server smoke
+        env:
+          IKEMEN_HOST_TEST: "1"
+          IKEMEN_HOST_LIVE: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout 30m -run '^TestLiveServer$' -v ./nakama/host/internal/supervisor 2>&1 | tee live.log
+          grep -q -- '--- PASS: TestLiveServer' live.log
+
+      # The integration test (spec §7.2): the real program as a creator, a
+      # regional host and a list-only creator on this runner, with
+      # *.ikemen.test names, Caddy's local CAs and the test ports only;
+      # invite, reply, approval and the signed list as a game checks it.
+      # Linux only (it needs ss for its production-port guard).
+      - name: Integration test (creator, regional host, list-only)
+        if: ${{ runner.os == 'Linux' }}
+        env:
+          IKEMEN_HOST_TEST: "1"
+          IKEMEN_HOST_LIVE: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout 40m -run '^TestLive$' -v ./nakama/host/internal/itest 2>&1 | tee itest.log
+          grep -q -- '--- PASS: TestLive' itest.log
+
+      # The OS readers on the real system: the firewall check and Smart App
+      # Control (spec §4.3, §4.8). They read only and need no admin.
+      - name: Firewall and Smart App Control readers
+        env:
+          IKEMEN_HOST_TEST: "1"
+          IKEMEN_HOST_TEST_OS_READERS: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 ./nakama/host/internal/firewall
+          go run ./nakama/host/tools/osreaders -strict
+
+      # ---- Windows ----
+
+      # PostgreSQL's initdb and the rest in a data folder whose name is not
+      # ASCII (spec §3.8 note 5). Recorded, not required: when it fails, the
+      # wizard's non-ASCII warning has to become a refusal.
+      - name: Live server smoke in a non-ASCII folder
+        id: nonascii
+        if: ${{ runner.os == 'Windows' }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          IKEMEN_HOST_TEST: "1"
+          IKEMEN_HOST_LIVE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'Jöß測試'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          # Only the test's data folder moves there; Go builds stay in an ASCII folder.
+          $env:GOTMPDIR = Join-Path $env:RUNNER_TEMP 'gotmp'
+          New-Item -ItemType Directory -Force -Path $env:GOTMPDIR | Out-Null
+          $env:TMP = $dir
+          $env:TEMP = $dir
+          go test -count=1 -timeout 30m -run '^TestLiveServer$' -v ./nakama/host/internal/supervisor 2>&1 | Tee-Object -FilePath nonascii.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Path nonascii.log -Pattern '--- PASS: TestLiveServer' -SimpleMatch -Quiet)) { throw 'TestLiveServer did not pass' }
+
+      - name: Report the non-ASCII result
+        if: ${{ runner.os == 'Windows' && steps.nonascii.outcome == 'failure' }}
+        run: echo "::warning title=Non-ASCII data folder::The live server failed in a data folder with a non-ASCII name on ${{ matrix.os }} (spec §3.8 note 5); see the step's log."
+
+      # Registers the generated logon task for real under a scratch name with
+      # schtasks /Create /XML, reads it back and deletes it; the same for the
+      # HKCU Run fallback. The program is never run.
+      - name: Autostart for real (Task Scheduler and HKCU Run)
+        if: ${{ runner.os == 'Windows' }}
+        env:
+          IKEMEN_HOST_AUTOSTART_TASK_TEST: "1"
+          IKEMEN_HOST_AUTOSTART_REG_TEST: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 -run '^(TestTaskSchedulerReal|TestRunKeyReal)$' -v ./nakama/host/internal/autostart 2>&1 | tee autostart.log
+          grep -q -- '--- PASS: TestTaskSchedulerReal' autostart.log
+          grep -q -- '--- PASS: TestRunKeyReal' autostart.log
+
+      # ---- macOS ----
+
+      - name: Wake lock for real (caffeinate)
+        if: ${{ runner.os == 'macOS' }}
+        env:
+          IKEMEN_HOST_WAKELOCK_REAL: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 -run '^TestRealHold$' -v ./nakama/host/internal/wakelock 2>&1 | tee wakelock.log
+          grep -q -- '--- PASS: TestRealHold' wakelock.log
+
+      # The LaunchAgent plist ikemen-host writes (its golden file), loaded with
+      # launchctl under a scratch label and with /usr/bin/true as the program,
+      # then unloaded.
+      - name: LaunchAgent plist loads in launchd
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          set -euo pipefail
+          label=org.ikemen.host.ci
+          plist="$RUNNER_TEMP/$label.plist"
+          cp nakama/host/internal/autostart/testdata/org.ikemen.host.plist "$plist"
+          plutil -replace Label -string "$label" "$plist"
+          plutil -replace ProgramArguments -json '["/usr/bin/true"]' "$plist"
+          plutil -lint "$plist"
+          domain="gui/$(id -u)"
+          if ! launchctl bootstrap "$domain" "$plist"; then
+            domain="user/$(id -u)"
+            launchctl bootstrap "$domain" "$plist"
+          fi
+          launchctl print "$domain/$label" | head -n 20
+          launchctl bootout "$domain/$label"
+          if launchctl print "$domain/$label" >/dev/null 2>&1; then
+            echo "$label is still loaded" >&2
+            exit 1
+          fi
+          rm -f "$plist"

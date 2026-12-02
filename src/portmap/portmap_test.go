@@ -27,11 +27,15 @@ type fakePCP struct {
 	natpmpOnly bool
 	external   net.IP
 	delay      time.Duration
-
-	mu       sync.Mutex
-	mapped   []uint32          // lifetimes granted, in order (0 is a removal)
-	nonces   map[uint16]string // PCP: the nonce holding each internal port
-	requests int
+	mu         sync.Mutex
+	// grantPort, if set, is the external port every mapping gets, whatever
+	// was asked for (setGrantPort).
+	grantPort uint16
+	mapped    []uint32          // lifetimes granted, in order (0 is a removal)
+	protocols []string          // "udp" or "tcp" of each map request, in order
+	suggested []uint16          // the external port each map request asked for
+	nonces    map[uint16]string // PCP: the nonce holding each internal port
+	requests  int
 }
 
 func newFakePCP(t *testing.T, natpmpOnly bool, external string) *fakePCP {
@@ -84,6 +88,7 @@ func (f *fakePCP) serve() {
 			}
 			lifetime := binary.BigEndian.Uint32(req[4:8])
 			internal := binary.BigEndian.Uint16(req[40:42])
+			f.recordRequest(map[byte]string{pcpProtoUDP: "udp", pcpProtoTCP: "tcp"}[req[36]], binary.BigEndian.Uint16(req[42:44]))
 			resp = make([]byte, 60)
 			resp[0], resp[1], resp[3] = pcpVersion, 0x80|pcpOpMap, 0
 			f.mu.Lock()
@@ -102,11 +107,14 @@ func (f *fakePCP) serve() {
 			}
 			binary.BigEndian.PutUint32(resp[4:8], lifetime)
 			copy(resp[24:36], req[24:36]) // nonce
-			resp[36] = pcpProtoUDP
+			resp[36] = req[36]
 			copy(resp[40:42], req[40:42])
 			ext := binary.BigEndian.Uint16(req[42:44])
 			if ext == 0 {
 				ext = binary.BigEndian.Uint16(req[40:42])
+			}
+			if g := f.granted(); g != 0 && lifetime != 0 {
+				ext = g
 			}
 			binary.BigEndian.PutUint16(resp[42:44], ext)
 			copy(resp[44:60], f.external.To16())
@@ -116,15 +124,19 @@ func (f *fakePCP) serve() {
 			copy(resp[8:12], f.external)
 			f.conn.WriteToUDP(resp, from)
 			continue
-		case len(req) == 12 && req[0] == natpmpVersion && req[1] == natpmpOpMapUDP && f.natpmpOnly:
+		case len(req) == 12 && req[0] == natpmpVersion && (req[1] == natpmpOpMapUDP || req[1] == natpmpOpMapTCP) && f.natpmpOnly:
 			lifetime := binary.BigEndian.Uint32(req[8:12])
 			f.record(lifetime)
+			f.recordRequest(map[byte]string{natpmpOpMapUDP: "udp", natpmpOpMapTCP: "tcp"}[req[1]], binary.BigEndian.Uint16(req[6:8]))
 			resp = make([]byte, 16)
-			resp[1] = 128 + natpmpOpMapUDP
+			resp[1] = 128 + req[1]
 			copy(resp[8:10], req[4:6])
 			ext := req[6:8]
 			if binary.BigEndian.Uint16(ext) == 0 {
 				ext = req[4:6]
+			}
+			if g := f.granted(); g != 0 && lifetime != 0 {
+				ext = binary.BigEndian.AppendUint16(nil, g)
 			}
 			copy(resp[10:12], ext)
 			binary.BigEndian.PutUint32(resp[12:16], lifetime)
@@ -143,6 +155,33 @@ func (f *fakePCP) record(lifetime uint32) {
 	f.mu.Lock()
 	f.mapped = append(f.mapped, lifetime)
 	f.mu.Unlock()
+}
+
+func (f *fakePCP) setGrantPort(port uint16) {
+	f.mu.Lock()
+	f.grantPort = port
+	f.mu.Unlock()
+}
+
+func (f *fakePCP) granted() uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.grantPort
+}
+
+func (f *fakePCP) recordRequest(protocol string, suggested uint16) {
+	f.mu.Lock()
+	f.protocols = append(f.protocols, protocol)
+	f.suggested = append(f.suggested, suggested)
+	f.mu.Unlock()
+}
+
+// requestsSeen returns the protocol and suggested external port of each map
+// request, in order.
+func (f *fakePCP) requestsSeen() (protocols []string, suggested []uint16) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.protocols...), append([]uint16(nil), f.suggested...)
 }
 
 func (f *fakePCP) lifetimes() []uint32 {
@@ -448,6 +487,12 @@ type igdConfig struct {
 	// controlURL and serviceType, if set, are the connection service's in
 	// the description, as they are (XML).
 	controlURL, serviceType string
+	// existing are mappings the router has before the test, as
+	// "external/PROTO" -> "client:port".
+	existing map[string]string
+	// noEntryQuery answers GetSpecificPortMappingEntry with an error, as
+	// routers that lack it do.
+	noEntryQuery bool
 }
 
 // fakeIGD is a UPnP internet gateway: an SSDP responder and an HTTP server
@@ -459,13 +504,17 @@ type fakeIGD struct {
 
 	mu      sync.Mutex
 	adds    []string          // "external:lease"
+	protos  []string          // the protocol of each add
 	deletes []string          // external ports
-	mapped  map[string]string // external port -> "client:port"
+	mapped  map[string]string // "external/PROTO" -> "client:port"
 }
 
 func newFakeIGD(t *testing.T, cfg igdConfig) *fakeIGD {
 	t.Helper()
 	f := &fakeIGD{igdConfig: cfg, mapped: map[string]string{}}
+	for k, v := range cfg.existing {
+		f.mapped[k] = v
+	}
 	envelope := func(w http.ResponseWriter, inner string) {
 		fmt.Fprint(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>`+inner+`</s:Body></s:Envelope>`)
 	}
@@ -542,8 +591,9 @@ func newFakeIGD(t *testing.T, cfg igdConfig) *fakeIGD {
 			f.mu.Lock()
 			first := len(f.adds) == 0
 			f.adds = append(f.adds, field("NewExternalPort")+":"+field("NewLeaseDuration"))
+			f.protos = append(f.protos, field("NewProtocol"))
 			f.mu.Unlock()
-			if field("NewInternalClient") != "127.0.0.1" || field("NewProtocol") != "UDP" {
+			if field("NewInternalClient") != "127.0.0.1" || (field("NewProtocol") != "UDP" && field("NewProtocol") != "TCP") {
 				fault(w, 402)
 				return
 			}
@@ -556,15 +606,26 @@ func newFakeIGD(t *testing.T, cfg igdConfig) *fakeIGD {
 				return
 			}
 			f.mu.Lock()
-			f.mapped[field("NewExternalPort")] = field("NewInternalClient") + ":" + field("NewInternalPort")
+			holder, held := f.mapped[field("NewExternalPort")+"/"+field("NewProtocol")]
+			f.mu.Unlock()
+			if held && !strings.HasPrefix(holder, field("NewInternalClient")+":") {
+				fault(w, upnpConflict)
+				return
+			}
+			f.mu.Lock()
+			f.mapped[field("NewExternalPort")+"/"+field("NewProtocol")] = field("NewInternalClient") + ":" + field("NewInternalPort")
 			f.mu.Unlock()
 			time.Sleep(f.addDelay)
 			envelope(w, `<u:AddPortMappingResponse `+ns+`/>`)
 		case strings.HasSuffix(action, `#GetExternalIPAddress"`):
 			envelope(w, `<u:GetExternalIPAddressResponse `+ns+`><NewExternalIPAddress>`+f.external+`</NewExternalIPAddress></u:GetExternalIPAddressResponse>`)
 		case strings.HasSuffix(action, `#GetSpecificPortMappingEntry"`):
+			if f.noEntryQuery {
+				fault(w, 401)
+				return
+			}
 			f.mu.Lock()
-			entry, ok := f.mapped[field("NewExternalPort")]
+			entry, ok := f.mapped[field("NewExternalPort")+"/"+field("NewProtocol")]
 			f.mu.Unlock()
 			if !ok {
 				fault(w, upnpNoSuchEntry)
@@ -575,7 +636,7 @@ func newFakeIGD(t *testing.T, cfg igdConfig) *fakeIGD {
 		case strings.HasSuffix(action, `#DeletePortMapping"`):
 			f.mu.Lock()
 			f.deletes = append(f.deletes, field("NewExternalPort"))
-			delete(f.mapped, field("NewExternalPort"))
+			delete(f.mapped, field("NewExternalPort")+"/"+field("NewProtocol"))
 			f.mu.Unlock()
 			envelope(w, `<u:DeletePortMappingResponse `+ns+`/>`)
 		default:
@@ -609,6 +670,13 @@ func newFakeIGD(t *testing.T, cfg igdConfig) *fakeIGD {
 		}
 	}()
 	return f
+}
+
+// mapping returns where the router forwards "external/PROTO", if anywhere.
+func (f *fakeIGD) mapping(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mapped[key]
 }
 
 func (f *fakeIGD) calls() (adds, deletes []string) {
@@ -831,5 +899,253 @@ func TestMapUPnPSkipsAMalformedServiceType(t *testing.T) {
 	}
 	if adds, _ := f.calls(); len(adds) != 0 {
 		t.Fatalf("a service of a malformed type was asked for mappings: %v", adds)
+	}
+}
+
+// ---- TCP, the external port wanted, and the read-only address query ----
+
+func TestMapTCPWithAnExternalPort(t *testing.T) {
+	for _, natpmp := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pcp", true: "natpmp"}[natpmp], func(t *testing.T) {
+			f := newFakePCP(t, natpmp, "203.0.113.60")
+			m, err := Map(context.Background(), 40500, Options{Protocol: "tcp", ExternalPort: 40443, Gateways: localhost(), PCPPort: f.port(), SSDPAddr: noUPnP(t), Lifetime: time.Hour})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Protocol != "tcp" || m.ExternalPort != 40443 || m.InternalPort != 40500 {
+				t.Fatalf("mapping = %s %s:%d -> %d", m.Protocol, m.ExternalIP, m.ExternalPort, m.InternalPort)
+			}
+			if err := m.Close(); err != nil {
+				t.Fatal(err)
+			}
+			protocols, suggested := f.requestsSeen()
+			if len(protocols) == 0 || protocols[0] != "tcp" || suggested[0] != 40443 {
+				t.Fatalf("requests: protocols %v, suggested ports %v", protocols, suggested)
+			}
+			if got := f.lifetimes(); len(got) != 2 || got[1] != 0 {
+				t.Fatalf("requests' lifetimes = %v, want a mapping then its removal", got)
+			}
+		})
+	}
+}
+
+// The engine's mappings stay UDP, with the same port outside first.
+func TestMapDefaultsToUDPOnTheSamePort(t *testing.T) {
+	f := newFakePCP(t, false, "203.0.113.61")
+	m, err := Map(context.Background(), 40501, Options{Gateways: localhost(), PCPPort: f.port(), SSDPAddr: noUPnP(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	protocols, suggested := f.requestsSeen()
+	if m.Protocol != "udp" || protocols[0] != "udp" || suggested[0] != 40501 {
+		t.Fatalf("mapping %s, requests %v %v", m.Protocol, protocols, suggested)
+	}
+}
+
+// PCP and NAT-PMP may grant another external port without an error: when a
+// port was asked for, the mapping is removed at once and reported.
+func TestMapRemovesAnotherExternalPortGranted(t *testing.T) {
+	for _, natpmp := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pcp", true: "natpmp"}[natpmp], func(t *testing.T) {
+			f := newFakePCP(t, natpmp, "203.0.113.62")
+			f.setGrantPort(40999)
+			_, err := Map(context.Background(), 40502, Options{Protocol: "tcp", ExternalPort: 40443, Gateways: localhost(), PCPPort: f.port(), SSDPAddr: noUPnP(t)})
+			var mismatch *PortMismatchError
+			if !errors.Is(err, ErrNoRouter) || !errors.As(err, &mismatch) {
+				t.Fatalf("err = %v, want a *PortMismatchError", err)
+			}
+			want := map[bool]string{false: "pcp", true: "natpmp"}[natpmp]
+			if mismatch.Requested != 40443 || mismatch.Granted != 40999 || mismatch.Method != want || mismatch.Protocol != "tcp" {
+				t.Fatalf("mismatch = %+v", mismatch)
+			}
+			if !strings.Contains(err.Error(), "offered port 40999/tcp instead of 40443") {
+				t.Fatalf("message %q", err)
+			}
+			if got := f.lifetimes(); len(got) != 2 || got[0] == 0 || got[1] != 0 {
+				t.Fatalf("requests' lifetimes = %v, want the mapping then its removal", got)
+			}
+		})
+	}
+}
+
+// Without an external port asked for, another one granted is fine.
+func TestMapKeepsAnotherExternalPortWhenAnyWillDo(t *testing.T) {
+	f := newFakePCP(t, true, "203.0.113.63")
+	f.setGrantPort(40998)
+	m, err := Map(context.Background(), 40503, Options{Gateways: localhost(), PCPPort: f.port(), SSDPAddr: noUPnP(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.ExternalPort != 40998 {
+		t.Fatalf("external port %d", m.ExternalPort)
+	}
+}
+
+func TestMapUPnPTCPWithAnExternalPort(t *testing.T) {
+	f := newFakeIGD(t, igdConfig{external: "198.51.100.40"})
+	opt := upnpOptions(f)
+	opt.Protocol, opt.ExternalPort = "tcp", 40443
+	m, err := Map(context.Background(), 40504, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Method != "upnp" || m.Protocol != "tcp" || m.ExternalPort != 40443 || m.InternalPort != 40504 {
+		t.Fatalf("mapping = %s %s %d -> %d", m.Method, m.Protocol, m.ExternalPort, m.InternalPort)
+	}
+	if got := f.mapping("40443/TCP"); got != "127.0.0.1:40504" {
+		t.Fatalf("router maps 40443/TCP to %q", got)
+	}
+	m.Close()
+	adds, deletes := f.calls()
+	f.mu.Lock()
+	protos := append([]string(nil), f.protos...)
+	f.mu.Unlock()
+	if len(adds) != 1 || adds[0] != "40443:3600" || protos[0] != "TCP" || len(deletes) != 1 || deletes[0] != "40443" {
+		t.Fatalf("adds %v (%v), deletes %v", adds, protos, deletes)
+	}
+}
+
+// A port the router forwards to another machine is never replaced, whether
+// the router says so when asked (GetSpecificPortMappingEntry) or only when
+// the add is refused (ConflictInMappingEntry).
+func TestMapUPnPLeavesAnotherMachinesMapping(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		noEntryQuery bool
+		client       string
+	}{
+		{"asked", false, "192.0.2.50"},
+		{"refused", true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeIGD(t, igdConfig{external: "198.51.100.41", existing: map[string]string{"40443/TCP": "192.0.2.50:443"}, noEntryQuery: c.noEntryQuery})
+			opt := upnpOptions(f)
+			opt.Protocol, opt.ExternalPort = "tcp", 40443
+			_, err := Map(context.Background(), 40505, opt)
+			var taken *PortTakenError
+			if !errors.Is(err, ErrNoRouter) || !errors.As(err, &taken) {
+				t.Fatalf("err = %v, want a *PortTakenError", err)
+			}
+			if taken.ExternalPort != 40443 || taken.Protocol != "tcp" || taken.InternalClient != c.client {
+				t.Fatalf("taken = %+v", taken)
+			}
+			if c.client != "" && !strings.Contains(err.Error(), "already forwarded to 192.0.2.50:443") {
+				t.Fatalf("message %q", err)
+			}
+			if got := f.mapping("40443/TCP"); got != "192.0.2.50:443" {
+				t.Fatalf("the other machine's mapping became %q", got)
+			}
+			adds, deletes := f.calls()
+			if len(deletes) != 0 || len(adds) > 1 {
+				t.Fatalf("adds %v, deletes %v: tried another port or removed the mapping", adds, deletes)
+			}
+			if !c.noEntryQuery && len(adds) != 0 {
+				t.Fatalf("asked to add over a known mapping: %v", adds)
+			}
+		})
+	}
+}
+
+// Without an external port asked for, a taken port is skipped for another.
+func TestMapUPnPSkipsAPortTakenWhenAnyWillDo(t *testing.T) {
+	f := newFakeIGD(t, igdConfig{external: "198.51.100.42", existing: map[string]string{"40506/UDP": "192.0.2.51:40506"}})
+	m, err := Map(context.Background(), 40506, upnpOptions(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.ExternalPort == 40506 {
+		t.Fatal("mapped the port another machine has")
+	}
+	if got := f.mapping("40506/UDP"); got != "192.0.2.51:40506" {
+		t.Fatalf("the other machine's mapping became %q", got)
+	}
+}
+
+// This machine's own earlier mapping of the port is renewed, not refused.
+func TestMapUPnPRenewsItsOwnMapping(t *testing.T) {
+	f := newFakeIGD(t, igdConfig{external: "198.51.100.43", existing: map[string]string{"40443/TCP": "127.0.0.1:40507"}})
+	opt := upnpOptions(f)
+	opt.Protocol, opt.ExternalPort = "tcp", 40443
+	m, err := Map(context.Background(), 40507, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+}
+
+func TestMapRefusesBadOptions(t *testing.T) {
+	for _, opt := range []Options{{Protocol: "sctp"}, {ExternalPort: -1}, {ExternalPort: 70000}} {
+		opt.Gateways, opt.Routers, opt.SSDPAddr = []netip.Addr{}, localhost(), noUPnP(t)
+		if _, err := Map(context.Background(), 40508, opt); err == nil || errors.Is(err, ErrNoRouter) {
+			t.Errorf("Map with %+v: err = %v", opt, err)
+		}
+	}
+}
+
+func TestExternalAddressNATPMP(t *testing.T) {
+	// A router behind carrier-grade NAT reports a shared address, which
+	// ExternalAddress returns as it is.
+	f := newFakePCP(t, true, "100.64.3.4")
+	ip, method, err := ExternalAddress(context.Background(), Options{Gateways: localhost(), PCPPort: f.port(), SSDPAddr: noUPnP(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "natpmp" || !ip.Equal(net.ParseIP("100.64.3.4")) {
+		t.Fatalf("address %s by %s", ip, method)
+	}
+	if got := f.lifetimes(); len(got) != 0 {
+		t.Fatalf("mapped something: %v", got)
+	}
+}
+
+func TestExternalAddressUPnP(t *testing.T) {
+	f := newFakeIGD(t, igdConfig{external: "192.168.100.2", downFirst: true})
+	ip, method, err := ExternalAddress(context.Background(), upnpOptions(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "upnp" || !ip.Equal(net.ParseIP("192.168.100.2")) {
+		t.Fatalf("address %s by %s", ip, method)
+	}
+	if adds, deletes := f.calls(); len(adds) != 0 || len(deletes) != 0 {
+		t.Fatalf("mapped something: adds %v, deletes %v", adds, deletes)
+	}
+}
+
+func TestExternalAddressWithoutARouter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, _, err := ExternalAddress(ctx, Options{Gateways: localhost(), PCPPort: closedUDPPort(t), SSDPAddr: noUPnP(t), Routers: localhost()})
+	if !errors.Is(err, ErrNoRouter) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+func TestParseRouteGet(t *testing.T) {
+	for _, c := range []struct {
+		out  string
+		want string
+	}{
+		{"   route to: default\ndestination: default\n       mask: default\n    gateway: 192.168.0.1\n  interface: en0\n", "192.168.0.1"},
+		{"   route to: default\n    gateway: 10.0.0.138\n      flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>\n", "10.0.0.138"},
+		{"   route to: default\ndestination: default\n  interface: utun3\n", ""},
+		{"    gateway: link#12\n", ""},
+		{"    gateway: fe80::1%en0\n", ""},
+		{"route: writing to routing socket: not in table\n", ""},
+	} {
+		got := parseRouteGet([]byte(c.out))
+		switch {
+		case c.want == "" && len(got) != 0:
+			t.Errorf("parseRouteGet(%q) = %v, want none", c.out, got)
+		case c.want != "" && (len(got) != 1 || got[0].String() != c.want):
+			t.Errorf("parseRouteGet(%q) = %v, want %s", c.out, got, c.want)
+		}
 	}
 }

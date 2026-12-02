@@ -14,6 +14,17 @@
 # Publishing uses the IKEMEN_TOKEN secret when the repository has one and the
 # workflow's own token otherwise. Setting the repository variable
 # BUILD_ANDROID to false skips the Android package on pushes and nightly runs.
+#
+# Every release also carries IKEMEN Server Host (ikemen-host, nakama/host) for
+# Windows, Linux and macOS on amd64 and arm64, the Nakama modules bundle
+# (Ikemen_GO-<version>-nakama-modules.tar.gz) and, for tagged and branch
+# releases, Caddy with the DuckDNS plugin for the alternate-port path. After
+# SHA256SUMS.txt, the release-signing step writes SHA256SUMS.txt.sig with the
+# IKEMEN_RELEASE_SIGNING_KEY secret (nakama/host/tools/signsums); ikemen-host
+# trusts fork downloads only through that signature. Without the secret the
+# step makes a dry run and the release counts as unsigned; setting the
+# repository variable IKEMEN_RELEASE_SIGNING_REQUIRED to true makes a missing
+# secret fail the release instead.
 on:
   schedule:
     - cron: '0 20 * * *'
@@ -801,10 +812,270 @@ jobs:
           path: release-files/*
           if-no-files-found: error
 
+  # The PostgreSQL that IKEMEN Server Host downloads for Windows (zonky's
+  # build, x64 also on Windows on Arm) imports the Visual C++ runtime. The
+  # host app's Windows zips carry app-local copies of it, which Microsoft
+  # allows; ikemen-host puts them next to postgres.exe when Windows lacks them.
+  hostapp-vcruntime:
+    name: VC++ runtime for IKEMEN Server Host
+    if: ${{ github.actor != 'dependabot[bot]' && needs.check.outputs.build == 'true' }}
+    needs: check
+    runs-on: windows-2022
+    steps:
+      - name: Copy the x64 VC++ runtime from Visual Studio
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -property installationPath
+          if (-not $vs) { throw 'Visual Studio was not found.' }
+          $crt = Get-ChildItem -Path (Join-Path $vs 'VC\Redist\MSVC') -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Get-ChildItem -Path (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC14*.CRT' -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if (-not $crt) { throw 'The x64 VC++ redistributable folder was not found.' }
+          New-Item -ItemType Directory -Force -Path vcruntime | Out-Null
+          foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+            Copy-Item -Path (Join-Path $crt.FullName $dll) -Destination vcruntime
+          }
+          Write-Output "From $($crt.FullName):"
+          Get-ChildItem vcruntime | ForEach-Object { "{0}  {1}  {2}" -f $_.Name, $_.Length, $_.VersionInfo.FileVersion }
+
+      - name: Upload the VC++ runtime
+        uses: actions/upload-artifact@v7
+        with:
+          # Not release-*: only the host app's zips carry these files.
+          name: hostapp-vcruntime
+          path: vcruntime/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # IKEMEN Server Host (nakama/host): pure Go, cross-built here for every
+  # OS and architecture it supports, plus the Nakama modules bundle and, for
+  # tagged and branch releases, Caddy with the DuckDNS plugin.
+  hostapp:
+    name: IKEMEN Server Host
+    if: ${{ github.actor != 'dependabot[bot]' }}
+    needs: [tag, checks, hostapp-vcruntime]
+    runs-on: ubuntu-24.04
+    outputs:
+      modulesBundle: ${{ steps.modules.outputs.name }}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            **/go.sum
+
+      - name: Download the VC++ runtime
+        uses: actions/download-artifact@v8
+        with:
+          name: hostapp-vcruntime
+          path: vcruntime
+
+      # LABEL names the files (dev for nightly, like the game's zips).
+      # APP_VERSION is what the program reports and writes into replies and
+      # info.json: x.y.z[-rc.N] for tagged releases, else the build name and
+      # the commit, within hostproto's 32-character version rule.
+      - name: Set the version
+        id: version
+        shell: bash
+        env:
+          RELEASE_KIND: ${{ needs.tag.outputs.releaseKind }}
+          ARTIFACT_VERSION: ${{ needs.tag.outputs.artifactVersion }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_KIND" = nightly ]; then
+            label=dev
+          else
+            label="$ARTIFACT_VERSION"
+          fi
+          if [ "$RELEASE_KIND" = tagged ]; then
+            app="${ARTIFACT_VERSION#v}"
+          else
+            base="$(printf '%s' "$ARTIFACT_VERSION" | tr -c 'A-Za-z0-9.-' '-' | cut -c1-23)"
+            app="${base}+${GITHUB_SHA:0:8}"
+          fi
+          if [[ "$app" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-rc\.([0-9]+))?$ ]]; then
+            winver="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.${BASH_REMATCH[5]:-0}"
+          else
+            winver=0.0.0.0
+          fi
+          {
+            echo "LABEL=$label"
+            echo "APP_VERSION=$app"
+            echo "WIN_VERSION=$winver"
+            echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)"
+          } >> "$GITHUB_ENV"
+          echo "Files: ikemen-host-$label-<os>-<arch>; version $app (Windows $winver)"
+
+      # A version resource on the Windows programs (unsigned programs without
+      # one look more suspicious to antivirus programs). Optional: without
+      # it the programs still build, and the run says so.
+      - name: Windows version resource
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          if go run github.com/tc-hib/go-winres@v0.3.3 simply \
+               --arch amd64,arm64 --out "$tmp/rsrc" --manifest cli \
+               --product-name "IKEMEN Server Host" --file-description "IKEMEN Server Host" \
+               --product-version "$WIN_VERSION" --file-version "$WIN_VERSION" \
+             && [ -f "$tmp/rsrc_windows_amd64.syso" ] && [ -f "$tmp/rsrc_windows_arm64.syso" ]; then
+            mv "$tmp"/rsrc_windows_*.syso nakama/host/
+            ls -l nakama/host/*.syso
+          else
+            echo "::warning title=No version resource::go-winres did not produce the resources; the Windows programs have no version resource."
+          fi
+
+      - name: Build and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          desktop=nakama/host/ikemen-host.desktop
+          if [ ! -f "$desktop" ]; then
+            echo "::error::$desktop is missing; the Linux package needs it."
+            exit 1
+          fi
+          mkdir -p dist release-files
+          pkg=github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo
+          # No -s -w: stripped Go programs are a common antivirus false positive.
+          ldflags="-X main.version=$APP_VERSION -X $pkg.AppVersion=$APP_VERSION"
+          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            osname="$goos"
+            if [ "$goos" = darwin ]; then
+              osname=macos
+            fi
+            name="ikemen-host-$LABEL-$osname-$goarch"
+            stage="dist/$name"
+            mkdir -p "$stage"
+            echo "==> $name"
+            if [ "$goos" = windows ]; then
+              GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$stage/ikemen-host.exe" ./nakama/host
+              # The same program without a console window, for autostart and run --background.
+              GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags -H windowsgui" -o "$stage/ikemen-host-bg.exe" ./nakama/host
+              # x64 DLLs on arm64 too: Nakama and PostgreSQL run there as x64.
+              install -m 0644 vcruntime/*.dll "$stage/"
+            else
+              GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$stage/ikemen-host" ./nakama/host
+              chmod 0755 "$stage/ikemen-host"
+            fi
+            if [ "$goos" = linux ]; then
+              install -m 0644 "$desktop" "$stage/ikemen-host.desktop"
+            fi
+            install -m 0644 LICENCE.txt "$stage/LICENCE.txt"
+            install -m 0644 nakama/hosting.md "$stage/HOSTING.md"
+            find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+            if [ "$goos" = windows ]; then
+              (cd "$stage" && zip -X -9 -q -r "$GITHUB_WORKSPACE/release-files/$name.zip" *)
+            else
+              # Files at the top level, so "tar xf <file> && ./ikemen-host" works.
+              (cd "$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner -cf - * | gzip -9n > "$GITHUB_WORKSPACE/release-files/$name.tar.gz")
+            fi
+          done
+          ls -l release-files
+
+      # `ikemen-host version` answers at once and starts nothing (main.version
+      # is set by -ldflags above), so a wrong version or a hang fails here.
+      - name: Check the Linux program
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="dist/ikemen-host-$LABEL-linux-amd64/ikemen-host"
+          file "$bin" dist/*/ikemen-host*.exe
+          if ! out="$(timeout 30 "$bin" --data "$RUNNER_TEMP/ikemen-host-version-check" version 2>&1)"; then
+            echo "$out"
+            echo "::error title=ikemen-host version failed::The Linux program did not run 'version'."
+            exit 1
+          fi
+          echo "$out"
+          if ! grep -qF -- "ikemen-host $APP_VERSION " <<<"$out"; then
+            echo "::error title=Version not reported::ikemen-host version does not print $APP_VERSION."
+            exit 1
+          fi
+          if [ -e "$RUNNER_TEMP/ikemen-host-version-check" ]; then
+            echo "::error title=version started something::ikemen-host version created its data folder."
+            exit 1
+          fi
+
+      - name: Nakama modules bundle
+        id: modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="Ikemen_GO-$LABEL-nakama-modules.tar.gz"
+          go run ./nakama/host/tools/modulesbundle -modules nakama/modules -out "release-files/$name" | tee -a "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      # Caddy with github.com/caddy-dns/duckdns, for hosts whose internet
+      # provider blocks incoming port 443 (the certificate then comes through
+      # DuckDNS's DNS-01 challenge). Pinned versions; tagged and branch
+      # releases only, as it takes a while and changes only with these pins.
+      - name: Caddy with the DuckDNS plugin
+        if: ${{ needs.tag.outputs.releaseKind == 'tagged' || needs.tag.outputs.releaseKind == 'branch' }}
+        shell: bash
+        env:
+          CADDY_VERSION: v2.11.9
+          CADDY_DUCKDNS: github.com/caddy-dns/duckdns@v0.5.0
+          XCADDY_VERSION: v0.4.7
+        run: |
+          set -euo pipefail
+          go install "github.com/caddyserver/xcaddy/cmd/xcaddy@$XCADDY_VERSION"
+          xcaddy="$(go env GOPATH)/bin/xcaddy"
+          caddy_src="$(go mod download -json "github.com/caddyserver/caddy/v2@$CADDY_VERSION" | jq -r .Dir)"
+          duckdns_src="$(go mod download -json "$CADDY_DUCKDNS" | jq -r .Dir)"
+          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            name="caddy-duckdns-${CADDY_VERSION#v}-$goos-$goarch"
+            stage="dist/$name"
+            mkdir -p "$stage"
+            exe=caddy
+            if [ "$goos" = windows ]; then
+              exe=caddy.exe
+            fi
+            echo "==> $name"
+            GOOS="$goos" GOARCH="$goarch" "$xcaddy" build "$CADDY_VERSION" --with "$CADDY_DUCKDNS" --output "$stage/$exe"
+            chmod 0755 "$stage/$exe"
+            install -m 0644 "$caddy_src/LICENSE" "$stage/LICENSE-caddy.txt"
+            if [ -f "$duckdns_src/LICENSE" ]; then
+              install -m 0644 "$duckdns_src/LICENSE" "$stage/LICENSE-caddy-dns-duckdns.txt"
+            fi
+            printf 'Caddy %s (https://github.com/caddyserver/caddy) built with xcaddy %s and %s.\n' \
+              "$CADDY_VERSION" "$XCADDY_VERSION" "$CADDY_DUCKDNS" > "$stage/README.txt"
+            chmod 0644 "$stage/README.txt"
+            find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+            if [ "$goos" = windows ]; then
+              (cd "$stage" && zip -X -9 -q -r "$GITHUB_WORKSPACE/release-files/$name.zip" *)
+            else
+              (cd "$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner -cf - * | gzip -9n > "$GITHUB_WORKSPACE/release-files/$name.tar.gz")
+            fi
+          done
+          "dist/caddy-duckdns-${CADDY_VERSION#v}-linux-amd64/caddy" list-modules | grep -x 'dns.providers.duckdns'
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-hostapp
+          path: release-files/*
+          if-no-files-found: error
+
   release:
     name: publish release
     if: ${{ github.actor != 'dependabot[bot]' }}
-    needs: [tag, build]
+    needs: [tag, build, hostapp]
     runs-on: ubuntu-latest
     steps:
       - name: Check out source for rolling tag update
@@ -844,6 +1115,48 @@ jobs:
         run: |
           set -euo pipefail
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
+
+      # SHA256SUMS.txt.sig: what ikemen-host checks before it uses any file of
+      # this release (spec §3.8). A fresh checkout keeps the tool apart from the
+      # downloaded artifacts.
+      - name: Check out the release signer
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: signer
+
+      - name: Setup Go for the release signer
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: signer/go.sum
+
+      - name: Sign checksums
+        working-directory: signer
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          IKEMEN_RELEASE_SIGNING_KEY: ${{ secrets.IKEMEN_RELEASE_SIGNING_KEY }}
+          SIGNING_REQUIRED: ${{ vars.IKEMEN_RELEASE_SIGNING_REQUIRED }}
+          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
+          MODULES_BUNDLE: ${{ needs.hostapp.outputs.modulesBundle }}
+        run: |
+          set -euo pipefail
+          # ikemen-host fetches only tags of this form (forkrel's tag rule). A
+          # branch release with a longer name cannot be used by it, so it is
+          # left unsigned rather than failing the game's release.
+          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "::warning title=Release not signed::The tag $RELEASE_TAG is longer than 64 characters or has other characters, so ikemen-host cannot use this release; it was not signed."
+            exit 0
+          fi
+          args=(-sums ../release-assets/SHA256SUMS.txt -out ../release-assets/SHA256SUMS.txt.sig
+                -repo "$GITHUB_REPOSITORY" -tag "$RELEASE_TAG" -commit "$GITHUB_SHA"
+                -bundle "../release-assets/$MODULES_BUNDLE")
+          if [ "$SIGNING_REQUIRED" = true ]; then
+            args+=(-require)
+          fi
+          go run ./nakama/host/tools/signsums "${args[@]}"
 
       - name: Move rolling tag to this commit
         if: ${{ needs.tag.outputs.releaseKind == 'nightly' || needs.tag.outputs.releaseKind == 'ci-test' }}

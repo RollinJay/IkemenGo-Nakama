@@ -219,6 +219,7 @@ menu.itemname.menunetwork.onlinematch = "NAKAMA QUICK MATCH"
 menu.itemname.menunetwork.onlineranked = "NAKAMA RANKED MATCH"
 menu.itemname.menunetwork.onlinelobby = "NAKAMA LOBBIES"
 menu.itemname.menunetwork.onlinerankings = "RANKINGS"
+menu.itemname.menunetwork.onlineserver = "ONLINE SERVER"
 menu.itemname.menunetwork.classicp2p = "CLASSIC P2P"
 menu.itemname.menunetwork.classicp2p.serverhost = "HOST P2P GAME"
 menu.itemname.menunetwork.classicp2p.serverjoin = "JOIN P2P GAME"
@@ -245,7 +246,7 @@ menu.itemname.menunetwork.serverjoin.back = BACK
 		parent string
 		want   []string
 	}{
-		{"menunetwork", []string{"onlinematch", "onlineranked", "onlinelobby", "onlinerankings", "classicp2p", "netplaysettings", "back"}},
+		{"menunetwork", []string{"onlinematch", "onlineranked", "onlinelobby", "onlinerankings", "onlineserver", "classicp2p", "netplaysettings", "back"}},
 		{"menunetwork_classicp2p", []string{"serverhost", "serverjoin", "back"}},
 		{"menunetwork_classicp2p_serverjoin", []string{"joinadd", "back"}},
 	} {

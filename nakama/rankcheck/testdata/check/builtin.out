@@ -1,0 +1,3 @@
+(no IKEMEN_RANKING: the built-in settings)
+ikemen ranking: default: classic Elo (start 1000, K 32, scale 400); levels: the ratings, labelled "Rating"; no titles (IKEMEN_RANKING is not set)
+No problems.

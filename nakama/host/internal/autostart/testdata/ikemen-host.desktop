@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=IKEMEN Server Host
+Comment=Starts IKEMEN Server Host at login
+Exec="/home/example/.local/share/ikemen host/bin/ikemen-host" --data "/home/example/.local/share/ikemen host" run --no-browser
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

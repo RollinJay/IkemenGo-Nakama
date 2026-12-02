@@ -18,6 +18,14 @@ local nk = require("nakama")
 -- the session and lobby modules, which make the relays. ikemen_match_rules
 -- (the server's ranked rules, IKEMEN_RANKED_RULES, and the rules lobbies
 -- keep) is used by the matchmaker and the lobby module.
+--
+-- ikemen_storage_guard comes first: it refuses players' own storage writes and
+-- deletes in the "ikemen_" collections, which hold the server's records. It
+-- registers the only before-hooks of WriteStorageObjects and
+-- DeleteStorageObjects (Nakama keeps one hook per request, the last one
+-- registered), and the modules' own nk.storage_write calls never pass through
+-- request hooks, so the order does not change what the other modules can do.
+require("ikemen_storage_guard")
 require("ikemen_matchmaker")
 require("ikemen_rating")
 require("ikemen_moderation")

@@ -1,0 +1,3 @@
+WARNING: ikemen ranking: IKEMEN_LEVELS is not valid (default: top must be more than start): it is left out
+ikemen ranking: default: Elo with the upset rule (the favourite loses at most K / 2; start 1000, K 32, scale 400); levels: the ratings, labelled "Saiyan's power"; no titles
+1 problem(s): the server would start, leaving out what is wrong (above).
