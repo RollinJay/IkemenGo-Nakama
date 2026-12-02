@@ -48,6 +48,9 @@ func cmdRun(a *app, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		return a.fail(errors.New("ikemen-host does not run as root (PostgreSQL refuses it). Create a user and run it as that user: adduser ikemen; loginctl enable-linger ikemen"))
+	}
 	if *background {
 		return a.startBackground(root, *noBrowser, *uiPort)
 	}

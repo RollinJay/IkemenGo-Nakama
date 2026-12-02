@@ -1,16 +1,5 @@
-// Package itest is the integration test of ikemen-host (spec §7.2): the real program, with
-// real PostgreSQL, Nakama and Caddy from the programs manifest, as a creator and a regional
-// host on this computer, on the fixed test ports only. It runs with
-//
-//	IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1 [IKEMEN_HOST_PROGRAMS_CACHE=<dir>] go test -v -run TestLive ./nakama/host/internal/itest
-//
-// The flow: setup creator (answers file) -> run -> invite -> setup join -> run -> reply ->
-// approve -> the signed list Caddy serves, verified the way a game verifies it (VerifyList with
-// the anchors of the game's servers.json) -> the regional host's mirror sees its approval; then
-// a list-only creator run that starts no server. Names are *.ikemen.test, mapped to 127.0.0.1
-// through the test-only IKEMEN_HOST_TEST_RESOLVE, and certificates come from each Caddy's
-// local CA (tls internal): no real DNS, ACME or router is used. The production ports are
-// snapshotted before and after and must not change.
+//go:build linux
+
 package itest
 
 import (
@@ -600,7 +589,39 @@ func TestLive(t *testing.T) {
 		t.Errorf("the mirror serves seq %d, the creator %d", ml.Seq, l.Seq)
 	}
 
-	// 6. A list-only creator for the running creator server (as if it were an existing server):
+	// 6. A ranking change on the creator is published and followed by the regional host
+	// automatically (data-only settings, spec §2.4.3); its mirror job runs at its start.
+	digestOf := func(in *instance, id string) string {
+		for _, v := range h.state(in).Servers {
+			if v.Config.ID == id && v.Settings != nil {
+				return v.Settings.Digest
+			}
+		}
+		return ""
+	}
+	oldDigest := digestOf(volIn, "demo-sa")
+	rankFile := filepath.Join(scratch, "ranking.json")
+	writeJSON(t, rankFile, map[string]any{"default": map[string]any{"preset": "glicko2"}})
+	out = h.run(creatorIn, "ranking", "set", "demo-main", "--ranking", rankFile)
+	t.Logf("ranking set:\n%s", out)
+	newDigest := digestOf(creatorIn, "demo-main")
+	if newDigest == "" || newDigest == oldDigest {
+		t.Fatalf("the creator's settings digest did not change: %s", newDigest)
+	}
+	h.waitRunning(creatorIn, "demo-main")
+	h.stop(volIn)
+	h.start(volIn)
+	deadline = time.Now().Add(3 * time.Minute)
+	for digestOf(volIn, "demo-sa") != newDigest {
+		if time.Now().After(deadline) {
+			h.dumpLogs(volIn)
+			t.Fatalf("the regional host did not follow the ranking change")
+		}
+		time.Sleep(time.Second)
+	}
+	h.waitRunning(volIn, "demo-sa")
+
+	// 7. A list-only creator for the running creator server (as if it were an existing server):
 	// keys, settings imported from its nakama.yml, the list exported to a folder that a test
 	// HTTPS server serves; ikemen-host starts no PostgreSQL, Nakama or Caddy for it.
 	var creatorCfg struct {
