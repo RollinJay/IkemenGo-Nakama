@@ -536,9 +536,10 @@ func (s *Server) chooseCaddyPort(vps bool, typed int, host *store.HostConfig, r 
 	case typed != 0:
 		host.Caddy.HTTPSPort = typed
 	case vps:
+		was := host.Caddy.HTTPSPort
 		host.Caddy.HTTPSPort = 443
-		if s.caddyRunning() {
-			break
+		if was == 443 && s.caddyRunning() {
+			break // our own Caddy holds 443
 		}
 		switch probePort(443) {
 		case portIsBusy:
@@ -715,7 +716,11 @@ func (s *Server) setAutostart(enable bool, r *StepResult) {
 		r.add("autostart", "Start with this computer", levelFail, "the autostart entry was not found afterwards")
 	case enable:
 		r.add("autostart", "Start with this computer", levelOK, "on ("+mech+"). The server is online only while this computer is on and awake.")
-		r.add("autostart_now", "Until you log in again", levelWarn, autostartNowAdvice)
+		if !s.cfg.Background {
+			// A copy started in the background (autostart, run --background) has no window
+			// to close: only the foreground copy needs this advice.
+			r.add("autostart_now", "Until you log in again", levelWarn, autostartNowAdvice)
+		}
 	default:
 		r.add("autostart", "Start with this computer", levelOK, "off")
 	}

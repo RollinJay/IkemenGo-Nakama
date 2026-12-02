@@ -8,7 +8,15 @@ import (
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/caddy"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 )
+
+// caddyUpSup is the fake supervisor with Caddy running.
+type caddyUpSup struct{ *fakeSup }
+
+func (c caddyUpSup) MachineStatus() (map[supervisor.Component]supervisor.State, map[supervisor.Component]string) {
+	return map[supervisor.Component]supervisor.State{supervisor.Caddy: supervisor.Running}, nil
+}
 
 // updSup is the fake supervisor with the real one's optional calls: it reports a restart
 // (the server ran with older settings) and counts the reloads.
@@ -106,6 +114,24 @@ func TestChooseCaddyPortVPS(t *testing.T) {
 			t.Errorf("%s: %+v", tc.probe, r.Checks)
 		}
 	}
+	// Our own Caddy already on 443 is not probed; one still on an earlier 8443 does not
+	// excuse a 443 held by another program.
+	live := newEnv(t, true)
+	live.srv.cfg.Sup = caddyUpSup{live.sup}
+	probed := 0
+	probePort = func(int) string { probed++; return portIsBusy }
+	for _, was := range []int{443, 8443} {
+		host := store.DefaultHostConfig()
+		host.Caddy.HTTPSPort = was
+		var r StepResult
+		ok := live.srv.chooseCaddyPort(true, 0, &host, &r)
+		if ok != (was == 443) || host.Caddy.HTTPSPort != 443 {
+			t.Errorf("caddy running on %d: ok %v, port %d, %+v", was, ok, host.Caddy.HTTPSPort, r.Checks)
+		}
+	}
+	if probed != 1 {
+		t.Errorf("443 probed %d times", probed)
+	}
 	// A home computer whose port is taken still moves to a free one; a typed port wins.
 	probePort = func(int) string { return portIsBusy }
 	host := store.DefaultHostConfig()
@@ -174,5 +200,14 @@ func TestAutostartSaysUntilNextLogin(t *testing.T) {
 	c := findCheck(r, "autostart_now")
 	if c == nil || !c.Warn || !strings.Contains(c.Detail, "run --background") {
 		t.Fatalf("checks: %+v", r.Checks)
+	}
+	// The background copy itself has no window to close: no such advice there.
+	e.srv.cfg.Background = true
+	code, m = e.do("POST", "/api/autostart", map[string]any{"enable": true})
+	b, _ = json.Marshal(m)
+	r = StepResult{}
+	json.Unmarshal(b, &r)
+	if code != 200 || findCheck(r, "autostart") == nil || findCheck(r, "autostart_now") != nil {
+		t.Fatalf("background: %d %+v", code, r.Checks)
 	}
 }
