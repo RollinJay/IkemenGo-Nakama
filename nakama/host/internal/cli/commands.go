@@ -692,6 +692,9 @@ func printReport(w io.Writer, rep creator.ApprovalReport) {
 	if inv := rep.Invite; inv != nil && inv.Note != "" {
 		fmt.Fprintf(w, "Your note on the invite: %s\n", inv.Note)
 	}
+	if hc := rep.HostCode; hc != nil && hc.Note != "" {
+		fmt.Fprintf(w, "Your note on the host code: %s\n", hc.Note)
+	}
 	for _, l := range rep.Lines {
 		mark := "ok  "
 		switch l.State {

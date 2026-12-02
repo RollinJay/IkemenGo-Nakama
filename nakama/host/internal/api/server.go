@@ -245,6 +245,9 @@ const maxBody = 1 << 20
 
 // decode reads a JSON body into v (an empty body leaves v as it is).
 func decode(r *http.Request, v any) error {
+	if r.Body == nil { // a body-less call through the in-process client
+		return nil
+	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
 		return badRequest("reading the request: %v", err)

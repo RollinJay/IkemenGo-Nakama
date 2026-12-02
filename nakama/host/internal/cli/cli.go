@@ -95,6 +95,8 @@ func init() {
 		"autostart":       {cmdAutostart, "autostart on|off|status"},
 		"invite":          {cmdInvite, "invite create [--server id] --region r [--label l] [--note n] [--days 14] [--unlocked] [--out f.ikinvite] | list | revoke <invite-id>"},
 		"approve":         {cmdApprove, "approve <code|@file> [--yes] [--allow-name]"},
+		"hostcode":        {cmdHostCode, "hostcode new [--server id] [--note n] [--uses 10] [--days 30] [--region id[:label]]... | list | cancel <id>"},
+		"requests":        {cmdRequests, "requests list | check <id> | accept <id> [--allow-name] | decline <id> [--reason r]"},
 		"hosts":           {cmdHosts, "hosts list | pause|resume|remove <server-id>"},
 		"publish":         {cmdPublish, "publish [--export-dir dir]"},
 		"reply":           {cmdReply, "reply <server-id> [--consent]"},
