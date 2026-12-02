@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/forkrel"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
@@ -82,7 +83,7 @@ func TestSignAndVerify(t *testing.T) {
 	}
 	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS.txt"))
 	pub := ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey)
-	rs, err := openSignature(sig, sums, pub)
+	rs, err := forkrel.VerifySums([]ed25519.PublicKey{pub}, testRepo, testTag, sums, sig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestModulesFolderAndNoDigest(t *testing.T) {
 	}
 	sig, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS.txt.sig"))
 	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS.txt"))
-	rs, err := openSignature(sig, sums, ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey))
+	rs, err := forkrel.VerifySums([]ed25519.PublicKey{ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey)}, testRepo, "nightly", sums, sig)
 	if err != nil || rs.ModulesDigest != "" || rs.Tag != "nightly" {
 		t.Fatalf("%+v %v", rs, err)
 	}
@@ -145,7 +146,7 @@ func TestModulesFolderAndNoDigest(t *testing.T) {
 		t.Fatalf("-modules: exit %d: %s", code, stderr.String())
 	}
 	sig, _ = os.ReadFile(out)
-	rs, err = openSignature(sig, sums, ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey))
+	rs, err = forkrel.VerifySums([]ed25519.PublicKey{ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey)}, testRepo, "nightly", sums, sig)
 	if err != nil || rs.ModulesDigest != want {
 		t.Fatalf("%+v %v", rs, err)
 	}
@@ -327,5 +328,64 @@ func TestWorkflowTagRule(t *testing.T) {
 		if code := run(args, key, &stdout, &stderr); code != c.code {
 			t.Errorf("tag %q (%d characters): exit %d, want %d: %s", c.tag, len(c.tag), code, c.code, stderr.String())
 		}
+	}
+}
+
+// TestRoundTripThroughForkrel: a signature this tool writes is accepted by forkrel.Fetch's
+// check (VerifySums) as ikemen-host runs it; -modules takes a bundle file; -verify works
+// without -repo/-tag and, without -pub, checks with the keys built into ikemen-host.
+func TestRoundTripThroughForkrel(t *testing.T) {
+	dir, bundle, digest := release(t)
+	key := map[string]string{KeyEnv: base64.StdEncoding.EncodeToString(testSeed)}
+	pub := ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey)
+	var stdout, stderr bytes.Buffer
+	args := []string{"-sums", filepath.Join(dir, "SHA256SUMS.txt"), "-repo", testRepo, "-tag", testTag,
+		"-commit", testCommit, "-modules", filepath.Join(dir, bundle)}
+	if code := run(args, env(key), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "not in forkrel.ReleaseKeys") {
+		t.Fatalf("a test key was not reported as foreign: %s", stdout.String())
+	}
+	// -require refuses a key that ikemen-host does not have built in, and writes nothing.
+	out := filepath.Join(dir, "required.sig")
+	stderr.Reset()
+	if code := run(append(args, "-require", "-out", out), env(key), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not in forkrel.ReleaseKeys") {
+		t.Fatalf("-require with a foreign key: exit %d, %s", code, stderr.String())
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("-require with a foreign key wrote %s: %v", out, err)
+	}
+	sig, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS.txt.sig"))
+	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS.txt"))
+	s, err := forkrel.VerifySums([]ed25519.PublicKey{pub}, testRepo, testTag, sums, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ModulesDigest != digest || s.Commit != testCommit || len(s.Files) != 2 {
+		t.Fatalf("verified %+v", s)
+	}
+
+	stdout.Reset()
+	verify := []string{"-verify", "-sums", filepath.Join(dir, "SHA256SUMS.txt"), "-pub", hostproto.FormatPublicKey(pub)}
+	if code := run(verify, env(nil), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), testRepo+" "+testTag) {
+		t.Fatalf("verify without repo/tag: exit %d, %s", code, stdout.String())
+	}
+	if code := run(append(verify, "-commit", strings.Repeat("f", 40)), env(nil), &stdout, &stderr); code != 1 {
+		t.Fatalf("verify with another commit: exit %d", code)
+	}
+	// Without -pub only the built-in release key counts, and the test key is not it.
+	stderr.Reset()
+	if code := run(verify[:3], env(nil), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "unsigned") {
+		t.Fatalf("verify with the built-in keys: exit %d, %s", code, stderr.String())
+	}
+	// A bundle given with -modules that differs from its sums line is refused.
+	data, _ := os.ReadFile(filepath.Join(dir, bundle))
+	if err := os.WriteFile(filepath.Join(dir, bundle), append(data, 0), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := run(args, env(key), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "does not match") {
+		t.Fatalf("changed -modules bundle: exit %d, %s", code, stderr.String())
 	}
 }

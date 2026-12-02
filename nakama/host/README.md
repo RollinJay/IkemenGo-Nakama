@@ -74,7 +74,7 @@ Every test is offline by default: fake routers, fake HTTPS servers with a test C
 **Test mode, `IKEMEN_HOST_TEST=1`.** The mode for every live and integration run, and for trying the program by hand:
 
 - the production ports are refused (80, 443, 7348-7362, 8080, 8443), and the defaults move to the test ports below;
-- Caddy uses its internal CA (`tls internal`) instead of Let's Encrypt; remote checks accept that CA and loopback addresses (map `*.ikemen.test` names with `safehttp.Options.Lookup` and pass the CA in `RootCAs`);
+- Caddy uses its internal CA (`tls internal`) instead of Let's Encrypt; remote checks accept loopback addresses, and the program's safe client maps `*.ikemen.test` names and trusts test CAs through `IKEMEN_HOST_TEST_RESOLVE` and `IKEMEN_HOST_TEST_CA` (below);
 - the router is never asked (only loopback fake routers), the wake lock only records its calls, autostart writes only into `IKEMEN_HOST_AUTOSTART_DIR`, the firewall and Smart App Control are not read, and DuckDNS is called only at `IKEMEN_HOST_DUCKDNS_URL`.
 
 | Instance | Nakama api / console / grpc / console grpc | PostgreSQL | Caddy https / http | Relay (UDP) | Page |
@@ -90,7 +90,7 @@ Host names in tests are `creator.ikemen.test` and `volunteer.ikemen.test`. Alway
 |---|---|
 | `IKEMEN_HOST_LIVE=1` (with `IKEMEN_HOST_TEST=1`) | `TestLiveServer` (`internal/supervisor`): installs the real Nakama, PostgreSQL and Caddy, starts a creator server on the test ports, checks the healthcheck, the local TLS chain, the relay, the storage guard, crash restarts, backup and ranked reset, and stops it again. Skips when the test ports are busy. |
 | `IKEMEN_HOST_PROGRAMS_CACHE=<folder>` | keeps the program archives (about 60 MB) between runs, named by their sha256; used by every install, tests included |
-| `IKEMEN_HOST_NET_TEST=1` | `TestRealDownloads` (`internal/programs`): installs this OS's real programs from the manifest and logs their versions, PostgreSQL's `bin/` and, on Windows, the VC++ runtime DLLs PostgreSQL imports |
+| `IKEMEN_HOST_NET_TEST=1` | `TestRealDownloads` (`internal/programs`): installs this OS's real programs from the manifest and logs their versions, PostgreSQL's `bin/` and, on Windows, the VC++ runtime DLLs PostgreSQL imports. Without it, `forkrel` refuses to contact GitHub from any test binary (tests serve fake releases through their own client or endpoints) |
 | `IKEMEN_HOST_TEST_OS_READERS=1` (with `IKEMEN_HOST_TEST=1`) | lets the firewall and Smart App Control readers read the real system in test mode (`go run ./nakama/host/tools/osreaders -strict` prints what they find) |
 | `IKEMEN_HOST_AUTOSTART_DIR=<folder>` | autostart writes its unit, plist, task XML or Run-key file there and calls no system tool (required in test mode) |
 | `IKEMEN_HOST_AUTOSTART_MECHANISM=<name>` | forces one autostart mechanism (`systemd`, `xdg-autostart`, `launchd`, `task-scheduler`, `hkcu-run`) |
@@ -99,6 +99,8 @@ Host names in tests are `creator.ikemen.test` and `volunteer.ikemen.test`. Alway
 | `IKEMEN_HOST_AUTOSTART_REG_TEST=1` | `TestRunKeyReal` (Windows): writes, reads and removes the HKCU Run fallback under a scratch name; `IKEMEN_HOST_AUTOSTART_REG_KEEP=1` leaves it for `wine reg query` |
 | `IKEMEN_HOST_WAKELOCK_REAL=1` | `TestRealHold` (Linux, macOS): holds and releases the real wake lock (`systemd-inhibit`, `caffeinate`) |
 | `IKEMEN_HOST_DUCKDNS_URL=<url>` | the DuckDNS endpoint in test mode (a fake server); without it, test mode never contacts DuckDNS |
+| `IKEMEN_HOST_TEST_RESOLVE=name=addr,…` (test mode) | maps names under `.ikemen.test` to loopback addresses for the program's safe client (`internal/cli/net.go`) |
+| `IKEMEN_HOST_TEST_CA=<pem>[:<pem>…]` (test mode) | CA files the safe client trusts (each Caddy's local CA); files that do not exist yet are skipped, so a CA that appears later is picked up |
 
 For example, the live test with a shared download cache:
 
@@ -109,7 +111,13 @@ IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1 IKEMEN_HOST_PROGRAMS_CACHE=$HOME/.cache/ik
 
 The server modules' storage guard refuses players' writes to `ikemen_*` collections. Engine live tests in `src/` that seed ratings through a player's writes need a scratch Nakama started with `--runtime.env IKEMEN_STORAGE_GUARD=off`; they skip otherwise.
 
-The integration test (`internal/itest`, build tag `hostitest`, `IKEMEN_HOST_ITEST=1`) runs a creator, a volunteer and a list-only creator together, and checks before and after that nothing listens on or changed the production ports. An engine built with `-tags nakamatest` reads `IKEMEN_NAKAMA_TEST_RESOLVE` and `IKEMEN_NAKAMA_TEST_CA` to reach the test hosts ([../README.md](../README.md#regional-servers-the-signed-server-list)).
+The integration test, `TestLive` in `internal/itest` (Linux only, `IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1`), runs the real program as a creator, a volunteer and a list-only creator together, on the test ports above with `*.ikemen.test` names, and checks before and after that nothing listens on or changed the production ports:
+
+```bash
+IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1 go test -count=1 -v -run TestLive ./nakama/host/internal/itest
+```
+
+ An engine built with `-tags nakamatest` reads `IKEMEN_NAKAMA_TEST_RESOLVE` and `IKEMEN_NAKAMA_TEST_CA` to reach the test hosts ([../README.md](../README.md#regional-servers-the-signed-server-list)).
 
 **Windows under Wine.** The program and its tests cross-build for Windows (`GOOS=windows go test -c`). Use a fresh `WINEPREFIX` in a scratch folder. Known Wine limits, not code faults: Wine drops the "protected" flag of access lists, so `privfile` and every test that opens a store fail; UDP sockets and `net.Interfaces` fail with `wsaioctl 10045`; `schtasks /Query` answers for any name. Run test binaries from their package folder, since golden tests read `testdata/` relative to it. The real Windows checks run in `host-smoke.yml`.
 
@@ -125,6 +133,10 @@ ikemen-host trusts the fork's files (game zips, modules bundles, the DuckDNS Cad
 
 To set it up once:
 
+The fork's release key is built in: `ed25519:0frIaNe0OVOAumfZHOXNXyA6VYNkF-P3yErIDAy7NM4`, fingerprint `6BUG-RADI-EGC3-2ZBB` (`forkrel.ReleaseKeyText`). Its seed lives only in the repository secret `IKEMEN_RELEASE_SIGNING_KEY`.
+
+To set up a release key (done once for the fork; again only to rotate it):
+
 1. Make the key on a trusted computer:
 
    ```bash
@@ -134,7 +146,7 @@ To set it up once:
    It writes the 32-byte seed as hex to `release-signing.key` (readable by you only) and prints the public key (`ed25519:…`) and its fingerprint. It never prints the seed.
 2. Store the file's contents as the repository secret `IKEMEN_RELEASE_SIGNING_KEY` (Settings → Secrets and variables → Actions), then keep the file offline or delete it.
 3. Add the public key to `forkrel.ReleaseKeys` (`internal/forkrel/forkrel.go`), so new builds of ikemen-host trust it.
-4. Optionally set the repository variable `IKEMEN_RELEASE_SIGNING_REQUIRED` to `true`: a release then fails instead of going out unsigned when the secret is missing.
+4. Optionally set the repository variable `IKEMEN_RELEASE_SIGNING_REQUIRED` to `true`: a release then fails instead of going out unsigned when the secret is missing, or when it holds a key that is not in `forkrel.ReleaseKeys`.
 
 The release job runs:
 
@@ -143,12 +155,12 @@ go run ./nakama/host/tools/signsums -sums SHA256SUMS.txt -out SHA256SUMS.txt.sig
   -repo owner/name -tag v1.2.3 -commit <sha> -bundle Ikemen_GO-v1.2.3-nakama-modules.tar.gz
 ```
 
-The key comes only from the environment. Without it the tool makes a dry run: it checks the inputs, signs with a throwaway key, verifies that, writes no file and warns that the release is unsigned. It also warns when the key it signed with is not in `forkrel.ReleaseKeys`. To check a published release:
+The key comes only from the environment. Without it (or with `-dry-run`) the tool makes a dry run: it checks the inputs, signs with a throwaway key, verifies that, writes no file and warns that the release is unsigned. Every signature it makes is first checked with `forkrel.VerifySums`, the same check ikemen-host runs on a download, and `TestSignVerifyRoundTrip` / `TestRoundTripThroughForkrel` keep the two in step. It warns when the key it signed with is not in `forkrel.ReleaseKeys` (an error with `-require`). `-modules` takes a modules folder or a bundle instead of `-bundle`. This is the fork's only release signer. To check a published release the way ikemen-host does, with the built-in keys (or `-pub ed25519:…` for another key; `-repo`, `-tag` and `-commit` are checked when given):
 
 ```bash
-go run ./nakama/host/tools/signsums -verify -pub ed25519:… -sums SHA256SUMS.txt -sig SHA256SUMS.txt.sig -tag v1.2.3
+go run ./nakama/host/tools/signsums -verify -sums SHA256SUMS.txt -sig SHA256SUMS.txt.sig
 ```
 
-`go run ./nakama/host/tools/modulesbundle -modules nakama/modules -out <file>` writes the deterministic modules bundle (sorted entries, mode 0644, owner 0, time 0) and prints its sha256 and modules digest. Its digest equals that of the modules embedded in ikemen-host, so volunteers' apps call the release's bundle official.
+`go run ./nakama/host/tools/modulesbundle -modules nakama/modules -out <file>` (the release workflow's step; `ikemen-host modules bundle --out <dir>` builds the same bundle with the same builder, `publicinfo.BuildModulesBundle`) writes the deterministic modules bundle (sorted entries, mode 0644, owner 0, time 0) and prints its sha256 and modules digest. Its digest equals that of the modules embedded in ikemen-host, so volunteers' apps call the release's bundle official.
 
 Rotating the release key: add the new public key to `ReleaseKeys` next to the old one, release, switch the secret, and remove the old key a few releases later. Releases signed only by a removed key count as unsigned for newer ikemen-host builds.

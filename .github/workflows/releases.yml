@@ -987,20 +987,27 @@ jobs:
           done
           ls -l release-files
 
+      # `ikemen-host version` answers at once and starts nothing (main.version
+      # is set by -ldflags above), so a wrong version or a hang fails here.
       - name: Check the Linux program
         shell: bash
         run: |
           set -euo pipefail
           bin="dist/ikemen-host-$LABEL-linux-amd64/ikemen-host"
           file "$bin" dist/*/ikemen-host*.exe
-          if out="$(timeout 30 "$bin" version 2>&1)"; then
+          if ! out="$(timeout 30 "$bin" --data "$RUNNER_TEMP/ikemen-host-version-check" version 2>&1)"; then
             echo "$out"
-            if ! grep -qF -- "$APP_VERSION" <<<"$out"; then
-              echo "::warning title=Version not reported::ikemen-host version does not print $APP_VERSION."
-            fi
-          else
-            echo "$out"
-            echo "::warning title=ikemen-host version failed::The Linux program did not run 'version'."
+            echo "::error title=ikemen-host version failed::The Linux program did not run 'version'."
+            exit 1
+          fi
+          echo "$out"
+          if ! grep -qF -- "ikemen-host $APP_VERSION " <<<"$out"; then
+            echo "::error title=Version not reported::ikemen-host version does not print $APP_VERSION."
+            exit 1
+          fi
+          if [ -e "$RUNNER_TEMP/ikemen-host-version-check" ]; then
+            echo "::error title=version started something::ikemen-host version created its data folder."
+            exit 1
           fi
 
       - name: Nakama modules bundle

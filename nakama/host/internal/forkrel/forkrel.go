@@ -17,8 +17,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/safehttp"
@@ -28,10 +30,24 @@ import (
 // DefaultRepo is the fork whose releases ikemen-host downloads.
 const DefaultRepo = "RollinJay/IkemenGo-Nakama"
 
-// ReleaseKeys are the public keys of the fork CI's release signing key(s) (the repository
-// secret IKEMEN_RELEASE_SIGNING_KEY). Until one is built in, every release counts as unsigned
-// and Fetch refuses it ("unsigned release").
-var ReleaseKeys []ed25519.PublicKey
+// ReleaseKeyText is the fork's release signing key (fingerprint 6BUG-RADI-EGC3-2ZBB). Its
+// private seed is only the repository secret IKEMEN_RELEASE_SIGNING_KEY, which the release
+// workflow hands to nakama/host/tools/signsums.
+const ReleaseKeyText = "ed25519:0frIaNe0OVOAumfZHOXNXyA6VYNkF-P3yErIDAy7NM4"
+
+// ReleaseKeys are the public keys of the fork CI's release signing key(s). A release whose
+// SHA256SUMS.txt.sig is signed by none of them counts as unsigned, and Fetch refuses it
+// ("unsigned release"). To rotate the key, add the new one here first, ship that ikemen-host,
+// then change the secret; remove the old key only once no release in use is signed by it.
+var ReleaseKeys = []ed25519.PublicKey{mustKey(ReleaseKeyText)}
+
+func mustKey(s string) ed25519.PublicKey {
+	k, err := hostproto.ParsePublicKey(s)
+	if err != nil {
+		panic("forkrel: built-in release key: " + err.Error())
+	}
+	return k
+}
 
 // File names inside a release.
 const (
@@ -165,15 +181,22 @@ func Fetch(ctx context.Context, c *http.Client, repo, tag string) (Sums, error) 
 	if err != nil {
 		return Sums{}, err
 	}
-	return verify(repo, tag, sumsTxt, sig)
+	return VerifySums(ReleaseKeys, repo, tag, sumsTxt, sig)
 }
 
-func verify(repo, tag string, sumsTxt, sig []byte) (Sums, error) {
+// VerifySums checks a release's SHA256SUMS.txt.sig against its SHA256SUMS.txt exactly as
+// Fetch does, with keys in place of ReleaseKeys: the signature must verify with one of keys
+// and name this repo and tag and the sha256 of exactly these sums. The release signer
+// (tools/signsums) checks every signature it makes through it.
+func VerifySums(keys []ed25519.PublicKey, repo, tag string, sumsTxt, sig []byte) (Sums, error) {
+	if len(keys) == 0 {
+		return Sums{}, fmt.Errorf("%w (no release key to check with)", ErrUnsigned)
+	}
 	env, err := hostproto.UnmarshalEnvelope(sig)
 	if err != nil {
 		return Sums{}, fmt.Errorf("%w: %v", ErrUnsigned, err)
 	}
-	raw, _, err := env.Verify(hostproto.KindReleaseSums, ReleaseKeys)
+	raw, _, err := env.Verify(hostproto.KindReleaseSums, keys)
 	if err != nil {
 		return Sums{}, fmt.Errorf("%w: %v", ErrUnsigned, err)
 	}
@@ -189,6 +212,8 @@ func verify(repo, tag string, sumsTxt, sig []byte) (Sums, error) {
 		return Sums{}, fmt.Errorf("%w: signed for %s %s", ErrMismatch, p.Repo, p.Tag)
 	case p.SumsSHA256 != hex.EncodeToString(h[:]):
 		return Sums{}, fmt.Errorf("%w: %s was changed after signing", ErrMismatch, SumsFile)
+	case !commitRE.MatchString(p.Commit):
+		return Sums{}, fmt.Errorf("%w: bad commit", ErrMismatch)
 	case p.ModulesDigest != "" && !digestRE.MatchString(p.ModulesDigest):
 		return Sums{}, fmt.Errorf("%w: bad modules digest", ErrMismatch)
 	}
@@ -201,7 +226,24 @@ func verify(repo, tag string, sumsTxt, sig []byte) (Sums, error) {
 
 var errNotFound = errors.New("forkrel: not found")
 
+// errNoNetworkInTests refuses GitHub through the real network inside `go test` binaries, now
+// that a release key is built in and Official/Fetch would otherwise reach api.github.com from
+// tests that only meant to check a custom modules digest. Tests serve fake releases through
+// their own client transport or the endpoint variables; IKEMEN_HOST_NET_TEST=1 allows the real
+// network.
+var errNoNetworkInTests = errors.New("forkrel: GitHub is not contacted from tests (IKEMEN_HOST_NET_TEST=1 allows it)")
+
+func realNetworkRefused(c *http.Client, u string) bool {
+	if !testing.Testing() || os.Getenv("IKEMEN_HOST_NET_TEST") == "1" || c.Transport != nil {
+		return false
+	}
+	return strings.HasPrefix(u, "https://github.com/") || strings.HasPrefix(u, "https://api.github.com/")
+}
+
 func get(ctx context.Context, c *http.Client, u string, limit int64) ([]byte, error) {
+	if realNetworkRefused(c, u) {
+		return nil, errNoNetworkInTests
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, safehttp.RedactURL(err)

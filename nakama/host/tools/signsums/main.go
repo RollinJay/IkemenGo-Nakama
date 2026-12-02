@@ -10,17 +10,28 @@
 // release's modules bundle. ikemen-host accepts fork downloads only when the signature verifies
 // with a key built into it (forkrel.ReleaseKeys).
 //
+// Every signature it makes is checked with forkrel.VerifySums, the same check ikemen-host runs
+// on a downloaded release, before it is written.
+//
 // The private key comes only from the environment variable IKEMEN_RELEASE_SIGNING_KEY (a
 // 32-byte Ed25519 seed as 64 hex characters, or base64), never from the command line, and is
 // never printed. Without it the tool makes a dry run: it checks every input, signs with a
-// throwaway key, verifies the result and writes no signature file. -require turns a missing key
-// into an error.
+// throwaway key, verifies the result and writes no signature file. -dry-run does the same even
+// when the key is set. -require turns a missing key, or a key ikemen-host does not have built in
+// (forkrel.ReleaseKeys), into an error.
+//
+// -modules takes a modules folder or a modules bundle (.tar.gz) instead of -bundle; a bundle
+// given there need not be listed in the sums (but must match its line when it is).
 //
 // Other modes:
 //
 //	signsums -genkey <file>          make a new release key: the seed goes to <file> (0600), the
 //	                                 public key (for forkrel.ReleaseKeys) is printed
-//	signsums -verify -pub ed25519:… -sums SHA256SUMS.txt -sig SHA256SUMS.txt.sig [-repo -tag -commit]
+//	signsums -verify -sums SHA256SUMS.txt [-sig SHA256SUMS.txt.sig] [-pub ed25519:…] [-repo -tag -commit]
+//	                                 check a signature as ikemen-host does; without -pub, with the
+//	                                 keys built into ikemen-host (forkrel.ReleaseKeys)
+//
+// This is the fork's only release signer.
 package main
 
 import (
@@ -89,13 +100,13 @@ func runErr(args []string, getenv func(string) string, stdout, stderr io.Writer)
 	fs.StringVar(&o.tag, "tag", "", "the release tag")
 	fs.StringVar(&o.commit, "commit", "", "the release's commit (40 hex characters)")
 	fs.StringVar(&o.bundle, "bundle", "", "the release's modules bundle (tar.gz); its modules digest is signed")
-	fs.StringVar(&o.modules, "modules", "", "a modules folder whose digest is signed (instead of -bundle)")
-	fs.BoolVar(&o.require, "require", false, "fail when "+KeyEnv+" is not set (no dry run)")
+	fs.StringVar(&o.modules, "modules", "", "a modules folder or bundle (.tar.gz) whose digest is signed (instead of -bundle)")
+	fs.BoolVar(&o.require, "require", false, "fail when "+KeyEnv+" is not set (no dry run) or holds a key that is not in forkrel.ReleaseKeys")
 	fs.BoolVar(&o.dry, "dry-run", false, "check and sign with a throwaway key even when a key is set")
 	fs.StringVar(&o.genkey, "genkey", "", "write a new release key seed to this `file` and print its public key")
 	fs.BoolVar(&o.verify, "verify", false, "verify -sig against -sums with -pub instead of signing")
 	fs.StringVar(&o.sig, "sig", "", "the signature to verify (default: <sums>.sig)")
-	fs.StringVar(&o.pub, "pub", "", "the public key to verify with (ed25519:…)")
+	fs.StringVar(&o.pub, "pub", "", "the public key to verify with (ed25519:…; default: the keys built into ikemen-host)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -184,7 +195,7 @@ func signMode(o options, getenv func(string) string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSignature(sig, sums, pub, o.repo, o.tag, o.commit, digest); err != nil {
+	if err := checkSignature(sig, sums, pub, o.repo, o.tag, o.commit, digest, len(files)); err != nil {
 		return fmt.Errorf("the new signature does not verify: %w", err)
 	}
 
@@ -199,6 +210,11 @@ func signMode(o options, getenv func(string) string, stdout io.Writer) error {
 			fmt.Fprintf(stdout, "::warning title=Release not signed::%s; ikemen-host will treat this release as unsigned.\n", why)
 		}
 		return nil
+	}
+	if o.require && !builtIn(pub) {
+		// A signature no ikemen-host build trusts is no signature: with -require, fail.
+		return fmt.Errorf("the key in %s (%s) is not in forkrel.ReleaseKeys, and -require asks for a signature ikemen-host trusts",
+			KeyEnv, hostproto.Fingerprint(pub))
 	}
 	if err := os.WriteFile(o.out, sig, 0o644); err != nil {
 		return err
@@ -217,17 +233,21 @@ func signMode(o options, getenv func(string) string, stdout io.Writer) error {
 	return nil
 }
 
-// verifyMode checks an existing signature file.
+// verifyMode checks an existing signature file the way ikemen-host does (forkrel.VerifySums).
 func verifyMode(o options, stdout io.Writer) error {
-	if o.sums == "" || o.pub == "" {
-		return fmt.Errorf("%w: -verify needs -sums and -pub", errUsage)
+	if o.sums == "" {
+		return fmt.Errorf("%w: -verify needs -sums", errUsage)
 	}
 	if o.sig == "" {
 		o.sig = o.sums + ".sig"
 	}
-	pub, err := hostproto.ParsePublicKey(o.pub)
-	if err != nil {
-		return err
+	keys := forkrel.ReleaseKeys
+	if o.pub != "" {
+		pub, err := hostproto.ParsePublicKey(o.pub)
+		if err != nil {
+			return err
+		}
+		keys = []ed25519.PublicKey{pub}
 	}
 	sums, err := os.ReadFile(o.sums)
 	if err != nil {
@@ -237,18 +257,32 @@ func verifyMode(o options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	rs, err := openSignature(sig, sums, pub)
+	repo, tag := o.repo, o.tag
+	if repo == "" || tag == "" {
+		// Not given: take them from the signature, which VerifySums then checks.
+		env, err := hostproto.UnmarshalEnvelope(sig)
+		if err != nil {
+			return err
+		}
+		rs, err := hostproto.OpenReleaseSums(env, keys)
+		if err != nil {
+			return fmt.Errorf("%w: %v", forkrel.ErrUnsigned, err)
+		}
+		if repo == "" {
+			repo = rs.Repo
+		}
+		if tag == "" {
+			tag = rs.Tag
+		}
+	}
+	s, err := forkrel.VerifySums(keys, repo, tag, sums, sig)
 	if err != nil {
 		return err
 	}
-	for _, c := range []struct{ name, want, got string }{
-		{"repo", o.repo, rs.Repo}, {"tag", o.tag, rs.Tag}, {"commit", o.commit, rs.Commit},
-	} {
-		if c.want != "" && !strings.EqualFold(c.want, c.got) {
-			return fmt.Errorf("the signature names %s %q, not %q", c.name, c.got, c.want)
-		}
+	if o.commit != "" && !strings.EqualFold(o.commit, s.Commit) {
+		return fmt.Errorf("the signature names commit %q, not %q", s.Commit, o.commit)
 	}
-	fmt.Fprintf(stdout, "OK: %s %s commit %s, modules digest %s\n", rs.Repo, rs.Tag, rs.Commit, orNone(rs.ModulesDigest))
+	fmt.Fprintf(stdout, "OK: %s %s commit %s, %d files, modules digest %s\n", repo, s.Tag, s.Commit, len(s.Files), orNone(s.ModulesDigest))
 	return nil
 }
 
@@ -270,20 +304,42 @@ func modulesDigest(o options, files map[string]string) (string, error) {
 		if hex.EncodeToString(sum[:]) != want {
 			return "", fmt.Errorf("the modules bundle %s does not match its line in %s", name, filepath.Base(o.sums))
 		}
-		tmp, err := os.MkdirTemp("", "signsums-")
+		return bundleDigest(o.bundle, want)
+	case o.modules != "":
+		fi, err := os.Stat(o.modules)
 		if err != nil {
 			return "", err
 		}
-		defer os.RemoveAll(tmp)
-		dir := filepath.Join(tmp, "modules")
-		if err := publicinfo.ExtractBundle(o.bundle, want, "", dir); err != nil {
+		if fi.IsDir() {
+			return hostproto.ModulesDigest(os.DirFS(o.modules))
+		}
+		// A bundle file: checked against its sums line when it has one.
+		data, err := os.ReadFile(o.modules)
+		if err != nil {
 			return "", err
 		}
-		return hostproto.ModulesDigest(os.DirFS(dir))
-	case o.modules != "":
-		return hostproto.ModulesDigest(os.DirFS(o.modules))
+		sum := sha256.Sum256(data)
+		have := hex.EncodeToString(sum[:])
+		if want, ok := files[filepath.Base(o.modules)]; ok && want != have {
+			return "", fmt.Errorf("the modules bundle %s does not match its line in %s", filepath.Base(o.modules), filepath.Base(o.sums))
+		}
+		return bundleDigest(o.modules, have)
 	}
 	return "", nil
+}
+
+// bundleDigest unpacks a modules bundle (whose sha256 is wantHex) and returns its modules digest.
+func bundleDigest(path, wantHex string) (string, error) {
+	tmp, err := os.MkdirTemp("", "signsums-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	dir := filepath.Join(tmp, "modules")
+	if err := publicinfo.ExtractBundle(path, wantHex, "", dir); err != nil {
+		return "", err
+	}
+	return hostproto.ModulesDigest(os.DirFS(dir))
 }
 
 // parseKey reads the signing key: a 32-byte seed, or a 64-byte private key (seed then public
@@ -316,30 +372,14 @@ func parseKey(s string) (ed25519.PrivateKey, error) {
 	return nil, fmt.Errorf("%s is not an Ed25519 seed (32 bytes as 64 hex characters or base64)", KeyEnv)
 }
 
-// openSignature opens sig with pub and checks that it covers exactly these sums.
-func openSignature(sig, sums []byte, pub ed25519.PublicKey) (hostproto.ReleaseSums, error) {
-	env, err := hostproto.UnmarshalEnvelope(sig)
-	if err != nil {
-		return hostproto.ReleaseSums{}, err
-	}
-	rs, err := hostproto.OpenReleaseSums(env, []ed25519.PublicKey{pub})
-	if err != nil {
-		return hostproto.ReleaseSums{}, err
-	}
-	h := sha256.Sum256(sums)
-	if rs.SumsSHA256 != hex.EncodeToString(h[:]) {
-		return hostproto.ReleaseSums{}, errors.New("the signature is for another SHA256SUMS.txt")
-	}
-	return rs, nil
-}
-
-// checkSignature verifies a signature just made against every field it should carry.
-func checkSignature(sig, sums []byte, pub ed25519.PublicKey, repo, tag, commit, digest string) error {
-	rs, err := openSignature(sig, sums, pub)
+// checkSignature verifies a signature just made with forkrel.VerifySums, the check ikemen-host
+// runs on a downloaded release, and compares every field with the inputs.
+func checkSignature(sig, sums []byte, pub ed25519.PublicKey, repo, tag, commit, digest string, nfiles int) error {
+	s, err := forkrel.VerifySums([]ed25519.PublicKey{pub}, repo, tag, sums, sig)
 	if err != nil {
 		return err
 	}
-	if rs.Repo != repo || rs.Tag != tag || rs.Commit != commit || rs.ModulesDigest != digest {
+	if s.Repo != repo || s.Tag != tag || s.Commit != commit || s.ModulesDigest != digest || len(s.Files) != nfiles {
 		return errors.New("the signed fields differ from the inputs")
 	}
 	return nil

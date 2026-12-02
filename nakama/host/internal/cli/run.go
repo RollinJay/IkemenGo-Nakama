@@ -39,7 +39,7 @@ func cmdRun(a *app, args []string) int {
 	noBrowser := fs.Bool("no-browser", false, "do not open the browser")
 	background := fs.Bool("background", false, "start the supervisor in the background and return")
 	uiPort := fs.Int("ui-port", 0, "the UI port on 127.0.0.1 (default from host.json, 7380)")
-	fs.Bool("default", false, "")
+	fs.Bool("default", false, "(internal) set when ikemen-host starts with no command")
 	pos, err := parse(fs, args)
 	if err != nil || len(pos) > 0 {
 		return a.usageErr("run")
