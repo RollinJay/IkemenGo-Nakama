@@ -54,7 +54,7 @@
 //	POST   /api/settings                    the same (the UI's Settings page); ui_port must be 1024-65535 and free
 //	POST   /api/update-check                UpdateInfo {current, latest, newer, url, checked_at} (asks GitHub once)
 //	GET    /api/settings/pending?server=    {pending, review: regional.PendingInfo}
-//	POST   /api/settings/apply-pending      {server}
+//	POST   /api/settings/apply-pending      {server, digest, accept_custom_modules}
 //	POST   /api/invites                     {server, region, label, lock_region, note, days} -> InviteAnswer
 //	GET    /api/invites                     [creator.InviteRecord]
 //	DELETE /api/invites/{id}

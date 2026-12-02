@@ -142,11 +142,50 @@ func (s *Server) stepJoinStart(ctx context.Context, ws *WizardState, _ Secrets) 
 		}
 		id = cfg.ID
 		ws.ServerID = id
+	} else if !s.rerunJoinStart(ctx, id, a, &r) {
+		return r.finish(), nil
 	}
 	r.add("setup", "Server set up", levelOK, id+": settings verified and modules bundle checked")
 	s.EnsureJobs()
 	s.startAndCheck(ctx, id, &r)
 	return r.finish(), nil
+}
+
+// rerunJoinStart is Start pressed again once the server exists: the answers changed since
+// (server name, public name, region name, public address) are saved like a repeated setup
+// from the same invite, and a running server is stopped first when its public address
+// changed, so the start that follows serves the new address. false when the step must stop.
+func (s *Server) rerunJoinStart(ctx context.Context, id string, a Answers, r *StepResult) bool {
+	before, err := s.st.LoadServer(id)
+	if err != nil {
+		r.addErr("setup", "Server set up", err)
+		return false
+	}
+	if a.ServerID != id {
+		r.add("server_id", "Server id", levelFail, "this server was already set up as "+id+"; its id cannot change. Put "+id+" back in Your server, or start a new setup.")
+		return false
+	}
+	_, ok, err := s.sameInviteServer(a)
+	if err != nil {
+		r.addErr("setup", "Server set up", err)
+		return false
+	}
+	if !ok {
+		r.add("invite", "Invite code", levelFail, "this server was already set up from another invite code. Paste the code you used first, or start a new setup.")
+		return false
+	}
+	after, err := s.st.LoadServer(id)
+	if err != nil {
+		r.addErr("setup", "Server set up", err)
+		return false
+	}
+	if (before.PublicHost != after.PublicHost || before.PublicPort != after.PublicPort) && s.cfg.Live && s.cfg.Sup != nil {
+		if err := s.cfg.Sup.StopServer(id); err != nil {
+			r.addErr("start", "Server started", err)
+			return false
+		}
+	}
+	return true
 }
 
 // setupFromInvite runs regional.SetupFromInvite with the answers, then applies fixed ports.
@@ -197,6 +236,11 @@ func (s *Server) sameInviteServer(a Answers) (store.ServerConfig, bool, error) {
 	}
 	if json.Unmarshal(payload, &head) != nil || head.InviteID != cfg.Creator.InviteID || head.ListID != cfg.Creator.ListID {
 		return cfg, false, nil
+	}
+	// The same checks as the first setup, before anything is saved: the reply code and
+	// info.json must keep working with the new values.
+	if err := regional.CheckJoinNames(s.st, cfg.ID, a.ServerName, a.Operator, a.RegionLabel, a.Public.Host, a.Public.Port); err != nil {
+		return cfg, true, badRequest("%s", strings.TrimPrefix(err.Error(), "regional: "))
 	}
 	if a.Public.Host != "" {
 		cfg.PublicHost = a.Public.Host

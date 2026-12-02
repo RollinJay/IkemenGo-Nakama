@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/api"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 )
 
@@ -451,5 +452,27 @@ func TestRunWhileACommandHoldsTheFolder(t *testing.T) {
 	var io2 testIO
 	if c := Main([]string{"--data", root, "run", "--no-browser"}, io2.env(false)); c != 0 {
 		t.Fatalf("run --no-browser while locked: %d %q", c, io2.err.String())
+	}
+}
+
+// apply-pending shows the custom-modules review before asking for --accept-custom-modules;
+// lines from the creator's bundle never reach the terminal with control characters.
+func TestPrintPendingReview(t *testing.T) {
+	var b strings.Builder
+	printPendingReview(&b, regional.PendingInfo{Changed: []string{"modules"}, Review: &regional.ModulesReview{
+		Changed: []string{"ikemen_ranking.lua"},
+		Flags:   []regional.ModuleFlag{{File: "ikemen_ranking.lua", Line: 3, Pattern: "http", Text: "nk.http_request(\x1b[2Jx)"}},
+	}})
+	out := b.String()
+	if !strings.Contains(out, "custom") || !strings.Contains(out, "changed: ikemen_ranking.lua") || !strings.Contains(out, "ikemen_ranking.lua:3") {
+		t.Fatalf("review:\n%s", out)
+	}
+	if strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("control character printed: %q", out)
+	}
+	b.Reset()
+	printPendingReview(&b, regional.PendingInfo{Changed: []string{"modules"}, Official: true, OfficialTag: "v1.2.3"})
+	if !strings.Contains(b.String(), "official fork release (v1.2.3)") {
+		t.Fatalf("official: %s", b.String())
 	}
 }

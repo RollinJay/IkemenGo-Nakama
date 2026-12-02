@@ -238,13 +238,25 @@ func TestMirrorFollowRules(t *testing.T) {
 	hc, _ := j.v.St.LoadHost()
 	hc.Programs["nakama"] = store.ProgramRef{Version: "3.41.0", Path: "/nonexistent", Source: "download"}
 	j.v.St.SaveHost(hc)
-	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, j.sv); err == nil {
+	cfg, _ = j.v.St.LoadServer(j.id)
+	digest := cfg.PendingSettings
+	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, digest, false, j.sv); err == nil {
 		t.Fatal("applied a Nakama version that is not installed")
 	}
 	hc.Programs["nakama"] = store.ProgramRef{Version: "3.42.0", Path: "/nonexistent", Source: "download"}
 	j.v.St.SaveHost(hc)
-	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, j.sv); err != nil || j.sv.Count() != 2 {
+	// Only the update the volunteer reviewed (its digest) is applied.
+	for _, d := range []string{"", "sha256:" + strings.Repeat("0", 64)} {
+		if err := regional.ApplyPending(context.Background(), j.v.St, j.id, d, false, j.sv); !errors.Is(err, regional.ErrPendingChanged) {
+			t.Fatalf("digest %q: %v", d, err)
+		}
+	}
+	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, digest, false, j.sv); err != nil || j.sv.Count() != 2 {
 		t.Fatalf("apply: %v", err)
+	}
+	// Nothing waits any more: the same OK again is refused.
+	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, digest, false, j.sv); !errors.Is(err, regional.ErrPendingChanged) {
+		t.Fatalf("apply twice: %v", err)
 	}
 
 	// The creator's list unreachable: the error is recorded, nothing changes.
@@ -379,5 +391,80 @@ func TestJoinAgainAfterKeyChange(t *testing.T) {
 	}
 	if _, err := regional.SetupFromInvite(context.Background(), j.v.St, code, j.c.Fingerprint(t), answers); err != nil {
 		t.Fatalf("invite by the learned root: %v", err)
+	}
+}
+
+// A server the volunteer stopped (Enabled false) is not started by settings that follow the
+// creator by themselves, nor by an applied update: they are used at its next start.
+func TestSettingsDoNotStartAStoppedServer(t *testing.T) {
+	j := join(t)
+	j.mirror(t)
+	mods := j.c.St.Path("servers", j.c.ID, "modules")
+	cfg, _ := j.v.St.LoadServer(j.id)
+	cfg.Enabled = false
+	j.v.St.SaveServer(cfg)
+
+	j.c.SetSettings(t, mods, json.RawMessage(`{"default":{"preset":"glicko2"}}`))
+	creator.Publish(j.c.St)
+	if mr := j.mirror(t); !mr.AutoApplied || j.sv.Count() != 0 {
+		t.Fatalf("auto-apply restarted a stopped server: %+v, %d restarts", mr, j.sv.Count())
+	}
+
+	raw, gs, _ := j.c.St.Settings(j.c.ID)
+	gs.NakamaVersion = "3.42.0"
+	raw, err := creator.CompactValidSettings(gs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.c.St.SaveSettings(j.c.ID, raw)
+	creator.Publish(j.c.St)
+	if mr := j.mirror(t); !mr.Pending {
+		t.Fatalf("not pending: %+v", mr)
+	}
+	hc, _ := j.v.St.LoadHost()
+	hc.Programs["nakama"] = store.ProgramRef{Version: "3.42.0", Path: "/nonexistent", Source: "download"}
+	j.v.St.SaveHost(hc)
+	cfg, _ = j.v.St.LoadServer(j.id)
+	if err := regional.ApplyPending(context.Background(), j.v.St, j.id, cfg.PendingSettings, false, j.sv); err != nil {
+		t.Fatal(err)
+	}
+	if j.sv.Count() != 0 {
+		t.Fatalf("apply restarted a stopped server: %d", j.sv.Count())
+	}
+	if _, now, _ := j.v.St.Settings(j.id); now.NakamaVersion != "3.42.0" {
+		t.Fatalf("settings not saved: %s", now.NakamaVersion)
+	}
+	if cfg, _ = j.v.St.LoadServer(j.id); cfg.Enabled {
+		t.Fatal("the server was enabled again")
+	}
+}
+
+// A repeated join setup checks the new names like the first one does (CheckJoinNames).
+func TestCheckJoinNames(t *testing.T) {
+	j := join(t)
+	long := strings.Repeat("x", 65)
+	tests := []struct {
+		name, server, operator, label, host string
+		port                                int
+		ok                                  bool
+	}{
+		{"unchanged (empty keeps the saved values)", "", "", "", "", 0, true},
+		{"new names", "Fight Club EU", "Someone", "Western Europe", "", 0, true},
+		{"new host", "", "", "", "play.example.org", 443, true},
+		{"reserved word is the creator's call", "Official server", "", "", "", 0, true},
+		{"name too long", long, "", "", "", 0, false},
+		{"control character", "Fight\x1bClub", "", "", "", 0, false},
+		{"operator too long", "", strings.Repeat("y", 33), "", "", 0, false},
+		{"region label too long", "", "", strings.Repeat("z", 33), "", 0, false},
+		{"bad host", "", "", "", "not a host", 443, false},
+		{"bad port", "", "", "", "play.example.org", 80, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := regional.CheckJoinNames(j.v.St, j.id, tc.server, tc.operator, tc.label, tc.host, tc.port)
+			if (err == nil) != tc.ok {
+				t.Fatalf("err %v", err)
+			}
+		})
 	}
 }

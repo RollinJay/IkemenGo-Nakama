@@ -334,7 +334,17 @@ func TestFlow(t *testing.T) {
 	if pend.Official || pend.Review == nil || !slices.Equal(pend.Review.Changed, []string{"ikemen_ranking.lua"}) || !slices.Contains(pend.Changed, "modules") {
 		t.Fatalf("review %+v", pend)
 	}
-	if err := regional.ApplyPending(ctx, v.St, vcfg.ID, sv); err != nil {
+	// Custom modules: the OK names the reviewed update and accepts the custom code.
+	if err := regional.ApplyPending(ctx, v.St, vcfg.ID, pend.Digest, false, sv); !errors.Is(err, regional.ErrCustomModules) {
+		t.Fatalf("custom modules applied without the accept: %v", err)
+	}
+	if err := regional.ApplyPending(ctx, v.St, vcfg.ID, "sha256:"+strings.Repeat("0", 64), true, sv); !errors.Is(err, regional.ErrPendingChanged) {
+		t.Fatalf("another update applied: %v", err)
+	}
+	if sv.Count() != 1 || mustCfg(t, v.St, vcfg.ID).PendingSettings == "" {
+		t.Fatal("a refused OK changed something")
+	}
+	if err := regional.ApplyPending(ctx, v.St, vcfg.ID, pend.Digest, true, sv); err != nil {
 		t.Fatal(err)
 	}
 	vcfg = mustCfg(t, v.St, vcfg.ID)

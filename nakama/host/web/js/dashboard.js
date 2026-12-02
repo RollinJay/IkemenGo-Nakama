@@ -273,7 +273,7 @@ async function replyTab(body, app, v) {
     (v.mirror || {}).listed ? notice('ok', 'Listed since ' + fmtDate(v.mirror.listed_since) + '.') : notice('info', 'Waiting for approval.')));
 }
 
-async function pendingTab(body, app, v) {
+async function pendingTab(body, app, v, note) {
   if (!v.pending) { replace(body, section('Updates from the creator', para('Nothing is waiting. Changes to ranking, rules, build or title are applied by themselves.'))); return; }
   const res = await api.get('/api/settings/pending' + q({ server: v.id }));
   if (!res.pending) { replace(body, section('Updates from the creator', para('Nothing is waiting.'))); return; }
@@ -281,14 +281,23 @@ async function pendingTab(body, app, v) {
   const accept = checkbox({ label: 'I reviewed the custom server code above and accept to run it', strong: true });
   const status = statusArea();
   replace(body, section('Update from ' + (v.creatorName || 'the creator'),
+    note ? notice('warn', note) : null,
     para('The creator changed something that changes the code running on your computer, so it waits for your OK.'),
     table(null, [['k', 'Changed']], (p.changed || []).map((k) => ({ k }))),
     p.official ? notice('ok', 'The new server code is an official fork release' + (p.official_tag ? ' (' + p.official_tag + ')' : '') + '.') : null,
     p.review ? modulesReview(p.review, accept) : null,
     buttons(button('Apply the update', async () => {
       if (p.review && !accept.get()) throw new Error('Review the custom server code and tick that you accept it.');
-      await api.post('/api/settings/apply-pending', { server: v.id });
-      replace(status, notice('ok', 'Applied. The server is restarting.'));
+      let r;
+      try {
+        r = await api.post('/api/settings/apply-pending', { server: v.id, digest: p.digest, accept_custom_modules: !!(p.review && accept.get()) });
+      } catch (e) {
+        if (e.error !== 'pending_changed') throw e;
+        // The creator published again: show the new update instead of applying it.
+        await pendingTab(body, app, v, 'The creator changed the update since you opened this page. Nothing was applied. Look at it again below.');
+        return;
+      }
+      replace(status, notice('ok', r && r.restarted ? 'Applied. The server is restarting.' : 'Applied. The new settings are used the next time the server starts.'));
       await app.refresh();
     }, { kind: 'primary', status })), status));
 }
