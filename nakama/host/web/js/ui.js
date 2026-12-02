@@ -371,5 +371,5 @@ export function phonesNote() {
 // The advice shown with every key operation (spec: accepted v1 limit after a recovery).
 export function keyChangeAdvice() {
   return notice('warn', h('strong', null, 'After a key change, wait before you edit the server list. '),
-    'A recovery or a revoked key is announced in one special list. That list stays published only until your next change: players whose game has not downloaded it by then never hear that the old key is revoked. So after using the recovery key or revoking a key, don\'t add, pause or remove hosts for a while (a few weeks if you can). The longer you wait, the more players get the change.');
+    'A recovery or a revoked key is announced in one special list. That list stays published only until your next change, and for 7 days at most: players whose game has not downloaded it by then never hear that the old key is revoked. So after using the recovery key or revoking a key, don\'t add, pause or remove hosts or change the ranking for 7 days. Waiting longer than that changes nothing.');
 }

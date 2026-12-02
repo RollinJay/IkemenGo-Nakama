@@ -43,7 +43,7 @@ The rest of this guide explains every step; this part is the whole job in short 
 | Step | What it asks | What to do |
 |---|---|---|
 | 1. This computer | where to keep the server's files | Nothing, usually: press **Next**. If it says your provider shares one address among many homes (CGNAT), a server at home cannot work: see [CGNAT](#cgnat-and-double-nat). |
-| 2. Programs | the three programs a server needs | Click **Download all** and wait. |
+| 2. Programs | the three programs a server needs | Click **Download what is missing** and wait. |
 | 3. Your game folder | your game | Choose **I already have a game folder**, pick the folder, click **Look at this folder**. |
 | 4. Game identity | your game's names | **Game id**: a short name such as `mygame` (keep it forever). **Build**: a version name such as `MyGameOnline1`. **Title**: the name players see. **Your name as the game's creator**. **Your server's region**. The **Server id** fills itself in. |
 | 5. Ranking | how ranked matches change ratings | Keep the suggestion, or pick another **Ranking style**. You can change it later. |
@@ -52,8 +52,8 @@ The rest of this guide explains every step; this part is the whole job in short 
 | 8. Start the server | — | Click **Start the server**. Wait until every line is green; the certificate line can take a few minutes. |
 | 9. Start with this computer | — | Tick **Start the server when I log in to this computer**. |
 | 10. Your keys | two passphrases | Type a **Root key passphrase** and a **Recovery key passphrase** (12 characters or more each; write them down). Click **Make my keys**, then **Download the root key** and **Download the recovery file**, and tick the two boxes. Copy the recovery file to a USB stick or another computer. Note your **fingerprint** (such as `K7QX-M2PA-5DFE-WJ3R`). |
-| 11. Add multiplayer to your game | — | Click **Publish my server list**, then **Write the game's server file**, then **Add the missing items** if the page offers it. |
-| 12. Make the zip | which systems | Tick Windows, Linux, macOS as you like, click **Make the zip**, then **Finish**. |
+| 11. Add multiplayer to your game | — | Your list is already online; **Publish my server list again** is only needed after a problem. Click **Write the game's server file**, then **Add the missing items** if the page offers it. |
+| 12. Make the zip | which systems | Tick Windows, Linux, macOS as you like, click **Make the zip**, then **Go to the dashboard**. |
 
 4. **Share the zip.** The last step names the folder it wrote the zips into. Send those to your players.
 5. **Test it** from a phone on mobile data (not your Wi-Fi): open `https://<your name>/healthcheck`. It shows `{}` when the server is reachable.
@@ -83,11 +83,12 @@ You need a computer that stays on and a router you can set up, as above.
 
 1. Download and start IKEMEN Server Host (steps 1 and 2 above), and click **I have an invite code (regional host)**.
 2. **Your invite**: paste the code (it starts with `IKH1-INV-`), and type the first 12 characters of the fingerprint the creator told you (`XXXX-XXXX-XXXX`). Click **Check this code**. If it says the fingerprint does not match, stop and ask the creator. Read what the page shows about the game, then press **Next**.
-3. **Programs**: click **Download all**.
-4. **Your server**: type **Your name (operator)**, which players see. Keep the rest.
-5. **Public name (HTTPS)** and **Ports and router**: the same as for the creator above (your own DuckDNS name, your own router).
-6. **Start the server**, then **Start with this computer**.
-7. **Reply code**: tick the box that agrees your server's address is listed for the game's players, click **Make my reply code**, and send the code to the creator. The **Dashboard** says "Waiting for approval" until they add you.
+3. **This computer**: press **Next** (it warns you if a server at home cannot work).
+4. **Programs**: click **Download what is missing**.
+5. **Your server**: type **Your name (operator)**, which players see. Keep the rest.
+6. **Public name (HTTPS)** and **Ports and router**: the same as for the creator above (your own DuckDNS name, your own router).
+7. **Start the server**, then **Start with this computer**.
+8. **Reply code**: tick the box that agrees your server's address is listed for the game's players, click **Make my reply code**, and send the code to the creator. The **Dashboard** says "Waiting for approval" until they add you.
 
 ## 1. What you need
 
@@ -187,14 +188,14 @@ File managers such as Files (Nautilus) do not start programs on a double-click. 
 **On a computer without a screen** (a VPS or a home server you reach by SSH), start it in the background, so it keeps running when you end the SSH session, and open the page through an SSH tunnel from your own computer:
 
 ```bash
-ikemen-host run --background --no-browser
+~/ikemen-host/ikemen-host run --background --no-browser
 ```
 
 ```bash
 ssh -L 7380:127.0.0.1:7380 you@your-server
 ```
 
-Then run `ikemen-host open --print` on the server and open the address it prints in your own browser. Every step also has a command ([Commands and headless servers](#commands-and-headless-servers)).
+Then run `~/ikemen-host/ikemen-host open --print` on the server and open the address it prints in your own browser. Every step also has a command ([Commands and headless servers](#commands-and-headless-servers)).
 
 ### The data folder
 
@@ -206,14 +207,19 @@ Everything IKEMEN Server Host makes (the programs it downloads, the databases, t
 | macOS | `~/Library/Application Support/ikemen-host` |
 | Linux | `~/.local/share/ikemen-host` (or `$XDG_DATA_HOME/ikemen-host`) |
 
-The wizard's first page lets you choose another one, and `--data <folder>` names one on the command line. The folder must be on a drive that keeps file permissions: a USB stick or SD card formatted FAT32 or exFAT is refused, because the keys and passwords in it must be readable by you alone. Never put it inside your game folder.
+The wizard's first page shows the folder in use. To use another one, close the app and start it again with `--data <folder>` (Settings shows the folder too). **Start with this computer** remembers the folder you started with.
+
+- **Windows**: right-click `ikemen-host.exe` and choose **Create shortcut** (on Windows 11, **Show more options** first). Right-click the new shortcut, choose **Properties**, and at the end of **Target** add a space and `--data "D:\IkemenHost"` (your folder, in quotes). Start the app with that shortcut from now on.
+- **macOS and Linux**: in Terminal, in the folder with the program, run `./ikemen-host --data ~/IkemenHost` (your folder).
+
+ The folder must be on a drive that keeps file permissions: a USB stick or SD card formatted FAT32 or exFAT is refused, because the keys and passwords in it must be readable by you alone. Never put it inside your game folder.
 
 ## 3. Make a server for your game
 
-On the first page, choose **Make a server for my game**. The wizard saves after every step, so closing the browser loses nothing (the first page then offers **Continue where you left off**). Each step has a short "Why this step" and a list of checks, each green, yellow (a warning) or red; **Next** goes on once nothing is red. **Back** goes to the step before, and the **Steps** list jumps to any step.
+On the first page, choose **Make a server for my game**. The wizard saves after every step, so closing the browser loses nothing (the first page then offers **Continue where you left off**). Each step has a short "Why this step" and a list of checks, each green, yellow (a warning) or red; **Next** goes on once nothing is red. **Back** goes to the step before, and **All steps** lists them all; the steps you finished are links you can jump back to.
 
 1. **This computer.** The computer, its free disk space, whether you started the program as an administrator, the **Data folder**, and **Can people reach this computer?**: IKEMEN Server Host asks your router for its internet address (it only reads; nothing on the router changes, and nothing is sent to any website) and warns about CGNAT or double NAT before you download anything. If the router does not answer, that is fine: you can copy the "WAN IP" or "Internet IP" from the router's status page into the router field, or carry on. When a home server cannot work, the page offers **Use a rented server (VPS) instead**, with the steps.
-2. **Programs.** Nakama, PostgreSQL and Caddy, with their size, source and license. **Download all** fetches them and checks each against a fingerprint built into the program. **Use a copy I already have…** uses programs you already have instead.
+2. **Programs.** Nakama, PostgreSQL and Caddy, with their size, source and license. **Download what is missing** fetches them and checks each against a fingerprint built into the program. **Use a copy I already have…** uses programs you already have instead.
 3. **Your game folder.**
    - **I already have a game folder**: choose the **Game folder** (**Browse…** opens a folder picker) and click **Look at this folder**. The page says what it found: the engine programs, whether the engine is a fork build with online play, the screenpack, its online menu items, and whether a server file (`data/online/servers.json`) is there yet. An engine that is not a fork build can be updated with **Update the engine files from the fork…**: it lists the files it would replace and, after **Back up and replace**, makes a backup zip first.
    - **Start a new game folder from the IKEMEN GO fork**: choose **Which release** (**The latest release (recommended)**, the **Nightly build**, which changes every day, or **A release I name**), the systems to include, and **Make the game folder here** (a new, empty folder), then click **Download and unpack**. Every file is checked against the release's signed checksums.
@@ -239,10 +245,10 @@ On the first page, choose **Make a server for my game**. The wizard saves after 
 
     [Section 9](#9-your-keys-in-plain-words) explains the keys.
 11. **Add multiplayer to your game.**
-    - **Publish my server list**: your signed list goes online, with your own server in it.
+    - **Your server list**: your signed list went online when your keys were made, with your own server in it. **Publish my server list again** sends it again (only needed if it failed).
     - **Write the game's server file**: writes `data/online/servers.json` in your game folder: your server, plus the list's address and your public keys, so every copy of the game checks that a list really comes from you. The old file is kept as a backup.
     - **Online menu items**: the ones your screenpack has (QUICK MATCH (ONLINE), RANKED MATCH (ONLINE), ONLINE LOBBIES, ONLINE RANKINGS, and ONLINE SERVER for the server menu). **Add the missing items** adds them to the screenpack's online submenu, before its Back item, after a backup. See [Screenpack integration](README.md#screenpack-integration).
-12. **Make the zip.** Tick the **Systems** (Windows, Linux, macOS) and, for an Android zip too, give **Android: the fork's APK file**. **Make the zip** builds one zip per system in the data folder's `dist/` and lists them. It leaves out everything that belongs to your own PC (your own sign-in `save/nakama_device_id`, logs, replays, caches) and refuses to build a zip that would contain a key, a password or the data folder. **Finish** opens the Dashboard.
+12. **Make the zip.** Tick the **Systems** (Windows, Linux, macOS) and, for an Android zip too, give **Android: the fork's APK file**. **Make the zip** builds one zip per system in the data folder's `dist/` and lists them. It leaves out everything that belongs to your own PC (your own sign-in `save/nakama_device_id`, logs, replays, caches) and refuses to build a zip that would contain a key, a password or the data folder. Then **Go to the dashboard** opens the Dashboard.
 
 The **Dashboard** is described in [section 10](#10-day-to-day).
 
@@ -383,14 +389,15 @@ The **Invites** tab lists your invites. **Revoke** cancels one that was not used
 You received an invite code from a game's creator. You need the same as a creator ([section 1](#1-what-you-need)): a computer that stays on, a public IPv4 address and a router you can set up, or a VPS.
 
 1. Download and start IKEMEN Server Host ([section 2](#2-download-and-start-ikemen-server-host)) and choose **I have an invite code (regional host)**.
-2. **Your invite.** Paste the **Invite code** (or load the `.ikinvite` file) and type **the first 12 characters of the creator's fingerprint** (`XXXX-XXXX-XXXX`), which they told you another way, then click **Check this code**. If the characters do not match, stop: the code was not made by the person you talked to. Nothing is downloaded before this check. The page then shows **This invite**: the game, its build, the creator, the suggested region, the Nakama version, the **Server code (modules)**, when the invite expires, the ranking settings and ranked match rules, and **Can people reach this computer?** (as in [section 3](#3-make-a-server-for-your-game), step 1).
+2. **Your invite.** Paste the **Invite code** (or load the `.ikinvite` file) and type **the first 12 characters of the creator's fingerprint** (`XXXX-XXXX-XXXX`), which they told you another way, then click **Check this code**. If the characters do not match, stop: the code was not made by the person you talked to. Nothing is downloaded before this check. The page then shows **This invite**: the game, its build, the creator, the suggested region, the Nakama version, the **Server code (modules)**, when the invite expires, and the ranking settings and ranked match rules.
    - **Official fork release** modules are the fork's own (your copy of IKEMEN Server Host checks that itself).
    - **Custom (review below)** modules are code the creator wrote: the page lists the new, changed and removed files and the lines that can reach your network, files or settings, and you must tick **I reviewed the custom server code above and accept to run it** to go on. Accept only from a creator you trust.
-3. **Programs.** **Download all**. The Nakama version is the creator's choice; PostgreSQL and Caddy are this program's own.
-4. **Your server.** The **Region id** (fixed when the creator locked it) and **Region name**, the **Server id**, the **Server name players see**, and **Your name (operator)**, which players and the creator see (1 to 32 plain characters, such as "Toni").
-5. **Public name (HTTPS)** and **Ports and router**: as for a creator ([section 3](#3-make-a-server-for-your-game), steps 6 and 7, and [section 4](#4-open-the-ports-on-your-router)).
-6. **Start the server**: it first downloads the creator's server code and checks it. Then **Start with this computer**.
-7. **Reply code.** First, a box to tick: your server's address (and so this connection's public IP address) will be listed for every player of the game, and players' games will contact it to measure ping. Then **Make my reply code** shows **Your reply code**, `IKH1-REP-…`, with **Copy** and **Save as file**. Send it to the creator. The Dashboard says "Waiting for approval" until your server appears in the creator's list, then "Approved: listed since <date>". Your server's **More** page shows the code again (**Reply code**), and so does `ikemen-host reply <server-id>`.
+3. **This computer.** As in [section 3](#3-make-a-server-for-your-game), step 1, with **Can people reach this computer?**.
+4. **Programs.** Click **Download what is missing**. The Nakama version is the creator's choice; PostgreSQL and Caddy are this program's own.
+5. **Your server.** The **Region id** (fixed when the creator locked it) and **Region name**, the **Server id**, the **Server name players see**, and **Your name (operator)**, which players and the creator see (1 to 32 plain characters, such as "Toni").
+6. **Public name (HTTPS)** and **Ports and router**: as for a creator ([section 3](#3-make-a-server-for-your-game), steps 6 and 7, and [section 4](#4-open-the-ports-on-your-router)).
+7. **Start the server**: it first downloads the creator's server code and checks it. Then **Start with this computer**.
+8. **Reply code.** First, a box to tick: your server's address (and so this connection's public IP address) will be listed for every player of the game, and players' games will contact it to measure ping. Then **Make my reply code** shows **Your reply code**, `IKH1-REP-…`, with **Copy** and **Save as file**. Send it to the creator. The Dashboard says "Waiting for approval" until your server appears in the creator's list, then "Approved: listed since <date>". Your server's **More** page shows the code again (**Reply code**), and so does `ikemen-host reply <server-id>`.
 
 Afterwards:
 
@@ -418,7 +425,7 @@ If your game already has a server (the [server kit](server-kit/README.md), `Ikem
    }
    ```
 
-   Then reload Caddy. The page checks `https://<your name>/.well-known/ikemen/servers.json` until it shows the newest list. Another web server works the same way. **No Caddy? Upload the files instead**: run `ikemen-host publish --export-dir <folder>` after each change and upload the folder's files to any HTTPS web host (GitHub Pages and the like); the game then needs that address as its list address.
+   Then reload Caddy. The page checks `https://<your name>/.well-known/ikemen/servers.json` until it shows the newest list. Another web server works the same way. **No Caddy? Upload the files instead**: run `ikemen-host publish --export-dir <folder>` after each change and upload the folder's files to any HTTPS web host (GitHub Pages and the like). Then type the address of the uploaded `servers.json` (such as `https://you.github.io/mygame/servers.json`) in **List address (only if another web host serves the files)** on the **Your existing server** step, before **Your keys**, so your list, your invites and the game's server file name that address.
 7. **Add multiplayer to your game** and **Make the zip** as in [section 3](#3-make-a-server-for-your-game), steps 11 and 12.
 
 The program then only publishes, checks the regional hosts and serves its page.
@@ -436,7 +443,7 @@ Every copy of your game carries your **public** keys. It accepts a server list o
 
 **Passphrases** are never stored anywhere. Write them down or keep them in a password manager. Without the passphrase, the key file is useless, to you as well.
 
-**Renew every 120 days.** From 30 days before the publishing key's permission ends, the Dashboard reminds you; on **Keys**, click **Renew the publishing key** (`ikemen-host key delegate`). It asks for the root key's passphrase (and its backup file when it is not kept on this computer). If it runs out, your list is no longer published: players keep using the last one they have and still see your own server, but a list older than 30 days past its date stops showing the regional servers.
+**Renew every 120 days.** From 30 days before the publishing key's permission ends, the Dashboard reminds you; on **Keys**, click **Renew the publishing key** (`ikemen-host key delegate`). It asks for the root key's passphrase (and its backup file when it is not kept on this computer). **After a new root key** (made with the recovery key, or added with `key add-root`), the zips your players have do not know the new root yet, so every renewal, and **My publishing key was stolen: replace it**, also needs the recovery key: the page then asks for the **Recovery file** and its passphrase (`ikemen-host key delegate --recovery f.ikkey`). This stays so for as long as players may still use zips made before the new root. If it runs out, your list is no longer published: players keep using the last one they have and still see your own server, but a list older than 30 days past its date stops showing the regional servers.
 
 **What to keep, and where.**
 
@@ -451,7 +458,7 @@ Every copy of your game carries your **public** keys. It accepts a server list o
 - **The recovery key was stolen**: it outranks everything, so the only remedy is a new zip with new keys. This is why it never stays on the computer.
 - **Both the root and the recovery key are lost**: the list keeps working until the publishing key's permission ends (at most 120 days). After that you need a new zip with new keys, and players who keep the old zip see only your own server.
 
-**After a recovery or a revocation, wait before changing the list.** The list that carries a key change stays published until your next change to the list (approving, pausing or removing a host, a ranking change) or for 7 days. Only players whose game fetches the list during that time learn about the change. So for at least a few days, preferably the whole 7, avoid changing anything that republishes the list. This is a known limit of this version: a player whose game does not go online in that window never learns that the old key was revoked, and a thief holding that key could still show such a player a list of their own (they can neither read nor change anyone's account with it).
+**After a recovery or a revocation, wait before changing the list.** The list that carries a key change stays published until your next change to the list (approving, pausing or removing a host, a ranking change) or for 7 days. Only players whose game fetches the list during that time learn about the change. So for 7 days, avoid changing anything that republishes the list; waiting longer gains nothing, because after 7 days the list is published again without the key change. This is a known limit of this version: a player whose game does not go online in that window never learns that the old key was revoked, and a thief holding that key could still show such a player a list of their own (they can neither read nor change anyone's account with it).
 
 **Changing a key on purpose.** `ikemen-host key add-root --out new.ikkey` adds a new root key next to the old one (the page has no button for it); ship it in your next zip. Old zips learn it from the list.
 
@@ -459,7 +466,7 @@ Every copy of your game carries your **public** keys. It accepts a server list o
 
 ## 10. Day to day
 
-The links at the top of the page are **Dashboard**, **Regional hosts** and **Keys** (for a creator), **Programs** and **Settings**.
+The links at the top of the page are **Dashboard**, **Set up** (the first page, to run a setup again or add another server), **Regional hosts** and **Keys** (for a creator), **Programs** and **Settings**.
 
 The **Dashboard** shows one card per server: whether the database, Nakama, Caddy and the relay run, how long it has been running, the certificate, and whether the computer is kept awake, with **Start**, **Restart**, **Stop**, **Logs** and **More**. It also reminds you when the publishing key needs renewing, and when you have no recovery key.
 
@@ -475,7 +482,7 @@ The **Dashboard** shows one card per server: whether the database, Nakama, Caddy
 
 **Settings**: **Start with this computer**, **Forward ports automatically (UPnP/NAT-PMP)**, **Keep this computer awake while a server runs**, **Check for a newer IKEMEN Server Host once a week** (off by default), **Port of this page** (a free port from 1024 to 65535, checked when you save; it takes effect after a restart of the app), the **Data folder** it uses, and **Log out of this page**.
 
-**A new release of your game** that cannot play the one before it: change the build, publish, and build and share the new zip. Keep the game id: ratings and leaderboards are kept per game id. This version's Dashboard has no box for the build: go through **Make a server for my game** again with the same game id and server id (your keys are kept; the wizard says "Your keys already exist."), change **Build** on **Game identity**, and finish the steps up to **Make the zip**. Regional servers follow the new build by themselves.
+**A new release of your game** that cannot play the one before it: change the build, publish, and build and share the new zip. Keep the game id: ratings and leaderboards are kept per game id. This version's Dashboard has no box for the build: click **Set up** at the top of the page, choose **Make a server for my game** again, use the same game id and server id (your keys are kept; the wizard says "Your keys already exist."), change **Build** on **Game identity**, and finish the steps up to **Make the zip**. Regional servers follow the new build by themselves.
 
 **Moderation** of the ranked sets (claims, replays, settling disputes) uses the RPCs in [Moderator RPCs](README.md#moderator-rpcs), called from this computer.
 
@@ -483,7 +490,7 @@ The **Dashboard** shows one card per server: whether the database, Nakama, Caddy
 
 ## 11. Backups
 
-**Back up** on a server's card (or `ikemen-host backup <id>`) stops that server, copies its database and settings into `backups/<id>-<date>.zip` in the data folder, and starts it again. Players are disconnected for a few seconds. This is the backup method of this version: stop, copy the folder. Keep copies on another computer, and try restoring one now and then.
+**Back up now** (on the Dashboard, click the server's **More**; it is on the **Overview** tab, under **Back up**), or `ikemen-host backup <id>`, stops that server, copies its database and settings into `backups/<id>-<date>.zip` in the data folder, and starts it again. Players are disconnected for a few seconds. This is the backup method of this version: stop, copy the folder. Keep copies on another computer, and try restoring one now and then.
 
 That zip restores the server into the same data folder: stop the server, replace `servers/<id>/pg`, `servers/<id>/server.json` and `servers/<id>/settings.json` with the copies from the zip, and start it. It does not hold the server's passwords (`secrets/`), which the database needs. To keep everything, or to move to another computer, stop IKEMEN Server Host and copy the **whole data folder**, which keeps its permissions on Windows and macOS; on Linux use `tar` (PostgreSQL refuses a database folder that others can read). That copy holds every key and password: keep it as private as the folder itself.
 
@@ -678,7 +685,7 @@ The fields:
 | `recovery_key` | `out` and `passphrase_file`, and `saved: true` once the file is kept away from the computer; or `skip: true` with `skip_understood: true` |
 | `write_game_profile`, `add_menu_items`, `write_local_profile` | the game-folder steps (section 3, step 11, and [Hairpin NAT](#hairpin-nat-playing-on-the-servers-own-network)) |
 | `zip` | `platforms`, `android_apk`, `out_dir`, `exclude` |
-| `existing` | list-only mode: your existing server's `server_id`, `title`, `region`, `region_label`, `public_host`, `public_port`, `server_key`, `game`, `build`, `creator_name`, `nakama_version`, and either `nakama_yaml` (its Nakama settings file, from which only the ranking settings and the modules folder are read) or `ranking`, `ranked_rules` and `modules_dir`; `export_dir` |
+| `existing` | list-only mode: your existing server's `server_id`, `title`, `region`, `region_label`, `public_host`, `public_port`, `server_key`, `game`, `build`, `creator_name`, `nakama_version`, and either `nakama_yaml` (its Nakama settings file, from which only the ranking settings and the modules folder are read) or `ranking`, `ranked_rules` and `modules_dir`; `export_dir`; `list_url` (the `https://` address of `servers.json` when another web host serves the export folder's files; default `https://<public_host>/.well-known/ikemen/servers.json`) |
 | `operator`, `server_name`, `accept_custom_modules`, `publish_consent` | a regional host (`setup join`): your name, your server's name, accepting the creator's custom modules, and agreeing to be listed |
 | `ranked_env`, `stun_servers`, `relay_recommended` | rarely needed: extra ranked settings for Nakama, the STUN servers the game is told about, and whether the game recommends the relay |
 | `ports` | fixed local ports, only for a second server on one computer or for tests: `caddy_https`, `caddy_http`, `nakama_api`, `postgres`, `relay`, `ui` (missing or 0 picks free ones) |

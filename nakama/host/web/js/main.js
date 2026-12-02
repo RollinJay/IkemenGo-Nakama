@@ -40,7 +40,10 @@ function drawNav() {
   const cur = location.hash.split('/')[1] || '';
   const link = (href, label, ic, key) => h('a', { href, class: 'nav-link' + (cur === key ? ' active' : ''), 'aria-current': cur === key ? 'page' : null }, icon(ic), h('span', null, label));
   replace(nav,
-    r.any ? link('#/dashboard', 'Dashboard', 'server', 'dashboard') : link('#/start', 'Start', 'server', 'start'),
+    r.any ? link('#/dashboard', 'Dashboard', 'server', 'dashboard') : null,
+    // The first page stays reachable once a server exists: a new build or another role runs a
+    // setup again from there.
+    link('#/start', r.any ? 'Set up' : 'Start', r.any ? 'next' : 'server', 'start'),
     r.creator ? link('#/regional', 'Regional hosts', 'people', 'regional') : null,
     r.creator ? link('#/keys', 'Keys', 'key', 'keys') : null,
     r.any ? link('#/programs', 'Programs', 'save', 'programs') : null,

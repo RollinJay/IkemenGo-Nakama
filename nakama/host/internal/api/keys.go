@@ -16,11 +16,12 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
-// KeyChangeNote is shown with every key operation: a key-change list stays the served list
-// until the next change, so players who fetch rarely still see it (an accepted v1 limit).
-const KeyChangeNote = "The key-change list stays published until the next change to the list. " +
-	"After a recovery or a revoked key, avoid list edits (approving, pausing or removing hosts, ranking changes) for a while, " +
-	"a few weeks if you can, so players who rarely go online still receive it."
+// KeyChangeNote is shown with every key operation: the key-change list is served until the
+// next change to the list or until the weekly republish (creator.RepublishAfter, 7 days),
+// whichever comes first (an accepted v1 limit).
+const KeyChangeNote = "The key-change list stays published until the next change to the list, or for 7 days at most. " +
+	"After a recovery or a revoked key, avoid list edits (approving, pausing or removing hosts, ranking changes) for 7 days, " +
+	"so players who rarely go online still receive it. Waiting longer than 7 days gains nothing."
 
 // keyRequest is the body of the key operations, as JSON (files in base64) or as a multipart
 // form (files as file parts, the rest as fields).
@@ -136,7 +137,43 @@ func (s *Server) keyInfo(r *http.Request) (any, error) {
 	if v == nil {
 		return map[string]any{"keys": false}, nil
 	}
-	return map[string]any{"keys": len(v.Roots) > 0, "creator": v, "note": KeyChangeNote}, nil
+	return map[string]any{"keys": len(v.Roots) > 0, "creator": v, "note": KeyChangeNote,
+		"renew_needs_recovery": s.renewNeedsRecovery()}, nil
+}
+
+// renewNeedsRecovery reports whether renewing or replacing the publishing key needs the
+// recovery key's co-signature (creator.ErrRecoveryCosign): the root that would sign is not one
+// the zips in players' hands ship, as after a recovery that made a new root or after
+// add-root. The root kept on this computer decides; without one, any such root does, since
+// the backup file the creator gives may be the new one.
+func (s *Server) renewNeedsRecovery() bool {
+	ck, err := s.st.LoadCreatorKeys()
+	if err != nil || len(ck.Recovery) == 0 {
+		return false
+	}
+	ls, err := creator.LoadListState(s.st)
+	if err != nil || len(ls.ShippedRoots) == 0 {
+		return false
+	}
+	unshipped := func(k string) bool { return !slices.Contains(ls.ShippedRoots, k) }
+	if s.st.HasLocalRoot() {
+		var head struct {
+			Public string `json:"public"`
+		}
+		if b, err := os.ReadFile(s.st.Path("keys", "root.ikkey")); err == nil && json.Unmarshal(b, &head) == nil && head.Public != "" {
+			return unshipped(head.Public)
+		}
+	}
+	return slices.ContainsFunc(ck.Roots, unshipped)
+}
+
+// cosignError turns creator.ErrRecoveryCosign into an answer the Keys page recognises.
+func cosignError(err error) error {
+	if errors.Is(err, creator.ErrRecoveryCosign) {
+		return &Error{Status: http.StatusBadRequest, Code: "recovery_cosign",
+			Detail: "this also needs your recovery key, because the game zips your players have do not know your newest root key yet: give the recovery file and its passphrase"}
+	}
+	return err
 }
 
 // keySetup is POST /api/key/setup: the creator keys and the first list (the wizard's keys
@@ -246,10 +283,7 @@ func (s *Server) keyDelegate(r *http.Request) (any, error) {
 	}
 	defer closeAll(co)
 	if err := creator.Delegate(s.st, root, k.Days, co...); err != nil {
-		if errors.Is(err, creator.ErrRecoveryCosign) {
-			return nil, &Error{Status: http.StatusBadRequest, Code: "recovery_cosign", Detail: err.Error()}
-		}
-		return nil, err
+		return nil, cosignError(err)
 	}
 	d, err := creator.DelegationStatus(s.st, timeNow())
 	if err != nil {
@@ -348,7 +382,7 @@ func (s *Server) keyRevokePublishing(r *http.Request) (any, error) {
 	}
 	defer closeAll(co)
 	if err := creator.RevokePublishing(s.st, root, co...); err != nil {
-		return nil, err
+		return nil, cosignError(err)
 	}
 	return map[string]any{"ok": true, "note": KeyChangeNote}, nil
 }
