@@ -32,6 +32,10 @@ servers.text = {
 	auto_off_ask = 'Turn the automatic choice off?\nThe game will use %s.',
 	ask_auto = '%s has servers in several regions, run by different people. To find the nearest, the game will contact each of them.',
 	ask_auto_keys = 'CONFIRM: FIND THE NEAREST\nBACK: ALWAYS USE %s',
+	-- Added to ask_auto for a player who already has an account on their
+	-- server (sl.sticky): a yes only tells them about a closer server. No
+	-- semicolon: some screenpack fonts have none.
+	ask_auto_stay = 'You stay on %s. The game only tells you when another server is closer.',
 	disabled = 'Server list disabled (key revoked).',
 	stale = '(list not updated since %s)',
 	better = 'A closer server is available: %s (SERVER menu)',
@@ -226,13 +230,29 @@ local function ask(text)
 	return yes
 end
 
--- The first-run question of the automatic choice (online.lua asks it
--- before the first connection too). true: find the nearest, false: always
--- the default server.
-function servers.f_askAuto(sl, background)
+-- The text of the first-run question. A player who already has an
+-- account on their automatic choice (sl.sticky and sl.auto) is told that
+-- they stay there, and BACK keeps them there too. A manual choice is not
+-- kept by a yes (the automatic choice picks again), so it gets the plain
+-- question.
+function servers.f_askAutoText(sl)
 	local title = sl.title ~= nil and sl.title ~= '' and sl.title or 'This game'
-	local text = servers.f_wrap(fmt(servers.text.ask_auto, title), servers.messageWidth) .. '\n\n' ..
-		fmt(servers.text.ask_auto_keys, defaultName(sl))
+	local text = fmt(servers.text.ask_auto, title)
+	local backName = defaultName(sl)
+	if sl.sticky and sl.auto ~= false and servers.text.ask_auto_stay ~= nil and servers.text.ask_auto_stay ~= '' then
+		local name = sl.selected_name ~= nil and sl.selected_name ~= '' and sl.selected_name or backName
+		text = text .. ' ' .. fmt(servers.text.ask_auto_stay, name)
+		backName = name
+	end
+	return servers.f_wrap(text, servers.messageWidth) .. '\n\n' .. fmt(servers.text.ask_auto_keys, backName)
+end
+
+-- The first-run question of the automatic choice (online.lua asks it
+-- before the first connection too). true: find the nearest (for a player
+-- who stays on their server: look for a closer one), false: always the
+-- default server.
+function servers.f_askAuto(sl, background)
+	local text = servers.f_askAutoText(sl)
 	local sec = {menu = info().browser.menu}
 	if motif.title_info ~= nil and motif.title_info.menu ~= nil then
 		sec = motif.title_info
