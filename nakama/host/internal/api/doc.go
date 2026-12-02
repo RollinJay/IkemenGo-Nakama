@@ -72,10 +72,12 @@
 //	GET    /api/hosts                       [creator.HostStatus]
 //	POST   /api/hosts/{id}/pause|resume|remove
 //	POST   /api/publish                     {export_dir} -> {seq, servers, export_files}
-//	POST   /api/join/parse                  {code, fingerprint_prefix} -> regional.InviteSummary
-//	POST   /api/join/setup                  {code, fingerprint_prefix, ...regional.JoinAnswers}
+//	POST   /api/join/parse                  {code, fingerprint_prefix} | {game_folder, host_code} -> regional.InviteSummary
+//	POST   /api/join/setup                  {code, fingerprint_prefix | game_folder, host_code, ...regional.JoinAnswers}
 //	                                        (again from the same invite: updates that server)
 //	POST   /api/join/consent                {server, consent}
+//	POST   /api/join/send                   {server, consent} -> regional.RequestState (host code servers)
+//	GET    /api/join/request?server=[&check=1] -> regional.RequestState
 //	GET    /api/join/reply?server=          {code}
 //	POST   /api/join/replace-creator        {server, code, fingerprint, confirm: "REPLACE"}
 //	POST   /api/game/inspect|write-profile|write-local-profile|add-menu-items|install-engine|zip
@@ -123,9 +125,13 @@
 //	zip        zip {android_apk, platforms, out_dir, exclude, profile_id}
 //	existing   existing (creator.ExternalAnswers): the list-only creator's server
 //	export     the export folder and whether the web server serves the latest list
-//	invite     invite, fingerprint: the invite checked (typed fingerprint first)
-//	server     server_id, region, region_label, server_name, operator
-//	reply      publish_consent: the reply code (data.code)
+//	invite     invite, fingerprint: the invite checked (typed fingerprint first); with
+//	           join_mode "host_code": game_folder, host_code: the invite fetched from the
+//	           creator's site and vouched for by the game folder's keys (changing join_mode
+//	           starts the join setup over)
+//	server     server_id, region, region_label, server_name, operator (a host code's regions only)
+//	reply      publish_consent: the reply code (data.code); host code mode: the request sent
+//	           (data.request), or data.send_failed and the reply code is the fallback
 //
 // A key change (recovery, revoked publishing key) stays the served list until the next list
 // change; the UI and the key commands show KeyChangeNote.

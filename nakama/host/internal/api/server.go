@@ -319,6 +319,8 @@ func (s *Server) mux(withUI bool) http.Handler {
 	m.HandleFunc("POST /api/join/setup", s.h(s.joinSetup))
 	m.HandleFunc("GET /api/join/reply", s.h(s.joinReply))
 	m.HandleFunc("POST /api/join/consent", s.h(s.joinConsent))
+	m.HandleFunc("POST /api/join/send", s.h(s.joinSend))
+	m.HandleFunc("GET /api/join/request", s.h(s.joinRequest))
 	m.HandleFunc("GET /api/settings/pending", s.h(s.pendingReview))
 	m.HandleFunc("POST /api/join/replace-creator", s.h(s.replaceCreator))
 

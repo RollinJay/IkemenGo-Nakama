@@ -38,6 +38,8 @@ export function normalizeState(raw) {
     return {
       ...c, status: serverStatus(v.status), settings: v.settings || null, mirror: v.mirror || null, console_url: v.console_url || '',
       pending_settings: !!v.pending_settings, game: set.game || '', game_title: set.title || '', creator_name: set.creator_name || '',
+      // A host code server's request to the creator: {sent, status, reason, sent_at, last_error}.
+      request: v.request || null,
     };
   });
   const ext = st.servers.find((s) => s.role === 'creator-external');

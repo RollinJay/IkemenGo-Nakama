@@ -44,6 +44,7 @@ func (s *Server) EnsureJobs() {
 		case store.RoleRegional:
 			s.addJob("info:"+c.ID, publicinfo.InfoJob(s.st, c.ID))
 			s.addJob("mirror:"+c.ID, regional.MirrorJob(s.st, c.ID, s.restarter()))
+			s.addJob("request:"+c.ID, s.requestJob(c.ID))
 		}
 	}
 	if hasCreator {

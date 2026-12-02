@@ -13,6 +13,7 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/netcheck"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/wakelock"
@@ -64,6 +65,9 @@ type ServerView struct {
 	// ConsoleURL is the local Nakama console (its password only through console-password).
 	ConsoleURL string `json:"console_url,omitempty"`
 	Pending    bool   `json:"pending_settings"` // an update from the creator needs the volunteer's OK
+	// Request is a regional server's request sent with a host code (pending, approved,
+	// declined with the creator's reason, expired); nil for a server set up from an invite code.
+	Request *regional.RequestState `json:"request,omitempty"`
 }
 
 // SettingsSummary is the part of a server's settings the card shows.
@@ -157,6 +161,9 @@ func (s *Server) getState(r *http.Request) (any, error) {
 			st.Roles.Regional = true
 			if m, err := publicinfo.LoadMirrorState(s.st, c.ID); err == nil {
 				v.Mirror = &m
+			}
+			if rs, ok, err := regional.LoadRequestState(s.st, c.ID); err == nil && ok {
+				v.Request = &rs
 			}
 		}
 		if c.Role != store.RoleCreatorExternal && c.Ports.NakamaConsole > 0 {
