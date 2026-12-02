@@ -56,6 +56,10 @@ type Instance struct {
 	// the port before PostgreSQL binds it nor reach the server. "" (and always on Windows)
 	// means TCP on 127.0.0.1.
 	SocketDir string
+	// CheckListener, when set, is called before each connection attempt of WaitReady over
+	// TCP: it fails when another user's program listens on Port (it took the port before
+	// PostgreSQL bound it), so the password never goes to that program.
+	CheckListener func() error
 	// TempDir is a private folder (run/) for the short-lived password file of initdb.
 	TempDir string
 	// GOOS selects the start method; "" means this computer's.
@@ -325,6 +329,11 @@ func (in Instance) WaitReady(ctx context.Context, timeout time.Duration, exited 
 	defer t.Stop()
 	var last error
 	for {
+		if !in.UsesSocket() && in.CheckListener != nil {
+			if err := in.CheckListener(); err != nil {
+				return fmt.Errorf("pg: PostgreSQL's port: %w", err)
+			}
+		}
 		if last = in.Ping(ctx); last == nil {
 			return nil
 		}

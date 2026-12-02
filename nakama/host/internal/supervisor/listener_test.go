@@ -51,3 +51,25 @@ func TestOwnersError(t *testing.T) {
 		t.Error("no listener passed")
 	}
 }
+
+func TestProcNetListenerUIDs(t *testing.T) {
+	table := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:442A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0
+   1: 0100007F:442A 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1001        0 2 1 0 20 4 30 10 -1
+   2: 00000000:442A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 3 1 0 100 0 0 10 0
+   3: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000   999        0 4 1 0 100 0 0 10 0
+`
+	uids, err := procNetListenerUIDs([]byte(table), 0x442A)
+	if err != nil || len(uids) != 2 || uids[0] != 1000 || uids[1] != 1001 {
+		t.Fatalf("%v %v", uids, err)
+	}
+	if err := uidsError(0x442A, 1000, uids); err == nil || !strings.Contains(err.Error(), "1001") {
+		t.Errorf("another user's listener passed: %v", err)
+	}
+	if err := uidsError(0x442A, 1000, uids[:1]); err != nil {
+		t.Errorf("own listener refused: %v", err)
+	}
+	if _, err := procNetListenerUIDs([]byte("h\n 0: 0100007F:ZZZZ 0 0A 0 0 0 1000\n"), 1); err == nil {
+		t.Error("bad port read")
+	}
+}

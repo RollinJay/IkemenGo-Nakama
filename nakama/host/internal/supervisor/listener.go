@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // A TCP port is checked by binding it before a child starts (checkFree), but another local
@@ -12,7 +14,9 @@ import (
 // listener is refused there, and PostgreSQL uses a private Unix socket). Windows lets a
 // specific address be bound next to another program's wildcard listener, so there the
 // owner of every listener on the port is checked after the child started: all of them must
-// be the child (checkListenerOwner).
+// be the child (checkListenerOwner). On Linux a refused bind makes the child exit, but another
+// user's listener could still answer the healthcheck first, so there every listener on the
+// port must belong to this user (/proc/net/tcp).
 
 // Rows of GetExtendedTcpTable with TCP_TABLE_OWNER_PID_LISTENER: MIB_TCPROW_OWNER_PID (six
 // DWORDs: state, local address, local port, remote address, remote port, pid) and
@@ -57,6 +61,53 @@ func ownersError(port, pid int, owners []int) error {
 	for _, o := range owners {
 		if o != pid {
 			return fmt.Errorf("another program (pid %d) listens on port %d too; stopped so that it gets no connections", o, port)
+		}
+	}
+	return nil
+}
+
+// procNetListenerUIDs returns the uids of the listening sockets (state 0A) on port in a Linux
+// /proc/net/tcp or /proc/net/tcp6 table.
+func procNetListenerUIDs(table []byte, port int) ([]int, error) {
+	var uids []int
+	for i, line := range strings.Split(string(table), "\n") {
+		f := strings.Fields(line)
+		if i == 0 || len(f) == 0 {
+			continue // the header, or the empty last line
+		}
+		if len(f) < 8 {
+			return nil, errors.New("short /proc/net/tcp row")
+		}
+		if f[3] != "0A" {
+			continue
+		}
+		_, hexPort, ok := strings.Cut(f[1], ":")
+		if !ok {
+			return nil, errors.New("bad /proc/net/tcp address")
+		}
+		p, err := strconv.ParseUint(hexPort, 16, 16)
+		if err != nil {
+			return nil, errors.New("bad /proc/net/tcp port")
+		}
+		if int(p) != port {
+			continue
+		}
+		uid, err := strconv.Atoi(f[7])
+		if err != nil {
+			return nil, errors.New("bad /proc/net/tcp uid")
+		}
+		uids = append(uids, uid)
+	}
+	return uids, nil
+}
+
+// uidsError checks the uids listening on port: each must be uid. Another user's listener on a
+// child's port (bound in the moment between checkFree and the child's bind, so the child's own
+// bind failed) would otherwise answer the healthcheck and get the players' traffic.
+func uidsError(port, uid int, uids []int) error {
+	for _, u := range uids {
+		if u != uid {
+			return fmt.Errorf("another user's program (uid %d) listens on port %d; stopped so that it gets no connections", u, port)
 		}
 	}
 	return nil

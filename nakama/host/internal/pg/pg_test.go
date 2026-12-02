@@ -7,12 +7,14 @@ import (
 	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
 )
@@ -256,5 +258,17 @@ func TestResetRankedSQL(t *testing.T) {
 	}
 	if err := in.EnsureDatabase(context.Background(), "bad name"); err == nil {
 		t.Error("bad database name accepted")
+	}
+}
+
+// WaitReady over TCP stops at once when CheckListener finds another user's listener, before
+// any login (which would carry the admin password) is tried.
+func TestWaitReadyCheckListener(t *testing.T) {
+	in := testInstance(t)
+	calls := 0
+	in.CheckListener = func() error { calls++; return errors.New("another user's program") }
+	err := in.WaitReady(context.Background(), 5*time.Second, nil)
+	if err == nil || !strings.Contains(err.Error(), "another user's program") || calls != 1 {
+		t.Fatalf("WaitReady: %v (%d checks)", err, calls)
 	}
 }

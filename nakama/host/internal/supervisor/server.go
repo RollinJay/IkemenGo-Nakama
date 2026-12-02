@@ -280,11 +280,13 @@ func (s *Supervisor) pgInstance(id, pgRoot string, port int, secrets store.Serve
 	in := pg.Instance{Root: pgRoot, DataDir: s.st.Path("servers", id, "pg"), Port: port,
 		Password: secrets.DBPassword, AdminPassword: secrets.DBAdminPassword, TempDir: s.st.Path("run")}
 	if runtime.GOOS == "windows" {
-		return in, nil
+		return in, nil // the port's owner is checked after pg_ctl start, before any login
 	}
 	dir := s.st.Path("run", "pg")
 	if !pg.SocketFits(dir, port) {
 		s.logf(id, "PostgreSQL: the data folder's path is too long for a Unix socket; using 127.0.0.1:%d", port)
+		// On TCP, the readiness pings carry the admin password: never to another user's program.
+		in.CheckListener = func() error { return checkListenerOwner(port, 0) }
 		return in, nil
 	}
 	if err := privfile.MkdirPrivate(dir); err != nil {
