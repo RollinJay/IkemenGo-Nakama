@@ -480,14 +480,66 @@ func (p *NakamaP2P) HandleSignal(signal P2PSignal) error {
 			close(p.keysReady)
 		})
 	}
-	p.remote = append([]P2PCandidate(nil), signal.Candidates...)
+	p.remote = p2pUsableCandidates(signal.Candidates)
 	p.peerServerRelay = signal.ServerRelay
-	if signal.NAT != nil {
+	p.peerNAT = nil
+	if signal.NAT != nil && p.purpose != p2pPurposeWatch && p2pNATMatchesCandidates(signal.NAT, p.remote) {
 		nat := *signal.NAT
 		p.peerNAT = &nat
 	}
 	p.mu.Unlock()
 	return nil
+}
+
+// p2pMaxRemoteCandidates bounds the peer's candidates a session sends hellos
+// to (every p2pPunchInterval while it connects). A peer offers one per
+// interface address, STUN server and router mapping: far fewer.
+const p2pMaxRemoteCandidates = 24
+
+// p2pUsableCandidates keeps the candidates of a peer's signal that can be
+// the peer: a valid port and an address that is not unspecified, multicast
+// or broadcast, at most p2pMaxRemoteCandidates of them. The peer chooses
+// them, so a session would otherwise send its hellos wherever it is told.
+func p2pUsableCandidates(in []P2PCandidate) []P2PCandidate {
+	var out []P2PCandidate
+	for _, c := range in {
+		if len(out) >= p2pMaxRemoteCandidates {
+			break
+		}
+		if p2pUsableCandidateAddr(net.ParseIP(c.Address), c.Port) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func p2pUsableCandidateAddr(ip net.IP, port int) bool {
+	if ip == nil || port <= 0 || port > 65535 {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsLinkLocalMulticast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil && v4.Equal(net.IPv4bcast) {
+		return false
+	}
+	return true
+}
+
+// p2pNATMatchesCandidates reports whether the NAT a peer signalled is at one
+// of its server-reflexive candidates: predicted ports are sprayed at the
+// NAT's address only, never at an address the peer named for that alone.
+func p2pNATMatchesCandidates(nat *P2PNATInfo, remote []P2PCandidate) bool {
+	ip := net.ParseIP(nat.IP)
+	if ip == nil || !p2pUsableCandidateAddr(ip, nat.Port) {
+		return false
+	}
+	for _, c := range remote {
+		if c.Type == "srflx" && ip.Equal(net.ParseIP(c.Address)) {
+			return true
+		}
+	}
+	return false
 }
 
 // p2pAgree completes the key exchange with the key the peer signalled.
