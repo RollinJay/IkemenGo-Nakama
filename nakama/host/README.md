@@ -9,16 +9,16 @@ It is one pure-Go program (no cgo, no GUI toolkit) for Windows, macOS and Linux 
 | Package | What it does |
 |---|---|
 | `nakama/host` (`main.go`) | the program; also built as `ikemen-host-bg.exe` (`-H windowsgui`) on Windows |
-| `internal/api` | the JSON API behind the page: launch token, session cookie, Origin and Host checks, the second-instance hand-off |
+| `internal/api` | the JSON API behind the page: launch token (POSTed by a private launch file, never on a command line), session cookie plus the per-session `X-Ikemen-Session` secret, Origin and Host checks on every `/api/` request, the second-instance hand-off |
 | `internal/cli` | the commands, the terminal questions and answers files |
 | `internal/ui`, `web/` | the embedded page and the browser opener |
 | `internal/store` | the data folder: `host.json`, servers, settings, secrets, keys (`.ikkey` files), ports, test mode |
 | `internal/privfile` | files and folders private from creation (0600/0700, a protected DACL on Windows), and their check |
 | `internal/download`, `internal/programs` | downloads checked by sha256, safe unpacking, the embedded manifest `programs/downloads.json`, installs and updates, the VC++ runtime check |
-| `internal/forkrel` | the fork's releases: `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`, and the built-in release keys `ReleaseKeys` |
+| `internal/forkrel` | the fork's releases: `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`, the built-in release keys `ReleaseKeys`, and `Official` (only a stable `vX.Y.Z` release no older than the app's own, or the embedded modules) |
 | `internal/safehttp` | the HTTP client for every host named by a code, a list or a reply: address checked at every dial, no redirects, port and size rules |
 | `internal/supervisor` | runs PostgreSQL, Nakama, Caddy, the relay and DuckDNS; jobs with backoff; the redacting log pipes; backup and ranked reset |
-| `internal/pg`, `internal/nakamarun`, `internal/caddy` | each program's configuration and command lines |
+| `internal/pg`, `internal/nakamarun`, `internal/caddy` | each program's configuration and command lines; PostgreSQL on a Unix socket in `run/pg` (Linux, macOS), its superuser `ikemen_admin` for ikemen-host alone and Nakama's ordinary role `nakama` (`pg.MigrateRoles`) |
 | `internal/relay`, `internal/ddns`, `internal/wakelock` | the UDP relay, the DuckDNS updater, keeping the computer awake |
 | `internal/autostart`, `internal/firewall`, `internal/netcheck` | start with the computer, firewall advice, LAN and WAN checks, port mapping |
 | `internal/creator`, `internal/regional`, `internal/probe`, `internal/publicinfo`, `internal/gamefolder` | invites, approvals and publishing; joining from an invite and following the creator; checks of remote servers; the signed info file and modules bundle; the game folder's profile, menu items, engine files and zips |
