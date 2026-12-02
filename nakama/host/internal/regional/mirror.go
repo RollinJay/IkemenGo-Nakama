@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/forkrel"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/safehttp"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
@@ -418,14 +417,15 @@ func checkModules(ctx context.Context, st *store.Store, m hostproto.ModulesRef) 
 		return "", false, nil, err
 	}
 	defer cleanup()
-	tag, official = forkrel.Official(ctx, ForkClient, m.Digest, embeddedDigest(), m.Release, forkrel.TagFromURL(m.URL))
-	if official {
-		return tag, true, nil, nil
+	match := officialModules(ctx, m)
+	if match.OK {
+		return match.Tag, true, nil, nil
 	}
 	rev, err := ScanModules(dir, EmbeddedModules)
 	if err != nil {
 		return "", false, nil, err
 	}
+	rev.Note = match.Refused
 	return "", false, &rev, nil
 }
 

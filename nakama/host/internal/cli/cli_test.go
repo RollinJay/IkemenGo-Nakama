@@ -485,12 +485,28 @@ func TestRunWhileACommandHoldsTheFolder(t *testing.T) {
 func TestPrintPendingReview(t *testing.T) {
 	var b strings.Builder
 	printPendingReview(&b, regional.PendingInfo{Changed: []string{"modules"}, Review: &regional.ModulesReview{
+		Note:    "the fork's signed build nightly is a pre-release or test build, not a stable release",
+		Added:   []string{"extra.lua"},
 		Changed: []string{"ikemen_ranking.lua"},
 		Flags:   []regional.ModuleFlag{{File: "ikemen_ranking.lua", Line: 3, Pattern: "http", Text: "nk.http_request(\x1b[2Jx)"}},
+		Files: []regional.ModuleFile{
+			{Name: "extra.lua", Status: "added", Text: "local nk = require(\"nakama\")\n\tnk.sql_exec(\"x\x1b[2J\")\n"},
+			{Name: "ikemen_ranking.lua", Status: "changed", Diff: "--- a\n+++ b\n@@ -1,1 +1,1 @@\n-old line\n+new line"},
+		},
 	}})
 	out := b.String()
 	if !strings.Contains(out, "custom") || !strings.Contains(out, "changed: ikemen_ranking.lua") || !strings.Contains(out, "ikemen_ranking.lua:3") {
 		t.Fatalf("review:\n%s", out)
+	}
+	// creator-vs-host-1: the whole new file and the real diff are printed, never a verdict.
+	for _, want := range []string{"Why it is reviewed: the fork's signed build nightly", "===== extra.lua (new file, whole code) =====\nlocal nk = require(\"nakama\")\n\tnk.sql_exec(\"x?[2J\")\n",
+		"+new line\n", "cannot prove this code is safe"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("review lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "No risky") {
+		t.Error("the review gives a safety verdict")
 	}
 	if strings.ContainsRune(out, 0x1b) {
 		t.Fatalf("control character printed: %q", out)

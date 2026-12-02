@@ -6,8 +6,6 @@
 package regional
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,8 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -84,123 +80,12 @@ type InviteSummary struct {
 	trust    hostproto.TrustState
 }
 
-// ModulesReview is the custom-modules review (§6.2 2(f)): the files that differ from the
-// embedded fork modules and the risky patterns found in them.
-type ModulesReview struct {
-	Added   []string     `json:"added"`
-	Changed []string     `json:"changed"`
-	Removed []string     `json:"removed"`
-	Flags   []ModuleFlag `json:"flags"`
-}
-
-// ModuleFlag is one risky line in an added or changed module.
-type ModuleFlag struct {
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Pattern string `json:"pattern"`
-	Text    string `json:"text"`
-}
-
-// riskyPatterns are what the review flags: network and SQL access, run_once, the os and io
-// libraries, environment reads (the relay secret lives there) and loading code at run time.
-var riskyPatterns = []struct {
-	name string
-	re   *regexp.Regexp
-}{
-	{"nk.http_request", regexp.MustCompile(`\bhttp_request\b`)},
-	{"nk.sql_exec", regexp.MustCompile(`\bsql_exec\b`)},
-	{"nk.sql_query", regexp.MustCompile(`\bsql_query\b`)},
-	{"nk.run_once", regexp.MustCompile(`\brun_once\b`)},
-	{"os.", regexp.MustCompile(`\bos\s*\.`)},
-	{"io.", regexp.MustCompile(`\bio\s*\.`)},
-	{"env read", regexp.MustCompile(`\.\s*env\b|\[\s*["']env["']\s*\]|\bgetenv\b`)},
-	{"code loading", regexp.MustCompile(`\b(loadstring|dofile|loadfile)\b|\bload\s*\(`)},
-}
-
-// ScanModules compares the modules in dir with the embedded fork modules (nil: every file is
-// new) and flags risky lines in the added and changed files.
-func ScanModules(dir string, embedded fs.FS) (ModulesReview, error) {
-	rev := ModulesReview{Added: []string{}, Changed: []string{}, Removed: []string{}, Flags: []ModuleFlag{}}
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return rev, err
-	}
-	have := map[string]bool{}
-	for _, e := range ents {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".lua") {
-			continue
-		}
-		have[name] = true
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return rev, err
-		}
-		var orig []byte
-		if embedded != nil {
-			orig, err = fs.ReadFile(embedded, name)
-		}
-		switch {
-		case embedded == nil || errors.Is(err, fs.ErrNotExist):
-			rev.Added = append(rev.Added, name)
-		case err != nil:
-			return rev, err
-		case bytes.Equal(orig, b):
-			continue
-		default:
-			rev.Changed = append(rev.Changed, name)
-		}
-		rev.Flags = append(rev.Flags, flagLines(name, b, orig)...)
-	}
-	if embedded != nil {
-		names, err := fs.Glob(embedded, "*.lua")
-		if err != nil {
-			return rev, err
-		}
-		for _, n := range names {
-			if !have[n] {
-				rev.Removed = append(rev.Removed, n)
-			}
-		}
-	}
-	sort.Strings(rev.Added)
-	sort.Strings(rev.Changed)
-	sort.Strings(rev.Removed)
-	return rev, nil
-}
-
-// flagLines flags the risky lines of content that the original does not hold as they are.
-func flagLines(name string, content, orig []byte) []ModuleFlag {
-	known := map[string]int{}
-	sc := bufio.NewScanner(bytes.NewReader(orig))
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		known[strings.TrimSpace(sc.Text())]++
-	}
-	var out []ModuleFlag
-	sc = bufio.NewScanner(bytes.NewReader(content))
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for n := 1; sc.Scan(); n++ {
-		line := strings.TrimSpace(sc.Text())
-		if known[line] > 0 {
-			known[line]--
-			continue
-		}
-		code := line
-		if i := strings.Index(code, "--"); i >= 0 {
-			code = code[:i]
-		}
-		for _, p := range riskyPatterns {
-			if p.re.MatchString(code) {
-				text := line
-				if len(text) > 160 {
-					text = text[:160]
-				}
-				out = append(out, ModuleFlag{File: name, Line: n, Pattern: p.name, Text: text})
-			}
-		}
-	}
-	return out
+// officialModules asks forkrel.Official whether m is an official modules set for this app: the
+// embedded modules, or a signed stable fork release no older than this app's own
+// (forkrel.MinRelease). The creator's release hint and URL only say which release to check first.
+func officialModules(ctx context.Context, m hostproto.ModulesRef) forkrel.Match {
+	return forkrel.Official(ctx, ForkClient, m.Digest, embeddedDigest(), forkrel.MinRelease(publicinfo.AppVersion),
+		m.Release, forkrel.TagFromURL(m.URL))
 }
 
 // embeddedDigest is the modules digest of EmbeddedModules, or "".
@@ -286,13 +171,16 @@ func parseInvite(ctx context.Context, c *http.Client, code, prefix, bundlePath s
 			if problems, lines, err := rankcheck.Check(dir, map[string]string{"IKEMEN_RANKING": rankcheck.EnvFromJSON(gs.Ranking)}); err == nil {
 				sum.RankingProblems, sum.RankingLines = problems, lines
 			}
-			sum.OfficialTag, sum.Official = forkrel.Official(ctx, ForkClient, gs.Modules.Digest, embeddedDigest(),
-				gs.Modules.Release, forkrel.TagFromURL(gs.Modules.URL))
-			if !sum.Official {
+			m := officialModules(ctx, gs.Modules)
+			sum.Official = m.OK
+			if m.OK {
+				sum.OfficialTag = m.Tag
+			} else {
 				rev, err := ScanModules(dir, EmbeddedModules)
 				if err != nil {
 					return sum, err
 				}
+				rev.Note = m.Refused
 				sum.Review = &rev
 			}
 		}

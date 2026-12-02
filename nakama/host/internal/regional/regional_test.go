@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -358,7 +359,8 @@ func TestScanModules(t *testing.T) {
 	}
 	got := map[string]bool{}
 	for _, f := range rev.Flags {
-		got[f.File+":"+f.Pattern] = true
+		name, _, _ := strings.Cut(f.Pattern, ":")
+		got[f.File+":"+name] = true
 		if f.File == "a.lua" || (f.File == "b.lua" && f.Line == 3) {
 			t.Errorf("flagged %+v", f)
 		}
@@ -367,6 +369,66 @@ func TestScanModules(t *testing.T) {
 		if !got[want] {
 			t.Errorf("not flagged: %s (flags %+v)", want, rev.Flags)
 		}
+	}
+	// creator-vs-host-1: the code itself is in the review, whole or as a real diff.
+	if len(rev.Files) != 2 || rev.Files[0].Name != "b.lua" || rev.Files[0].Status != "changed" ||
+		!strings.Contains(rev.Files[0].Diff, "\n+local r = nk.http_request('http://192.168.1.1/', 'GET')\n") ||
+		rev.Files[1].Name != "d.lua" || rev.Files[1].Status != "added" || rev.Files[1].Text != files["d.lua"] {
+		t.Errorf("files %+v", rev.Files)
+	}
+}
+
+// TestScanModulesBypasses runs the ways around the old scan (creator-vs-host-1): a "--" in a
+// string, names built at run time, iterating context, nk under another name, and an
+// unchanged risky line next to a changed one.
+func TestScanModulesBypasses(t *testing.T) {
+	embedded := fstest.MapFS{
+		"c.lua": {Data: []byte("local nk = require(\"nakama\")\nlocal url = \"https://example.org/\"\nlocal r = nk.http_request(url, \"GET\")\nreturn r\n")},
+	}
+	dir := t.TempDir()
+	added := []string{
+		`local _, r = "--", nk.sql_exec("COPY (SELECT 1) TO PROGRAM 'x'")`,
+		`local f = nk["sql_".."exec"]`,
+		`local g = nk[string.format("%s_request", "http")]`,
+		`local e = context["e".."nv"]`,
+		`for k, v in pairs(context) do end`,
+		`local n = require("nakama")`,
+		`local m = require(name)`,
+		`local x = nk`,
+		`local mt = getmetatable(nk)`,
+		`local s = [==[ -- ]==] .. nk.sql_query("SELECT 1")`,
+		`local h = _G["n".."k"]`,
+	}
+	quiet := []string{
+		`local nk = require("nakama")`,
+		`--[[ nk.sql_exec("x")`,
+		`   nk.http_request() ]]`,
+		`-- nk.sql_exec in a comment`,
+		`local ok = "nothing here"`,
+	}
+	os.WriteFile(filepath.Join(dir, "a.lua"), []byte(strings.Join(append(append([]string{}, added...), quiet...), "\n")+"\n"), 0o644)
+	// c.lua: only the URL line changes; the http_request line next to it is unchanged.
+	os.WriteFile(filepath.Join(dir, "c.lua"), []byte("local nk = require(\"nakama\")\nlocal url = \"http://192.168.1.1/\"\nlocal r = nk.http_request(url, \"GET\")\nreturn r\n"), 0o644)
+	rev, err := regional.ScanModules(dir, embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagged := map[string]int{}
+	for _, f := range rev.Flags {
+		flagged[f.File+":"+strconv.Itoa(f.Line)]++
+	}
+	for i, l := range added {
+		if flagged["a.lua:"+strconv.Itoa(i+1)] == 0 {
+			t.Errorf("not flagged: %s", l)
+		}
+	}
+	for i, l := range quiet {
+		if n := flagged["a.lua:"+strconv.Itoa(len(added)+i+1)]; n != 0 {
+			t.Errorf("flagged: %s", l)
+		}
+	}
+	if flagged["c.lua:3"] == 0 {
+		t.Errorf("the unchanged http_request line next to a changed line was not flagged: %+v", rev.Flags)
 	}
 }
 

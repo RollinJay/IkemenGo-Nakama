@@ -889,13 +889,26 @@ export function inviteStep(ctx) {
   };
 }
 
+// The custom-modules review: every added file in full and every changed file as a diff from
+// this app's own modules, with the lines worth a look listed first. The automatic check is a
+// reading aid only; it never says code is safe.
 export function modulesReview(rv, accept) {
   const files = (title, l) => (l && l.length ? h('p', null, strong(title + ': '), l.join(', ')) : null);
+  const diffView = (text) => h('pre', { class: 'pre code-view' }, String(text || '').split('\n').map((l) => {
+    const c = l.startsWith('@@') ? 'diff-hunk' : (l.startsWith('+') && !l.startsWith('+++') ? 'diff-add' : (l.startsWith('-') && !l.startsWith('---') ? 'diff-del' : null));
+    return h('span', c ? { class: c } : null, l + '\n');
+  }));
+  const fileView = (f) => h('details', { class: 'inline-details' },
+    h('summary', null, f.name + (f.status === 'added' ? ' (new file, whole code)' : ' (changed: differences from this app\'s own file)')),
+    f.status === 'added' ? h('pre', { class: 'pre code-view' }, f.text || '') : diffView(f.diff));
   return sub('Custom server code: please review',
-    notice('warn', 'This game uses server code that is not an official fork release. Server code runs on your computer with access to your network and your server\'s database. Only accept it if you trust the creator.'),
+    notice('warn', 'This game uses server code that is not an official fork release. Server code runs on your computer with access to your network and your server\'s whole database (every player\'s data). Only accept it if you trust the creator.'),
+    rv.note ? notice('warn', 'Why it is reviewed: ' + rv.note + '.') : null,
     files('New files', rv.added), files('Changed files', rv.changed), files('Removed files', rv.removed),
-    (rv.flags || []).length ? table('Lines that can reach your network, files or settings', [['file', 'File'], ['line', 'Line'], ['pattern', 'What'], ['text', 'Code']],
-      rv.flags.map((f) => ({ file: f.file, line: String(f.line), pattern: f.pattern, text: h('code', null, f.text) }))) : small('No risky lines were found in the changed files.'),
+    (rv.flags || []).length ? table('Lines worth a look', [['file', 'File'], ['line', 'Line'], ['pattern', 'What'], ['text', 'Code']],
+      rv.flags.map((f) => ({ file: f.file, line: String(f.line), pattern: f.pattern, text: h('code', null, f.text) }))) : null,
+    small('Automatic checks cannot prove this code is safe: they only point at some lines. Read the code below before you accept it.'),
+    (rv.files || []).map(fileView),
     accept ? accept.el : null);
 }
 
