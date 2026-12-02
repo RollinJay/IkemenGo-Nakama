@@ -166,7 +166,7 @@ export async function programsStep(ctx) {
     replace(results, checksList(r.checks || [], { label: 'Programs' }));
     await load();
   }, { kind: 'primary', status, icon: 'save', busyLabel: 'Downloading…' });
-  append(el, [para('Each download is checked against a fingerprint built into this app before it is used. Together they are about 150 MB.'), buttons(dlAll), status, results, list]);
+  append(el, [para('The downloads are about 60 MB together (about 150 MB once installed).'), buttons(dlAll), status, results, list]);
   return { el, collect: () => ({}) };
 }
 
@@ -268,20 +268,25 @@ function releaseChoice(name) {
   };
 }
 
+// The screenpack's online menu items, as players see them.
+const MENU_NAMES = { onlinematch: 'Online match', onlineranked: 'Ranked match', onlinelobby: 'Lobbies', onlinerankings: 'Rankings', onlineserver: 'Server choice' };
+const menuName = (k) => MENU_NAMES[k] || k;
+
 export function reportView(r) {
   const bins = pick(r, 'engine_binaries', 'EngineBinaries') || [];
   const items = pick(r, 'menu_items', 'MenuItems') || {};
   const probs = pick(r, 'problems', 'Problems') || [];
   const sj = pick(r, 'servers_json', 'ServersJSON');
   const fork = pick(r, 'fork_engine', 'ForkEngine');
+  const motifRead = pick(r, 'motif_read', 'MotifRead');
   return h('div', { class: 'report' },
     checksList([
       { label: 'Engine programs: ' + (bins.length ? bins.join(', ') : 'none found'), ok: bins.length > 0 },
       { label: fork ? 'The engine is an IKEMEN GO fork build with online play' : 'The engine is not a fork build with online play', ok: !!fork, detail: fork ? '' : 'Use "Update the engine files from the fork".' },
-      { label: 'Screenpack: ' + (pick(r, 'motif', 'Motif') || 'not found'), ok: !!pick(r, 'motif', 'Motif') },
-      { label: 'Online menu items: ' + Object.entries(items).map(([k, v]) => k + (v ? '' : ' (missing)')).join(', '), ok: Object.values(items).every(Boolean), warn: true },
+      { label: 'Screenpack: ' + (pick(r, 'motif', 'Motif') || 'not found'), ok: !!motifRead, detail: motifRead ? '' : 'The file cannot be read.' },
+      motifRead ? { label: 'Online menu items: ' + Object.entries(items).map(([k, v]) => menuName(k) + (v ? '' : ' (missing)')).join(', '), ok: Object.values(items).every(Boolean), warn: true } : null,
       { label: sj ? 'Has a server file (data/online/servers.json) with ' + ((sj.servers || []).length) + ' server(s)' : 'No server file yet (it is written later)', ok: true },
-    ], { label: 'What is in the folder' }),
+    ].filter(Boolean), { label: 'What is in the folder' }),
     probs.length ? notice('warn', h('ul', null, probs.map((p) => h('li', null, p)))) : null);
 }
 
@@ -447,10 +452,9 @@ export async function portsPanel(ctx, serverID, pub, a, o = {}) {
       forwards.length ? table('Port forwarding', [['proto', 'Type'], ['ext', 'Outside port'], ['to', 'Send to'], ['need', 'Needed?'], ['what', 'What for']],
         forwards.map((f) => ({ proto: String(f.protocol || '').toUpperCase(), ext: String(f.external_port), to: String(f.internal_ip) + ':' + f.internal_port, need: f.required ? 'Yes' : 'Optional', what: f.purpose || '' })))
         : para('This computer\'s network address was not found, so the table can\'t be filled in.'),
-      notice('warn', strong(d.never_forward || 'Never forward 7350, 7351 or the database port.'), ' Only the ports above.'),
+      notice('warn', strong(d.never_forward || 'Never forward Nakama\'s own ports or the database port.'), ' Only the ports above.'),
       d.caddy_port && d.caddy_port !== 8443 ? small('Port 8443 is already used by another program on this computer, so the server uses ' + d.caddy_port + ' instead. The table above already shows it.') : null,
       d.dhcp_reservation ? para(d.dhcp_reservation) : null,
-      small('Why reserve the address: otherwise the forward breaks when the computer gets a new address from the router.'),
       (d.brand_hints || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Where to find it on common routers'),
         table(null, [['brand', 'Router'], ['forwarding', 'Port forwarding'], ['reservation', 'Address reservation']], d.brand_hints)) : null));
   } else {
@@ -682,7 +686,7 @@ export async function gameFilesStep(ctx) {
   let written = false;
   const publish = button('Publish my server list again', async () => {
     const r = await api.post('/api/publish', {});
-    replace(pubStatus, notice('ok', 'Published (list number ' + (r.seq || '?') + ').'));
+    replace(pubStatus, notice('ok', 'Published.'));
   }, { status: pubStatus });
   const write = button('Write the game\'s server file', async () => {
     const r = await api.post('/api/game/write-profile', { dir, server: sid });
@@ -697,7 +701,7 @@ export async function gameFilesStep(ctx) {
     const missing = Object.keys(items).filter((k) => !items[k]);
     replace(menuBox,
       para('Screenpack: ', code(pick(rep, 'motif', 'Motif') || '?')),
-      checksList(Object.entries(items).map(([k, v]) => ({ label: k, ok: true, warn: !v, detail: v ? '' : 'missing' })), { label: 'Online menu items' }),
+      checksList(Object.entries(items).map(([k, v]) => ({ label: menuName(k), ok: true, warn: !v, detail: v ? '' : 'missing' })), { label: 'Online menu items' }),
       missing.length ? buttons(button('Add the missing items', async () => {
         const r = await api.post('/api/game/add-menu-items', { dir, items: missing });
         replace(menuStatus, notice('ok', 'Added. A backup of the screenpack file is kept next to it' + (r.backup ? ': ' + String(r.backup).split(/[\\/]/).pop() : '') + '.'));

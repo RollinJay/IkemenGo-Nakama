@@ -33,7 +33,7 @@ func Forwards(lanIP netip.Addr, caddyPort, externalPort, relayPort int) []Forwar
 }
 
 // NeverForward is shown in bold next to the forwards (spec §5.1).
-const NeverForward = "Never forward 7350, 7351 or the database port."
+const NeverForward = "Never forward Nakama's own ports (such as 7350 and 7351) or the database port."
 
 // DHCPReservationText explains why and how to reserve the LAN address (spec §5.2). It contains
 // the MAC address, so it is shown on this computer only.

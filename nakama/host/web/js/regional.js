@@ -109,7 +109,7 @@ export function approvalReport(r, codeText, onDone) {
   const add = button('Add to the list', async () => {
     if (!r.ok && r.name_only && !allow.get()) throw new Error('Tick "Allow this name anyway" first, or ask the host to choose another name.');
     const res = await api.post('/api/approve/accept', { code: codeText, allow_names: allow.get() });
-    replace(status, notice('ok', 'Added and published (list number ' + (res.seq || '?') + '). The host\'s app will show "Approved" within about 15 minutes.'));
+    replace(status, notice('ok', 'Added and published. The host\'s app will show "Approved" within about 15 minutes.'));
     if (onDone) setTimeout(onDone, 4000);
   }, { kind: 'primary', status, disabled: !canAdd });
   return section('Approval report',
@@ -156,7 +156,7 @@ async function hostsTab(body, app) {
   });
   const pub = button('Publish now', async () => {
     const res = await api.post('/api/publish', {});
-    replace(status, notice('ok', 'Published (list number ' + (res.seq || '?') + ').'));
+    replace(status, notice('ok', 'Published.'));
     await app.refresh();
   }, { status });
   replace(body,
@@ -164,6 +164,6 @@ async function hostsTab(body, app) {
     section('Hosts',
       small('Checked every 10 minutes from this computer. "Different" means the host reports other settings or server code than your list: usually an old setup. These reports come from the host itself.'),
       hosts.length ? table('Servers in your list', [['region', 'Region'], ['host', 'Address'], ['op', 'Operator'], ['status', 'Status'], ['poll', 'Last check'], ['digest', 'Settings'], ['seq', 'List copy'], ['seen', 'Your server seen'], ['act', '']], rows) : para('No servers in the list yet.'),
-      list.seq ? small('Current list number: ' + list.seq + (list.published_at ? ', published ' + ago(list.published_at) : '') + '.') : null,
+      list.published_at ? small('Your list was last published ' + ago(list.published_at) + '.') : null,
       buttons(pub), status));
 }

@@ -57,9 +57,9 @@ func (s *Server) stepComputer(ctx context.Context, ws *WizardState, _ Secrets) (
 	case err != nil:
 		r.add("disk", "Free disk space", levelWarn, "could not read the free space: "+err.Error())
 	case free < minFreeDisk:
-		r.add("disk", "Free disk space", levelFail, fmt.Sprintf("%.1f GB free; at least 2 GB are needed", float64(free)/(1<<30)))
+		r.add("disk", "Free disk space", levelFail, fmt.Sprintf("%.1f GB free; at least 2 GB are needed", float64(free)/1e9))
 	default:
-		r.add("disk", "Free disk space", levelOK, fmt.Sprintf("%.1f GB free", float64(free)/(1<<30)))
+		r.add("disk", "Free disk space", levelOK, fmt.Sprintf("%.1f GB free", float64(free)/1e9))
 	}
 	folder := "Secrets in " + s.st.Root + " are private to you. To use another folder, start ikemen-host with --data <folder>."
 	if goos == "windows" && !isASCII(s.st.Root) {

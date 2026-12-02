@@ -237,7 +237,7 @@ async function rankingTab(body, app, v) {
     const val = panel.get();
     const res = await api.post('/api/ranking/save', { server: v.id, ranking: val.ranking, ranked_rules: val.ranked_rules, publish: publish.get() });
     if (res.changed === false) { replace(status, notice('ok', 'Nothing changed.')); return; }
-    replace(status, notice('ok', 'Saved' + (res.seq ? ' and published (list number ' + res.seq + ')' : '') + '.' + (res.restarted ? ' Nakama restarted.' : '')),
+    replace(status, notice('ok', 'Saved' + (res.seq ? ' and published' : '') + '.' + (res.restarted ? ' Nakama restarted.' : '')),
       res.publish_error ? notice('warn', 'The list could not be published: ' + res.publish_error) : null,
       res.restart_error ? notice('warn', 'Nakama did not restart: ' + res.restart_error) : null);
   }, { kind: 'primary', status });

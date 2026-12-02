@@ -705,7 +705,7 @@ func (s *Server) publishInto(r *StepResult) {
 		r.addErr("publish", "Signed server list published", err)
 		return
 	}
-	r.add("publish", "Signed server list published", levelOK, fmt.Sprintf("list number %d, %d server(s)", l.Seq, len(l.Servers)))
+	r.add("publish", "Signed server list published", levelOK, fmt.Sprintf("%d server(s) in the list", len(l.Servers)))
 }
 
 // stepProfile is spec §1.1 step 10 e-f: the game's servers.json (the creator's profile and the

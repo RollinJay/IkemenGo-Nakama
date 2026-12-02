@@ -48,6 +48,7 @@ type Report struct {
 	EngineBinaries []string        // engine programs found at the top level
 	ForkEngine     bool            // external/script/online.lua contains nakama.connect
 	Motif          string          // the screenpack's system.def, relative to Dir ("/" separators)
+	MotifRead      bool            // Motif exists and was read (MenuItems is empty otherwise)
 	MenuItems      map[string]bool // onlinematch, onlineranked, onlinelobby, onlinerankings, onlineserver
 	HasMenuNetwork bool            // the title menu has a menunetwork submenu
 	ServersJSON    *hostproto.ClientProfilesFile
@@ -87,6 +88,7 @@ func Inspect(dir string) (Report, error) {
 	if text, err := os.ReadFile(filepath.Join(abs, filepath.FromSlash(r.Motif))); err != nil {
 		r.Problems = append(r.Problems, "the screenpack "+r.Motif+" cannot be read")
 	} else {
+		r.MotifRead = true
 		lines := splitLines(text)
 		start, end := titleInfo(lines)
 		if start < 0 {

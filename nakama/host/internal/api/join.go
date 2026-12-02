@@ -41,7 +41,7 @@ func (s *Server) stepInvite(ctx context.Context, ws *WizardState, _ Secrets) (St
 func addSummaryChecks(sum regional.InviteSummary, r *StepResult) {
 	r.add("fingerprint", "Creator fingerprint", levelOK, "matches "+sum.Fingerprint)
 	if sum.List != nil {
-		r.add("list", "The creator's signed list", levelOK, fmt.Sprintf("checked: list number %d, %d server(s)", sum.List.Seq, len(sum.List.Servers)))
+		r.add("list", "The creator's signed list", levelOK, fmt.Sprintf("checked: %d server(s) in the list", len(sum.List.Servers)))
 	} else {
 		r.add("list", "The creator's signed list", levelWarn, sum.ListWarning)
 	}

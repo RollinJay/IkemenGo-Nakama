@@ -547,7 +547,7 @@
           "name": "label"
         },
         {
-          "help": "true: placing players get no leaderboard entry.",
+          "help": "Yes: players still placing don't appear on the leaderboard.",
           "kind": "bool",
           "label": "Hidden while placing",
           "name": "hidden"
@@ -592,7 +592,7 @@
       "name": "leaderboard"
     },
     {
-      "help": "Skill tiers with divisions (Gold II), lowest first; false: none.",
+      "help": "Skill tiers with divisions (Gold II), lowest first, or none.",
       "kind": "tiers",
       "label": "Tiers",
       "name": "tiers"
@@ -604,7 +604,7 @@
       "name": "titles"
     },
     {
-      "help": "true: a player who holds no title has their tier as their title (older games show it).",
+      "help": "Yes: a player with no title shows their tier as their title (older games show it).",
       "kind": "bool",
       "label": "Tier as title",
       "name": "show_tier_as_title"
@@ -628,7 +628,7 @@
           "name": "near_range"
         },
         {
-          "help": "false: open searches are near searches.",
+          "help": "No: an open search looks no further than a near search.",
           "kind": "bool",
           "label": "Open searches",
           "name": "open"
@@ -642,14 +642,14 @@
           "name": "max_old_range"
         },
         {
-          "help": "Glicko-2: a near window is the player's RD when that is wider than near_range, up to max_near_range.",
+          "help": "Glicko-2: a near search widens to the player's rating uncertainty (RD) when that is larger than the near range, up to the widest near range.",
           "kind": "bool",
           "label": "Widen by RD",
           "name": "widen_by_rd",
           "only": "glicko2"
         },
         {
-          "help": "widen_by_rd: the widest near window (at least near_range).",
+          "help": "With Widen by RD: the widest a near search can get (at least the near range).",
           "kind": "whole",
           "label": "Widest near range",
           "max": 5000,
@@ -666,7 +666,7 @@
     {
       "fields": [
         {
-          "help": "Sets against the same opponent within window_hours that count fully (0: no limit).",
+          "help": "How many sets against the same opponent within the window count fully (0: no limit).",
           "kind": "whole",
           "label": "Free sets",
           "max": 20,
@@ -682,7 +682,7 @@
           "name": "window_hours"
         },
         {
-          "help": "Each set over free_sets counts this many times the one before.",
+          "help": "Each set over the free sets counts this many times the one before.",
           "kind": "number",
           "label": "Factor",
           "max": 1,
