@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -402,6 +403,10 @@ func TestPackageZip(t *testing.T) {
 		"stages/old/x/stage.def": "[Info]", // "stages/old*" matches below folders too
 		"stages/new/stage.def":   "[Info]",
 		"data/world.txt":         "rw",
+		// the engine's leftover temp files from an interrupted write
+		"save/ranked_pending.json.tmp":       "{}",
+		"save/online_servers_cache.json.tmp": "{}",
+		"save/.config.ini.tmp-0123456789ab":  "x",
 	})
 	os.Chmod(filepath.Join(w.game, "data", "world.txt"), 0o666)
 	zips, err := PackageZip(w.game, ZipOptions{OutDir: w.out, Store: w.st, Exclude: []string{"chars/kfm/", "*.psd", "stages/old*", "# comment"}})
@@ -415,7 +420,8 @@ func TestPackageZip(t *testing.T) {
 	for _, n := range []string{"save/nakama_device_id", "save/stats.json", "save/ranked_pending.json", "save/online_servers_cache.json",
 		"save/online_server_choice.json", "save/logs/game.log", "save/replays/r.replay", "cache/shader.bin", "nakama/modules/main.lua",
 		"data/online/servers-local.json", "data/online/servers.json.bak-1", "Thumbs.db", "chars/kfm/kfm.def",
-		"save/Nakama_Device_ID", "art/src/big.psd", "stages/old/x/stage.def"} {
+		"save/Nakama_Device_ID", "art/src/big.psd", "stages/old/x/stage.def",
+		"save/ranked_pending.json.tmp", "save/online_servers_cache.json.tmp", "save/.config.ini.tmp-0123456789ab"} {
 		if _, ok := lin["DemoOnline1/"+n]; ok {
 			t.Errorf("%s is in the zip", n)
 		}
@@ -659,6 +665,28 @@ func TestFnmatch(t *testing.T) {
 		re := regexp.MustCompile(fnmatchRegexp(tc.pat))
 		if got := re.MatchString(tc.name); got != tc.want {
 			t.Errorf("fnmatch(%q, %q) = %v, want %v", tc.name, tc.pat, got, tc.want)
+		}
+	}
+}
+
+func TestExcludedLeftovers(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"save/ranked_pending.json":         true,
+		"save/ranked_pending.json.tmp":     true,
+		"save/RANKED_PENDING.JSON.TMP":     true,
+		"save/online_server_choice.json.1": true,
+		"save/nakama_device_id.old":        true,
+		"save/anything.tmp":                true,
+		"save/.stats.json.tmp-a1b2c3":      true,
+		"data/online/servers-local.json~":  false,
+		"data/online/servers-local.json.x": true,
+		"save/config.ini":                  false,
+		"save/ranked_pending.jsonl":        false,
+		"data/notes.tmp":                   false,
+		"chars/kfm/kfm.def":                false,
+	} {
+		if got := excluded(rel, path.Base(rel), nil); got != want {
+			t.Errorf("excluded(%q) = %v, want %v", rel, got, want)
 		}
 	}
 }

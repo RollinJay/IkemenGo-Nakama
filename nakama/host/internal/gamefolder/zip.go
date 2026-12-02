@@ -515,9 +515,21 @@ func fnmatchRegexp(pattern string) string {
 	return b.String()
 }
 
-// excluded is the script's excluded(): a per-PC file, or a user pattern.
+// excluded is the script's excluded(): a per-PC file, or a user pattern. A per-PC file's
+// leftovers count as the file: the engine writes them through <name>.tmp and a rename, so a
+// crash or a full disk can leave save/ranked_pending.json.tmp (pending ranked claims, maybe a
+// device id) behind. Temporary files under save/ (*.tmp, .<name>.tmp-<random>) never ship.
 func excluded(rel, name string, patterns []pattern) bool {
 	if containsFold(excludedFiles, rel) || backupNameRe.MatchString(name) || strings.HasPrefix(strings.ToLower(name), "servers.json.bak-") {
+		return true
+	}
+	lower, lname := strings.ToLower(rel), strings.ToLower(name)
+	for _, f := range excludedFiles {
+		if strings.HasPrefix(lower, strings.ToLower(f)+".") {
+			return true
+		}
+	}
+	if strings.HasPrefix(lower, "save/") && (strings.HasSuffix(lname, ".tmp") || strings.Contains(lname, ".tmp-")) {
 		return true
 	}
 	for _, p := range patterns {
