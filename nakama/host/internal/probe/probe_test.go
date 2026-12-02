@@ -88,7 +88,7 @@ func TestCheck(t *testing.T) {
 		{
 			name: "all good", host: &fakeHost{info: signedInfo(t, hostKey, time.Now()), key: testKey}, serverKey: testKey,
 			check: func(t *testing.T, r probe.ProbeResult) {
-				if !r.OK() || r.RTT <= 0 || r.PortWarning == "" {
+				if !r.OK() || r.RTT < 0 || r.PortWarning == "" { // RTT can measure 0 on loopback (Windows timer)
 					t.Fatalf("result %+v", r)
 				}
 				if r.Info.ServerID != "demo-sa" {

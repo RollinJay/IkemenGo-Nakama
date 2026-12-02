@@ -224,6 +224,9 @@ func TestAddRootRotation(t *testing.T) {
 
 func TestImportNakamaYAML(t *testing.T) {
 	dir := t.TempDir()
+	// An absolute modules path on every OS ("/srv/mods" is not absolute on Windows); forward
+	// slashes keep it plain inside a double-quoted YAML string.
+	mods := filepath.ToSlash(filepath.Join(dir, "srv", "mods"))
 	tests := []struct {
 		name, text, wantPath, wantRanking string
 		env                               map[string]string
@@ -231,8 +234,8 @@ func TestImportNakamaYAML(t *testing.T) {
 	}{
 		{
 			name:     "quoted, server-kit style",
-			text:     "name: x\nruntime:\n  path: \"/srv/mods\"\n  http_key: \"k\"\n  env:\n    - \"IKEMEN_RANKING={\\\"default\\\":{}}\"\n    - \"IKEMEN_RANKED_REPLAY_DAYS=30\"\n    - \"IKEMEN_UDP_RELAY_SECRET=s3cret\"\nsocket:\n  path: /nope\n",
-			wantPath: "/srv/mods", wantRanking: `{"default":{}}`, env: map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "30"},
+			text:     "name: x\nruntime:\n  path: \"" + mods + "\"\n  http_key: \"k\"\n  env:\n    - \"IKEMEN_RANKING={\\\"default\\\":{}}\"\n    - \"IKEMEN_RANKED_REPLAY_DAYS=30\"\n    - \"IKEMEN_UDP_RELAY_SECRET=s3cret\"\nsocket:\n  path: /nope\n",
+			wantPath: mods, wantRanking: `{"default":{}}`, env: map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "30"},
 		},
 		{
 			name: "single quoted, relative path", text: "runtime:\n  path: 'modules' # comment\n  env:\n    - 'IKEMEN_RANKED_RULES={\"default\":{\"best_of\":3}}'\n",

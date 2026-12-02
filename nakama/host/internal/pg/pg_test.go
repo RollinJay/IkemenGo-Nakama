@@ -120,7 +120,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-mode=$(stat -c %a "$pw")
+mode=$(stat -c %a "$pw" 2>/dev/null || stat -f %Lp "$pw")
 [ "$mode" = "600" ] || { echo "pwfile mode $mode"; exit 3; }
 grep -q '^` + testPassword + `$' "$pw" || { echo "pwfile content"; exit 4; }
 echo "$pw" > "$data/../pwfile-path"

@@ -71,7 +71,9 @@ func TestVerifyRefusesWindowsDACL(t *testing.T) {
 		{"users read", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;BU)", me), true, false},
 		{"authenticated users", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;AU)", me), true, false},
 		{"everyone", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;WD)", me), true, true},
-		{"not protected", fmt.Sprintf("D:(A;;FA;;;%s)", me), true, false},
+		// An explicit DACL given to CreateFile is stored as not inheriting (real Windows reports
+		// it protected), so the "not protected" case is made by unprotecting it afterwards.
+		{"not protected", fmt.Sprintf("D:P(A;;FA;;;%s)", me), true, false},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,6 +84,9 @@ func TestVerifyRefusesWindowsDACL(t *testing.T) {
 			}
 			p := filepath.Join(dir, fmt.Sprintf("f%d", i))
 			createWithSDDL(t, p, tc.sddl)
+			if tc.name == "not protected" {
+				unprotectDACL(t, p)
+			}
 			want := tc.bad
 			if UnderWine() && tc.bad && !storedGrantsEveryone(t, p) {
 				// Wine keeps the Everyone entry only as Unix "other" bits, and the umask
@@ -236,5 +241,23 @@ func TestVerifyClosedPrivateFolder(t *testing.T) {
 	}
 	if err := VerifyClosed(sub); err != nil {
 		t.Fatalf("a folder inheriting from a private root: %v", err)
+	}
+}
+
+// unprotectDACL clears the protected flag of path's DACL, as when a file inherits from its
+// folder: Windows then merges the folder's inheritable entries into it.
+func unprotectDACL(t *testing.T, path string) {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
 	}
 }

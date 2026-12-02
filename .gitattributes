@@ -39,4 +39,5 @@ Dockerfile text eol=lf
 *.PDF	 diff=astextplain
 *.rtf	 diff=astextplain
 *.RTF	 diff=astextplain
-
+# The host app's goldens, testdata and the web UI (read by tests) must stay LF on Windows checkouts too.
+nakama/** text=auto eol=lf

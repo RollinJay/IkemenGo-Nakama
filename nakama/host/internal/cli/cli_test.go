@@ -135,9 +135,11 @@ func TestSetupRefusesInlineSecrets(t *testing.T) {
 }
 
 func TestResolveAnswerPaths(t *testing.T) {
-	a := api.Answers{GameDir: "game", RootKey: api.RootKeyAnswers{BackupOut: "/abs/root.ikkey", PassphraseFile: "p.txt"}}
-	resolveAnswerPaths(&a, "/base")
-	if a.GameDir != filepath.Join("/base", "game") || a.RootKey.BackupOut != "/abs/root.ikkey" || a.RootKey.PassphraseFile != filepath.Join("/base", "p.txt") {
+	base := t.TempDir() // absolute on every OS ("/base" is not on Windows)
+	abs := filepath.Join(base, "abs", "root.ikkey")
+	a := api.Answers{GameDir: "game", RootKey: api.RootKeyAnswers{BackupOut: abs, PassphraseFile: "p.txt"}}
+	resolveAnswerPaths(&a, base)
+	if a.GameDir != filepath.Join(base, "game") || a.RootKey.BackupOut != abs || a.RootKey.PassphraseFile != filepath.Join(base, "p.txt") {
 		t.Fatalf("%+v", a)
 	}
 }
@@ -263,6 +265,10 @@ func TestRunTokenOnlyOnTerminal(t *testing.T) {
 		quietHost(t, root)
 		port := freeUIPort(t)
 		io, done := runInBackground(t, root, port, tty, "--no-browser")
+		// run answers the hand-off before it prints the link; give it a moment (slower on Windows).
+		for end := time.Now().Add(10 * time.Second); tty && time.Now().Before(end) && !strings.Contains(io.out.String(), "Press Ctrl-C"); {
+			time.Sleep(20 * time.Millisecond)
+		}
 		has := strings.Contains(io.out.String()+io.err.String(), "/launch?t=")
 		if has != tty {
 			t.Errorf("tty %v: launch link printed: %v (%q)", tty, has, io.out.String())
