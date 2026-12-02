@@ -350,7 +350,9 @@ export async function keysPage(root, app) {
     h('div', { class: 'field' }, h('label', { for: 'co-file' }, 'Recovery file'), coFile), coPass.el);
   const rootBody = () => {
     const withRecovery = !!coFile.files[0];
-    if (needsRecovery && !withRecovery) throw new Error('Choose your recovery file too (under "Your recovery key").');
+    // With the root kept here the server's answer is known; with a backup file given, that file
+    // may be a root the players' zips ship, so the server decides (keyPost opens the box).
+    if (needsRecovery && k.has_root && !withRecovery) throw new Error('Choose your recovery file too (under "Your recovery key").');
     if (k.has_root && !withRecovery) return { passphrase: pass.get() };
     // A file goes along (multipart): the root key's backup when it is not kept here, the recovery file.
     const fd = new FormData();

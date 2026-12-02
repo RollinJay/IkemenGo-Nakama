@@ -160,6 +160,9 @@ func TestWebUIUsabilityFixes(t *testing.T) {
 		"fd.append('recovery_file', coFile.files[0]);", "fd.append('recovery_passphrase', coPass.get());",
 		"api.get('/api/key')", "info.renew_needs_recovery", "e.error === 'recovery_cosign'",
 		"keyPost((b) => api.post('/api/key/delegate', b))", "keyPost((b) => api.post('/api/key/revoke-publishing', b))")
+	// A root backup file given on the page may be a shipped root: only the root kept here lets
+	// the page refuse before asking the server.
+	webContains(t, js, "dashboard.js", "if (needsRecovery && k.has_root && !withRecovery) throw")
 
 	// U5: the first page stays in the menu once a server exists.
 	webContains(t, js, "main.js", "link('#/start', r.any ? 'Set up' : 'Start'")
