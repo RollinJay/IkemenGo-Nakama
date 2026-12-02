@@ -1,17 +1,27 @@
 # Server kit
 
+**For a new server, use IKEMEN Server Host instead** ([hosting.md](../hosting.md)):
+one program for Windows, macOS and Linux that downloads and runs everything,
+guides you through the router and the game's profile in your browser, and
+adds servers in other regions with a signed server list. This kit stays as
+the Linux alternative, for servers already set up with it and for those who
+prefer its scripts. A kit server can still get regional servers: run IKEMEN
+Server Host next to it in list-only mode
+([hosting.md, section 8](../hosting.md#8-already-run-a-server-list-only-mode)),
+which starts no server of its own.
+
 Ready-made files for running your game's online server on a Linux PC or a
-Linux VPS, the way [hosting.md](../hosting.md) describes it: the scripts, the
-systemd services, the HTTPS setup and a window with buttons for all of it.
-They come from the setup that runs a real community (Hyper DBZ).
+Linux VPS: the scripts, the systemd services, the HTTPS setup and a window
+with buttons for all of it, around [Nakama Matchmaker](https://github.com/RollinJay/Nakama-Matchmaker)'s
+`nakama-matchmaker-server`. They come from the setup that runs a real
+community (Hyper DBZ).
 
 Copy this folder somewhere of your own, such as `~/mygame-server`, and keep
 that copy private: once running, it holds the server's keys, its database and
 your DuckDNS token. Its `.gitignore` keeps them out of git.
 
 Linux only: the services are systemd's, and the window needs GTK 4 and
-libadwaita. On Windows, the fork's own launcher is the way for now
-([Optional dedicated-server launcher](../README.md#optional-dedicated-server-launcher)).
+libadwaita. On Windows and macOS, use IKEMEN Server Host.
 
 | File | What it does |
 |---|---|
@@ -33,9 +43,12 @@ libadwaita. On Windows, the fork's own launcher is the way for now
 
 Run everything as an ordinary user, not root.
 
-1. Choose where it runs, give it a name and open one port: [hosting.md](../hosting.md),
-   steps 1, 4 and 5. At home, forward the router's TCP 443 to this PC's
-   port 8443, where Caddy listens.
+1. Choose where it runs ([hosting.md, section 1](../hosting.md#1-what-you-need))
+   and give it a name: a domain of yours with an `A` record pointing at your
+   public IPv4 address, or a free DuckDNS name (step 8 keeps it updated).
+   Open one port ([hosting.md, section 4](../hosting.md#4-open-the-ports-on-your-router)):
+   at home, forward the router's TCP 443 to this PC's port 8443, where Caddy
+   listens, and nothing else; on a VPS, allow TCP 443 in its firewall.
 2. Copy this folder, and work in the copy:
    ```bash
    cp -r nakama/server-kit ~/mygame-server
@@ -43,11 +56,26 @@ Run everything as an ordinary user, not root.
    ```bash
    cd ~/mygame-server
    ```
-3. Get the programs ([hosting.md](../hosting.md), step 2): Nakama, PostgreSQL,
-   Nakama Matchmaker's server program and Caddy. Put the last two in
-   `programs/` here (`programs/matchmaker/bin/nakama-matchmaker-server`,
-   `programs/caddy/caddy`), or name them in `settings.env` (`MATCHMAKER=`,
-   `CADDY=`).
+3. Get the programs:
+   - **Nakama**: `nakama-3.41.0-linux-amd64.tar.gz` from
+     [Nakama's releases](https://github.com/heroiclabs/nakama/releases);
+     unpack the `nakama` program, for example to `~/server/nakama/nakama`.
+   - **PostgreSQL**: your distribution's package (`sudo apt install postgresql`
+     on Debian and Ubuntu). Only its programs are used (`initdb`, `postgres`,
+     `pg_ctl`, `pg_isready`); each server runs a database of its own, so the
+     system's PostgreSQL service can stay off.
+   - **Nakama Matchmaker's server program**:
+     `nakama-matchmaker-server-linux-x86_64.tar.gz` from
+     [Nakama Matchmaker's releases](https://github.com/RollinJay/Nakama-Matchmaker/releases).
+     It brings this fork's server modules and the community module, which
+     stops players from writing the records the modules keep (such as their
+     own rating).
+   - **Caddy**: `caddy_<version>_linux_amd64.tar.gz` from
+     [Caddy's releases](https://github.com/caddyserver/caddy/releases).
+
+   Put the last two in `programs/` here
+   (`programs/matchmaker/bin/nakama-matchmaker-server`, `programs/caddy/caddy`),
+   or name them in `settings.env` (`MATCHMAKER=`, `CADDY=`).
 4. Make `settings.env` from `settings.env.example` (it can stay as it is):
    ```bash
    cp settings.env.example settings.env
@@ -80,8 +108,11 @@ Run everything as an ordinary user, not root.
 8. With a DuckDNS name, save your token on the same page (or in
    `ddns/duckdns.env`, readable by you alone; see `ddns/duckdns-update.sh`).
    Every server's public name ending in `.duckdns.org` is updated.
-9. Test it ([hosting.md](../hosting.md), step 9), then build the zip you
-   share:
+9. Test it: from a phone on mobile data, `https://<your name>/healthcheck`
+   shows `{}`; then play a Quick Match and a lobby match between two copies
+   on different networks ("Test before you share it" in
+   [hosting.md, section 3](../hosting.md#3-make-a-server-for-your-game)).
+   Then build the zip you share:
    ```bash
    python3 package-game-zip.py
    ```
@@ -141,12 +172,17 @@ Each has its own service, ports, database, accounts and ratings.
   `config/servers/mygame/server.log`.
 - **Moderation**: the console (the window's Open and Password buttons, or
   `./server.sh show mygame --secrets`), and the ranked sets:
-  `./server.sh ranked mygame` ([hosting.md](../hosting.md), step 11).
+  `./server.sh ranked mygame`, `ranked-replay` and `ranked-settle`
+  ([IKEMEN GO's ranked sets](https://github.com/RollinJay/Nakama-Matchmaker/blob/main/docs/hosting.md#ikemen-gos-ranked-sets)).
+- **Updates**: keep the system, Nakama, PostgreSQL and Caddy up to date. A
+  new release of Nakama Matchmaker brings this fork's server modules as they
+  are then: update the server before you ship a game build that needs newer
+  modules.
 - **Backups**: stop the services, then keep an archive of this folder that
   keeps its permissions (PostgreSQL refuses a database folder others can
   read): `tar -C ~ -czf ~/mygame-backup.tgz mygame-server`. The archive is
   as private as the folder.
-- **Security**: [hosting.md](../hosting.md), step 12.
+- **Security**: [hosting.md, section 12](../hosting.md#12-security-checklist).
 
 ## Ranked rules
 

@@ -1,7 +1,10 @@
 # Checks every pull request (dependabot's included) and every push to the
 # main branches: module files, formatting, the CBR and portmap packages'
-# tests, the Android app's game folder tests, and a Linux build with the engine's tests. Release packages for
-# every platform come from releases.yml.
+# tests, the Android app's game folder tests, a Linux build with the engine's
+# tests, and IKEMEN Server Host's packages (nakama/) with their tests and
+# cross-builds for every OS and architecture it ships for. Release packages
+# for every platform come from releases.yml; host-smoke.yml runs IKEMEN Server
+# Host on real Windows, macOS and Linux runners.
 on:
   push:
     branches: [ main, develop ]
@@ -62,6 +65,62 @@ jobs:
       # The Android app's game folder search (plain Java; the runner's JDK).
       - name: Android app's game folder tests
         run: sh third_party/ikemen-droid/tests/run-tests.sh
+
+  # IKEMEN Server Host and the packages it shares with the engine (nakama/):
+  # pure Go, so every OS and architecture is cross-built here without cgo.
+  host:
+    name: IKEMEN Server Host packages and cross-builds
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            **/go.sum
+
+      - name: Formatting
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l nakama)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./nakama/...
+
+      # Offline unit tests: fake routers, fake HTTPS servers and in-process
+      # listeners on loopback only.
+      - name: Tests
+        run: go test -count=1 -timeout 20m ./nakama/...
+
+      # The same with IKEMEN_HOST_TEST=1, the mode every live and integration
+      # test runs in (test ports only, Caddy's internal CA, no real router).
+      - name: Tests in test mode
+        env:
+          IKEMEN_HOST_TEST: "1"
+        run: go test -count=1 -timeout 20m ./nakama/host/...
+
+      # Every package and its tests, for each OS and architecture ikemen-host
+      # ships for (go vet type-checks the tests too).
+      - name: Cross-builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            echo "==> $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build ./nakama/...
+            GOOS="${target%/*}" GOARCH="${target#*/}" go vet ./nakama/...
+          done
 
   linux:
     name: Linux build and engine tests
