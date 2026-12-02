@@ -421,3 +421,19 @@ func TestQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeNameFitsNakama(t *testing.T) {
+	ok := regexp.MustCompile(`^[A-Za-z0-9_-]{1,16}$`)
+	for _, id := range []string{"a", "mygame-us-west", "a-very-long-server-id-that-is-allowed"} {
+		n := NodeName(id)
+		if !ok.MatchString(n) {
+			t.Errorf("NodeName(%q) = %q, not a valid Nakama node name", id, n)
+		}
+		if n != NodeName(id) {
+			t.Errorf("NodeName(%q) not stable", id)
+		}
+	}
+	if NodeName("a") == NodeName("b") {
+		t.Error("different ids gave the same node name")
+	}
+}

@@ -199,7 +199,7 @@ func TestTestModeNeedsTheFolder(t *testing.T) {
 	if err := Enable(exe, args); !errors.Is(err, ErrTestMode) {
 		t.Fatalf("Enable err = %v", err)
 	}
-	if err := Disable(); !errors.Is(err, ErrTestMode) {
+	if err := Disable(); err != nil { // nothing to remove: a no-op, like Status
 		t.Fatalf("Disable err = %v", err)
 	}
 	if on, mech, err := Status(); on || mech != "" || err != nil {

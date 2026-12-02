@@ -134,8 +134,13 @@ func Enable(exe string, args []string) error {
 }
 
 // Disable removes every autostart entry Enable may have made (all mechanisms of this OS).
+// In test mode without IKEMEN_HOST_AUTOSTART_DIR there is nothing to remove, so it does
+// nothing, matching Status.
 func Disable() error {
 	e, err := realEnv()
+	if errors.Is(err, ErrTestMode) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

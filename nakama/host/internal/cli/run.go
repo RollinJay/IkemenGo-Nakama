@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/api"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
@@ -124,7 +125,11 @@ func cmdRun(a *app, args []string) int {
 		srv.Logf("modules bundles: %v", err)
 	}
 	srv.EnsureJobs()
-	go srv.Watch(ctx)
+	// Each time a server's Nakama passes its healthcheck, (re)write its signed info.json.
+	sup.OnServerStarted(func(id string) error {
+		_, err := publicinfo.WriteInfo(st, id)
+		return err
+	})
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	go hs.Serve(ln)
