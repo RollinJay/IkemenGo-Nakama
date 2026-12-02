@@ -79,6 +79,19 @@ git_fetch_rev "file://$up" "--upload-pack=touch $work/pwned" "$work/e" >/dev/nul
 git_fetch_rev "file://$up" "$branch" "$work/f" >/dev/null 2>&1 \
 	&& pass "no commit given: any revision" || fail "no commit given"
 
+# resolve_branch: only refs/heads/NAME of the repository, never a tag, a pull
+# request ref or a commit hash (on GitHub those can name a fork's commit).
+git -C "$up" update-ref refs/pull/1/head "$first"
+git -C "$up" branch feature/x "$first"
+[[ "$(resolve_branch "file://$up" "$branch" 2>/dev/null)" == "$second" ]] \
+	&& pass "branch resolves to its head" || fail "branch resolves"
+[[ "$(resolve_branch "file://$up" feature/x 2>/dev/null)" == "$first" ]] \
+	&& pass "branch with a slash" || fail "branch with a slash"
+for bad in v1 pull/1/head refs/pull/1/head "refs/heads/$branch" "$first" "${first:0:12}" nosuch "-x" "a/../b" "x/"; do
+	resolve_branch "file://$up" "$bad" >/dev/null 2>&1 \
+		&& fail "resolve_branch accepted: $bad" || pass "resolve_branch rejected: $bad"
+done
+
 if ((fails)); then
 	echo "$fails failure(s)"
 	exit 1

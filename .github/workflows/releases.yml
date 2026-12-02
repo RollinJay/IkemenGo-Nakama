@@ -63,7 +63,7 @@ on:
         required: false
         default: true
       screenpackBranch:
-        description: 'Ikemen-GO-Screenpack branch to bundle. Leave empty for master.'
+        description: 'Ikemen-GO-Screenpack branch to bundle. Leave empty for the commit pinned in build/pins.sh.'
         type: string
         required: false
         default: ''
@@ -135,6 +135,7 @@ jobs:
       previousTag: ${{ steps.meta.outputs.previousTag }}
       buildTime: ${{ steps.meta.outputs.buildTime }}
       sign: ${{ steps.meta.outputs.sign }}
+      screenpackCommit: ${{ steps.screenpack.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -278,6 +279,44 @@ jobs:
           fi
           echo "sign=$sign" >> "$GITHUB_OUTPUT"
           echo "Release $release_tag ($release_kind); signed: $sign"
+
+      # The Screenpack commit every build job bundles: the one pinned in
+      # build/pins.sh, or the head of the screenpackBranch input of a manual
+      # run, resolved once here so every platform gets the same files. Only a
+      # branch of the upstream repository is accepted: a commit hash or a
+      # refs/pull/N/head ref could name a commit pushed to any fork of it.
+      - name: Screenpack revision
+        id: screenpack
+        shell: bash
+        env:
+          SCREENPACK_INPUT: ${{ inputs.screenpackBranch }}
+        run: |
+          set -euo pipefail
+          . build/pins.sh
+          if [ -n "${SCREENPACK_INPUT:-}" ]; then
+            if ! commit="$(resolve_branch https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git "$SCREENPACK_INPUT")"; then
+              echo "::error title=Invalid screenpackBranch::Name a branch of ikemen-engine/Ikemen-GO-Screenpack (letters, digits, '.', '_', '-', '/')."
+              exit 1
+            fi
+            echo "Screenpack: branch $SCREENPACK_INPUT at $commit"
+          else
+            commit="$SCREENPACK_COMMIT"
+            echo "Screenpack: pinned $commit"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # The release-signing environment only protects the key once it is no
+      # longer also a repository secret, which every run on every branch can
+      # read. This job is outside that environment, so it sees only the
+      # repository secret, and only whether it is set (never its value).
+      - name: Check where the signing key is kept
+        shell: bash
+        env:
+          REPOSITORY_LEVEL_KEY: ${{ secrets.IKEMEN_RELEASE_SIGNING_KEY != '' }}
+        run: |
+          if [ "$REPOSITORY_LEVEL_KEY" = true ]; then
+            echo "::warning title=Signing key is a repository secret::Move IKEMEN_RELEASE_SIGNING_KEY to the release-signing environment and delete the repository secret (see \"Release signing\" in nakama/host/README.md)."
+          fi
 
   checks:
     name: checks
@@ -431,21 +470,17 @@ jobs:
       - name: Generate LICENSES.txt
         shell: bash
         env:
-          SCREENPACK_INPUT: ${{ inputs.screenpackBranch }}
+          SCREENPACK_PINNED: ${{ needs.tag.outputs.screenpackCommit }}
         run: |
           set -euo pipefail
 
           # One LICENSES.txt for ALL platforms (including Android).
           # Must exist BEFORE Android Docker Compose runs so it is visible in the bind-mounted workspace.
-          # FFMPEG_REV, LIBVPX_REV, SDL2_REV, LIBXMP_REV, SCREENPACK_REV: the pins build.sh uses.
+          # FFMPEG_REV, LIBVPX_REV, SDL2_REV, LIBXMP_REV: the pins build.sh uses.
           . build/pins.sh
-          if [ -n "${SCREENPACK_INPUT:-}" ]; then
-            if ! valid_git_rev "$SCREENPACK_INPUT"; then
-              echo "::error title=Invalid screenpackBranch::Use a branch name or commit hash (letters, digits, '.', '_', '-', '/')."
-              exit 1
-            fi
-            SCREENPACK_REV="$SCREENPACK_INPUT"
-          fi
+          # The Screenpack commit the tag job chose (pinned, or a manual run's branch).
+          [[ "$SCREENPACK_PINNED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Bad Screenpack commit: $SCREENPACK_PINNED"; exit 1; }
+          SCREENPACK_REV="$SCREENPACK_PINNED"
           SCREENPACK_LIC="https://raw.githubusercontent.com/ikemen-engine/Ikemen-GO-Screenpack/${SCREENPACK_REV}/LICENCE.txt"
 
           FFMPEG_LGPL="https://raw.githubusercontent.com/FFmpeg/FFmpeg/${FFMPEG_REV}/COPYING.LGPLv2.1"
@@ -678,7 +713,7 @@ jobs:
         id: artifacts
         shell: bash
         env:
-          SCREENPACK_INPUT: ${{ inputs.screenpackBranch }}
+          SCREENPACK_PINNED: ${{ needs.tag.outputs.screenpackCommit }}
           RELEASE_KIND: ${{ needs.tag.outputs.releaseKind }}
           ARTIFACT_VERSION: ${{ needs.tag.outputs.artifactVersion }}
           RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
@@ -749,15 +784,11 @@ jobs:
           fi
 
           # 2) Bring in runtime assets
-          # At the revision pinned in build/pins.sh, or the screenpackBranch
-          # input of a manual run (checked like in the LICENSES.txt step).
+          # At the commit the tag job chose: the one pinned in build/pins.sh,
+          # or the head of a manual run's screenpackBranch (a branch only).
           . build/pins.sh
-          if [ -n "${SCREENPACK_INPUT:-}" ]; then
-            valid_git_rev "$SCREENPACK_INPUT" || { echo "::error::Invalid screenpackBranch."; exit 1; }
-            SCREENPACK_REV="$SCREENPACK_INPUT"
-            SCREENPACK_COMMIT=""
-          fi
-          git_fetch_rev https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git "$SCREENPACK_REV" Ikemen-GO-Screenpack "$SCREENPACK_COMMIT"
+          [[ "$SCREENPACK_PINNED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Bad Screenpack commit: $SCREENPACK_PINNED"; exit 1; }
+          git_fetch_rev https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git "$SCREENPACK_PINNED" Ikemen-GO-Screenpack "$SCREENPACK_PINNED"
           cp -r data font external \
                 Ikemen-GO-Screenpack/chars \
                 Ikemen-GO-Screenpack/data \

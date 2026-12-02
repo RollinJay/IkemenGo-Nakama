@@ -31,6 +31,31 @@ VERSION_COMMENT = re.compile(r"#\s*v\d")
 UNSAFE_EXPR = re.compile(r"\$\{\{[^}]*\b(inputs\.|github\.event\.|needs\.|steps\.[^}]*\.outputs)")
 SIGNING_SECRET = "IKEMEN_RELEASE_SIGNING_KEY"
 SIGNING_ENV = "release-signing"
+# The one use outside that environment: a check, in a job without the
+# environment, that the key is not (also) a repository secret.
+SIGNING_PRESENCE_CHECK = re.compile(r"\$\{\{\s*secrets\.IKEMEN_RELEASE_SIGNING_KEY\s*!=\s*''\s*\}\}")
+# A read of the secret: secrets.NAME or secrets['NAME'] (names ignore case),
+# or the whole secrets context (toJSON(secrets) and the like).
+SIGNING_READ = re.compile(
+    r"\bsecrets\s*(\.\s*" + SIGNING_SECRET + r"\b|\[\s*['\"]" + SIGNING_SECRET + r"['\"]\s*\]|\s*\)|\s*\}\})",
+    re.IGNORECASE)
+
+
+def strings(node):
+    """Every key and string value in a parsed YAML node."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield str(k)
+            yield from strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from strings(v)
+    elif isinstance(node, str):
+        yield node
+
+
+def reads_signing_key(node):
+    return any(SIGNING_READ.search(SIGNING_PRESENCE_CHECK.sub("", s)) for s in strings(node))
 
 
 def check_uses(path, lines, problems):
@@ -54,11 +79,14 @@ def check_workflow(path, problems):
     doc = yaml.safe_load(text) or {}
     if "permissions" not in doc:
         problems.append(f"{path}: no top-level permissions")
+    if reads_signing_key(doc.get("env") or {}):
+        problems.append(f"{path}: workflow-level env reads {SIGNING_SECRET}")
     for job_name, job in (doc.get("jobs") or {}).items():
-        job_text = yaml.safe_dump(job)
         env = job.get("environment")
         env_name = env.get("name") if isinstance(env, dict) else env
-        if SIGNING_SECRET in job_text and env_name != SIGNING_ENV:
+        if job.get("secrets") == "inherit":
+            problems.append(f"{path}: job {job_name} passes every secret on (secrets: inherit)")
+        if reads_signing_key(job) and env_name != SIGNING_ENV:
             problems.append(f"{path}: job {job_name} reads {SIGNING_SECRET} outside the {SIGNING_ENV} environment")
         for i, step in enumerate(job.get("steps") or []):
             run = step.get("run")

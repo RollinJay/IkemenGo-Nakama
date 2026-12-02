@@ -48,6 +48,26 @@ valid_git_rev() {
 	[[ "$1" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] && [[ "$1" != -* ]] && [[ "$1" != *..* ]]
 }
 
+# resolve_branch URL NAME: prints the commit that branch NAME of URL points
+# at. Only refs/heads/NAME counts: not a tag, not a pull request ref
+# (refs/pull/N/head) and not a bare commit hash, because on GitHub those can
+# name a commit pushed to any fork of URL rather than one its maintainers made.
+resolve_branch() {
+	local url="$1" name="$2" sha ref
+	if ! valid_git_rev "$name" || [[ "$name" == refs/* || "$name" == */ || "$name" == *//* ]]; then
+		echo "ERROR: invalid branch name for $url: $name" >&2
+		return 1
+	fi
+	while read -r sha ref; do
+		if [[ "$ref" == "refs/heads/$name" && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+			echo "$sha"
+			return 0
+		fi
+	done < <(git ls-remote -- "$url" "refs/heads/$name")
+	echo "ERROR: $url has no branch $name" >&2
+	return 1
+}
+
 # git_fetch_rev URL REV DIR [COMMIT]: makes DIR a checkout of REV (tag, branch
 # or full commit hash) of URL, shallow, reusing DIR's repository when it has
 # one. With COMMIT, fails unless the checkout is exactly that commit.
