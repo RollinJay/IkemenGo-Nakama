@@ -1,6 +1,9 @@
 // Package pg runs a server's PostgreSQL from the zonky binaries (spec §3.11): initdb, the
-// server's command line, stop, readiness, CREATE DATABASE and the ranked data reset. It talks
-// to the database with lib/pq over 127.0.0.1 only.
+// server's command line, stop, readiness, the roles, CREATE DATABASE and the ranked data
+// reset. On Linux and macOS it talks to the database over a Unix socket in a private folder
+// (SocketDir); on Windows, and when that folder's path is too long for a socket, over
+// 127.0.0.1. The cluster's superuser is AdminUser, which only ikemen-host uses; Nakama
+// connects as User, an ordinary role that owns the nakama database and nothing else.
 package pg
 
 import (
@@ -25,8 +28,14 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
-// User is the database user initdb creates; Nakama connects as it.
+// User is the role Nakama connects as: LOGIN, not a superuser, no CREATEROLE or CREATEDB,
+// owner of the nakama database only.
 const User = "nakama"
+
+// AdminUser is the cluster's superuser (initdb's bootstrap user). Only ikemen-host connects
+// as it, with AdminPassword, which Nakama never gets. Clusters made before AdminUser existed
+// had User as their superuser; MigrateRoles turns them into this layout.
+const AdminUser = "ikemen_admin"
 
 // Database is the database Nakama uses.
 const Database = "nakama"
@@ -39,7 +48,14 @@ type Instance struct {
 	Root     string // the PostgreSQL program folder, holding bin/, lib/ and share/
 	DataDir  string // servers/<id>/pg
 	Port     int
-	Password string // the nakama user's password (ServerSecrets.DBPassword)
+	Password string // the nakama role's password (ServerSecrets.DBPassword)
+	// AdminPassword is AdminUser's password (ServerSecrets.DBAdminPassword).
+	AdminPassword string
+	// SocketDir is a private folder (run/pg) for the server's Unix socket on Linux and macOS.
+	// With it PostgreSQL listens on no TCP port at all, so another local user can neither take
+	// the port before PostgreSQL binds it nor reach the server. "" (and always on Windows)
+	// means TCP on 127.0.0.1.
+	SocketDir string
 	// TempDir is a private folder (run/) for the short-lived password file of initdb.
 	TempDir string
 	// GOOS selects the start method; "" means this computer's.
@@ -68,10 +84,30 @@ func (in Instance) check() error {
 	if in.Port < 1 || in.Port > 65535 {
 		return fmt.Errorf("pg: port %d out of range", in.Port)
 	}
-	if len(in.Password) < 16 {
+	if len(in.Password) < 16 || len(in.AdminPassword) < 16 {
 		return errors.New("pg: the database password is missing")
 	}
+	if in.UsesSocket() && !filepath.IsAbs(in.SocketDir) {
+		return errors.New("pg: the socket folder must be absolute")
+	}
 	return nil
+}
+
+// maxSocketPath is the longest Unix socket path that works on Linux (107) and macOS (103).
+const maxSocketPath = 103
+
+// SocketFits reports whether a socket for port in dir fits in a Unix socket address.
+func SocketFits(dir string, port int) bool {
+	return len(filepath.Join(dir, ".s.PGSQL."+strconv.Itoa(port))) <= maxSocketPath
+}
+
+// UsesSocket reports whether the server listens on a Unix socket in SocketDir instead of TCP.
+func (in Instance) UsesSocket() bool { return in.SocketDir != "" && in.goos() != "windows" }
+
+// socketDirSetting is SocketDir as a unix_socket_directories value: double-quoted, so a space
+// or comma in the path is part of the name.
+func (in Instance) socketDirSetting() string {
+	return `"` + strings.ReplaceAll(in.SocketDir, `"`, `""`) + `"`
 }
 
 // Initialized reports whether DataDir holds a database cluster (PG_VERSION exists).
@@ -89,9 +125,9 @@ func (in Instance) MajorVersion() string {
 	return strings.TrimSpace(string(b))
 }
 
-// InitdbArgs is initdb's command line with the password file at pwfile.
+// InitdbArgs is initdb's command line with the password file (AdminUser's) at pwfile.
 func (in Instance) InitdbArgs(pwfile string) []string {
-	return []string{"-D", in.DataDir, "-U", User, "--pwfile=" + pwfile, "-A", "scram-sha-256", "-E", "UTF8", "--locale=C"}
+	return []string{"-D", in.DataDir, "-U", AdminUser, "--pwfile=" + pwfile, "-A", "scram-sha-256", "-E", "UTF8", "--locale=C"}
 }
 
 // Command returns an exec.Cmd for a PostgreSQL program. The caller sets the output and
@@ -135,7 +171,7 @@ func (in Instance) EnsureInit(ctx context.Context, out io.Writer, prepare func(*
 		return errors.New("pg: no private folder for the password file")
 	}
 	pwfile := filepath.Join(in.TempDir, "initdb-"+strconv.Itoa(os.Getpid())+"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+".pw")
-	if err := privfile.Write(pwfile, []byte(in.Password+"\n")); err != nil {
+	if err := privfile.Write(pwfile, []byte(in.AdminPassword+"\n")); err != nil {
 		return err
 	}
 	defer os.Remove(pwfile)
@@ -154,8 +190,14 @@ func (in Instance) EnsureInit(ctx context.Context, out io.Writer, prepare func(*
 }
 
 // ServerArgs is the command line that runs the server in the foreground on Linux and macOS
-// (`postgres`, a direct child): 127.0.0.1 only, no Unix socket.
+// (`postgres`, a direct child): only the Unix socket in SocketDir and no TCP port, or, without
+// SocketDir, 127.0.0.1 only and no Unix socket.
 func (in Instance) ServerArgs() []string {
+	if in.UsesSocket() {
+		return []string{"-D", in.DataDir, "-p", strconv.Itoa(in.Port),
+			"-c", "listen_addresses=", "-c", "unix_socket_directories=" + in.socketDirSetting(),
+			"-c", "unix_socket_permissions=0700", "-c", "max_connections=" + strconv.Itoa(MaxConnections)}
+	}
 	return []string{"-D", in.DataDir, "-p", strconv.Itoa(in.Port),
 		"-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "max_connections=" + strconv.Itoa(MaxConnections)}
 }
@@ -191,24 +233,53 @@ func (in Instance) PostmasterPID() int {
 	return pid
 }
 
-// dsn is lib/pq's connection URL for database db.
-func (in Instance) dsn(db string) string {
-	u := url.URL{Scheme: "postgres", User: url.UserPassword(User, in.Password),
-		Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(in.Port)), Path: "/" + db}
-	q := url.Values{}
-	q.Set("sslmode", "disable")
-	q.Set("connect_timeout", "5")
-	q.Set("application_name", "ikemen-host")
-	u.RawQuery = q.Encode()
-	return u.String()
+// dsn is lib/pq's connection string for database db as user with password: over the Unix
+// socket in SocketDir, or over 127.0.0.1.
+func (in Instance) dsn(user, password, db string) string {
+	host := "127.0.0.1"
+	if in.UsesSocket() {
+		host = in.SocketDir
+	}
+	var b strings.Builder
+	for _, kv := range [][2]string{{"host", host}, {"port", strconv.Itoa(in.Port)}, {"user", user},
+		{"password", password}, {"dbname", db}, {"sslmode", "disable"}, {"connect_timeout", "5"},
+		{"application_name", "ikemen-host"}} {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(kv[0] + "='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(kv[1]) + "'")
+	}
+	return b.String()
 }
 
-// Open opens database db. The caller closes it.
-func (in Instance) Open(db string) (*sql.DB, error) {
+// Address is Nakama's database address (a URL) for user with password and database db.
+func (in Instance) Address(user, password, db string) string {
+	u := url.URL{User: url.UserPassword(user, password), Path: "/" + db}
+	q := url.Values{}
+	if in.UsesSocket() {
+		q.Set("host", in.SocketDir)
+		q.Set("port", strconv.Itoa(in.Port))
+	} else {
+		u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(in.Port))
+	}
+	q.Set("sslmode", "disable")
+	u.RawQuery = q.Encode()
+	if u.Host == "" {
+		// url.URL drops the "//" of an empty host; the address needs "user:pw@/db".
+		return u.User.String() + "@" + u.EscapedPath() + "?" + u.RawQuery
+	}
+	return strings.TrimPrefix(u.String(), "//")
+}
+
+// NakamaAddress is Nakama's database address: User on the nakama database.
+func (in Instance) NakamaAddress() string { return in.Address(User, in.Password, Database) }
+
+// openAs opens database db as user. The caller closes it.
+func (in Instance) openAs(user, password, db string) (*sql.DB, error) {
 	if err := in.check(); err != nil {
 		return nil, err
 	}
-	c, err := pq.NewConnector(in.dsn(db))
+	c, err := pq.NewConnector(in.dsn(user, password, db))
 	if err != nil {
 		return nil, errors.New("pg: bad connection settings")
 	}
@@ -217,7 +288,13 @@ func (in Instance) Open(db string) (*sql.DB, error) {
 	return d, nil
 }
 
-// Ping connects to the postgres database once.
+// Open opens database db as AdminUser. The caller closes it.
+func (in Instance) Open(db string) (*sql.DB, error) {
+	return in.openAs(AdminUser, in.AdminPassword, db)
+}
+
+// Ping connects to the postgres database once. A refused login (a cluster whose roles
+// MigrateRoles has not set up yet) still means the server accepts connections.
 func (in Instance) Ping(ctx context.Context) error {
 	d, err := in.Open("postgres")
 	if err != nil {
@@ -226,7 +303,11 @@ func (in Instance) Ping(ctx context.Context) error {
 	defer d.Close()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return cleanErr(d.PingContext(ctx))
+	err = d.PingContext(ctx)
+	if isAuthErr(err) {
+		return nil
+	}
+	return cleanErr(err)
 }
 
 // WaitReady pings until the server answers, ctx ends, timeout passes or exited closes.
@@ -250,7 +331,7 @@ func (in Instance) WaitReady(ctx context.Context, timeout time.Duration, exited 
 	}
 }
 
-// EnsureDatabase creates database name when pg_database does not list it.
+// EnsureDatabase creates database name, owned by User, when pg_database does not list it.
 func (in Instance) EnsureDatabase(ctx context.Context, name string) error {
 	if name != Database && !hostproto.ValidGameID(name) {
 		return fmt.Errorf("pg: invalid database name %q", name)
@@ -268,7 +349,7 @@ func (in Instance) EnsureDatabase(ctx context.Context, name string) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return cleanErr(err)
 	}
-	if _, err := d.ExecContext(ctx, "CREATE DATABASE "+pq.QuoteIdentifier(name)); err != nil {
+	if _, err := d.ExecContext(ctx, "CREATE DATABASE "+pq.QuoteIdentifier(name)+" OWNER "+pq.QuoteIdentifier(User)); err != nil {
 		return cleanErr(err)
 	}
 	return nil

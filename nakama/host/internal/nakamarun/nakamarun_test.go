@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +25,7 @@ func testSecrets() store.ServerSecrets {
 		HTTPKey: "0123456789abcdef0123456789abcd01", SessionKey: "0123456789abcdef0123456789abcd02",
 		RefreshKey: "0123456789abcdef0123456789abcd03", ConsolePassword: "0123456789abcdef0123456789abcd04",
 		ConsoleSigningKey: "0123456789abcdef0123456789abcd05", MFAKey: "0123456789abcdef0123456789abcd06",
-		DBPassword: "0123456789abcdef0123456789abcd07",
+		DBPassword: "0123456789abcdef0123456789abcd07", DBAdminPassword: "0123456789abcdef0123456789abcd08",
 	}
 }
 
@@ -398,8 +399,20 @@ func TestNoSecretsOnCommandLines(t *testing.T) {
 }
 
 func TestDatabaseAddress(t *testing.T) {
-	if got := DatabaseAddress("abc123", 54330); got != "nakama:abc123@127.0.0.1:54330/nakama?sslmode=disable" {
+	if got := DatabaseAddress("abc123", 54330, ""); got != "nakama:abc123@127.0.0.1:54330/nakama?sslmode=disable" {
 		t.Errorf("address: %s", got)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// The Unix socket: no TCP host at all, the socket folder and port as parameters.
+	got := DatabaseAddress("abc123", 54330, "/home/x/My Data/run/pg")
+	if got != "nakama:abc123@/nakama?host=%2Fhome%2Fx%2FMy+Data%2Frun%2Fpg&port=54330&sslmode=disable" {
+		t.Errorf("socket address: %s", got)
+	}
+	u, err := url.Parse("postgres://" + got)
+	if err != nil || u.Host != "" || u.Query().Get("host") != "/home/x/My Data/run/pg" || u.User.Username() != "nakama" {
+		t.Errorf("socket address does not parse back: %v %+v", err, u)
 	}
 }
 

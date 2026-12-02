@@ -22,16 +22,19 @@ type ServerSecrets struct {
 	ConsoleSigningKey string `json:"console_signing_key"`
 	MFAKey            string `json:"mfa_key"`
 	DBPassword        string `json:"db_password"`
+	// DBAdminPassword is the PostgreSQL superuser's (pg.AdminUser) password. Only ikemen-host
+	// uses it; it is never in Nakama's configuration.
+	DBAdminPassword string `json:"db_admin_password"`
 }
 
 // All returns every secret value, for redaction and secret scans.
 func (x ServerSecrets) All() []string {
-	return []string{x.HTTPKey, x.SessionKey, x.RefreshKey, x.ConsolePassword, x.ConsoleSigningKey, x.MFAKey, x.DBPassword}
+	return []string{x.HTTPKey, x.SessionKey, x.RefreshKey, x.ConsolePassword, x.ConsoleSigningKey, x.MFAKey, x.DBPassword, x.DBAdminPassword}
 }
 
 func (x *ServerSecrets) fill() (changed bool) {
 	for _, p := range []*string{&x.HTTPKey, &x.SessionKey, &x.RefreshKey, &x.ConsolePassword,
-		&x.ConsoleSigningKey, &x.MFAKey, &x.DBPassword} {
+		&x.ConsoleSigningKey, &x.MFAKey, &x.DBPassword, &x.DBAdminPassword} {
 		if *p == "" {
 			*p = randomHex(16)
 			changed = true
