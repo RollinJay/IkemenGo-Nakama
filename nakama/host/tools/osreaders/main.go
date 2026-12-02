@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -61,7 +62,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		defer os.RemoveAll(dir)
 		*root = dir
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// The Windows check gives each command its own deadline (up to 100 s in all).
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	var r result
 	var err error
@@ -80,6 +82,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout, string(out))
 	if *strict {
 		if problems := check(runtime.GOOS, r); len(problems) > 0 {
+			if runtime.GOOS == "windows" {
+				windowsDiagnostics(stderr)
+			}
 			return errors.New("readers did not answer: " + strings.Join(problems, "; "))
 		}
 	}
@@ -113,4 +118,25 @@ func check(goos string, r result) []string {
 		}
 	}
 	return p
+}
+
+// diagScript runs each cmdlet the firewall reader uses, with its time, output and errors, so a
+// failed -strict run on a CI image shows why.
+const diagScript = `$ErrorActionPreference = 'Continue'
+"PowerShell $($PSVersionTable.PSVersion) on $([Environment]::OSVersion.VersionString), $env:PROCESSOR_ARCHITECTURE"
+foreach ($c in 'Get-NetConnectionProfile', 'Get-NetFirewallProfile', 'Get-NetFirewallApplicationFilter') {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  try { $r = @(& $c -ErrorAction Stop); "$c : $($r.Count) item(s) in $($sw.ElapsedMilliseconds) ms" } catch { "$c FAILED after $($sw.ElapsedMilliseconds) ms: $_" }
+  if ($c -eq 'Get-NetConnectionProfile') { $r | Format-List Name, InterfaceAlias, NetworkCategory | Out-String -Width 200 }
+  if ($c -eq 'Get-NetFirewallProfile') { $r | Format-Table Name, Enabled | Out-String -Width 200 }
+}
+'Get-NetAdapter:'; Get-NetAdapter | Format-Table Name, Status, InterfaceDescription | Out-String -Width 200
+'NlaSvc:'; Get-Service NlaSvc, netprofm | Format-Table Name, Status | Out-String -Width 200`
+
+// windowsDiagnostics prints what diagScript finds (Windows only; errors are printed too).
+func windowsDiagnostics(w io.Writer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", diagScript).CombinedOutput()
+	fmt.Fprintf(w, "--- Windows reader diagnostics (err %v) ---\n%s\n--- end ---\n", err, out)
 }
