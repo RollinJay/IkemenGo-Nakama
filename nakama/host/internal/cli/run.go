@@ -26,7 +26,7 @@ import (
 )
 
 // windowsConsoleNote is what the console window says while the supervisor runs (spec §4.2).
-const windowsConsoleNote = "Keep this window open while your server runs, or turn on Start with Windows."
+const windowsConsoleNote = "Keep this window open while your server runs: closing it stops the server. With Start with Windows on, a copy without a window runs it from your next logon."
 
 // cmdRun is the supervisor (spec §1.6 run, §2.4.6): it takes the data folder, binds the UI
 // port on 127.0.0.1 before anything else is opened (a failed bind stops here, with no browser),

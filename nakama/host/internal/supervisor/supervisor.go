@@ -114,9 +114,14 @@ type Supervisor struct {
 	subs     map[int]chan Event
 	nextSub  int
 	hostWG   sync.WaitGroup // relay and DuckDNS goroutines
-	startWG  sync.WaitGroup // Run's start of the enabled servers
-	caddyMu  sync.Mutex     // serializes ReloadCaddy and Caddy restarts
-	caddyRun *caddyState
+	// machMu guards the running relay and DuckDNS updates (ReloadMachine changes them).
+	machMu     sync.Mutex
+	machClosed bool // Run has ended: ReloadMachine starts nothing
+	relayRun   *machRun
+	ddnsRun    *machRun
+	startWG    sync.WaitGroup // Run's start of the enabled servers
+	caddyMu    sync.Mutex     // serializes ReloadCaddy and Caddy restarts
+	caddyRun   *caddyState
 
 	hookMu    sync.Mutex
 	onStarted func(id string) error
@@ -294,10 +299,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		s.logf("", "host.json: %v", err)
 	}
 	s.logf("", "supervisor started (data folder %s)", s.st.Root)
-	if host.Relay.Enabled {
-		s.startRelay(ctx, host.Relay.Port)
-	}
-	s.startDDNS(ctx, host)
+	s.machMu.Lock()
+	s.machClosed = false
+	s.applyRelay(ctx, host)
+	s.applyDDNS(ctx, host)
+	s.machMu.Unlock()
 	if err := s.ReloadCaddy(); err != nil {
 		s.logf("", "caddy: %v", err)
 	}
@@ -358,6 +364,7 @@ func (s *Supervisor) shutdown() {
 	}
 	wg.Wait()
 	s.stopCaddy()
+	s.stopMachineParts()
 	s.hostWG.Wait()
 	s.jobWG.Wait()
 	wakelock.Release()

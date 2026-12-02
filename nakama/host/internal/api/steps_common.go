@@ -355,6 +355,14 @@ func (s *Server) stepPublic(ctx context.Context, ws *WizardState, sec Secrets) (
 				r.add("port", "External port", levelFail, "the alternate port must be 1024-65535")
 				return r.finish(), nil
 			}
+			// The certificate then comes through DuckDNS, which only a Caddy build with the
+			// DuckDNS add-on can do; the Caddy this app downloads has no such add-on, and a
+			// Caddy without it refuses to start at all, for every server on this computer.
+			if ok, _ := caddyHasDuckDNS(host.Programs["caddy"].Path); !ok {
+				r.add("alt_port", "Caddy with the DuckDNS add-on", levelFail, noDuckDNSCaddyAdvice)
+				return r.finish(), nil
+			}
+			r.add("alt_port", "Caddy with the DuckDNS add-on", levelOK, "your Caddy can get the certificate through DuckDNS")
 			host.Caddy.ACME = caddy.ACMEDNSDuckDNS
 		} else {
 			host.Caddy.ACME = caddy.ACMETLSALPN
@@ -403,11 +411,17 @@ func (s *Server) stepPublic(ctx context.Context, ws *WizardState, sec Secrets) (
 		r.add("kind", "Public name", levelFail, "choose a DuckDNS name, your own domain or a rented server (VPS)")
 		return r.finish(), nil
 	}
+	if p.Kind != "vps" && host.Caddy.HTTPSPort == 443 {
+		// Only a VPS listens on 443 itself; at home the router forwards 443 to Caddy's
+		// usual port, so a 443 left from an earlier VPS choice goes back to it.
+		host.Caddy.HTTPSPort = store.DefaultHostConfig().Caddy.HTTPSPort
+	}
 	p.Host, p.Port = name, port
 	if !ws.check {
 		if err := s.st.SaveHost(host); err != nil {
 			return r, err
 		}
+		s.applyHostChange(&r)
 	}
 	data := map[string]any{"host": name, "port": port}
 	if p.Kind != "test" {
@@ -445,15 +459,9 @@ func (s *Server) stepPorts(ctx context.Context, ws *WizardState, _ Secrets) (Ste
 	if err != nil {
 		return r, err
 	}
-	if a.Ports.CaddyHTTPS != 0 {
-		host.Caddy.HTTPSPort = a.Ports.CaddyHTTPS
-	} else if !s.caddyRunning() && !portFree(host.Caddy.HTTPSPort) {
-		p, err := store.FreeCaddyPort()
-		if err != nil {
-			r.addErr("caddy_port", "Port for Caddy", err)
-			return r.finish(), nil
-		}
-		host.Caddy.HTTPSPort = p
+	vps := a.Public.Kind == "vps" && !store.TestMode()
+	if !s.chooseCaddyPort(vps, a.Ports.CaddyHTTPS, &host, &r) {
+		return r.finish(), nil
 	}
 	if a.Ports.CaddyHTTP != 0 {
 		host.Caddy.HTTPPort = a.Ports.CaddyHTTP
@@ -481,6 +489,7 @@ func (s *Server) stepPorts(ctx context.Context, ws *WizardState, _ Secrets) (Ste
 			return r.finish(), nil
 		}
 		s.upnp.poke()
+		s.applyHostChange(&r)
 	}
 	ext := a.Public.Port
 	if ext == 0 {
@@ -492,13 +501,104 @@ func (s *Server) stepPorts(ctx context.Context, ws *WizardState, _ Secrets) (Ste
 	return r.finish(), nil
 }
 
-func portFree(port int) bool {
+func portFree(port int) bool { return probePort(port) == portIsFree }
+
+// What a test bind of a port found.
+const (
+	portIsFree   = "free"
+	portIsBusy   = "busy"   // another program listens there
+	portIsDenied = "denied" // this user may not listen there (Linux below 1024)
+)
+
+// probePort binds port for a moment to see whether it is free (tests replace it).
+var probePort = func(port int) string {
 	l, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(port)))
-	if err != nil {
-		return false
+	if err == nil {
+		l.Close()
+		return portIsFree
 	}
-	l.Close()
+	if errors.Is(err, os.ErrPermission) {
+		return portIsDenied
+	}
+	return portIsBusy
+}
+
+// vpsPortAdvice tells a VPS user how to let Caddy listen on 443 (the Ports page shows the
+// commands).
+const vpsPortAdvice = "This server does not let ordinary programs use port 443 yet. Run one of the two commands shown on this page once, as an administrator; the server then listens on 443 when it starts."
+
+// chooseCaddyPort sets Caddy's HTTPS port for the Ports step: the port typed, or on a VPS
+// always 443 (players reach Caddy there directly, so another port would leave the server
+// unreachable), or else the current port, moved to the next free one when another program
+// holds it. It reports false when the step cannot go on.
+func (s *Server) chooseCaddyPort(vps bool, typed int, host *store.HostConfig, r *StepResult) bool {
+	switch {
+	case typed != 0:
+		host.Caddy.HTTPSPort = typed
+	case vps:
+		host.Caddy.HTTPSPort = 443
+		if s.caddyRunning() {
+			break
+		}
+		switch probePort(443) {
+		case portIsBusy:
+			r.add("caddy_port", "Port for Caddy", levelFail, "Another program on this server already uses port 443 (often a web server such as nginx or Apache). Stop it or remove it, then try again.")
+			return false
+		case portIsDenied:
+			// Only Caddy needs 443, and the setcap command allows Caddy alone, so this
+			// program's own test cannot pass; Caddy's start shows whether it worked.
+			r.add("caddy_port_admin", "Port 443 allowed", levelWarn, vpsPortAdvice)
+		}
+	case !s.caddyRunning() && !portFree(host.Caddy.HTTPSPort):
+		p, err := store.FreeCaddyPort()
+		if err != nil {
+			r.addErr("caddy_port", "Port for Caddy", err)
+			return false
+		}
+		host.Caddy.HTTPSPort = p
+	}
 	return true
+}
+
+// autostartNowAdvice: turning autostart on starts no second copy now, so the copy running
+// this page is still the one that runs the servers until the next login.
+const autostartNowAdvice = "The background copy starts the next time you log in or restart this computer. Until then the server runs in this window: " +
+	"closing it (or ending your SSH session) takes the server offline. To switch now, close this window, then start the background copy " +
+	"with: ikemen-host run --background (or log out and back in)."
+
+// Optional supervisor calls (the real supervisor has them).
+type machineReloader interface{ ReloadMachine() error }
+
+type serverUpdater interface {
+	StartUpdated(ctx context.Context, id string) (bool, error)
+}
+
+// noDuckDNSCaddyAdvice says what to do when the alternate port is chosen with a Caddy that
+// has no DuckDNS add-on.
+const noDuckDNSCaddyAdvice = "The alternate port needs Caddy with the DuckDNS add-on, and the Caddy on this computer does not have it. " +
+	"Download the caddy-duckdns file for your system from the IKEMEN release page, then run: ikemen-host programs use caddy <that file>. " +
+	"Or untick the alternate port and use a rented server (VPS) instead."
+
+// caddyHasDuckDNS reports whether the Caddy at exe has the DuckDNS add-on (tests replace it).
+var caddyHasDuckDNS = func(exe string) (bool, error) {
+	return programs.CaddyHasModule(exe, programs.DuckDNSModule)
+}
+
+// applyHostChange makes the running supervisor use host.json as just saved: the relay and the
+// DuckDNS updates are started, moved or stopped, and Caddy is regenerated (it restarts only
+// when its file changed). Without a running supervisor, nothing runs yet to change.
+func (s *Server) applyHostChange(r *StepResult) {
+	if !s.cfg.Live || s.cfg.Sup == nil {
+		return
+	}
+	if m, ok := s.cfg.Sup.(machineReloader); ok {
+		if err := m.ReloadMachine(); err != nil {
+			r.add("reload", "Relay and DuckDNS updated", levelWarn, s.redact(err.Error()))
+		}
+	}
+	if err := s.cfg.Sup.ReloadCaddy(); err != nil {
+		r.add("caddy_reload", "Caddy uses the new settings", levelWarn, s.redact(err.Error()))
+	}
 }
 
 func (s *Server) caddyRunning() bool {
@@ -615,6 +715,7 @@ func (s *Server) setAutostart(enable bool, r *StepResult) {
 		r.add("autostart", "Start with this computer", levelFail, "the autostart entry was not found afterwards")
 	case enable:
 		r.add("autostart", "Start with this computer", levelOK, "on ("+mech+"). The server is online only while this computer is on and awake.")
+		r.add("autostart_now", "Until you log in again", levelWarn, autostartNowAdvice)
 	default:
 		r.add("autostart", "Start with this computer", levelOK, "off")
 	}

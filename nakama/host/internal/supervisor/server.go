@@ -2,6 +2,9 @@ package supervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -53,6 +56,7 @@ type server struct {
 	pgExit   <-chan struct{} // closed when the PostgreSQL server exited
 	nakama   *proc
 	stopping bool
+	inputs   string // startInputs of the running Nakama
 }
 
 func (s *Supervisor) serverFor(id string) *server {
@@ -156,13 +160,16 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 		return err
 	}
 	var settings *hostproto.GameSettings
-	if _, gs, err := s.st.Settings(id); err == nil {
+	raw, gs, err := s.st.Settings(id)
+	if err == nil {
 		settings = &gs
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	} else {
+		raw = nil
 		s.logf(id, "no settings.json: the modules' default ranking and ranked rules apply")
 	}
+	inputs := startInputs(c, raw, host)
 	s.refreshSecrets()
 	s.setError(sv, nil)
 	sv.stopping = false
@@ -235,6 +242,7 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 	if err := nakamarun.WaitHealthy(ctx, api, healthTimeout, p.done); err != nil {
 		return err
 	}
+	sv.inputs = inputs
 	s.setState(sv, Nakama, Running)
 	go s.watch(sv, Nakama, p.done)
 	s.logf(id, "running: Nakama on 127.0.0.1:%d, PostgreSQL on 127.0.0.1:%d", api, pgPort)
@@ -483,6 +491,59 @@ func (s *Supervisor) stopPostgres(sv *server) error {
 		return fmt.Errorf("PostgreSQL did not stop: %w", err)
 	}
 	return errors.New("PostgreSQL did not stop")
+}
+
+// startInputs is a digest of what a server's Nakama is started from: its server.json (except
+// the enabled flag and a pending-settings note, which change nothing in the running server), its
+// settings.json and the machine's relay settings, which Nakama gets in its environment.
+func startInputs(c store.ServerConfig, settings []byte, host store.HostConfig) string {
+	c.Enabled, c.PendingSettings = false, ""
+	b, _ := json.Marshal(c)
+	h := sha256.New()
+	h.Write(b)
+	h.Write([]byte{0})
+	h.Write(settings)
+	fmt.Fprintf(h, "\x00relay %t %d", host.Relay.Enabled, host.Relay.Port)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// currentInputs is startInputs of what the files hold now ("" when they cannot be read).
+func (s *Supervisor) currentInputs(id string) string {
+	c, err := s.st.LoadServer(id)
+	if err != nil {
+		return ""
+	}
+	host, err := s.st.LoadHost()
+	if err != nil {
+		return ""
+	}
+	raw, _, err := s.st.Settings(id)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		raw = nil
+	}
+	return startInputs(c, raw, host)
+}
+
+// StartUpdated starts a server like StartServer, but when the server already runs with older
+// settings than its files now hold (server.json, settings.json, or the relay in host.json, as
+// after the wizard is gone through again), it restarts it so the new settings take effect. It
+// reports whether it restarted the server.
+func (s *Supervisor) StartUpdated(ctx context.Context, id string) (bool, error) {
+	if !hostproto.ValidServerID(id) {
+		return false, fmt.Errorf("supervisor: invalid server id %q", id)
+	}
+	sv := s.serverFor(id)
+	sv.opMu.Lock()
+	stale := sv.nakama != nil && !sv.nakama.exited() && sv.inputs != s.currentInputs(id)
+	sv.opMu.Unlock()
+	if stale {
+		s.logf(id, "its settings changed; restarting it")
+		return true, s.RestartServer(ctx, id)
+	}
+	return false, s.StartServer(ctx, id)
 }
 
 // RestartServer stops and starts a server.

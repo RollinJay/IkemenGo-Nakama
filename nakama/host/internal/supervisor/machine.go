@@ -3,46 +3,155 @@ package supervisor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/caddy"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/ddns"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/programs"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/relay"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
+	udprelay "github.com/ikemen-engine/Ikemen-GO/nakama/udp-relay/relay"
 )
 
 // DuckDNSURLEnv names a fake DuckDNS endpoint for tests. In test mode (IKEMEN_HOST_TEST=1)
 // the DuckDNS updates run only when it is set, so a test never contacts the real DuckDNS.
 const DuckDNSURLEnv = "IKEMEN_HOST_DUCKDNS_URL"
 
-// startRelay runs the UDP relay until ctx ends, restarting it with backoff if it fails.
-func (s *Supervisor) startRelay(ctx context.Context, port int) {
+// machRun is one running machine component (the relay or the DuckDNS updates): cancel ends
+// it, done is closed once it has stopped, and key says which host.json settings it runs with.
+type machRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	key    string
+}
+
+func (m *machRun) stop() {
+	if m != nil {
+		m.cancel()
+		<-m.done
+	}
+}
+
+// ReloadMachine applies host.json's relay and DuckDNS settings while Run is active: the relay
+// is started, moved to its new port or stopped, and the DuckDNS updates are started, restarted
+// with the new names or token, or stopped. Parts whose settings did not change keep running.
+// It does nothing when Run is not active (Run reads host.json when it starts).
+func (s *Supervisor) ReloadMachine() error {
+	s.mu.Lock()
+	ctx, live := s.runCtx, s.running && !s.stopping
+	s.mu.Unlock()
+	if !live || ctx == nil {
+		return nil
+	}
+	host, err := s.st.LoadHost()
+	if err != nil {
+		return err
+	}
+	s.refreshSecrets() // a new DuckDNS token is redacted from now on
+	s.machMu.Lock()
+	defer s.machMu.Unlock()
+	if s.machClosed {
+		return nil
+	}
+	s.applyRelay(ctx, host)
+	s.applyDDNS(ctx, host)
+	return nil
+}
+
+// applyRelay makes the running relay match host (machMu held).
+func (s *Supervisor) applyRelay(parent context.Context, host store.HostConfig) {
+	key := ""
+	if host.Relay.Enabled {
+		key = strconv.Itoa(host.Relay.Port)
+	}
+	if s.relayRun != nil && s.relayRun.key == key {
+		return
+	}
+	if s.relayRun != nil {
+		s.relayRun.stop()
+		s.relayRun = nil
+		s.setMachine(Relay, Stopped, "")
+	}
+	if key == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	run := &machRun{cancel: cancel, done: make(chan struct{}), key: key}
+	s.relayRun = run
+	s.startRelay(ctx, host.Relay.Port, run.done)
+}
+
+// applyDDNS makes the running DuckDNS updates match host (machMu held).
+func (s *Supervisor) applyDDNS(parent context.Context, host store.HostConfig) {
+	key := ""
+	if len(host.DuckDNS.Names) > 0 {
+		token, _ := s.st.DuckDNSToken()
+		sum := sha256.Sum256([]byte(token))
+		key = strings.Join(host.DuckDNS.Names, ",") + "|" + hex.EncodeToString(sum[:]) + "|" + os.Getenv(DuckDNSURLEnv)
+	}
+	if s.ddnsRun != nil && s.ddnsRun.key == key {
+		return
+	}
+	if s.ddnsRun != nil {
+		s.ddnsRun.stop()
+		s.ddnsRun = nil
+		s.setMachine(DDNS, Stopped, "")
+	}
+	if key == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	run := &machRun{cancel: cancel, done: make(chan struct{}), key: key}
+	s.ddnsRun = run
+	s.startDDNS(ctx, host, run.done)
+}
+
+// stopMachineParts stops the relay and the DuckDNS updates for good (the end of Run).
+func (s *Supervisor) stopMachineParts() {
+	s.machMu.Lock()
+	defer s.machMu.Unlock()
+	s.machClosed = true
+	s.relayRun.stop()
+	s.ddnsRun.stop()
+	s.relayRun, s.ddnsRun = nil, nil
+}
+
+// startRelay runs the UDP relay until ctx ends, restarting it with backoff if it fails. done
+// is closed when it has stopped (or did not start).
+func (s *Supervisor) startRelay(ctx context.Context, port int, done chan struct{}) {
 	if err := store.CheckPort(port); err != nil {
 		s.setMachine(Relay, Failed, err.Error())
 		s.logf("", "relay: %v", err)
+		close(done)
 		return
 	}
 	secret, err := s.st.RelaySecret()
 	if err != nil {
 		s.setMachine(Relay, Failed, err.Error())
 		s.logf("", "relay: %v", err)
+		close(done)
 		return
 	}
 	k := s.sinkFor("", Relay)
 	s.hostWG.Add(1)
 	go func() {
 		defer s.hostWG.Done()
+		defer close(done)
 		backoff := minBackoff
 		for ctx.Err() == nil {
 			s.setMachine(Relay, Starting, "")
-			r, err := relay.Start(port, secret)
+			r, err := relayStart(port, secret)
 			if err != nil {
 				s.setMachine(Relay, Failed, err.Error())
 				fmt.Fprintf(k, "udp relay: %v (again in %s)\n", err, backoff)
@@ -84,27 +193,51 @@ func (s *Supervisor) startRelay(ctx context.Context, port int) {
 	}()
 }
 
-// startDDNS runs the DuckDNS updates for the names in host.json when a token is stored.
-func (s *Supervisor) startDDNS(ctx context.Context, host store.HostConfig) {
+// relayConn is a running UDP relay.
+type relayConn interface {
+	Stats() udprelay.Stats
+	Done() <-chan struct{}
+	Close() error
+}
+
+// relayStart starts the UDP relay on port (tests replace it, so they bind nothing).
+var relayStart = func(port int, secret string) (relayConn, error) {
+	r, err := relay.Start(port, secret)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// ddnsClient is the DuckDNS updates' HTTP client (nil: ddns's own); tests replace it.
+var ddnsClient *http.Client
+
+// startDDNS runs the DuckDNS updates for the names in host.json when a token is stored. done
+// is closed when they have stopped (or did not start).
+func (s *Supervisor) startDDNS(ctx context.Context, host store.HostConfig, done chan struct{}) {
 	if len(host.DuckDNS.Names) == 0 {
+		close(done)
 		return
 	}
 	token, err := s.st.DuckDNSToken()
 	if err != nil {
 		s.logf("", "duckdns: no token stored, so the names are not updated")
+		close(done)
 		return
 	}
-	u := &ddns.Updater{Names: host.DuckDNS.Names, Token: token, Log: s.sinkFor("", DDNS)}
+	u := &ddns.Updater{Names: host.DuckDNS.Names, Token: token, Log: s.sinkFor("", DDNS), Client: ddnsClient}
 	if store.TestMode() {
 		u.URL = os.Getenv(DuckDNSURLEnv)
 		if u.URL == "" {
 			s.logf("", "duckdns: not contacted in test mode (set %s to a fake endpoint)", DuckDNSURLEnv)
+			close(done)
 			return
 		}
 	}
 	s.hostWG.Add(1)
 	go func() {
 		defer s.hostWG.Done()
+		defer close(done)
 		s.setMachine(DDNS, Running, "")
 		err := u.Run(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -114,6 +247,15 @@ func (s *Supervisor) startDDNS(ctx context.Context, host store.HostConfig) {
 		}
 		s.setMachine(DDNS, Stopped, "")
 	}()
+}
+
+// NoDuckDNSCaddy says why the alternate-port path cannot run with the installed Caddy.
+const NoDuckDNSCaddy = "the alternate port needs Caddy with the DuckDNS add-on, and the installed Caddy does not have it. " +
+	"Install that Caddy build with: ikemen-host programs use caddy <path to it>, or turn the alternate port off on the Public name page"
+
+// caddyHasDuckDNS reports whether the Caddy at exe has the DuckDNS module (tests replace it).
+var caddyHasDuckDNS = func(exe string) (bool, error) {
+	return programs.CaddyHasModule(exe, programs.DuckDNSModule)
 }
 
 // caddyState is the running Caddy and the Caddyfile it was started with.
@@ -177,6 +319,15 @@ func (s *Supervisor) ReloadCaddy() error {
 	}
 	if cs := s.caddyRun; cs != nil && cs.p != nil && !cs.p.exited() && bytes.Equal(cs.file, file) {
 		return nil
+	}
+	if o.ACME == caddy.ACMEDNSDuckDNS && !o.TestMode {
+		// Stock Caddy refuses a Caddyfile with `dns duckdns`, and with it every site on this
+		// machine: say so instead of starting a Caddy that cannot load its file.
+		if ok, err := caddyHasDuckDNS(host.Programs["caddy"].Path); err != nil || !ok {
+			err := errors.New(NoDuckDNSCaddy)
+			s.setMachine(Caddy, Failed, err.Error())
+			return err
+		}
 	}
 	for _, sub := range []string{"", "data", "xdg-data", "xdg-config", "xdg-cache"} {
 		dir := s.st.Path("caddy", sub)

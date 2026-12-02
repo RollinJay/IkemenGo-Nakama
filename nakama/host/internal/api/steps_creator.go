@@ -511,9 +511,24 @@ func (s *Server) startAndCheck(ctx context.Context, id string, r *StepResult) {
 	}
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err := s.cfg.Sup.StartServer(sctx, id); err != nil {
+	// Going through the wizard again (a new build, ranking rules, public name...) saves new
+	// settings while the server may still run with the old ones: it is then restarted, and
+	// Caddy is regenerated for a new public name or port.
+	restarted, err := false, error(nil)
+	if u, ok := s.cfg.Sup.(serverUpdater); ok {
+		restarted, err = u.StartUpdated(sctx, id)
+	} else {
+		err = s.cfg.Sup.StartServer(sctx, id)
+	}
+	if err != nil {
 		r.addErr("start", "Server started", err)
 		return
+	}
+	if restarted {
+		r.add("restart", "Server restarted with the new settings", levelOK, "")
+	}
+	if err := s.cfg.Sup.ReloadCaddy(); err != nil {
+		r.add("caddy_reload", "Caddy uses the new settings", levelWarn, s.redact(err.Error()))
 	}
 	if cfg, err := s.st.LoadServer(id); err == nil && !cfg.Enabled {
 		cfg.Enabled = true
