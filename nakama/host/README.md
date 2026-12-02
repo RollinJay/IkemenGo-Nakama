@@ -22,6 +22,7 @@ It is one pure-Go program (no cgo, no GUI toolkit) for Windows, macOS and Linux 
 | `internal/relay`, `internal/ddns`, `internal/wakelock` | the UDP relay, the DuckDNS updater, keeping the computer awake |
 | `internal/autostart`, `internal/firewall`, `internal/netcheck` | start with the computer, firewall advice, LAN and WAN checks, port mapping |
 | `internal/creator`, `internal/regional`, `internal/probe`, `internal/publicinfo`, `internal/gamefolder` | invites, approvals and publishing; joining from an invite and following the creator; checks of remote servers; the signed info file and modules bundle; the game folder's profile, menu items, engine files and zips |
+| `internal/inbox` | the host code join service: three routes under `/.well-known/ikemen/join/v1/` on 127.0.0.1 (`inbox_port`), behind Caddy; rate limits; a supervisor job (below) |
 | `tools/signsums`, `tools/modulesbundle`, `tools/osreaders` | release and CI helpers (below) |
 
 Shared with the engine: `nakama/hostproto` (keys, signed envelopes, codes, the list trust rules; standard library only, so it builds for Android and iOS too), `nakama/rankcheck` (ranking describe and check) and `nakama/modules` (the server modules, embedded as `ikemenmodules.FS`).
@@ -59,6 +60,24 @@ for t in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin
 done
 ```
 
+## Host codes
+
+A host code (`HOST-XXXX-XXXX-XXXX`, 60 random bits, `hostproto.NewHostCode` / `NormalizeHostCode`) lets a host join with the game folder and the code instead of an invite code and the creator's fingerprint. The creator side:
+
+- `creator/host-codes.json` and `creator/host-requests.json` in the data folder (private files); `internal/creator/hostcodes.go`.
+- The join service (`internal/inbox`) listens on `127.0.0.1:<inbox_port>` only. `inbox_port` is in `host.json`: 7381 by default, 17381 in test mode; it must be 1024 or above and is never a production port or another port of `host.json`. It is the supervisor job "inbox", added by `api.EnsureJobs` next to the publisher whenever a creator or list-only creator server exists, so it runs while `ikemen-host run` runs.
+- Routes: `GET /.well-known/ikemen/join/v1/invite` and `POST …/request` (the code only in the `Ikemen-Host-Code` header), `GET …/status/<request id>`; everything else is 404. The creator's own Caddy site gets `handle /.well-known/ikemen/join/* { reverse_proxy 127.0.0.1:<inbox_port> }` before the list's `handle_path`; a list-only creator adds the same block by hand (`creator.JoinCaddySnippet`, shown on the page).
+- The page: **Regional hosts** → **Host codes** and **Requests** (`web/js/hostcodes.js`), with the `requests` event and `state.creator.host_requests_pending` for the counts.
+- Commands:
+
+```
+ikemen-host hostcode new [--server id] [--note n] [--uses 10] [--days 30] [--region id[:label]]...
+ikemen-host hostcode list | cancel <id>
+ikemen-host requests list | check <id> | accept <id> [--allow-name] | decline <id> [--reason r]
+```
+
+`hostcode new` prints the code alone on standard output, and the message to send and the details on standard error. `requests check` exits with 1 when the host can't be added. Logs name a code by its id (`hc_…`), never the code.
+
 ## Tests
 
 ```bash
@@ -77,10 +96,10 @@ Every test is offline by default: fake routers, fake HTTPS servers with a test C
 - Caddy uses its internal CA (`tls internal`) instead of Let's Encrypt; remote checks accept loopback addresses, and the program's safe client maps `*.ikemen.test` names and trusts test CAs through `IKEMEN_HOST_TEST_RESOLVE` and `IKEMEN_HOST_TEST_CA` (below);
 - the router is never asked (only loopback fake routers), the wake lock only records its calls, autostart writes only into `IKEMEN_HOST_AUTOSTART_DIR`, the firewall and Smart App Control are not read, and DuckDNS is called only at `IKEMEN_HOST_DUCKDNS_URL`.
 
-| Instance | Nakama api / console / grpc / console grpc | PostgreSQL | Caddy https / http | Relay (UDP) | Page |
-|---|---|---|---|---|---|
-| "creator" | 17350 / 17351 / 17349 / 17348 | 54399 | 18443 / 18080 | 17363 | 17380 |
-| "volunteer" | 17450 / 17451 / 17449 / 17448 | 54398 | 18444 / 18081 | 17463 | 17480 |
+| Instance | Nakama api / console / grpc / console grpc | PostgreSQL | Caddy https / http | Relay (UDP) | Page | Host codes (join service) |
+|---|---|---|---|---|---|---|
+| "creator" | 17350 / 17351 / 17349 / 17348 | 54399 | 18443 / 18080 | 17363 | 17380 | 17381 |
+| "volunteer" | 17450 / 17451 / 17449 / 17448 | 54398 | 18444 / 18081 | 17463 | 17480 | — |
 
 Host names in tests are `creator.ikemen.test` and `volunteer.ikemen.test`. Always pass `--data <scratch folder>` when you run the program by hand, and never point a test at a real server, router, DNS name or ACME service.
 
