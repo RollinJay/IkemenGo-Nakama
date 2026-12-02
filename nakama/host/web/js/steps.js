@@ -55,7 +55,7 @@ export function vpsHelp() {
     h('ol', null,
       h('li', null, 'Rent a small 64-bit Linux server (1 GB of memory or more).'),
       h('li', null, 'Log in with SSH and create a normal user: ', code('adduser ikemen'), ', then ', code('loginctl enable-linger ikemen'), '.'),
-      h('li', null, 'Copy IKEMEN Server Host there and run ', code('ikemen-host run --no-browser'), ' as that user.'),
+      h('li', null, 'Copy IKEMEN Server Host there and run ', code('ikemen-host run --background --no-browser'), ' as that user. It keeps running after you log out of SSH.'),
       h('li', null, 'On your own computer run ', code('ssh -L 7380:127.0.0.1:7380 ikemen@<your server>'), ', then ', code('ssh ikemen@<your server> ikemen-host open --print'), ' and open the address it prints.'),
       h('li', null, 'Choose "A rented server (VPS)" at the public-name step.')));
 }
@@ -361,7 +361,7 @@ export function publicStep(ctx) {
   const upd = () => { preview.textContent = 'Players will connect to: ' + (useSub.get() ? sid + '.' : '') + (name.get() || 'name') + '.duckdns.org' + (alt.get() ? ':' + (ext.get() || 8443) : ''); };
   const alt = checkbox({ label: 'My internet provider blocks incoming port 443', checked: !!a.alt_port, onchange: (v) => { altBox.hidden = !v; upd(); } });
   const ext = numberInput({ label: 'Outside port', value: a.alt_port && a.port ? a.port : 8443, min: 1024, max: 65535, whole: true, onchange: upd });
-  const altBox = h('div', { hidden: !a.alt_port }, ext.el, small('The certificate then comes through DuckDNS instead of port 443, using a Caddy build with the DuckDNS add-on. Players\' games get the port from your server list, so they need nothing extra.'));
+  const altBox = h('div', { hidden: !a.alt_port }, ext.el, small('The certificate then comes through DuckDNS instead of port 443. That needs Caddy with the DuckDNS add-on, which this app does not download: get the caddy-duckdns file for your system from the IKEMEN release page and run ', code('ikemen-host programs use caddy <that file>'), ' first. Players\' games get the port from your server list, so they need nothing extra.'));
   name.input.addEventListener('input', upd);
   useSub.input.addEventListener('change', upd);
   upd();

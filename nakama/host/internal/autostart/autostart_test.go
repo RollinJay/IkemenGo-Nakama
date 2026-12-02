@@ -645,3 +645,38 @@ func TestRunKeyReal(t *testing.T) {
 		t.Fatal("still there")
 	}
 }
+
+// Changing autostart from the page served by the LaunchAgent itself must not `launchctl
+// bootout` that job: it would stop this very process and its servers. Only the plist changes.
+func TestMacFromOwnJob(t *testing.T) {
+	rec := &recorder{}
+	e := testEnv(t, "darwin", rec)
+	e.xpcService = "org.ikemen.host"
+	exe, args := unixArgs(macRoot)
+	plist := filepath.Join(e.home, "Library", "LaunchAgents", "org.ikemen.host.plist")
+	for i := 0; i < 2; i++ { // turning it on again while on, too
+		if err := e.enable(context.Background(), exe, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("calls = %q", rec.calls)
+	}
+	if on, _, _ := e.status(context.Background()); !on {
+		t.Fatal("status")
+	}
+	if err := e.disable(context.Background()); err != nil || exists(plist) {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("calls = %q", rec.calls)
+	}
+	// Another launchd job's name (a Terminal window, say) changes nothing.
+	e.xpcService = "application.com.apple.Terminal.1234"
+	if err := e.enable(context.Background(), exe, args); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 2 {
+		t.Fatalf("calls = %q", rec.calls)
+	}
+}

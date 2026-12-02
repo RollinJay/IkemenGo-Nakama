@@ -48,15 +48,25 @@ func (e env) plistPath() string {
 
 func (e env) launchdTarget() string { return "gui/" + e.uid + "/" + e.names.label }
 
+// inOwnJob reports whether this process is the LaunchAgent itself (launchd sets
+// XPC_SERVICE_NAME to the job's label). Then `launchctl bootout` of the label would stop this
+// very process, and with it the servers and the request that asked for the change.
+func (e env) inOwnJob() bool { return e.xpcService != "" && e.xpcService == e.names.label }
+
 func (e env) enableMac(ctx context.Context, exe string, args []string) error {
 	path := e.plistPath()
-	err := writeFile(path, []byte(launchAgentPlist(e.names.label, exe, args)))
-	if err != nil {
+	if err := writeFile(path, []byte(launchAgentPlist(e.names.label, exe, args))); err != nil {
 		return err
 	}
 	if e.dir != "" {
 		return nil
 	}
+	if e.inOwnJob() {
+		// This process is the loaded job: it keeps running, and launchd reads the new plist at
+		// the next login.
+		return nil
+	}
+	var err error
 	// An older version of the job may be loaded; bootstrap refuses a loaded label.
 	_, _ = e.run(ctx, "launchctl", "bootout", e.launchdTarget())
 	// launchd may still be tearing that job down, and bootstrap then fails ("5: Input/output
@@ -79,7 +89,9 @@ func (e env) enableMac(ctx context.Context, exe string, args []string) error {
 
 func (e env) disableMac(ctx context.Context) error {
 	path := e.plistPath()
-	if e.dir == "" && exists(path) {
+	// Run as the job itself, only the plist goes: the running server keeps going until it is
+	// quit, and launchd does not start it at the next login.
+	if e.dir == "" && exists(path) && !e.inOwnJob() {
 		// Not loaded is fine; the plist is removed either way.
 		_, _ = e.run(ctx, "launchctl", "bootout", e.launchdTarget())
 	}

@@ -129,7 +129,7 @@ When it starts, IKEMEN Server Host opens a page in your browser at `http://127.0
 1. Unzip the file into a folder of its own. Keep the DLL files next to `ikemen-host.exe`: PostgreSQL needs them on PCs without the Microsoft Visual C++ runtime.
 2. Double-click `ikemen-host.exe`.
 3. **"Windows protected your PC"** (SmartScreen): click **More info**, then **Run anyway**. Windows asks this once per downloaded version.
-4. A console window opens and says "Keep this window open while your server runs, or turn on Start with Windows." Leave it open, or turn on **Start with this computer** later ([section 5](#5-keep-the-server-online)); then the background copy, `ikemen-host-bg.exe`, runs with no window.
+4. A console window opens and says to keep it open while your server runs: closing it stops the server. With **Start with this computer** on ([section 5](#5-keep-the-server-online)), the background copy, `ikemen-host-bg.exe`, runs the server with no window from your next logon; until then, keep this window open.
 
 **Smart App Control.** On a Windows 11 PC where Smart App Control is on, Windows blocks unsigned programs with no way to allow them, and that includes Nakama and PostgreSQL. The first page of the wizard reads its state and says so. Smart App Control can be turned off in Windows Security → App & browser control → Smart App Control; read Windows' note there first, since on some Windows versions it cannot simply be turned back on. A VPS is the other way.
 
@@ -184,10 +184,10 @@ adduser ikemen && loginctl enable-linger ikemen
 
 File managers such as Files (Nautilus) do not start programs on a double-click. `./ikemen-host install-desktop` installs the bundled `ikemen-host.desktop` so the program appears in your app menu (it opens in a terminal window).
 
-**On a computer without a screen** (a VPS or a home server you reach by SSH), start it without a browser and open the page through an SSH tunnel from your own computer:
+**On a computer without a screen** (a VPS or a home server you reach by SSH), start it in the background, so it keeps running when you end the SSH session, and open the page through an SSH tunnel from your own computer:
 
 ```bash
-ikemen-host run --no-browser
+ikemen-host run --background --no-browser
 ```
 
 ```bash
@@ -316,7 +316,7 @@ This one has to be run again after every Caddy update (the dashboard shows the c
 Some internet providers block incoming port 443 at home. Let's Encrypt then cannot reach your computer, and neither can players. With a DuckDNS name, choose **My internet provider blocks incoming port 443** on the Public name page:
 
 - forward the outside port **8443** (or another between 1024 and 65535 that you choose) instead of 443, to the same inside port as before (Caddy's, 8443 unless the Ports page names another);
-- the certificate then comes through DuckDNS (a DNS check), with the fork's build of Caddy that has the DuckDNS plugin;
+- the certificate then comes through DuckDNS (a DNS check). That needs Caddy with the DuckDNS add-on, which IKEMEN Server Host does not download: get the `caddy-duckdns-…` file for your system from the IKEMEN release page and run `ikemen-host programs use caddy <that file>` first. The Public name page refuses the alternate port until the installed Caddy has the add-on;
 - the game's server profile carries the port, so players need nothing extra; regional hosts' approval checks mark the port as unusual, which is expected.
 
 With your own domain and a provider that blocks 443, use a VPS.
@@ -348,6 +348,8 @@ Many home routers cannot reach their own public address from inside the home ("h
 - **Windows**: a Task Scheduler task at your logon (or, on PCs that forbid it, a "Run" entry), with the no-window `ikemen-host-bg.exe`. It starts when you log in, not at boot; for a boot start, set Windows to log you in automatically.
 - **macOS**: a LaunchAgent at your login.
 - **Linux**: a systemd user service. It runs without a login once lingering is on (`loginctl enable-linger $USER`, which the app tries and shows); without systemd, an autostart entry that needs a desktop login.
+
+Turning it on starts nothing new right away: the copy you are using keeps running the server until you close it, and the background copy takes over at your next login or restart. Closing the window (or ending the SSH session) before then takes the server offline. To switch at once, close it and run `ikemen-host run --background`.
 
 When it starts in the background, open the page with `ikemen-host` (or `ikemen-host open`) from a terminal or by double-clicking the program.
 

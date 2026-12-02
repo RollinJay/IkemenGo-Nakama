@@ -85,18 +85,20 @@ type env struct {
 	reg        regOps // Windows: the HKCU Run key
 	tempDir    string
 	retryWait  time.Duration // macOS: between bootstrap attempts
+	xpcService string        // macOS: XPC_SERVICE_NAME, the launchd job this process runs as
 }
 
 func realEnv() (env, error) {
 	e := env{
-		goos:      runtime.GOOS,
-		names:     defaultNames,
-		dir:       os.Getenv("IKEMEN_HOST_AUTOSTART_DIR"),
-		mechanism: os.Getenv("IKEMEN_HOST_AUTOSTART_MECHANISM"),
-		run:       runCommand,
-		reg:       realRegistry{},
-		tempDir:   os.TempDir(),
-		retryWait: time.Second,
+		goos:       runtime.GOOS,
+		names:      defaultNames,
+		dir:        os.Getenv("IKEMEN_HOST_AUTOSTART_DIR"),
+		mechanism:  os.Getenv("IKEMEN_HOST_AUTOSTART_MECHANISM"),
+		run:        runCommand,
+		reg:        realRegistry{},
+		tempDir:    os.TempDir(),
+		retryWait:  time.Second,
+		xpcService: os.Getenv("XPC_SERVICE_NAME"),
 	}
 	e.hasSystemd = func(ctx context.Context) bool { return systemdAvailable(ctx, e.run) }
 	if u, err := user.Current(); err == nil {

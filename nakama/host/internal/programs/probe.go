@@ -73,3 +73,29 @@ func firstLine(s string) string {
 	}
 	return s
 }
+
+// DuckDNSModule is the Caddy module the alternate-port path (a certificate through DuckDNS)
+// needs. The stock Caddy that ikemen-host downloads does not have it.
+const DuckDNSModule = "dns.providers.duckdns"
+
+// CaddyHasModule runs `caddy list-modules` with the Caddy at exe and reports whether module is
+// in its list.
+func CaddyHasModule(exe, module string) (bool, error) {
+	if exe == "" {
+		return false, errors.New("programs: Caddy is not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "list-modules")
+	hideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("programs: %s list-modules: %w", filepath.Base(exe), err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == module {
+			return true, nil
+		}
+	}
+	return false, nil
+}
