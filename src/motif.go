@@ -700,6 +700,14 @@ type TitleInfoProperties struct {
 	Connecting struct {
 		TextMapProperties
 		Overlay OverlayProperties `ini:"overlay"`
+		// A ranked result that came in after its screen, shown on the
+		// menu with the online items (online.lua): connecting.late.offset
+		// (0,0 = the connecting text's x at 86% of the screen height) and
+		// connecting.late.lines (the most lines; 0 = 3).
+		Late struct {
+			Offset [2]float32 `ini:"offset"`
+			Lines  int32      `ini:"lines"`
+		} `ini:"late"`
 	} `ini:"connecting"`
 	TextInput TextInputProperties `ini:"textinput"`
 	// The question main.lua asks before the main menu quits the game
