@@ -5,6 +5,7 @@
 // {ok, checks, data}. afterNext may return 'stay' to keep the page after the last step.
 import { h, append, replace, clear, fmtBytes, fmtDate, pick, saveBase64, copyText } from './dom.js';
 import { api, q, onEvent } from './api.js';
+import { joinSnippetBox } from './hostcodes.js';
 import {
   notice, section, sub, para, small, code, strong, textInput, numberInput, selectInput, checkbox, choiceCards,
   button, buttons, statusArea, checksList, progressBar, codeBox, copyLine, pre, table, passphrasePair, folderField,
@@ -825,7 +826,7 @@ export function exportStep(ctx) {
     replace(urls, (d.list_urls || []).length ? para('Players\' games download the list from ', code(d.list_urls.join(', ')), '.') : null,
       d.export_dir ? para('The files are in ', code(d.export_dir), '.') : null);
   };
-  const el = h('div', null, para('Press Check to see whether your web server serves your latest list.'), urls, snip,
+  const el = h('div', null, para('Press Check to see whether your web server serves your latest list.'), urls, snip, joinSnippetBox(ctx.app || { state: ctx.state }),
     h('details', { class: 'inline-details' }, h('summary', null, 'No Caddy? Upload the files instead'),
       para('Run ', code('ikemen-host publish --export-dir <folder>'), ' after each change and upload the folder\'s files to any HTTPS web host (for example GitHub Pages). Then go back to the step "Your existing server" and type the uploaded servers.json\'s address in "List address", so your list, your invites and the game\'s server file point there.')));
   return { el, collect: () => ({}), onResult: (r) => show(r.data) };

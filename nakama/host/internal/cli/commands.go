@@ -75,6 +75,14 @@ func cmdStatus(a *app, args []string) int {
 					fmt.Fprintf(a.out, "  Listed since %s\n", v.Mirror.ListedSince.Format("2006-01-02"))
 				case v.Mirror.Paused:
 					fmt.Fprintln(a.out, "  Paused by the creator")
+				case v.Request != nil && v.Request.Status == "declined":
+					reason := v.Request.Reason
+					if reason == "" {
+						reason = "no reason given"
+					}
+					fmt.Fprintf(a.out, "  Declined by the creator: %s\n", reason)
+				case v.Request != nil && v.Request.Status == "expired":
+					fmt.Fprintln(a.out, "  Your request expired; send it again with: ikemen-host request-status "+c.ID+" --send")
 				default:
 					fmt.Fprintln(a.out, "  Waiting for approval")
 				}
