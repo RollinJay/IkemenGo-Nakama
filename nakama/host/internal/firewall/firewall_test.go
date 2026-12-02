@@ -535,3 +535,21 @@ func TestWindowsSlowPowerShellLeavesFallbacksTime(t *testing.T) {
 		t.Fatalf("netsh had no time: %v", ids(r))
 	}
 }
+
+// TestParsePSCLIXML: PowerShell with redirected output can wrap the JSON in its CLIXML stream
+// (seen on a Windows on ARM VM): "#< CLIXML", the JSON, then progress records as XML.
+func TestParsePSCLIXML(t *testing.T) {
+	out := "#< CLIXML\r\n" +
+		`{"profiles":[{"name":"Network","interface":"Ethernet 5","category":"Public"}],"firewall":[{"name":"Domain","enabled":"True"},{"name":"Private","enabled":"True"},{"name":"Public","enabled":"True"}],"rules":[]}` +
+		"\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\" RefId=\"0\"><TN RefId=\"0\"><T>System.Management.Automation.PSCustomObject</T></TN></Obj></Objs>\r\n"
+	r, err := parsePS([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Profiles) != 1 || r.Profiles[0].Category != "Public" || len(r.Firewall) != 3 {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.Contains(psScript, "$ProgressPreference = 'SilentlyContinue'") {
+		t.Error("the script lets PowerShell write progress records")
+	}
+}

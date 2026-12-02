@@ -24,6 +24,7 @@ import (
 // the filter compares them.
 
 const psScript = `$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $progs = @(%s)
 $o = [ordered]@{}
@@ -139,7 +140,9 @@ func (p *NetworkProfile) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// parsePS reads the script's JSON output.
+// parsePS reads the script's JSON output: the first JSON object in it. PowerShell may wrap it
+// in its CLIXML stream ("#< CLIXML", then progress records as XML after the JSON) when output
+// is redirected, so whatever follows the object is ignored.
 func parsePS(out []byte) (psResult, error) {
 	var r psResult
 	out = bytes.TrimPrefix(bytes.TrimSpace(out), []byte("\xef\xbb\xbf"))
@@ -147,7 +150,7 @@ func parsePS(out []byte) (psResult, error) {
 	if i < 0 {
 		return r, fmt.Errorf("no JSON in PowerShell's output")
 	}
-	err := json.Unmarshal(out[i:], &r)
+	err := json.NewDecoder(bytes.NewReader(out[i:])).Decode(&r)
 	return r, err
 }
 
