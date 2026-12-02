@@ -286,7 +286,8 @@ func MirrorOnce(ctx context.Context, st *store.Store, serverID string, sv Restar
 		}
 		res.AutoApplied = true
 		Log("server %s: settings from %s applied (%s)", serverID, cfg.Creator.CreatorName, strings.Join(res.Changed, ", "))
-		if sv != nil {
+		// A server the volunteer stopped stays stopped: the new settings apply at its next start.
+		if sv != nil && cfg.Enabled {
 			if err := sv.RestartServer(ctx, serverID); err != nil {
 				return res, fmt.Errorf("regional: restart after the settings change: %w", err)
 			}
@@ -370,24 +371,42 @@ func ReviewPending(ctx context.Context, st *store.Store, serverID string) (Pendi
 		return PendingInfo{}, err
 	}
 	info := PendingInfo{Digest: cfg.PendingSettings, Changed: changed, Settings: gs, Official: true}
-	if old.Modules.Digest != gs.Modules.Digest {
-		dir, cleanup, err := fetchAndExtract(ctx, st, gs.Modules)
+	if modulesChanged(old.Modules, gs.Modules) {
+		info.OfficialTag, info.Official, info.Review, err = checkModules(ctx, st, gs.Modules)
 		if err != nil {
 			return info, err
-		}
-		defer cleanup()
-		info.OfficialTag, info.Official = forkrel.Official(ctx, ForkClient, gs.Modules.Digest, embeddedDigest(),
-			gs.Modules.Release, forkrel.TagFromURL(gs.Modules.URL))
-		if !info.Official {
-			rev, err := ScanModules(dir, EmbeddedModules)
-			if err != nil {
-				return info, err
-			}
-			info.Review = &rev
 		}
 	}
 	return info, nil
 }
+
+// modulesChanged tells whether the pending settings bring another modules bundle.
+func modulesChanged(a, b hostproto.ModulesRef) bool {
+	return a.Digest != b.Digest || a.SHA256 != b.SHA256
+}
+
+// checkModules downloads and verifies a modules bundle and tells whether it is an official
+// fork release; when it is not, it returns the custom-modules review.
+func checkModules(ctx context.Context, st *store.Store, m hostproto.ModulesRef) (tag string, official bool, review *ModulesReview, err error) {
+	dir, cleanup, err := fetchAndExtract(ctx, st, m)
+	if err != nil {
+		return "", false, nil, err
+	}
+	defer cleanup()
+	tag, official = forkrel.Official(ctx, ForkClient, m.Digest, embeddedDigest(), m.Release, forkrel.TagFromURL(m.URL))
+	if official {
+		return tag, true, nil, nil
+	}
+	rev, err := ScanModules(dir, EmbeddedModules)
+	if err != nil {
+		return "", false, nil, err
+	}
+	return "", false, &rev, nil
+}
+
+// ErrPendingChanged means the update waiting for the volunteer's OK is not the one they
+// looked at (the creator published again meanwhile, or nothing waits any more).
+var ErrPendingChanged = errors.New("regional: the creator's update changed since you looked at it; look at it again before you apply it")
 
 func loadPending(st *store.Store, id string) (store.ServerConfig, []byte, hostproto.GameSettings, error) {
 	cfg, err := st.LoadServer(id)
@@ -434,11 +453,21 @@ func fetchAndExtract(ctx context.Context, st *store.Store, m hostproto.ModulesRe
 // ApplyPending applies the settings waiting for the volunteer's OK (§2.4.3): a new modules
 // bundle is downloaded and verified (sha256 and digest) and becomes the server's modules
 // source; a new Nakama version must be installed first; then the settings are saved verbatim
-// and the server restarted.
-func ApplyPending(ctx context.Context, st *store.Store, serverID string, sv Restarter) error {
+// and the server restarted (only when it is enabled: a stopped server stays stopped).
+//
+// digest is the pending digest the volunteer reviewed (PendingInfo.Digest): anything else
+// waiting is refused with ErrPendingChanged. Modules that are not an official fork release
+// need acceptCustomModules (ErrCustomModules otherwise), checked again here.
+func ApplyPending(ctx context.Context, st *store.Store, serverID, digest string, acceptCustomModules bool, sv Restarter) error {
 	cfg, newRaw, gs, err := loadPending(st, serverID)
+	if errors.Is(err, fs.ErrNotExist) && digest != "" {
+		return ErrPendingChanged
+	}
 	if err != nil {
 		return err
+	}
+	if digest == "" || digest != cfg.PendingSettings {
+		return ErrPendingChanged
 	}
 	_, old, err := st.Settings(serverID)
 	if err != nil {
@@ -453,12 +482,14 @@ func ApplyPending(ctx context.Context, st *store.Store, serverID string, sv Rest
 			return fmt.Errorf("regional: install Nakama %s first (this computer has %s)", gs.NakamaVersion, v)
 		}
 	}
-	if gs.Modules.Digest != old.Modules.Digest || gs.Modules.SHA256 != old.Modules.SHA256 {
-		_, cleanup, err := fetchAndExtract(ctx, st, gs.Modules)
+	if modulesChanged(old.Modules, gs.Modules) {
+		_, official, _, err := checkModules(ctx, st, gs.Modules)
 		if err != nil {
 			return err
 		}
-		cleanup()
+		if !official && !acceptCustomModules {
+			return ErrCustomModules
+		}
 		cfg.ModulesSource = "bundle:" + gs.Modules.SHA256
 	}
 	if err := st.SaveSettings(serverID, newRaw); err != nil {
@@ -469,7 +500,7 @@ func ApplyPending(ctx context.Context, st *store.Store, serverID string, sv Rest
 		return err
 	}
 	_ = os.Remove(pendingPath(st, serverID))
-	if sv != nil {
+	if sv != nil && cfg.Enabled {
 		return sv.RestartServer(ctx, serverID)
 	}
 	return nil

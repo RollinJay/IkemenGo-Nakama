@@ -392,7 +392,7 @@ You received an invite code from a game's creator. You need the same as a creato
 
 Afterwards:
 
-- Your server follows the creator's ranking, rules, build and title by itself. A new modules bundle, a new Nakama version or a new game id waits for you: the Dashboard says **Update from <creator>** with **Review it**, which opens **Updates** on your server's page, with the same review as above and **Apply the update** (`ikemen-host apply-pending <server-id> [--review]` on the command line).
+- Your server follows the creator's ranking, rules, build and title by itself. A new modules bundle, a new Nakama version or a new game id waits for you: the Dashboard says **Update from <creator>** with **Review it**, which opens **Updates** on your server's page, with the same review as above and **Apply the update** (`ikemen-host apply-pending <server-id> [--review]` on the command line; custom server code also needs `--accept-custom-modules` after you read its review). Only the update you looked at is applied: if the creator changes it meanwhile, you're asked to look again. A server you stopped stays stopped; the new settings are used when you start it.
 - Your server mirrors the creator's list, so players still get it when the creator's server is down.
 - Your server's accounts and ladder are its own: players who move between servers start over on each.
 - To stop hosting, tell the creator so they remove you, then stop the server. If you stop without telling them, the game skips your server once it stops answering.
@@ -624,7 +624,8 @@ ikemen-host hosts list | pause|resume|remove <server-id>
 ikemen-host publish [--export-dir dir]
 
 ikemen-host reply <server-id> [--consent]          a regional host: print the reply code (again)
-ikemen-host apply-pending <server-id> [--review]   a regional host: apply the creator's update that waits for your OK
+ikemen-host apply-pending <server-id> [--review] [--accept-custom-modules]
+                                                   a regional host: apply the creator's update that waits for your OK
 ikemen-host replace-creator <server-id> <code|@file> --fingerprint <all 16 characters> [--confirm REPLACE]
 
 ikemen-host game inspect|write-profile|write-local-profile|add-menu-items|install-engine|zip --dir <game folder> [...]

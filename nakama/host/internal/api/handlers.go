@@ -512,7 +512,8 @@ func (s *Server) rankingSave(r *http.Request) (any, error) {
 			out["seq"] = l.Seq
 		}
 	}
-	if s.cfg.Live {
+	// A server its owner stopped stays stopped: the new settings apply at its next start.
+	if s.cfg.Live && cfg.Enabled {
 		if err := s.cfg.Sup.RestartServer(ctx, cfg.ID); err != nil {
 			out["restart_error"] = s.redact(err.Error())
 		} else {
@@ -741,11 +742,15 @@ func (s *Server) postHostSettings(r *http.Request) (any, error) {
 	return map[string]any{"ok": true, "host": host}, nil
 }
 
-// applyPending is POST /api/settings/apply-pending {server}: the volunteer's OK for an update
-// from the creator that changes modules, the Nakama version or the game (spec §2.4.3).
+// applyPending is POST /api/settings/apply-pending {server, digest, accept_custom_modules}:
+// the volunteer's OK for an update from the creator that changes modules, the Nakama version
+// or the game (spec §2.4.3). digest is the one GET /api/settings/pending showed: a different
+// update waiting is refused, so only what the volunteer reviewed is applied.
 func (s *Server) applyPending(r *http.Request) (any, error) {
 	var in struct {
-		Server string `json:"server"`
+		Server              string `json:"server"`
+		Digest              string `json:"digest"`
+		AcceptCustomModules bool   `json:"accept_custom_modules"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -753,14 +758,27 @@ func (s *Server) applyPending(r *http.Request) (any, error) {
 	if _, err := s.serverConfig(in.Server); err != nil {
 		return nil, err
 	}
+	if in.Digest == "" {
+		return nil, badRequest("look at the update first: the digest of the update you reviewed is missing")
+	}
 	ctx, cancel := ctxFor(r, 10*time.Minute)
 	defer cancel()
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	if err := regional.ApplyPending(ctx, s.st, in.Server, s.restarter()); err != nil {
+	err := regional.ApplyPending(ctx, s.st, in.Server, in.Digest, in.AcceptCustomModules, s.restarter())
+	switch {
+	case errors.Is(err, regional.ErrPendingChanged):
+		return nil, errf(http.StatusConflict, "pending_changed", "The creator's update changed since you looked at it. Look at it again before you apply it.")
+	case errors.Is(err, regional.ErrCustomModules):
+		return nil, errf(http.StatusBadRequest, "custom_modules", "This update brings custom server code. Review it and tick that you accept it first.")
+	case err != nil:
 		return nil, err
 	}
-	return map[string]any{"ok": true, "restarted": s.cfg.Live}, nil
+	cfg, err := s.serverConfig(in.Server)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "restarted": s.cfg.Live && cfg.Enabled}, nil
 }
 
 // pendingReview is GET /api/settings/pending?server=: what an update waiting for the

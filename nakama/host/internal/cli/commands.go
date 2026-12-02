@@ -13,16 +13,19 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	ikemenmodules "github.com/ikemen-engine/Ikemen-GO/nakama/modules"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/api"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 )
@@ -816,6 +819,7 @@ func cmdReply(a *app, args []string) int {
 func cmdApplyPending(a *app, args []string) int {
 	fs := a.flags("apply-pending")
 	review := fs.Bool("review", false, "only show what the update changes")
+	accept := fs.Bool("accept-custom-modules", false, "I reviewed the custom server code and accept to run it")
 	pos, err := parse(fs, args)
 	if err != nil || len(pos) != 1 {
 		return a.usageErr("apply-pending")
@@ -825,7 +829,10 @@ func cmdApplyPending(a *app, args []string) int {
 		return a.fail(err)
 	}
 	defer done()
-	var rev map[string]any
+	var rev struct {
+		Pending bool                  `json:"pending"`
+		Review  *regional.PendingInfo `json:"review,omitempty"`
+	}
 	if err := c.Do(a.ctx, http.MethodGet, "/api/settings/pending?server="+url.QueryEscape(pos[0]), nil, &rev); err != nil {
 		return a.fail(err)
 	}
@@ -835,15 +842,70 @@ func cmdApplyPending(a *app, args []string) int {
 			return 0
 		}
 	}
-	if p, _ := rev["pending"].(bool); !p {
+	if !rev.Pending || rev.Review == nil {
 		fmt.Fprintln(a.errw, "Nothing waits for your OK.")
 		return 0
 	}
-	if err := c.Do(a.ctx, http.MethodPost, "/api/settings/apply-pending", map[string]string{"server": pos[0]}, nil); err != nil {
+	p := *rev.Review
+	if !a.json {
+		printPendingReview(a.out, p)
+	}
+	if p.Review != nil && !*accept {
+		fmt.Fprintf(a.errw, "This update brings custom server code that runs on this computer. Read the review above, then run again with --accept-custom-modules to apply it:\n  ikemen-host apply-pending %s --accept-custom-modules\n", pos[0])
+		return 1
+	}
+	var res struct {
+		Restarted bool `json:"restarted"`
+	}
+	body := map[string]any{"server": pos[0], "digest": p.Digest, "accept_custom_modules": p.Review != nil && *accept}
+	if err := c.Do(a.ctx, http.MethodPost, "/api/settings/apply-pending", body, &res); err != nil {
 		return a.fail(err)
 	}
-	fmt.Fprintln(a.out, "Applied the creator's update.")
+	if res.Restarted {
+		fmt.Fprintln(a.out, "Applied the creator's update. The server is restarting.")
+	} else {
+		fmt.Fprintln(a.out, "Applied the creator's update. It is used the next time the server starts.")
+	}
 	return 0
+}
+
+// printPendingReview shows what an update waiting for the volunteer's OK changes. File names
+// and lines come from the creator's bundle: control characters are not printed as such.
+func printPendingReview(w io.Writer, p regional.PendingInfo) {
+	clean := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return '?'
+			}
+			return r
+		}, s)
+	}
+	fmt.Fprintf(w, "The creator's update changes: %s\n", clean(strings.Join(p.Changed, ", ")))
+	switch {
+	case p.Review != nil:
+		fmt.Fprintln(w, "The new server code is custom (not an official fork release). It runs as code on this computer.")
+		for _, f := range p.Review.Added {
+			fmt.Fprintf(w, "  added:   %s\n", clean(f))
+		}
+		for _, f := range p.Review.Changed {
+			fmt.Fprintf(w, "  changed: %s\n", clean(f))
+		}
+		for _, f := range p.Review.Removed {
+			fmt.Fprintf(w, "  removed: %s\n", clean(f))
+		}
+		if len(p.Review.Flags) > 0 {
+			fmt.Fprintln(w, "  Lines worth a look:")
+			for _, f := range p.Review.Flags {
+				fmt.Fprintf(w, "    %s:%d (%s) %s\n", clean(f.File), f.Line, clean(f.Pattern), clean(f.Text))
+			}
+		}
+	case slices.Contains(p.Changed, "modules"):
+		tag := ""
+		if p.OfficialTag != "" {
+			tag = " (" + clean(p.OfficialTag) + ")"
+		}
+		fmt.Fprintf(w, "The new server code is an official fork release%s.\n", tag)
+	}
 }
 
 func cmdReplaceCreator(a *app, args []string) int {

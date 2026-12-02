@@ -272,6 +272,58 @@ func SetPublishConsent(st *store.Store, serverID string, consent bool) error {
 	return saveJoin(st, serverID, j)
 }
 
+// CheckJoinNames checks the names and public address a repeated join setup would save for an
+// existing regional server, the same way the first setup does: the reply this server sends
+// must pass the creator's checks. Reserved words are left to the creator (allow_names). An
+// empty value stands for the one saved now (as the setup keeps it).
+func CheckJoinNames(st *store.Store, serverID, name, operator, regionLabel, host string, port int) error {
+	cfg, err := st.LoadServer(serverID)
+	if err != nil {
+		return err
+	}
+	if cfg.Role != store.RoleRegional || cfg.Creator == nil {
+		return fmt.Errorf("regional: %s is not a regional server", serverID)
+	}
+	if name == "" {
+		j, err := loadJoin(st, serverID)
+		if err != nil {
+			return err
+		}
+		name = j.ServerName
+	}
+	if operator == "" {
+		operator = cfg.Operator
+	}
+	if regionLabel == "" {
+		regionLabel = cfg.RegionLabel
+	}
+	if host == "" {
+		host, port = cfg.PublicHost, cfg.PublicPort
+	}
+	if port == 0 {
+		port = 443
+	}
+	raw, _, err := st.Settings(serverID)
+	if err != nil {
+		return err
+	}
+	hostKey, err := st.HostKey()
+	if err != nil {
+		return err
+	}
+	probeReply := hostproto.Reply{
+		V: 1, InviteID: cfg.Creator.InviteID, ListID: cfg.Creator.ListID, SettingsDigest: hostproto.SettingsDigest(raw),
+		CreatedAt: time.Now().UTC(), HostKey: hostproto.FormatPublicKey(hostKey.Public().(ed25519.PublicKey)),
+		Operator: operator, AppVersion: publicinfo.AppVersion, PublishConsent: true,
+		Server: hostproto.ReplyServer{ID: cfg.ID, Name: name, Region: cfg.Region, RegionLabel: regionLabel,
+			Host: host, Port: port, SSL: true, ServerKey: randomHex(12)},
+	}
+	if err := probeReply.Validate(); err != nil && !errors.Is(err, hostproto.ErrReservedName) {
+		return fmt.Errorf("regional: check the server name (1-64 plain characters), your public name and region name (1-32 plain characters) and the public address: %w", err)
+	}
+	return nil
+}
+
 // SetServerName changes the name players see for a regional server (a repeated join setup
 // with a new name). An empty name keeps the current one.
 func SetServerName(st *store.Store, serverID, name string) error {
