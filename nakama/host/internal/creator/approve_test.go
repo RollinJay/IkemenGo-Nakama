@@ -142,6 +142,11 @@ func TestCheckReplyFailures(t *testing.T) {
 		{"settings digest mismatch", func(t *testing.T) string {
 			return w.craft(t, func(r *hostproto.Reply) { r.SettingsDigest = "sha256:" + strings.Repeat("0", 64) })
 		}, nil, "settings"},
+		{"region outside a locked invite", func(t *testing.T) string {
+			return w.craft(t, func(r *hostproto.Reply) { r.Server.Region = "eu" })
+		}, func(t *testing.T) func() {
+			return editInvites(t, w, func(r []creator.InviteRecord) { r[0].Region.Locked = true })
+		}, "invite_region"},
 		{"other list", func(t *testing.T) string {
 			return w.craft(t, func(r *hostproto.Reply) { r.ListID = "lst_ffffffffffffffff" })
 		}, nil, "list_id"},
@@ -213,7 +218,7 @@ func TestCheckReplyFailures(t *testing.T) {
 			}
 			// A reply that does not answer an open invite never makes the creator's machine
 			// contact the host.
-			if tc.failID == "invite" || tc.failID == "reply" || tc.failID == "list_id" || tc.failID == "settings" || tc.failID == "decode" {
+			if tc.failID == "invite" || tc.failID == "reply" || tc.failID == "list_id" || tc.failID == "settings" || tc.failID == "decode" || tc.failID == "invite_region" {
 				if w.v.Host.Requests.Load() != before {
 					t.Fatal("the host was contacted for a reply that failed the local checks")
 				}

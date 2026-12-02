@@ -123,6 +123,16 @@ func CheckReply(ctx context.Context, st *store.Store, code string, p probe.Probe
 		default:
 			rep.add("invite", "Answers an open invite", CheckOK, "note: "+inv.Note)
 		}
+		// The volunteer's app keeps a locked region, but a changed app or a hand-made reply
+		// would not, so the creator checks it too.
+		if inv.Region.Locked {
+			if reply.Server.Region == inv.Region.ID {
+				rep.add("invite_region", "In the invite's region", CheckOK, inv.Region.ID)
+			} else {
+				rep.add("invite_region", "In the invite's region", CheckFail,
+					"the invite is only for region "+inv.Region.ID+", but the server says "+reply.Server.Region)
+			}
+		}
 	}
 	if reply.ListID == ls.ListID {
 		rep.add("list_id", "For this game's list", CheckOK, "")
