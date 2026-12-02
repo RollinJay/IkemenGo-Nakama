@@ -61,3 +61,6 @@ func syncDir(dir string) {
 		d.Close()
 	}
 }
+
+// UnderWine reports whether this program runs under Wine; never on Unix builds.
+func UnderWine() bool { return false }

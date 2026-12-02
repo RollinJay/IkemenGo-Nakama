@@ -117,6 +117,9 @@ type Supervisor struct {
 	startWG  sync.WaitGroup // Run's start of the enabled servers
 	caddyMu  sync.Mutex     // serializes ReloadCaddy and Caddy restarts
 	caddyRun *caddyState
+
+	hookMu    sync.Mutex
+	onStarted func(id string) error
 }
 
 // New returns a supervisor for st. logw (the terminal, or nil) also receives the
@@ -142,6 +145,36 @@ func (s *Supervisor) logf(id, format string, args ...any) {
 		msg = "[" + id + "] " + msg
 	}
 	s.sinkFor("", SupervisorLog).Write([]byte(msg + "\n"))
+}
+
+// Logf writes a line to supervisor.log (and the terminal), prefixed with the server id when id
+// is not empty, so code outside the supervisor (the host's flows) logs to the same place. Like
+// every supervisor line it passes through the redactor before it is written.
+func (s *Supervisor) Logf(id, format string, args ...any) { s.logf(id, format, args...) }
+
+// OnServerStarted sets f to run each time a server's Nakama passes its healthcheck (the
+// host uses it to write the server's signed info.json with publicinfo.WriteInfo). f runs on
+// its own goroutine, after the start has finished, so it may call back into the supervisor;
+// its error is logged. A nil f removes the hook.
+func (s *Supervisor) OnServerStarted(f func(id string) error) {
+	s.hookMu.Lock()
+	s.onStarted = f
+	s.hookMu.Unlock()
+}
+
+// serverStarted runs the OnServerStarted hook for id, if any.
+func (s *Supervisor) serverStarted(id string) {
+	s.hookMu.Lock()
+	f := s.onStarted
+	s.hookMu.Unlock()
+	if f == nil {
+		return
+	}
+	go func() {
+		if err := f(id); err != nil {
+			s.logf(id, "after start: %v", s.red.Redact(err.Error()))
+		}
+	}()
 }
 
 // emit sends an event to every subscriber that has room; slow subscribers miss events.

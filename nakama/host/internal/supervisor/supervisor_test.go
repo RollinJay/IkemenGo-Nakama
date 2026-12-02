@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -24,6 +25,32 @@ import (
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 )
+
+// newSup is New for a test: the log files it opens are closed before the test's folders are
+// removed (Windows cannot remove an open file).
+func newSup(t *testing.T, st *store.Store, logw io.Writer) *Supervisor {
+	t.Helper()
+	s := New(st, logw)
+	t.Cleanup(func() {
+		s.logMu.Lock()
+		for _, k := range s.sinks {
+			k.lw.Flush()
+			k.file.close()
+		}
+		s.logMu.Unlock()
+	})
+	return s
+}
+
+// checkPrivateMode fails t when fi has group or other permission bits. Windows has no such
+// bits (os.Stat reports 0666 for any writable file); there the data folder's access list,
+// which privfile checks, keeps log and backup files private.
+func checkPrivateMode(t *testing.T, what string, fi os.FileInfo) {
+	t.Helper()
+	if runtime.GOOS != "windows" && fi != nil && fi.Mode().Perm()&0o077 != 0 {
+		t.Errorf("%s mode %v", what, fi.Mode().Perm())
+	}
+}
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
@@ -126,7 +153,7 @@ func TestRedactLongLine(t *testing.T) {
 
 func TestRotationAndTail(t *testing.T) {
 	st := openStore(t)
-	s := New(st, nil)
+	s := newSup(t, st, nil)
 	k := s.sinkFor("mygame", Nakama)
 	k.file.path = filepath.Join(t.TempDir(), "x.log")
 	line := strings.Repeat("y", 1000)
@@ -140,9 +167,7 @@ func TestRotationAndTail(t *testing.T) {
 		if err != nil || fi.Size() > RotateSize {
 			t.Errorf("%s: %v size %v", suffix, err, fi)
 		}
-		if fi != nil && fi.Mode().Perm()&0o077 != 0 {
-			t.Errorf("log file mode %v", fi.Mode().Perm())
-		}
+		checkPrivateMode(t, "log file", fi)
 	}
 	lines, err := tailLines(k.file.path, 3)
 	if err != nil || len(lines) != 3 || !strings.HasPrefix(lines[2], fmt.Sprintf("%06d ", n-1)) {
@@ -178,7 +203,7 @@ func TestRotationAndTail(t *testing.T) {
 func TestSinkRedactsAndEmits(t *testing.T) {
 	st := openStore(t)
 	var term bytes.Buffer
-	s := New(st, &term)
+	s := newSup(t, st, &term)
 	s.red.SetSecrets([]string{"topsecretvalue123"})
 	ch, cancel := s.Subscribe()
 	defer cancel()
@@ -229,7 +254,7 @@ func TestJobsRestartWithBackoff(t *testing.T) {
 	minBackoff, maxBackoff = 20*time.Millisecond, 40*time.Millisecond
 	t.Cleanup(func() { minBackoff, maxBackoff = MinBackoff, MaxBackoff })
 	st := openStore(t)
-	s := New(st, nil)
+	s := newSup(t, st, nil)
 	failing, quick, blocking := &countJob{name: "failing", fail: true}, &countJob{name: "quick"}, &countJob{name: "blocking", block: true}
 	s.AddJob(failing)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -281,7 +306,7 @@ func TestRunWithoutServers(t *testing.T) {
 	if err := st.SaveServer(c); err != nil {
 		t.Fatal(err)
 	}
-	s := New(st, nil)
+	s := newSup(t, st, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	if err := s.Run(ctx); err != nil {
@@ -421,9 +446,8 @@ func TestBackupZip(t *testing.T) {
 	if got := strings.Join(names, ","); got != "settings.json,pg/PG_VERSION,pg/base/1" {
 		t.Errorf("zip entries: %s", got)
 	}
-	if fi, _ := os.Stat(p1); fi.Mode().Perm()&0o077 != 0 {
-		t.Errorf("backup mode %v", fi.Mode().Perm())
-	}
+	fi, _ := os.Stat(p1)
+	checkPrivateMode(t, "backup", fi)
 	os.WriteFile(filepath.Join(dir, "pg", "postmaster.pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
 	if _, err := backupZip(st, "mygame", now); err == nil {
 		t.Error("backup of a running database")
@@ -494,7 +518,7 @@ func TestCleanStale(t *testing.T) {
 	os.WriteFile(st.Path("run", "mygame-nakama.pid"), []byte(fmt.Sprintf("%d\n%s\n", stale.Process.Pid, ours)), 0o600)
 	os.WriteFile(st.Path("run", "caddy.pid"), []byte(fmt.Sprintf("%d\n%s\n", other.Process.Pid, "/bin/sleep")), 0o600)
 	os.WriteFile(st.Path("run", "junk.pid"), []byte("not a pid"), 0o600)
-	New(st, nil).cleanStale()
+	newSup(t, st, nil).cleanStale()
 	select {
 	case <-exited:
 	case <-time.After(20 * time.Second):
@@ -525,7 +549,7 @@ func TestFailedStartIsRetried(t *testing.T) {
 	if err := st.SaveServer(c); err != nil {
 		t.Fatal(err)
 	}
-	s := New(st, nil)
+	s := newSup(t, st, nil)
 	attempts := func() int {
 		b, _ := os.ReadFile(s.logPath("", SupervisorLog))
 		return strings.Count(string(b), "[mygame] start failed")
@@ -575,5 +599,66 @@ func TestCheckFree(t *testing.T) {
 	l.Close()
 	if err := checkFree(busy); err != nil {
 		t.Errorf("free port: %v", err)
+	}
+}
+
+func TestOnServerStartedHook(t *testing.T) {
+	st := openStore(t)
+	s := newSup(t, st, nil)
+	s.serverStarted("none") // no hook: nothing happens
+	got := make(chan string, 1)
+	s.OnServerStarted(func(id string) error {
+		got <- id
+		return errors.New("hook failed")
+	})
+	s.serverStarted("srv1")
+	select {
+	case id := <-got:
+		if id != "srv1" {
+			t.Fatalf("hook got %q", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hook not called")
+	}
+	s.OnServerStarted(nil)
+	s.serverStarted("srv2")
+	s.Logf("srv1", "exported %s", "logf")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := os.ReadFile(s.logPath("", SupervisorLog))
+		if strings.Contains(string(b), "[srv1] after start: hook failed") &&
+			strings.Contains(string(b), "[srv1] exported logf") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("supervisor.log lacks the hook error or Logf line:\n%s", b)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case id := <-got:
+		t.Fatalf("removed hook still called for %q", id)
+	default:
+	}
+}
+
+// TestBundlePathShared checks that bundles live in one shared place and that a bundle an
+// earlier build copied into servers/<id>/bundles still loads.
+func TestBundlePathShared(t *testing.T) {
+	st := openStore(t)
+	if BundlePath(st, "ab") != st.Path("bundles", "ab.tar.gz") || ModulesBundlePath(st, "x", "ab") != BundlePath(st, "ab") {
+		t.Fatalf("bundle paths differ: %s %s", BundlePath(st, "ab"), ModulesBundlePath(st, "x", "ab"))
+	}
+	good := bundle(t, map[string]string{"main.lua": "-- m"}, tar.TypeReg)
+	sum := sha256.Sum256(good)
+	hexSum := hex.EncodeToString(sum[:])
+	p := legacyBundlePath(st, "old", hexSum)
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	os.WriteFile(p, good, 0o600)
+	if files, err := LoadModules(st, "old", "bundle:"+hexSum); err != nil || len(files) != 1 {
+		t.Fatalf("legacy bundle: %v %v", files, err)
+	}
+	if _, err := LoadModules(st, "other", "bundle:"+hexSum); err == nil {
+		t.Fatal("another server's legacy copy was used")
 	}
 }
