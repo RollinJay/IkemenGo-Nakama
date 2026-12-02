@@ -90,7 +90,7 @@ func TestHostConfigDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Version != 1 || c.UIPort != 7380 || c.Caddy.HTTPSPort != 8443 || c.Caddy.HTTPPort != 8080 ||
-		c.Caddy.ACME != "tls-alpn" || !c.Relay.Enabled || c.Relay.Port != 17360 || c.UpdateCheck || c.Programs == nil {
+		c.Caddy.ACME != "tls-alpn" || !c.Relay.Enabled || c.Relay.Port != 17360 || c.UpdateCheck || c.Programs == nil || !c.WakeLock {
 		t.Fatalf("defaults: %+v", c)
 	}
 	c.UIPort = 7390
@@ -118,8 +118,16 @@ func TestHostConfigDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = s.LoadHost()
-	if err != nil || !got.UPnP || got.UIPort != 7380 {
+	if err != nil || !got.UPnP || got.UIPort != 7380 || !got.WakeLock {
 		t.Fatalf("partial file: %+v %v", got, err)
+	}
+	// The wake lock setting round-trips when turned off.
+	got.WakeLock = false
+	if err := s.SaveHost(got); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = s.LoadHost(); err != nil || got.WakeLock {
+		t.Fatalf("wake_lock off: %+v %v", got, err)
 	}
 	os.WriteFile(s.Path("host.json"), []byte(`{"version":2}`), 0o600)
 	if _, err := s.LoadHost(); err == nil {

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=IKEMEN Server Host
+GenericName=Game server host
+Comment=Run online servers for an IKEMEN GO game
+Exec=ikemen-host
+Terminal=true
+Categories=Game;Network;
+Keywords=ikemen;nakama;server;
