@@ -539,6 +539,21 @@ func TestLiveStartAndJobs(t *testing.T) {
 	if !contains(e.sup.calls, "reset demo-us-west demo") {
 		t.Fatalf("reset not called: %v", e.sup.calls)
 	}
+	// A stopped server stays stopped when the creator saves new ranking settings.
+	if code, _ := e.do("POST", "/api/servers/demo-us-west/stop", nil); code != 200 {
+		t.Fatalf("stop: %d", code)
+	}
+	e.sup.mu.Lock()
+	e.sup.calls = nil
+	e.sup.mu.Unlock()
+	code, m := e.do("POST", "/api/ranking/save", map[string]any{"server": "demo-us-west",
+		"ranking": map[string]any{"default": map[string]any{"preset": "glicko2"}}})
+	if code != 200 || m["changed"] != true || m["restarted"] != nil {
+		t.Fatalf("save on a stopped server: %d %v", code, m)
+	}
+	if contains(e.sup.calls, "restart demo-us-west") || contains(e.sup.calls, "start demo-us-west") {
+		t.Fatalf("saving settings started a stopped server: %v", e.sup.calls)
+	}
 	e.sup.startErr = errors.New("boom")
 	if code, m := e.do("POST", "/api/servers/demo-us-west/start", nil); code != 400 || !strings.Contains(m["detail"].(string), "boom") {
 		t.Fatalf("failed start: %d %v", code, m)

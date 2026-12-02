@@ -512,7 +512,8 @@ func (s *Server) rankingSave(r *http.Request) (any, error) {
 			out["seq"] = l.Seq
 		}
 	}
-	if s.cfg.Live {
+	// A server its owner stopped stays stopped: the new settings apply at its next start.
+	if s.cfg.Live && cfg.Enabled {
 		if err := s.cfg.Sup.RestartServer(ctx, cfg.ID); err != nil {
 			out["restart_error"] = s.redact(err.Error())
 		} else {

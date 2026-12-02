@@ -292,9 +292,12 @@ async function pendingTab(body, app, v, note) {
       try {
         r = await api.post('/api/settings/apply-pending', { server: v.id, digest: p.digest, accept_custom_modules: !!(p.review && accept.get()) });
       } catch (e) {
-        if (e.error !== 'pending_changed') throw e;
-        // The creator published again: show the new update instead of applying it.
-        await pendingTab(body, app, v, 'The creator changed the update since you opened this page. Nothing was applied. Look at it again below.');
+        if (e.error !== 'pending_changed' && !(e.error === 'custom_modules' && !p.review)) throw e;
+        // The creator published again, or the code could not be confirmed as an official
+        // release this time: show the update again instead of applying it.
+        await pendingTab(body, app, v, e.error === 'pending_changed'
+          ? 'The creator changed the update since you opened this page. Nothing was applied. Look at it again below.'
+          : 'The server code could not be confirmed as an official release this time. Nothing was applied. Look at it below.');
         return;
       }
       replace(status, notice('ok', r && r.restarted ? 'Applied. The server is restarting.' : 'Applied. The new settings are used the next time the server starts.'));
