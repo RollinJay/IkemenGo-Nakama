@@ -363,3 +363,93 @@ func TestInterviewCreator(t *testing.T) {
 		t.Fatalf("%+v", ans)
 	}
 }
+
+// A key file output whose folder cannot be written is refused before any key is made: the
+// recovery key's file exists only in the keys step's answer.
+func TestKeyOutputsCheckedBeforeKeys(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder modes are POSIX")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into read-only folders")
+	}
+	dir := t.TempDir()
+	if err := checkKeyOut(filepath.Join(dir, "sub", "root.ikkey")); err != nil {
+		t.Fatalf("writable folder refused: %v", err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, "sub")); len(ents) != 0 {
+		t.Fatalf("the write test left files: %v", ents)
+	}
+	os.WriteFile(filepath.Join(dir, "old.ikkey"), []byte("x"), 0o600)
+	if err := checkKeyOut(filepath.Join(dir, "old.ikkey")); err == nil || !strings.Contains(err.Error(), "exists") {
+		t.Fatalf("existing file: %v", err)
+	}
+	ro := filepath.Join(dir, "ro")
+	os.Mkdir(ro, 0o500)
+	t.Cleanup(func() { os.Chmod(ro, 0o700) })
+	if err := checkKeyOut(filepath.Join(ro, "rec.ikkey")); err == nil || !strings.Contains(err.Error(), "cannot be written") {
+		t.Fatalf("read-only folder: %v", err)
+	}
+
+	// The setup stops before the keys step, and no key is made.
+	root := testRoot(t)
+	os.WriteFile(filepath.Join(dir, "root.pass"), []byte("a-long-root-passphrase\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "rec.pass"), []byte("a-long-recovery-passphrase\n"), 0o600)
+	f := filepath.Join(dir, "a.json")
+	os.WriteFile(f, []byte(`{"game":"demo","root_key":{"backup_out":"root.ikkey","passphrase_file":"root.pass","keep_on_disk":false},
+"recovery_key":{"out":"ro/rec.ikkey","passphrase_file":"rec.pass"}}`), 0o600)
+	var io testIO
+	if c := Main([]string{"--data", root, "setup", "creator", "--answers", f}, io.env(false)); c != 1 || !strings.Contains(io.err.String(), "cannot be written") {
+		t.Fatalf("setup with an unwritable recovery output: %d %q", c, io.err.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "keys", "root.ikkey")); err == nil {
+		t.Fatal("a root key was made before the outputs were checked")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "root.ikkey")); err == nil {
+		t.Fatal("a root key backup was written")
+	}
+}
+
+// replace-creator shows the current and the new fingerprint side by side before anything
+// changes (spec §6.2 5).
+func TestReplaceCreatorShowsBothFingerprints(t *testing.T) {
+	root := testRoot(t)
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := &store.CreatorLink{ListID: "demo", CreatorName: "Demo Maker", Fingerprint: "AAAA-BBBB-CCCC-DDDD"}
+	if err := st.SaveServer(store.ServerConfig{ID: "demo-sa", Role: store.RoleRegional, Creator: link}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	var io testIO
+	c := Main([]string{"--data", root, "replace-creator", "demo-sa", "IKH1-INV-bogus", "--fingerprint", "wwww-xxxx-yyyy-zzzz", "--confirm", "REPLACE"}, io.env(false))
+	e := io.err.String()
+	if c != 1 || !strings.Contains(e, "Current creator: Demo Maker, fingerprint AAAA-BBBB-CCCC-DDDD") || !strings.Contains(e, "New fingerprint: WWWW-XXXX-YYYY-ZZZZ") {
+		t.Fatalf("replace-creator: %d %q", c, e)
+	}
+	var io2 testIO
+	if c := Main([]string{"--data", root, "replace-creator", "nope", "IKH1-INV-bogus", "--fingerprint", "wwww", "--confirm", "REPLACE"}, io2.env(false)); c != 1 || !strings.Contains(io2.err.String(), "not a regional server") {
+		t.Fatalf("unknown server: %d %q", c, io2.err.String())
+	}
+}
+
+// A data folder locked by a command (not a supervisor) gets a plain explanation, not
+// "no supervisor is running".
+func TestRunWhileACommandHoldsTheFolder(t *testing.T) {
+	root := testRoot(t)
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var io testIO
+	if c := Main([]string{"--data", root}, io.env(true)); c != 1 || !strings.Contains(io.err.String(), "another ikemen-host command is using") || io.openedCount() != 0 {
+		t.Fatalf("locked by a command: %d %q opened %d", c, io.err.String(), io.openedCount())
+	}
+	var io2 testIO
+	if c := Main([]string{"--data", root, "run", "--no-browser"}, io2.env(false)); c != 0 {
+		t.Fatalf("run --no-browser while locked: %d %q", c, io2.err.String())
+	}
+}

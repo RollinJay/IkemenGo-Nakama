@@ -23,6 +23,7 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/api"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 )
 
@@ -857,17 +858,39 @@ func cmdReplaceCreator(a *app, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	if *confirm == "" {
-		if a.env.StdinTTY == nil || !a.env.StdinTTY() {
-			return a.usageErr("replace-creator")
+	if *confirm == "" && (a.env.StdinTTY == nil || !a.env.StdinTTY()) {
+		return a.usageErr("replace-creator")
+	}
+	c, done, err := a.client()
+	if err != nil {
+		return a.fail(err)
+	}
+	defer done()
+	// The old and the new fingerprint side by side (spec §6.2 5), before anything changes.
+	var state api.State
+	if err := c.Do(a.ctx, http.MethodGet, "/api/state", nil, &state); err != nil {
+		return a.fail(err)
+	}
+	var link *store.CreatorLink
+	for _, v := range state.Servers {
+		if v.Config.ID == pos[0] {
+			link = v.Config.Creator
 		}
-		fmt.Fprintln(a.errw, "WARNING: this moves your server to a different creator key. A real creator normally changes keys without this.\nOnly continue if the creator told you so in person, and the fingerprint came from them another way.")
+	}
+	if link == nil {
+		return a.fail(fmt.Errorf("%s is not a regional server here", pos[0]))
+	}
+	fmt.Fprintf(a.errw, "WARNING: this moves %s to a different creator key.\n", pos[0])
+	fmt.Fprintf(a.errw, "  Current creator: %s, fingerprint %s\n", link.CreatorName, link.Fingerprint)
+	fmt.Fprintf(a.errw, "  New fingerprint: %s\n", strings.ToUpper(*fp))
+	fmt.Fprintln(a.errw, "A real creator normally changes keys without this. Only continue if the creator told you so in person, and the new fingerprint came from them another way.")
+	if *confirm == "" {
 		if *confirm, err = a.ask("Type REPLACE to continue", ""); err != nil {
 			return a.fail(err)
 		}
 	}
 	body := map[string]string{"server": pos[0], "code": code, "fingerprint": *fp, "confirm": *confirm}
-	if err := a.call(http.MethodPost, "/api/join/replace-creator", body, nil); err != nil {
+	if err := c.Do(a.ctx, http.MethodPost, "/api/join/replace-creator", body, nil); err != nil {
 		return a.fail(err)
 	}
 	fmt.Fprintln(a.out, "The server now follows the new creator key. Settings that differ wait for your OK (ikemen-host apply-pending).")
@@ -1098,10 +1121,7 @@ func cmdKey(a *app, args []string) int {
 		if *out == "" {
 			return errors.New("give --out <file> for the new key file")
 		}
-		if fileExists(*out) {
-			return fmt.Errorf("%s exists; a key file is never overwritten", *out)
-		}
-		return nil
+		return checkKeyOut(*out)
 	}
 	saveNewRoot := func(res map[string]any) error {
 		var d struct {

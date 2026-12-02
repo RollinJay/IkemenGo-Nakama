@@ -65,6 +65,10 @@ func cmdRun(a *app, args []string) int {
 			fmt.Fprintln(a.errw, "ikemen-host is already running for "+root)
 			return 0
 		}
+		if _, err := api.ReadSupervisorFile(root); errors.Is(err, api.ErrNotRunning) {
+			// The lock is held by a command (a setup, a backup), not by a supervisor.
+			return a.fail(fmt.Errorf("another ikemen-host command is using %s; try again when it has finished", root))
+		}
 		return a.openRunning(root, false)
 	}
 	if errors.Is(err, store.ErrUnsafePermissions) {
@@ -262,7 +266,12 @@ func (a *app) startBackground(root string, noBrowser bool, uiPort int) int {
 	if noBrowser {
 		return 0
 	}
-	return a.openRunning(root, false)
+	// The supervisor runs: a browser that cannot be opened (a server over SSH, no desktop) is
+	// not a failure of this command.
+	if a.openRunning(root, false) != 0 {
+		fmt.Fprintln(a.errw, "Open it later with: ikemen-host open (or ikemen-host open --print)")
+	}
+	return 0
 }
 
 func fileExists(p string) bool {

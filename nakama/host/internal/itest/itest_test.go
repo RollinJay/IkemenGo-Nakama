@@ -600,6 +600,30 @@ func TestLive(t *testing.T) {
 		return ""
 	}
 	oldDigest := digestOf(volIn, "demo-sa")
+
+	// The ranking preview runs the creator's own ikemen_ranking_preview RPC (http_key, on
+	// 127.0.0.1) through the running supervisor's API.
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		c, err := api.Dial(ctx, creatorIn.root)
+		if err != nil {
+			cancel()
+			t.Fatalf("dial the creator's supervisor: %v", err)
+		}
+		var prev struct {
+			Game     string          `json:"game"`
+			Problems json.RawMessage `json:"problems"`
+		}
+		err = c.Do(ctx, http.MethodPost, "/api/ranking/preview", map[string]any{"server": "demo-main", "game": "demo",
+			"ranking": map[string]any{"default": map[string]any{"preset": "glicko2"}}}, &prev)
+		c.Close()
+		cancel()
+		// An empty Lua table encodes as {} or [].
+		if pr := strings.TrimSpace(string(prev.Problems)); err != nil || prev.Game != "demo" || (pr != "" && pr != "[]" && pr != "{}" && pr != "null") {
+			t.Fatalf("ranking preview: %+v %v", prev, err)
+		}
+	}
+
 	rankFile := filepath.Join(scratch, "ranking.json")
 	writeJSON(t, rankFile, map[string]any{"default": map[string]any{"preset": "glicko2"}})
 	out = h.run(creatorIn, "ranking", "set", "demo-main", "--ranking", rankFile)
@@ -692,6 +716,16 @@ func TestLive(t *testing.T) {
 		t.Errorf("the list-only creator runs Caddy")
 	}
 	h.stop(extIn)
+
+	// 8. Ranked reset on the creator (spec §7.2 6): a wrong confirmation is refused; the right
+	// one clears the game's ranked data and Nakama is back up.
+	if out, err := h.try(creatorIn, "ranked-reset", "demo-main", "--game", "demo", "--confirm", "RESET other"); err == nil {
+		t.Fatalf("ranked-reset with a wrong confirmation was accepted:\n%s", out)
+	}
+	out = h.run(creatorIn, "ranked-reset", "demo-main", "--game", "demo", "--confirm", "RESET demo")
+	t.Logf("ranked-reset:\n%s", out)
+	h.waitRunning(creatorIn, "demo-main")
+
 	h.stop(volIn)
 	h.stop(creatorIn)
 }

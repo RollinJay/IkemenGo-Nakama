@@ -278,10 +278,33 @@ func checkOutputs(flow string, ans api.Answers) error {
 		return errors.New("recovery_key.out is required (or recovery_key.skip with skip_understood)")
 	}
 	for _, p := range []string{ans.RootKey.BackupOut, ans.RecoveryKey.Out} {
-		if p != "" && fileExists(p) {
-			return fmt.Errorf("%s exists; choose a new file name (a key file is never overwritten)", p)
+		if p == "" {
+			continue
+		}
+		if err := checkKeyOut(p); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// checkKeyOut refuses a key file output that exists or whose folder cannot be written, before
+// the key is made: the recovery key's file (and, when it is not kept on disk, the root key's)
+// exists only in the answer of the key operation, so a failed write afterwards would lose it.
+func checkKeyOut(path string) error {
+	if fileExists(path) {
+		return fmt.Errorf("%s exists; choose a new file name (a key file is never overwritten)", path)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("%s: the folder cannot be made: %w", path, err)
+	}
+	f, err := os.CreateTemp(dir, ".ikemen-host-write-test-*")
+	if err != nil {
+		return fmt.Errorf("%s: the folder cannot be written: %w", path, err)
+	}
+	f.Close()
+	os.Remove(f.Name())
 	return nil
 }
 
