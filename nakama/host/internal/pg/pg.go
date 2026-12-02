@@ -233,6 +233,13 @@ func (in Instance) PostmasterPID() int {
 	return pid
 }
 
+// safeSearchPath is the search_path of every ikemen-host connection, sent in the startup
+// packet so that it overrides a per-database setting: the nakama role owns the nakama
+// database and could otherwise ALTER DATABASE nakama SET search_path = public, pg_catalog and
+// put its own format(), = or other functions in front of the built-in ones, to run them as
+// AdminUser (a superuser) when ikemen-host next connects there.
+const safeSearchPath = "pg_catalog, pg_temp"
+
 // dsn is lib/pq's connection string for database db as user with password: over the Unix
 // socket in SocketDir, or over 127.0.0.1.
 func (in Instance) dsn(user, password, db string) string {
@@ -243,7 +250,7 @@ func (in Instance) dsn(user, password, db string) string {
 	var b strings.Builder
 	for _, kv := range [][2]string{{"host", host}, {"port", strconv.Itoa(in.Port)}, {"user", user},
 		{"password", password}, {"dbname", db}, {"sslmode", "disable"}, {"connect_timeout", "5"},
-		{"application_name", "ikemen-host"}} {
+		{"application_name", "ikemen-host"}, {"search_path", safeSearchPath}} {
 		if b.Len() > 0 {
 			b.WriteByte(' ')
 		}
@@ -357,20 +364,22 @@ func (in Instance) EnsureDatabase(ctx context.Context, name string) error {
 
 // resetRankedSQL are the four statements of hosting.md's ranked reset, with $1 = the game id.
 var resetRankedSQL = []string{
-	"DELETE FROM storage WHERE collection = 'ikemen_rating' AND key = $1",
-	"DELETE FROM storage WHERE collection = 'ikemen_rating_pairs' AND value->>'game' = $1",
-	"DELETE FROM storage WHERE collection = 'ikemen_ranking_state' AND key = $1",
-	"DELETE FROM leaderboard_record WHERE leaderboard_id = 'ikemen_rating.' || $1",
+	"DELETE FROM public.storage WHERE collection = 'ikemen_rating' AND key = $1",
+	"DELETE FROM public.storage WHERE collection = 'ikemen_rating_pairs' AND value->>'game' = $1",
+	"DELETE FROM public.storage WHERE collection = 'ikemen_ranking_state' AND key = $1",
+	"DELETE FROM public.leaderboard_record WHERE leaderboard_id = 'ikemen_rating.' || $1",
 }
 
 // ResetRanked deletes game's ranked data (ratings, rating pairs, ranking state and leaderboard
 // entries) in one transaction. Nakama must be stopped: its caches would write them back. It
-// returns the number of rows deleted.
+// returns the number of rows deleted. It connects as User, never as AdminUser: User owns these
+// tables, so module code could have put a trigger on them, and a trigger runs as whoever
+// deletes the rows.
 func (in Instance) ResetRanked(ctx context.Context, game string) (int64, error) {
 	if !hostproto.ValidGameID(game) {
 		return 0, fmt.Errorf("pg: invalid game id %q", game)
 	}
-	d, err := in.Open(Database)
+	d, err := in.openAs(User, in.Password, Database)
 	if err != nil {
 		return 0, err
 	}

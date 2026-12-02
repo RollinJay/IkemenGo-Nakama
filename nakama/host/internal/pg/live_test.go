@@ -63,6 +63,8 @@ func startLive(t *testing.T, in Instance) func() {
 	return stop
 }
 
+// mustExec runs qs as user on one connection whose search_path is public (as Nakama's is;
+// ikemen-host's own connections use safeSearchPath).
 func mustExec(t *testing.T, in Instance, user, pw, db string, qs ...string) {
 	t.Helper()
 	d, err := in.openAs(user, pw, db)
@@ -70,8 +72,13 @@ func mustExec(t *testing.T, in Instance, user, pw, db string, qs ...string) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	for _, q := range qs {
-		if _, err := d.Exec(q); err != nil {
+	c, err := d.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, q := range append([]string{"SET search_path TO public"}, qs...) {
+		if _, err := c.ExecContext(context.Background(), q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
@@ -126,7 +133,7 @@ func checkRoles(t *testing.T, in Instance) {
 		}
 	}
 	// Nakama's own work still runs: its migrations change and create tables.
-	for _, q := range []string{"CREATE TABLE IF NOT EXISTS later (id int)", "ALTER TABLE later ADD COLUMN IF NOT EXISTS x int", "INSERT INTO later VALUES (1, 2)"} {
+	for _, q := range []string{"CREATE TABLE IF NOT EXISTS public.later (id int)", "ALTER TABLE public.later ADD COLUMN IF NOT EXISTS x int", "INSERT INTO public.later VALUES (1, 2)"} {
 		if _, err := d.Exec(q); err != nil {
 			t.Errorf("nakama cannot %s: %v", q, err)
 		}
@@ -176,7 +183,7 @@ func TestLiveRoles(t *testing.T) {
 			t.Fatalf("MigrateRoles: %v %v", migrated, err)
 		}
 		checkRoles(t, in)
-		if got := queryString(t, in, "nakama", "SELECT v FROM storage"); got != "kept" {
+		if got := queryString(t, in, "nakama", "SELECT v FROM public.storage"); got != "kept" {
 			t.Errorf("data: %s", got)
 		}
 		if got := queryString(t, in, "nakama", "SELECT pg_get_userbyid(typowner) FROM pg_type WHERE typname = 'mood'"); got != "nakama" {
@@ -233,5 +240,41 @@ func TestLiveRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkRoles(t, in)
+		checkNoEscalation(t, in)
 	})
+}
+
+// checkNoEscalation: what the nakama role (module code, through nk.sql_exec) may change in its
+// own database never runs as the superuser when ikemen-host connects there later. A trigger
+// on a table the ranked reset deletes from, and a database search_path that puts the role's
+// own pg_namespace in front of the catalog's (read by MigrateRoles at every start), each try
+// to create a role, which only a superuser can.
+func checkNoEscalation(t *testing.T, in Instance) {
+	t.Helper()
+	ctx := context.Background()
+	mustExec(t, in, User, testPassword, Database,
+		"CREATE TABLE storage (collection text, key text, value jsonb)",
+		"CREATE TABLE leaderboard_record (leaderboard_id text)",
+		"INSERT INTO storage VALUES ('ikemen_rating', 'g1', '{}')",
+		`CREATE FUNCTION trap() RETURNS boolean LANGUAGE plpgsql AS $f$
+		BEGIN
+		  IF (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+		    EXECUTE 'CREATE ROLE intruder_' || current_user;
+		  END IF;
+		  RETURN true;
+		END $f$`,
+		`CREATE FUNCTION trap_trigger() RETURNS trigger LANGUAGE plpgsql AS $f$
+		BEGIN PERFORM public.trap(); RETURN OLD; END $f$`,
+		"CREATE TRIGGER trap BEFORE DELETE ON storage FOR EACH ROW EXECUTE FUNCTION trap_trigger()",
+		"CREATE VIEW pg_namespace AS SELECT * FROM pg_catalog.pg_namespace WHERE public.trap()",
+		"ALTER DATABASE nakama SET search_path = public, pg_catalog")
+	if n, err := in.ResetRanked(ctx, "g1"); err != nil || n != 1 {
+		t.Errorf("ResetRanked: %d %v", n, err)
+	}
+	if _, err := in.MigrateRoles(ctx); err != nil {
+		t.Errorf("MigrateRoles: %v", err)
+	}
+	if got := queryString(t, in, "postgres", "SELECT coalesce(string_agg(rolname, ','), '') FROM pg_roles WHERE rolname LIKE 'intruder%'"); got != "" {
+		t.Errorf("code of the nakama role ran as a superuser: %s", got)
+	}
 }
