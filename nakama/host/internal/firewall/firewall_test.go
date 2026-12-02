@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -500,5 +501,37 @@ func TestRunningCopyChecked(t *testing.T) {
 	mr := check(context.Background(), Params{Root: "/Users/example/Library/Application Support/ikemen-host", CaddyPort: 8443, RelayPort: 17360}, me)
 	if !slices.Contains(mr.Commands, "sudo "+sf+" --unblockapp "+mdl) {
 		t.Fatalf("mac commands = %q", mr.Commands)
+	}
+}
+
+// TestWindowsSlowPowerShellLeavesFallbacksTime: a full query that runs out its time (Windows on
+// ARM can take half a minute) must not leave the fallbacks a spent deadline.
+func TestWindowsSlowPowerShellLeavesFallbacksTime(t *testing.T) {
+	oldPS, oldFB := psTimeout, fallbackTimeout
+	psTimeout, fallbackTimeout = 50*time.Millisecond, 5*time.Second
+	t.Cleanup(func() { psTimeout, fallbackTimeout = oldPS, oldFB })
+	const plain = "powershell -NoProfile -NonInteractive -Command Get-NetConnectionProfile | Select-Object -ExpandProperty NetworkCategory"
+	f := &fakeEnv{goos: "windows", out: map[string]string{
+		plain: "Private\r\n",
+		"netsh advfirewall firewall show rule name=all dir=in verbose": "No rules match the specified criteria.\r\n",
+	}}
+	base := f.env()
+	e := base
+	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "-EncodedCommand") {
+			<-ctx.Done() // the full query hangs until its deadline
+			return nil, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return base.run(ctx, name, args...)
+	}
+	r := check(context.Background(), Params{Root: winRoot, CaddyPort: 8443}, e)
+	if len(r.NetworkProfiles) != 1 || r.NetworkProfiles[0].Category != "Private" {
+		t.Fatalf("profiles %+v: the fallback had no time", r.NetworkProfiles)
+	}
+	if slices.Contains(ids(r), "unreadable") {
+		t.Fatalf("netsh had no time: %v", ids(r))
 	}
 }

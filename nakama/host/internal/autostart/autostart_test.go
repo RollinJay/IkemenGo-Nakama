@@ -532,7 +532,12 @@ func TestTaskSchedulerReal(t *testing.T) {
 	if bytes.HasPrefix(out, []byte{0xff, 0xfe}) {
 		text = fromUTF16(t, out)
 	}
-	for _, want := range []string{"<LogonTrigger>", "<LogonType>InteractiveToken</LogonType>", "<RunLevel>LeastPrivilege</RunLevel>",
+	// Task Scheduler leaves out elements that hold their default when it exports a task, and
+	// LeastPrivilege is RunLevel's default: what must never appear is HighestAvailable.
+	if strings.Contains(text, "HighestAvailable") {
+		t.Errorf("the registered task runs with the highest privileges:\n%s", text)
+	}
+	for _, want := range []string{"<LogonTrigger>", "<LogonType>InteractiveToken</LogonType>",
 		"<Command>" + exe + "</Command>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the registered task lacks %s:\n%s", want, text)

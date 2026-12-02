@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
@@ -30,6 +31,13 @@ $o.profiles = @(Get-NetConnectionProfile | ForEach-Object { [pscustomobject]@{ n
 $o.firewall = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; enabled = [string]$_.Enabled } })
 $o.rules = @(Get-NetFirewallApplicationFilter | Where-Object { $progs -contains [Environment]::ExpandEnvironmentVariables($_.Program) } | ForEach-Object { $f = $_; $_ | Get-NetFirewallRule | Where-Object { [string]$_.Direction -eq 'Inbound' } | ForEach-Object { [pscustomobject]@{ program = [Environment]::ExpandEnvironmentVariables($f.Program); name = [string]$_.DisplayName; enabled = [string]$_.Enabled; action = [string]$_.Action; profile = [string]$_.Profile } } })
 $o | ConvertTo-Json -Compress -Depth 4`
+
+// The Windows check's deadlines: the full PowerShell query, then each fallback (variables for
+// the tests).
+var (
+	psTimeout       = 60 * time.Second
+	fallbackTimeout = 20 * time.Second
+)
 
 // psQuote quotes s as a PowerShell single-quoted string. PowerShell also ends such a string at
 // the typographic single quotes U+2018 to U+201B (a profile such as C:\Users\O’Brien), and reads
@@ -256,8 +264,13 @@ func checkWindows(ctx context.Context, p Params, e env) Report {
 		quoted[i] = psQuote(pr.Path)
 	}
 	var rules []Rule
-	out, err := e.run(ctx, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+	// Each command gets its own deadline: Get-NetFirewallApplicationFilter walks every rule
+	// and can take half a minute on a slow PC (Windows on ARM), and a first query that ran out
+	// the time must not leave the fallbacks none.
+	pctx, cancel := context.WithTimeout(ctx, psTimeout)
+	out, err := e.run(pctx, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
 		encodeCommand(fmt.Sprintf(psScript, strings.Join(quoted, ", "))))
+	cancel()
 	res, perr := parsePS(out)
 	if err == nil && perr == nil {
 		r.NetworkProfiles = res.Profiles
@@ -280,11 +293,15 @@ func checkWindows(ctx context.Context, p Params, e env) Report {
 		}
 	} else {
 		// Fallback: the spec's plain profile query, and netsh for the rules.
-		if out, err := e.run(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command",
+		fctx, cancel := context.WithTimeout(ctx, fallbackTimeout)
+		if out, err := e.run(fctx, "powershell", "-NoProfile", "-NonInteractive", "-Command",
 			"Get-NetConnectionProfile | Select-Object -ExpandProperty NetworkCategory"); err == nil {
 			r.NetworkProfiles = parseNetworkCategories(out)
 		}
-		out, nerr := e.run(ctx, "netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose")
+		cancel()
+		nctx, cancel := context.WithTimeout(ctx, fallbackTimeout)
+		out, nerr := e.run(nctx, "netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose")
+		cancel()
 		if nerr != nil {
 			r.Findings = append(r.Findings, Finding{ID: "unreadable", Severity: "warn",
 				Text: "Could not read the Windows firewall rules. If players can't connect, check Windows Security > Firewall & network protection > Allow an app through firewall."})

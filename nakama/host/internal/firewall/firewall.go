@@ -135,8 +135,11 @@ func Check(ctx context.Context, p Params) (Report, error) {
 }
 
 func check(ctx context.Context, p Params, e env) Report {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	if e.goos != "windows" { // Windows sets a deadline per command (checkWindows)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
 	if p.Running == "" && e.executable != nil {
 		p.Running = e.executable()
 	}
