@@ -194,6 +194,11 @@ func TestCheckEntriesClosed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "no dacl" && UnderWine() {
+				// Wine parses NO_ACCESS_CONTROL as an empty list (no access for anyone),
+				// which is closed; real Windows gives the null list this case is about.
+				t.Skip("Wine turns a null DACL into an empty one")
+			}
 			sd, err := windows.SecurityDescriptorFromString(tc.sddl)
 			if err != nil {
 				t.Fatal(err)
