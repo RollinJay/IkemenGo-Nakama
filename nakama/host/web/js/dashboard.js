@@ -9,6 +9,7 @@ import {
 import { rankingPanel } from './ranking.js';
 import { portsPanel, modulesReview } from './steps.js';
 import { resumeInfo } from './wizard.js';
+import { shortKey } from './state.js';
 
 const COMPONENTS = [['postgres', 'Database'], ['nakama', 'Nakama'], ['caddy', 'Caddy'], ['relay', 'Relay']];
 const ROLE_TEXT = { creator: 'Your server', 'creator-external': 'Your existing server (list only)', regional: 'Regional server' };
@@ -18,13 +19,12 @@ export function sv(s) {
   return {
     id: pick(s, 'id', 'ID'), title: pick(s, 'title', 'Title') || '', role: pick(s, 'role', 'Role') || '', region: pick(s, 'region_label', 'RegionLabel') || pick(s, 'region', 'Region') || '',
     host: pick(s, 'public_host', 'PublicHost') || '', port: pick(s, 'public_port', 'PublicPort') || 443,
-    ports: pick(s, 'ports', 'Ports') || {}, game: pick(s, 'game') || '', pending: pick(s, 'pending_settings', 'PendingSettings') || '',
+    ports: pick(s, 'ports', 'Ports') || {}, game: pick(s, 'game') || '', pending: !!pick(s, 'pending_settings', 'PendingSettings'),
     creatorName: (pick(s, 'creator_link', 'Creator') || {}).creator_name || '',
     creatorFP: (pick(s, 'creator_link', 'Creator') || {}).fingerprint || '',
     mirror: pick(s, 'mirror') || null,
     comps: pick(st, 'components', 'Components') || {}, lastError: pick(st, 'last_error', 'LastError') || '',
     started: pick(st, 'started', 'Started'), certExpiry: pick(st, 'cert_expiry', 'CertExpiry'), certObtained: pick(st, 'cert_obtained', 'CertObtained'),
-    keptAwake: pick(st, 'kept_awake', 'KeptAwake'), wakeError: pick(st, 'wake_lock_error', 'WakeLockError') || '',
   };
 }
 
@@ -226,31 +226,35 @@ async function rankingTab(body, app, v) {
   const panel = await rankingPanel(v.id, r.ranking, r.ranked_rules);
   const publish = checkbox({ label: 'Publish the new settings to my server list (regional hosts follow)', checked: true });
   const status = statusArea();
-  const reset = h('div');
+  const game = r.game || v.game || '';
   const save = button('Save and restart', async () => {
     const val = panel.get();
     const res = await api.post('/api/ranking/save', { server: v.id, ranking: val.ranking, ranked_rules: val.ranked_rules, publish: publish.get() });
-    replace(status, notice('ok', 'Saved' + (res.published ? ' and published' : '') + '. Nakama is restarting.'));
-    const game = res.game || v.game || '';
-    replace(reset, (res.reset_needed && res.reset_needed.length) || res.reset_needed === true ? h('div', null,
-      notice('bad', strong('These changes need a ranked data reset: '), Array.isArray(res.reset_needed) ? res.reset_needed.join(', ') : 'ratings computed the old way don\'t mix with the new ones.', ' Without a reset, old and new ratings are compared as if they were the same.'),
-      buttons(button('Reset ranked data for ' + game, async () => {
-        const phrase = 'RESET ' + game;
-        if (!await confirmTyped('Reset ranked data?', 'Every rating, rank, title and ranked history of ' + game + ' on this server is deleted. This cannot be undone.', phrase, 'Reset')) return;
-        await api.post('/api/ranked-reset', { server: v.id, game, confirm: phrase });
-        replace(reset, notice('ok', 'Ranked data reset.'));
-      }, { kind: 'danger' }))) : null);
+    if (res.changed === false) { replace(status, notice('ok', 'Nothing changed.')); return; }
+    replace(status, notice('ok', 'Saved' + (res.seq ? ' and published (list number ' + res.seq + ')' : '') + '.' + (res.restarted ? ' Nakama restarted.' : '')),
+      res.publish_error ? notice('warn', 'The list could not be published: ' + res.publish_error) : null,
+      res.restart_error ? notice('warn', 'Nakama did not restart: ' + res.restart_error) : null);
   }, { kind: 'primary', status });
-  replace(body, section('Ranking and ranked rules', panel.el, publish.el, buttons(save), status, reset));
+  const resetStatus = statusArea();
+  const reset = button('Reset ranked data for ' + game + '…', async () => {
+    const phrase = 'RESET ' + game;
+    if (!await confirmTyped('Reset ranked data?', 'Every rating, rank, title and ranked history of ' + game + ' on this server is deleted. This cannot be undone.', phrase, 'Reset')) return;
+    await api.post('/api/ranked-reset', { server: v.id, game, confirm: phrase });
+    replace(resetStatus, notice('ok', 'Ranked data reset.'));
+  }, { kind: 'danger', status: resetStatus });
+  replace(body, section('Ranking and ranked rules', panel.el, publish.el, buttons(save), status),
+    h('details', { class: 'card danger-zone' }, h('summary', null, 'Reset ranked data'),
+      para('Changing how ratings are computed (for example the rating system or its starting values) mixes old and new ratings. A reset starts every rating over.'),
+      buttons(reset), resetStatus));
 }
 
 async function portsTab(body, app, v) {
-  const panel = await portsPanel(v.id, { kind: v.port === 443 ? '' : 'duckdns' }, {}, { dashboard: true });
+  const panel = await portsPanel(app, v.id, {}, {}, { dashboard: true });
   const status = statusArea();
   const out = h('div');
   replace(body, section('Public name and ports', panel.el,
     buttons(button('Check again', async () => {
-      const r = await api.post('/api/servers/' + seg(v.id) + '/check', {});
+      const r = await api.get('/api/ports' + q({ server: v.id, check: 1 }));
       replace(out, checksList(r.checks || [], { label: 'Reachability' }));
     }, { kind: 'primary', status })), status, out));
 }
@@ -258,14 +262,16 @@ async function portsTab(body, app, v) {
 async function replyTab(body, app, v) {
   const r = await api.get('/api/join/reply' + q({ server: v.id }));
   replace(body, section('Reply code',
-    r.code ? codeBox('Your reply code', r.code, r.filename || v.id + '.ikreply') : notice('info', 'No reply code yet: finish the setup first.'),
+    r.code ? codeBox('Your reply code', r.code, v.id + '.ikreply') : notice('info', 'No reply code yet: finish the setup first.'),
     para('Send this code to ' + (v.creatorName || 'the creator') + '.'),
-    r.status === 'listed' ? notice('ok', 'Listed since ' + fmtDate(r.listed_since) + '.') : notice('info', 'Waiting for approval.')));
+    (v.mirror || {}).listed ? notice('ok', 'Listed since ' + fmtDate(v.mirror.listed_since) + '.') : notice('info', 'Waiting for approval.')));
 }
 
 async function pendingTab(body, app, v) {
   if (!v.pending) { replace(body, section('Updates from the creator', para('Nothing is waiting. Changes to ranking, rules, build or title are applied by themselves.'))); return; }
-  const p = await api.get('/api/servers/' + seg(v.id) + '/pending');
+  const res = await api.get('/api/settings/pending' + q({ server: v.id }));
+  if (!res.pending) { replace(body, section('Updates from the creator', para('Nothing is waiting.'))); return; }
+  const p = res.review || {};
   const accept = checkbox({ label: 'I reviewed the custom server code above and accept to run it', strong: true });
   const status = statusArea();
   replace(body, section('Update from ' + (v.creatorName || 'the creator'),
@@ -283,25 +289,31 @@ async function pendingTab(body, app, v) {
 
 // Programs page.
 export async function programsPage(root, app) {
-  const r = await api.get('/api/programs');
+  const list = await api.get('/api/programs');
   const status = statusArea();
   const upd = statusArea();
-  const rows = (r.programs || []).map((p) => ({
-    name: p.label || p.name, installed: p.installed ? (p.installed_version || '?') + (p.source === 'existing' ? ' (your copy)' : '') : 'not installed', latest: p.version || '',
-    act: p.installed && p.update ? button('Update', async () => {
-      if (!await confirm('Update ' + (p.label || p.name) + '?', 'It is downloaded and checked first; the servers restart afterwards.', 'Update')) return;
-      await api.post('/api/programs/install', { program: p.name, version: p.version, update: true });
-      replace(status, notice('ok', (p.label || p.name) + ' updated.'));
-    }, { status }) : (p.update_blocked ? small(p.update_blocked) : ''),
-  }));
+  const rows = (Array.isArray(list) ? list : []).map((p) => {
+    const inst = p.installed || {};
+    return {
+      name: p.program, installed: inst.version ? inst.version + (inst.source === 'existing' ? ' (your copy)' : '') : 'not installed', latest: p.default || '',
+      act: p.pending_swap ? small('Downloaded; used after the next start.') : inst.version && p.update_available ? button('Update', async () => {
+        if (!await confirm('Update ' + p.program + '?', 'It is downloaded and checked first; the servers stop for a moment and start again.', 'Update')) return;
+        const r = await api.post('/api/programs/install', { program: p.program, version: p.default });
+        replace(status, notice('ok', p.program + ' updated.' + (r.note ? ' ' + r.note : '')));
+        await programsPage(root, app);
+      }, { status }) : '',
+    };
+  });
+  const u = app.state.update;
   replace(root, h('div', null,
     h('h1', { tabindex: '-1', id: 'page-title' }, 'Programs'),
     section('Server programs', table(null, [['name', 'Program'], ['installed', 'Installed'], ['latest', 'This app\'s version'], ['act', '']], rows),
       small('PostgreSQL is updated only within its major version: a new major version needs a new database folder.'), status),
     section('IKEMEN Server Host', para('This is version ' + ((app.state.app || {}).version || '?') + '.'),
+      u && u.newer ? notice('info', 'Version ' + u.latest + ' is available on the fork\'s releases page: ' + u.url) : null,
       buttons(button('Check for a newer IKEMEN Server Host', async () => {
-        const u = await api.post('/api/update-check', {});
-        replace(upd, u.newer ? notice('info', 'Version ' + u.latest + ' is available on the fork\'s releases page.') : notice('ok', 'You have the latest version.'));
+        const r = await api.post('/api/update-check', {});
+        replace(upd, r.newer ? notice('info', 'Version ' + r.latest + ' is available on the fork\'s releases page: ' + r.url) : notice('ok', 'You have the latest version (' + (r.latest || r.current) + ').'));
       }, { status: upd })), small('This asks GitHub once, only when you press the button (or weekly if you turn that on in Settings).'), upd)));
 }
 
@@ -315,6 +327,7 @@ export async function keysPage(root, app) {
   const rootFileField = k.has_root ? null : h('div', { class: 'field' }, h('label', { for: 'root-file' }, 'Your root key file (root.ikkey)'), fileIn, small('Your root key is not kept on this computer, so the backup file is needed.'));
   const rootBody = () => {
     if (k.has_root) return { passphrase: pass.get() };
+    // Not kept here: the backup file goes along (multipart).
     const fd = new FormData();
     if (!fileIn.files[0]) throw new Error('Choose your root key file.');
     fd.append('file', fileIn.files[0]);
@@ -340,26 +353,28 @@ export async function keysPage(root, app) {
   const recFile = h('input', { type: 'file', id: 'rec-file', accept: '.ikkey' });
   const recPass = passphraseOne('Recovery passphrase');
   const known = (k.known_keys || []).filter((x) => x.kind !== 'recovery');
-  const revokeBoxes = known.map((x) => checkbox({ label: (x.kind === 'root' ? 'Root key ' : 'Publishing key ') + (x.fingerprint || x.key || '') + (x.current ? ' (in use)' : ''), checked: false }));
+  const revokeBoxes = known.map((x) => checkbox({ label: (x.kind === 'root' ? 'Root key ' : 'Publishing key ') + shortKey(x.key) + (x.current ? ' (in use)' : ''), checked: false }));
   const newRoot = checkbox({ label: 'Make a new root key', checked: true });
   const newPass = passphrasePair('Passphrase for the new root key');
   const recStatus = statusArea();
   const recover = button('Use the recovery key', async () => {
     if (!recFile.files[0]) throw new Error('Choose your recovery file.');
     const fd = new FormData();
-    fd.append('file', recFile.files[0]);
-    fd.append('passphrase', recPass.get());
+    fd.append('recovery_file', recFile.files[0]);
+    fd.append('recovery_passphrase', recPass.get());
     known.forEach((x, i) => { if (revokeBoxes[i].get()) fd.append('revoke', x.key); });
     fd.append('new_root', newRoot.get() ? 'true' : 'false');
     if (newRoot.get()) fd.append('new_passphrase', newPass.get());
     if (!await confirm('Use the recovery key?', 'The keys you ticked are revoked for good, and your list is re-signed. This cannot be undone.', 'Go ahead', 'danger')) return;
     const r = await api.post('/api/key/recover', fd);
     recPass.clear(); newPass.clear();
-    replace(recStatus, notice('ok', 'Done. ' + (r.fingerprint ? 'Your new fingerprint is ' + r.fingerprint + '. Tell your regional hosts.' : '')),
-      r.root_file ? buttons(button('Download the new root key', async () => saveBase64(r.root_file.name, r.root_file.content_b64), { kind: 'primary', icon: 'save' })) : null,
-      keyChangeAdvice());
-    if (r.root_file) saveBase64(r.root_file.name, r.root_file.content_b64);
     await app.refresh();
+    const nfp = (app.state.keys || {}).fingerprint || '';
+    const name = r.new_root_file_name || 'root.ikkey';
+    replace(recStatus, notice('ok', 'Done. ' + (r.new_root_file && nfp ? 'Your fingerprint is now ' + nfp + '. Tell your regional hosts another way than an invite (a call, a different app).' : '')),
+      r.new_root_file ? buttons(button('Download the new root key', async () => saveBase64(name, r.new_root_file), { kind: 'primary', icon: 'save' })) : null,
+      keyChangeAdvice());
+    if (r.new_root_file) saveBase64(name, r.new_root_file);
   }, { kind: 'danger', status: recStatus });
 
   const importStatus = statusArea();
@@ -404,8 +419,8 @@ export async function keysPage(root, app) {
 export async function settingsPage(root, app) {
   const hc = app.state.host || {};
   const status = statusArea();
-  const auto = checkbox({ label: 'Start with this computer', checked: !!hc.autostart, onchange: async (v) => {
-    try { const r = await api.post('/api/autostart', { enable: v }); replace(status, notice('ok', r.message || 'Saved.')); } catch (e) { replace(status, notice('bad', e.message)); auto.set(!v); }
+  const auto = checkbox({ label: 'Start with this computer', checked: !!(app.state.autostart || {}).on || !!hc.autostart, onchange: async (v) => {
+    try { const r = await api.post('/api/autostart', { enable: v }); replace(status, checksList(r.checks || [], { label: 'Start with this computer' })); } catch (e) { replace(status, notice('bad', e.message)); auto.set(!v); }
   } });
   const upnp = checkbox({ label: 'Forward ports automatically (UPnP/NAT-PMP)', checked: !!hc.upnp, help: 'Most routers refuse port 443 this way.', onchange: async (v) => {
     try { await api.post('/api/ports/upnp', { enable: v }); replace(status, notice('ok', 'Saved.')); } catch (e) { replace(status, notice('bad', e.message)); upnp.set(!v); }

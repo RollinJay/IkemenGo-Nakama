@@ -20,21 +20,20 @@ export const FLOWS = {
       { id: 'start', title: 'Start the server', why: 'This starts everything in order and checks each part, including whether the internet can reach this computer.', render: S.startStep },
       { id: 'autostart', title: 'Start with this computer', why: 'The server is only online while this computer is on and awake. Starting with the computer means you don\'t have to remember.', render: S.autostartStep },
       { id: 'keys', title: 'Your keys', why: 'Your game will trust only server lists signed with your key, so nobody else can add servers to it or change its address.', render: S.keysStep },
-      { id: 'gamefiles', title: 'Add multiplayer to your game', why: 'The game needs your server\'s address and your public key in its files, and menu items to reach the online modes.', render: S.gameFilesStep },
+      { id: 'profile', title: 'Add multiplayer to your game', why: 'The game needs your server\'s address and your public key in its files, and menu items to reach the online modes.', render: S.gameFilesStep },
       { id: 'zip', title: 'Make the zip', why: 'The zip is what you share with players. It leaves out your saves, logs and anything secret.', render: S.zipStep, final: true },
     ],
   },
-  listonly: {
+  external: {
     title: 'I already run a server for my game (list only)',
     steps: [
       { id: 'computer', title: 'This computer', why: 'This app will only hold your keys and sign your server list here. Your existing server keeps running as it does now.', render: (c) => S.computerStep(c, { wan: false }) },
       { id: 'game', title: 'Your game folder', why: 'This app writes your server list\'s address and your public key into the game folder and makes the zips.', render: S.gameStep },
       { id: 'identity', title: 'Game identity', why: 'These names tell servers and games apart. They must match what your existing server uses.', render: S.identityStep },
-      { id: 'existing', title: 'Your existing server', why: 'The signed list describes the server you already run, and regional hosts copy its settings, so this app needs them exactly.', render: S.existingStep },
-      { id: 'ranking', title: 'Ranking (from your server)', why: 'Regional hosts copy these settings. Changing ranking stays your existing server\'s job: change it there, then import again.', render: (c) => S.rankingStep(c, true) },
+      { id: 'existing', title: 'Your existing server', why: 'The signed list describes the server you already run, and regional hosts copy its settings (ranking included), so this app needs them exactly.', render: S.existingStep },
       { id: 'keys', title: 'Your keys', why: 'Your game will trust only server lists signed with your key, so nobody else can add servers to it.', render: S.keysStep },
       { id: 'export', title: 'Where the list is served', why: 'Players\' games download the signed list from your existing web server, so it needs to serve the files this app writes.', render: S.exportStep },
-      { id: 'gamefiles', title: 'Add multiplayer to your game', why: 'The game needs your list\'s address and your public key in its files, and menu items to reach the online modes.', render: S.gameFilesStep },
+      { id: 'profile', title: 'Add multiplayer to your game', why: 'The game needs your list\'s address and your public key in its files, and menu items to reach the online modes.', render: S.gameFilesStep },
       { id: 'zip', title: 'Make the zip', why: 'The zip is what you share with players. It leaves out your saves, logs and anything secret.', render: S.zipStep, final: true },
     ],
   },
@@ -42,6 +41,7 @@ export const FLOWS = {
     title: 'I have an invite code (regional host)',
     steps: [
       { id: 'invite', title: 'Your invite', why: 'The fingerprint you type proves the code really comes from the game\'s creator, the person you talked to, and not from someone pretending.', render: S.inviteStep },
+      { id: 'computer', title: 'This computer', why: 'A server needs a computer that stays on, has room for the programs and the database, and can be reached from the internet. Checking now saves you a 100 MB download on a computer that can\'t host.', render: (c) => S.computerStep(c, { wan: true }) },
       { id: 'programs', title: 'Programs', why: 'Your server is made of three free programs: Nakama (the game server), PostgreSQL (its database) and Caddy (the secure web front door). The creator\'s game decides the Nakama version.', render: S.programsStep },
       { id: 'server', title: 'Your server', why: 'Players see your region and your name in the game\'s server menu.', render: S.joinServerStep },
       { id: 'public', title: 'Public name (HTTPS)', why: 'Players\' games find your server by a name, not by your changing home address, and the connection is encrypted with a free certificate.', render: S.publicStep },
@@ -53,15 +53,15 @@ export const FLOWS = {
   },
 };
 
-// resumeInfo tells where an unfinished setup continues. GET /api/state "wizard" is
-// {flow, answers, step}: step is the id of the step saved last. The setup is finished once its
-// final step was saved (or when the API says finished). Returns null when nothing is open.
+// resumeInfo tells where an unfinished setup continues. GET /api/state "wizard" is wizard.json:
+// {flow, answers, step, ...}; step is the id of the step saved last (posted with check: false
+// and passed). The setup is finished once its final step was saved. Returns null when nothing
+// is open.
 export function resumeInfo(wz) {
   const flow = wz && FLOWS[wz.flow];
-  if (!flow || wz.finished) return null;
+  if (!flow) return null;
   let next = 0;
-  if (typeof wz.index === 'number') next = wz.index;
-  else if (wz.step) {
+  if (wz.step) {
     const j = flow.steps.findIndex((s) => s.id === wz.step);
     if (j >= 0) {
       if (flow.steps[j].final) return null;
@@ -79,10 +79,12 @@ export async function renderWizard(root, flowID, i, app) {
   i = Math.max(0, Math.min(flow.steps.length - 1, i));
   const step = flow.steps[i];
   const state = app.state;
+  // The answers are wizard.json's, one flat object (internal/api Answers) for every step.
   const wz = state.wizard && state.wizard.flow === flowID ? state.wizard : { flow: flowID, answers: {} };
+  const answers = wz.answers || {};
   const ctx = {
-    app, flow: flowID, step: step.id, state, answers: wz.answers || {},
-    server: (wz.answers && (wz.answers.identity || wz.answers.server || wz.answers.existing || {}).server_id) || wz.server || '',
+    app, flow: flowID, step: step.id, state, answers, join: wz.join || null,
+    server: wz.server_id || answers.server_id || '',
     canNext: () => true,
     nextLabel: null,
   };
@@ -148,8 +150,13 @@ export async function renderWizard(root, flowID, i, app) {
         : 'Some lines are still being checked. Wait until they turn green, then press ' + again));
       return;
     }
-    if (rendered.afterNext) await rendered.afterNext(r, lastBody);
+    let stay = false;
+    if (rendered.afterNext) stay = (await rendered.afterNext(r, lastBody)) === 'stay';
     await app.refresh();
+    if (stay) {
+      results.append(notice('ok', 'Your setup is finished. ', h('a', { href: '#/dashboard' }, 'Go to the dashboard'), '.'));
+      return;
+    }
     if (step.final) location.hash = '#/dashboard';
     else location.hash = '#/' + flowID + '/' + (i + 2);
   }));

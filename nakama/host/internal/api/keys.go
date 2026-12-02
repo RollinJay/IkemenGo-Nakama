@@ -19,8 +19,8 @@ import (
 // KeyChangeNote is shown with every key operation: a key-change list stays the served list
 // until the next change, so players who fetch rarely still see it (an accepted v1 limit).
 const KeyChangeNote = "The key-change list stays published until the next change to the list. " +
-	"Avoid list edits (approving, pausing or removing hosts, ranking changes) for a few days after a recovery or revocation, " +
-	"so players who rarely go online still receive it."
+	"After a recovery or a revoked key, avoid list edits (approving, pausing or removing hosts, ranking changes) for a while, " +
+	"a few weeks if you can, so players who rarely go online still receive it."
 
 // keyRequest is the body of the key operations, as JSON (files in base64) or as a multipart
 // form (files as file parts, the rest as fields).

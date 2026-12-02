@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,7 +41,7 @@ func (s *Server) stepInvite(ctx context.Context, ws *WizardState, _ Secrets) (St
 func addSummaryChecks(sum regional.InviteSummary, r *StepResult) {
 	r.add("fingerprint", "Creator fingerprint", levelOK, "matches "+sum.Fingerprint)
 	if sum.List != nil {
-		r.add("list", "The creator's signed list", levelOK, fmt.Sprintf("verified (seq %d, %d server(s))", sum.List.Seq, len(sum.List.Servers)))
+		r.add("list", "The creator's signed list", levelOK, fmt.Sprintf("checked: list number %d, %d server(s)", sum.List.Seq, len(sum.List.Servers)))
 	} else {
 		r.add("list", "The creator's signed list", levelWarn, sum.ListWarning)
 	}
@@ -121,6 +122,10 @@ func (s *Server) stepJoinStart(ctx context.Context, ws *WizardState, _ Secrets) 
 		r.add("setup", "Server set up", levelFail, "finish the invite and public name steps first")
 		return r.finish(), nil
 	}
+	if ws.check {
+		s.checkStarted(ctx, ws.ServerID, &r)
+		return r.finish(), nil
+	}
 	id := ws.ServerID
 	if id == "" {
 		cfg, err := s.setupFromInvite(ctx, a)
@@ -146,6 +151,9 @@ func (s *Server) stepJoinStart(ctx context.Context, ws *WizardState, _ Secrets) 
 
 // setupFromInvite runs regional.SetupFromInvite with the answers, then applies fixed ports.
 func (s *Server) setupFromInvite(ctx context.Context, a Answers) (store.ServerConfig, error) {
+	if cfg, ok, err := s.sameInviteServer(a); err != nil || ok {
+		return cfg, err
+	}
 	ja := regional.JoinAnswers{ServerID: a.ServerID, Region: a.Region, RegionLabel: a.RegionLabel, ServerName: a.ServerName,
 		Operator: a.Operator, PublicHost: a.Public.Host, PublicPort: a.Public.Port,
 		AcceptCustomModules: a.AcceptCustomModules, PublishConsent: a.PublishConsent}
@@ -167,11 +175,61 @@ func (s *Server) setupFromInvite(ctx context.Context, a Answers) (store.ServerCo
 	return cfg, SyncBundle(s.st, cfg.ID)
 }
 
+// sameInviteServer makes the join setup idempotent: when the server already exists here,
+// set up from the same invite, its public name and names are updated from the answers instead
+// of failing ("a server already exists"). ok reports that case.
+func (s *Server) sameInviteServer(a Answers) (store.ServerConfig, bool, error) {
+	cfg, err := s.st.LoadServer(a.ServerID)
+	if err != nil || cfg.Role != store.RoleRegional || cfg.Creator == nil {
+		return cfg, false, nil
+	}
+	env, err := hostproto.DecodeCode(a.Invite)
+	if err != nil {
+		return cfg, false, nil
+	}
+	payload, err := env.PayloadBytes()
+	if err != nil {
+		return cfg, false, nil
+	}
+	var head struct {
+		InviteID string `json:"invite_id"`
+		ListID   string `json:"list_id"`
+	}
+	if json.Unmarshal(payload, &head) != nil || head.InviteID != cfg.Creator.InviteID || head.ListID != cfg.Creator.ListID {
+		return cfg, false, nil
+	}
+	if a.Public.Host != "" {
+		cfg.PublicHost = a.Public.Host
+		cfg.PublicPort = a.Public.Port
+		if cfg.PublicPort == 0 {
+			cfg.PublicPort = 443
+		}
+	}
+	if a.Operator != "" {
+		cfg.Operator = a.Operator
+	}
+	if a.RegionLabel != "" {
+		cfg.RegionLabel = a.RegionLabel
+	}
+	if err := s.st.SaveServer(cfg); err != nil {
+		return cfg, true, err
+	}
+	return cfg, true, SyncBundle(s.st, cfg.ID)
+}
+
 // stepReply is "Reply code" (spec §1.3 step 8): only after the consent tick.
 func (s *Server) stepReply(ctx context.Context, ws *WizardState, _ Secrets) (StepResult, error) {
 	var r StepResult
 	if ws.ServerID == "" {
 		r.add("server", "Your server", levelFail, "set up and start the server first")
+		return r.finish(), nil
+	}
+	if !ws.Answers.PublishConsent {
+		r.add("consent", "Your agreement", levelFail, "tick the box: the reply code is only made with your agreement")
+		return r.finish(), nil
+	}
+	if ws.check {
+		r.add("consent", "Your agreement", levelOK, "the reply code is made when you press Make my reply code")
 		return r.finish(), nil
 	}
 	code, err := s.replyCode(ws.ServerID, ws.Answers.PublishConsent)

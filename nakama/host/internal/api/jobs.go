@@ -50,6 +50,7 @@ func (s *Server) EnsureJobs() {
 		s.addJob("poll", creator.PollJob(s.st, lazyProber{s}))
 	}
 	s.addJob("upnp", s.upnp)
+	s.addJob("update-check", updateJob{s})
 }
 
 func (s *Server) addJob(key string, j supervisor.Job) {

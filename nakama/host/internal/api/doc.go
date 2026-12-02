@@ -28,7 +28,8 @@
 //
 //	GET    /api/state                       State: host config, servers (config, status, settings summary,
 //	                                        mirror state), machine components, creator keys and list, roles,
-//	                                        wizard.json, autostart, wake lock, UPnP
+//	                                        wizard.json, autostart, wake lock, UPnP, system (this computer for
+//	                                        the first step), releases_url, duckdns_token_saved, update
 //	GET    /api/events                      server-sent events (Event): status, log, job, progress, step
 //	POST   /api/quit                        stop the supervisor
 //	GET    /api/wizard                      {state: WizardState, steps: FlowSteps}
@@ -39,6 +40,7 @@
 //	POST   /api/programs/install            {program: nakama|postgresql|caddy|all, version}
 //	POST   /api/programs/use                {program, path}
 //	POST   /api/servers/{id}/start|stop|restart|backup|console-password
+//	GET    /api/servers/{id}/settings       {game, build, title, nakama_version, ranking, ranked_rules, ranked_env}
 //	GET    /api/servers/{id}/logs?component=postgres|nakama|caddy|relay|ddns|supervisor|host&n=
 //	GET    /api/ranking/describe?server=    rankcheck.Describe JSON
 //	POST   /api/ranking/check               {server, ranking, ranked_rules, ranked_env} -> {ok, problems, lines}
@@ -49,6 +51,8 @@
 //	POST   /api/ports/upnp                  {enable}
 //	POST   /api/autostart                   {enable} -> StepResult
 //	POST   /api/settings/host               {wake_lock, update_check, ui_port, server, auto_apply_settings}
+//	POST   /api/settings                    the same (the UI's Settings page); ui_port must be 1024-65535 and free
+//	POST   /api/update-check                UpdateInfo {current, latest, newer, url, checked_at} (asks GitHub once)
 //	GET    /api/settings/pending?server=    {pending, review: regional.PendingInfo}
 //	POST   /api/settings/apply-pending      {server}
 //	POST   /api/invites                     {server, region, label, lock_region, note, days} -> InviteAnswer
@@ -61,6 +65,7 @@
 //	POST   /api/publish                     {export_dir} -> {seq, servers, export_files}
 //	POST   /api/join/parse                  {code, fingerprint_prefix} -> regional.InviteSummary
 //	POST   /api/join/setup                  {code, fingerprint_prefix, ...regional.JoinAnswers}
+//	                                        (again from the same invite: updates that server)
 //	POST   /api/join/consent                {server, consent}
 //	GET    /api/join/reply?server=          {code}
 //	POST   /api/join/replace-creator        {server, code, fingerprint, confirm: "REPLACE"}
@@ -81,9 +86,15 @@
 // # The wizard
 //
 // Each flow (creator, external = list only, join = regional host) is a list of steps
-// (FlowSteps). A step's body is any part of Answers plus "flow" (the first step names it) and
-// the Secrets fields (token, root_passphrase, recovery_passphrase); the answers are merged
-// into wizard.json (never the secrets) and the step's checks and action run. The CLI's setup
+// (FlowSteps). A step's body is any part of Answers plus "flow" (the first step names it),
+// "check" and the Secrets fields (token, root_passphrase, recovery_passphrase); the answers are
+// merged into wizard.json (never the secrets) and the step's checks and action run. With
+// "check": true a step only checks: it downloads, starts, writes and saves nothing (not even
+// wizard.json), so the UI's Check button is always safe. A real post that passes sets
+// wizard.json "step" (the UI resumes after it; the flow is finished when it is the last step).
+// The web UI's scripts (web/js) send exactly these bodies; TestWebUICallsAreRouted and
+// TestWebUIFlowsMatchAPI keep the scripts and the API in step, and TestLiveUI drives the real
+// program the way the pages do. The CLI's setup
 // commands send the whole answers file to every step, so the UI and the CLI make the same
 // servers. The steps and what they do:
 //

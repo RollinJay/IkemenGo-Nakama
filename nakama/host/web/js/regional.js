@@ -47,11 +47,11 @@ async function inviteTab(body, app) {
     const keys = app.state.keys || {};
     const fp = r.fingerprint || keys.fingerprint || '';
     const relURL = (app.state.app || {}).releases_url || 'the IKEMEN GO fork\'s releases page';
-    const msg = 'Download IKEMEN Server Host from ' + relURL + ', choose \'I have an invite code\' and paste this code.';
+    const msg = r.message || 'Download IKEMEN Server Host from ' + relURL + ', choose \'I have an invite code\' and paste this code.';
     const msgB = h('button', { type: 'button', class: 'btn btn-secondary' }, 'Copy the message');
     msgB.addEventListener('click', () => copyText(msg + '\n\n' + r.code, msgB));
     replace(out,
-      codeBox('Invite code', r.code || '', r.filename || 'invite.ikinvite'),
+      codeBox('Invite code', r.code || '', r.file_name || 'invite.ikinvite'),
       sub('A message to send with it', h('p', { class: 'quote' }, msg), buttons(msgB)),
       h('div', { class: 'fp-box' },
         para('Tell them your key fingerprint ', strong('another way'), ' (a call, a voice message, a different app):'),
@@ -64,7 +64,7 @@ async function inviteTab(body, app) {
 
 async function invitesTab(body) {
   const r = await api.get('/api/invites');
-  const list = r.invites || [];
+  const list = Array.isArray(r) ? r : [];
   const rows = list.map((iv) => ({
     region: (iv.region || {}).label || (iv.region || {}).id || '', note: iv.note || '', status: stateBadge(expired(iv) && iv.status === 'open' ? 'expired' : iv.status),
     expires: fmtDate(iv.expires_at), used: iv.used_by || '',
@@ -130,12 +130,15 @@ export function approvalReport(r, codeText, onDone) {
 
 async function hostsTab(body, app) {
   const r = await api.get('/api/hosts');
-  const hosts = r.hosts || [];
+  const hosts = Array.isArray(r) ? r : [];
+  const list = (app.state.keys || {}).list || {};
   const status = statusArea();
   const action = (id, act, label, kind) => button(label, async () => {
     if (act === 'remove' && !await confirm('Remove ' + id + '?', 'Players\' games stop offering this server after their next list update. You can invite the host again later.', 'Remove', 'danger')) return;
-    await api.post('/api/hosts/' + seg(id) + '/' + act, {});
+    const res = await api.post('/api/hosts/' + seg(id) + '/' + act, {});
+    await app.refresh();
     await hostsTab(body, app);
+    if (res.publish_error) body.prepend(notice('warn', 'Saved, but the list could not be published: ' + res.publish_error));
   }, { kind: kind || 'secondary', status });
   const rows = hosts.map((hs) => {
     const e = hs.entry || {};
@@ -154,12 +157,13 @@ async function hostsTab(body, app) {
   const pub = button('Publish now', async () => {
     const res = await api.post('/api/publish', {});
     replace(status, notice('ok', 'Published (list number ' + (res.seq || '?') + ').'));
+    await app.refresh();
   }, { status });
   replace(body,
     (app.state.keys || {}).key_change_at ? keyChangeAdvice() : null,
     section('Hosts',
       small('Checked every 10 minutes from this computer. "Different" means the host reports other settings or server code than your list: usually an old setup. These reports come from the host itself.'),
       hosts.length ? table('Servers in your list', [['region', 'Region'], ['host', 'Address'], ['op', 'Operator'], ['status', 'Status'], ['poll', 'Last check'], ['digest', 'Settings'], ['seq', 'List copy'], ['seen', 'Your server seen'], ['act', '']], rows) : para('No servers in the list yet.'),
-      r.seq ? small('Current list number: ' + r.seq + (r.published_at ? ', published ' + ago(r.published_at) : '') + '.') : null,
+      list.seq ? small('Current list number: ' + list.seq + (list.published_at ? ', published ' + ago(list.published_at) : '') + '.') : null,
       buttons(pub), status));
 }

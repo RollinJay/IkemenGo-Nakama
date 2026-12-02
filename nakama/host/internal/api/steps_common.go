@@ -47,7 +47,7 @@ func (s *Server) stepComputer(ctx context.Context, ws *WizardState, _ Secrets) (
 		if goos == "windows" {
 			r.add("admin", "Runs as a normal user", levelWarn, "ikemen-host runs as administrator. It works, but run it as your normal user instead.")
 		} else {
-			r.add("admin", "Runs as a normal user", levelFail, "PostgreSQL refuses to run as root. Create a user and run ikemen-host as that user: adduser ikemen; loginctl enable-linger ikemen")
+			r.add("admin", "Runs as a normal user", levelFail, "The database (PostgreSQL) refuses to run as root. Create a normal user and run ikemen-host as that user: adduser ikemen; loginctl enable-linger ikemen")
 		}
 	} else {
 		r.add("admin", "Runs as a normal user", levelOK, "")
@@ -160,7 +160,10 @@ func (s *Server) anyServerRunning() bool {
 // ensurePrograms installs (or checks) Nakama, PostgreSQL and Caddy (spec §1.1 step 2). Nakama
 // must be nakamaVersion ("" means the manifest's default); a regional host's copy must match
 // exactly, a creator's other version only warns.
-func (s *Server) ensurePrograms(ctx context.Context, a Answers, nakamaVersion string, strictNakama bool, r *StepResult) error {
+//
+// With check, nothing is downloaded or saved: the lines say what is installed and what the
+// step would still download.
+func (s *Server) ensurePrograms(ctx context.Context, a Answers, nakamaVersion string, strictNakama, check bool, r *StepResult) error {
 	host, err := s.st.LoadHost()
 	if err != nil {
 		return err
@@ -174,6 +177,17 @@ func (s *Server) ensurePrograms(ctx context.Context, a Answers, nakamaVersion st
 		}
 		label := "Program " + string(p)
 		if a.Programs == "existing" && a.ProgramPaths[string(p)] != "" {
+			if check {
+				found, err := programs.ProbeVersion(p, a.ProgramPaths[string(p)])
+				if err != nil {
+					r.addErr(string(p), label, err)
+				} else if want != "" && found != want && strictNakama {
+					r.add(string(p), label, levelFail, fmt.Sprintf("this game's servers run Nakama %s; that copy is %s", want, found))
+				} else {
+					r.add(string(p), label, levelOK, "your copy ("+found+") is used")
+				}
+				continue
+			}
 			ref, found, err := inst.UseExisting(p, a.ProgramPaths[string(p)])
 			if err != nil {
 				r.addErr(string(p), label, err)
@@ -199,6 +213,10 @@ func (s *Server) ensurePrograms(ctx context.Context, a Answers, nakamaVersion st
 			r.add(string(p), label, levelOK, "installed ("+cur.Version+")")
 			continue
 		}
+		if check {
+			r.add(string(p), label, levelFail, "not downloaded yet ("+wantVersion+"); press Download or Next")
+			continue
+		}
 		ref, err := inst.Install(ctx, p, want)
 		if err != nil {
 			r.addErr(string(p), label, err)
@@ -216,6 +234,9 @@ func (s *Server) ensurePrograms(ctx context.Context, a Answers, nakamaVersion st
 		}
 		host.Programs[string(p)] = ref
 		r.add(string(p), label, levelOK, "installed "+ref.Version+" (sha256 checked)")
+	}
+	if check {
+		return nil
 	}
 	if runtime.GOOS == "windows" {
 		if pg := host.Programs["postgresql"].Path; pg != "" {
@@ -245,7 +266,7 @@ func (s *Server) stepPrograms(ctx context.Context, ws *WizardState, _ Secrets) (
 		}
 		nakamaVersion, strict = ws.Join.NakamaVersion, true
 	}
-	if err := s.ensurePrograms(ctx, ws.Answers, nakamaVersion, strict, &r); err != nil {
+	if err := s.ensurePrograms(ctx, ws.Answers, nakamaVersion, strict, ws.check, &r); err != nil {
 		return r, err
 	}
 	man := programs.Embedded()
@@ -309,11 +330,16 @@ func (s *Server) stepPublic(ctx context.Context, ws *WizardState, sec Secrets) (
 				r.add("token", "DuckDNS token", levelFail, "that does not look like a DuckDNS token")
 				return r.finish(), nil
 			}
-			if err := s.st.SetDuckDNSToken(sec.Token); err != nil {
-				return r, err
+			if !ws.check {
+				if err := s.st.SetDuckDNSToken(sec.Token); err != nil {
+					return r, err
+				}
 			}
 		}
 		token, err := s.st.DuckDNSToken()
+		if ws.check && sec.Token != "" {
+			token, err = sec.Token, nil
+		}
 		if err != nil {
 			r.add("token", "DuckDNS token", levelFail, "copy the token from duckdns.org into the token field")
 			return r.finish(), nil
@@ -333,7 +359,9 @@ func (s *Server) stepPublic(ctx context.Context, ws *WizardState, sec Secrets) (
 		} else {
 			host.Caddy.ACME = caddy.ACMETLSALPN
 		}
-		if store.TestMode() && os.Getenv(supervisor.DuckDNSURLEnv) == "" {
+		if ws.check {
+			// A check changes nothing: DuckDNS is told the address when the step is saved.
+		} else if store.TestMode() && os.Getenv(supervisor.DuckDNSURLEnv) == "" {
 			r.add("duckdns", "DuckDNS updated", levelWarn, "DuckDNS is not contacted in test mode")
 		} else {
 			u := &ddns.Updater{Names: host.DuckDNS.Names, Token: token}
@@ -372,12 +400,14 @@ func (s *Server) stepPublic(ctx context.Context, ws *WizardState, sec Secrets) (
 		host.DuckDNS.Names = []string{}
 		host.Caddy.ACME = caddy.ACMETLSALPN
 	default:
-		r.add("kind", "Public name", levelFail, "choose duckdns, domain or vps")
+		r.add("kind", "Public name", levelFail, "choose a DuckDNS name, your own domain or a rented server (VPS)")
 		return r.finish(), nil
 	}
 	p.Host, p.Port = name, port
-	if err := s.st.SaveHost(host); err != nil {
-		return r, err
+	if !ws.check {
+		if err := s.st.SaveHost(host); err != nil {
+			return r, err
+		}
 	}
 	data := map[string]any{"host": name, "port": port}
 	if p.Kind != "test" {
@@ -440,11 +470,13 @@ func (s *Server) stepPorts(ctx context.Context, ws *WizardState, _ Secrets) (Ste
 	if a.Ports.UI != 0 {
 		host.UIPort = a.Ports.UI
 	}
-	if err := s.st.SaveHost(host); err != nil {
-		r.addErr("ports", "Ports", err)
-		return r.finish(), nil
+	if !ws.check {
+		if err := s.st.SaveHost(host); err != nil {
+			r.addErr("ports", "Ports", err)
+			return r.finish(), nil
+		}
+		s.upnp.poke()
 	}
-	s.upnp.poke()
 	ext := a.Public.Port
 	if ext == 0 {
 		ext = 443
@@ -512,6 +544,19 @@ func (s *Server) networkGuide(ctx context.Context, host store.HostConfig, ext in
 // stepAutostart is "Start with this computer" (spec §1.1 step 9, §4.4).
 func (s *Server) stepAutostart(ctx context.Context, ws *WizardState, _ Secrets) (StepResult, error) {
 	var r StepResult
+	if ws.check {
+		on, mech, err := s.cfg.OS.AutostartStatus()
+		switch {
+		case err != nil:
+			r.add("autostart", "Start with this computer", levelWarn, err.Error())
+		case on:
+			r.add("autostart", "Start with this computer", levelOK, "on ("+mech+")")
+		default:
+			r.add("autostart", "Start with this computer", levelOK, "off")
+		}
+		r.Data = map[string]any{"on": err == nil && on}
+		return r.finish(), nil
+	}
 	s.setAutostart(boolOr(ws.Answers.Autostart, false), &r)
 	return r.finish(), nil
 }

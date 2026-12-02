@@ -1,11 +1,14 @@
-// The wizard steps. Each returns {el, collect?, onResult?, canNext?, nextLabel?, hideCheck?}.
-// collect() returns the body for POST /api/wizard/<step>; the API saves it and returns checks.
-import { h, append, replace, clear, icon, fmtBytes, fmtDate, pick, saveBase64, copyText } from './dom.js';
-import { api, q, seg, onEvent } from './api.js';
+// The wizard steps. Each returns {el, collect?, onResult?, canNext?, nextLabel?, hideCheck?, afterNext?}.
+// collect() returns the body for POST /api/wizard/<step>: fields of the API's Answers (one flat
+// object for every step, internal/api/answers.go) plus the secrets (token, root_passphrase,
+// recovery_passphrase), which are never saved. The API saves the answers and returns
+// {ok, checks, data}. afterNext may return 'stay' to keep the page after the last step.
+import { h, append, replace, clear, fmtBytes, fmtDate, pick, saveBase64, copyText } from './dom.js';
+import { api, q, onEvent } from './api.js';
 import {
   notice, section, sub, para, small, code, strong, textInput, numberInput, selectInput, checkbox, choiceCards,
   button, buttons, statusArea, checksList, progressBar, codeBox, copyLine, pre, table, passphrasePair, folderField,
-  confirm, phonesNote, badge, showError, dialog, keyChangeAdvice,
+  confirm, phonesNote, badge, showError,
 } from './ui.js';
 import { rankingPanel } from './ranking.js';
 
@@ -24,6 +27,12 @@ const RE = {
 
 function need(cond, msg) { if (!cond) throw new Error(msg); }
 
+// liveServer is the step's server id when that server exists already (the ranking and ports
+// pages ask about it), otherwise "".
+function liveServer(ctx) {
+  return (ctx.state.servers || []).some((s) => s.id === ctx.server) ? ctx.server : '';
+}
+
 function wanText(w) {
   if (!w) return null;
   const st = w.state || 'unknown';
@@ -37,7 +46,7 @@ function wanText(w) {
   }
   if (st === 'mismatch') return notice('warn', 'Your router\'s internet address differs from the one your public name points to. The name may still be updating, or a VPN is in use.');
   if (st === 'ok') return notice('ok', 'Your router has a public internet address' + (w.router_wan ? ' (' + w.router_wan + ')' : '') + '. People can reach this computer once the port is forwarded.');
-  return notice('info', 'Your router did not say its internet address (many routers have this turned off). That is fine. If you want, open your router\'s status page, copy its "WAN IP" or "Internet IP" and type it below.', w.detail ? h('span', { class: 'detail' }, ' ' + w.detail) : null);
+  return notice('info', 'Your router did not say its internet address (many routers have this turned off). That is fine. If you want, open your router\'s status page, copy its "WAN IP" or "Internet IP", type it below and press Check.', w.detail ? h('span', { class: 'detail' }, ' ' + w.detail) : null);
 }
 
 export function vpsHelp() {
@@ -47,18 +56,18 @@ export function vpsHelp() {
       h('li', null, 'Rent a small 64-bit Linux server (1 GB of memory or more).'),
       h('li', null, 'Log in with SSH and create a normal user: ', code('adduser ikemen'), ', then ', code('loginctl enable-linger ikemen'), '.'),
       h('li', null, 'Copy IKEMEN Server Host there and run ', code('ikemen-host run --no-browser'), ' as that user.'),
-      h('li', null, 'On your own computer run ', code('ssh -L 7380:127.0.0.1:7380 ikemen@<your server>'), ' and open this page through it, or use the commands in the guide.'),
+      h('li', null, 'On your own computer run ', code('ssh -L 7380:127.0.0.1:7380 ikemen@<your server>'), ', then ', code('ssh ikemen@<your server> ikemen-host open --print'), ' and open the address it prints.'),
       h('li', null, 'Choose "A rented server (VPS)" at the public-name step.')));
 }
 
-// Step 1: this computer.
+// Step: this computer.
 export function computerStep(ctx, o) {
   const m = ctx.state.machine || {};
-  const a = ctx.answers.computer || {};
+  const a = ctx.answers;
   const el = h('div');
   const rows = [
     ['Computer', (m.os || '?') + ' ' + (m.arch || '')],
-    ['Free disk space', fmtBytes(m.free_bytes) + (m.free_bytes !== undefined && m.free_bytes < 2e9 ? ' (needs 2 GB or more)' : '')],
+    ['Free disk space', fmtBytes(m.free_bytes) + (m.free_bytes !== undefined && m.free_bytes < 2 * 1024 ** 3 ? ' (needs 2 GB or more)' : '')],
     ['Runs as administrator', m.is_admin || m.is_root ? 'Yes' : 'No'],
   ];
   append(el, [table(null, [['k', 'What'], ['v', 'Found']], rows.map(([k, v]) => ({ k, v })))]);
@@ -78,19 +87,18 @@ export function computerStep(ctx, o) {
   }
   el.append(phonesNote());
 
-  const dir = folderField({ label: 'Data folder', value: a.data_dir || m.data_dir || m.default_data_dir || '', help: 'Where the app keeps its programs, databases, keys and logs. Not inside your game folder, and not on a USB stick formatted FAT or exFAT.' });
-  el.append(sub('Where to keep the server\'s files', dir.el));
+  el.append(sub('Where the server\'s files are kept',
+    para(h('code', { class: 'wrap' }, m.data_dir || '?')),
+    small('The app keeps its programs, databases, keys and logs here. To use another folder (not inside your game folder, and not on a USB stick formatted FAT or exFAT), close the app and start it again with ', code('--data <folder>'), '.')));
   if (m.non_ascii) {
-    const useAlt = h('button', { type: 'button', class: 'btn btn-small btn-secondary' }, 'Use ' + (m.suggest_dir || 'C:\\IkemenHost'));
-    useAlt.addEventListener('click', () => dir.set(m.suggest_dir || 'C:\\IkemenHost'));
-    el.append(notice('warn', 'The database may fail in a folder whose name has letters outside A-Z (for example a non-English user name). ', useAlt));
+    el.append(notice('warn', 'The database may fail in a folder whose name has letters outside A-Z (for example a non-English user name). Start the app with ', code('--data ' + (m.suggest_dir || 'C:\\IkemenHost')), ' instead.'));
   }
 
   let wanBox = null;
   let routerWAN = null;
   if (o.wan) {
-    wanBox = h('div', null, wanText(a.wan));
-    routerWAN = textInput({ label: 'Router\'s internet (WAN) address, optional', value: a.router_wan || '', placeholder: 'e.g. 203.0.113.7', inputmode: 'decimal', help: 'Only needed when the router did not answer. It stays on this computer.' });
+    wanBox = h('div', null, small('Press Check to ask your router.'));
+    routerWAN = textInput({ label: 'Router\'s internet (WAN) address, optional', value: a.wan_ip || '', placeholder: 'e.g. 203.0.113.7', inputmode: 'decimal', help: 'Only needed when the router did not answer. It stays on this computer.' });
     el.append(sub('Can people reach this computer?',
       small('The app asks your router for its internet address. It only reads; it changes nothing on the router, and nothing is sent to any website.'),
       wanBox, routerWAN.el));
@@ -99,48 +107,49 @@ export function computerStep(ctx, o) {
     el,
     canNext: () => !blocked,
     blockedText: 'Start IKEMEN Server Host as a normal user (see the commands above), then open this page again.',
-    collect: () => ({ data_dir: dir.get(), router_wan: routerWAN ? routerWAN.get() : undefined }),
+    collect: () => (routerWAN ? { wan_ip: routerWAN.get() } : {}),
     onResult: (r) => { if (wanBox && r.data && r.data.wan) replace(wanBox, wanText(r.data.wan)); },
   };
 }
 
-// Step 2: programs.
+// Step: programs. The Download button and Next run the same step: it downloads what is
+// missing (each file checked against the fingerprint built into this app) with progress bars.
 export async function programsStep(ctx) {
   const el = h('div');
   const list = h('div', { class: 'program-list' });
   const status = statusArea();
   const bars = {};
-  let progs = [];
+  const join = ctx.join || null;
   const load = async () => {
-    const r = await api.get('/api/programs' + q({ flow: ctx.flow }));
-    progs = r.programs || [];
-    replace(list, progs.map(programRow));
-    if (r.note) list.append(notice('info', r.note));
+    const rows = await api.get('/api/programs');
+    replace(list, (Array.isArray(rows) ? rows : []).map(programRow));
   };
   const programRow = (p) => {
-    p.label = p.label || p.name;
-    const bar = progressBar('Download of ' + p.name);
+    const name = p.program;
+    const inst = p.installed || {};
+    const bar = progressBar('Download of ' + name);
     bar.el.hidden = true;
-    bars[p.name] = bar;
-    const st = p.installed ? badge('Installed ' + (p.installed_version || ''), 'ok') : badge('Not installed', 'plain');
+    bars[name] = bar;
+    const fixed = join && name === 'nakama' && join.nakama_version ? join.nakama_version : '';
+    const st = inst.version ? badge('Installed ' + inst.version + (inst.source === 'existing' ? ' (your copy)' : ''), 'ok') : badge('Not installed', 'plain');
     const useBox = h('div', { class: 'use-existing', hidden: true });
-    const pathF = folderField({ label: 'Folder that holds your copy of ' + p.label, help: p.name === 'postgresql' ? 'The PostgreSQL folder that contains bin/.' : 'The folder with the ' + p.name + ' program in it.' });
+    const pathF = folderField({ label: 'Your copy of ' + name, help: name === 'postgresql' ? 'The PostgreSQL folder that contains bin/.' : 'The full path of the ' + name + ' program.' });
     const useStatus = statusArea();
     append(useBox, [pathF.el, buttons(button('Use this copy', async () => {
-      const r = await api.post('/api/programs/use', { program: p.name, path: pathF.get() });
+      const r = await api.post('/api/programs/use', { program: name, path: pathF.get() });
       replace(useStatus, r.warning ? notice('warn', r.warning) : notice('ok', 'Using version ' + (r.version || '?') + '.'));
       await load();
     }, { status: useStatus })), useStatus]);
     const useB = h('button', { type: 'button', class: 'btn btn-small btn-secondary' }, 'Use a copy I already have…');
     useB.addEventListener('click', () => { useBox.hidden = !useBox.hidden; });
     return h('div', { class: 'program card-inner' },
-      h('div', { class: 'program-head' }, h('strong', null, p.label + ' ' + (p.version || '')), st),
+      h('div', { class: 'program-head' }, h('strong', null, name + ' ' + (fixed || p.default || '')), st),
       h('dl', { class: 'facts' },
-        h('dt', null, 'Size'), h('dd', null, fmtBytes(p.size)),
-        h('dt', null, 'From'), h('dd', null, h('code', { class: 'wrap' }, p.url || '')),
+        p.size ? [h('dt', null, 'Size'), h('dd', null, fmtBytes(p.size))] : null,
+        p.url ? [h('dt', null, 'From'), h('dd', null, h('code', { class: 'wrap' }, p.url))] : null,
         h('dt', null, 'License'), h('dd', null, p.license || '')),
-      p.fixed_version ? small('The game\'s creator chose this version; all servers of the game use it.') : null,
-      p.problem ? notice('warn', p.problem) : null,
+      fixed ? small('The game\'s creator chose Nakama ' + fixed + '; all servers of the game use it.') : null,
+      p.pending_swap ? notice('info', 'An update is downloaded; it is put in place when the servers start next.') : null,
       bar.el, buttons(useB), useBox);
   };
   const off = onEvent((ev) => {
@@ -150,59 +159,62 @@ export async function programsStep(ctx) {
   });
   ctx.app.onLeave(off);
   await load();
-  const dlAll = button('Download all', async () => {
-    for (const p of progs.filter((x) => !x.installed)) {
-      bars[p.name].el.hidden = false;
-      bars[p.name].set(0, p.size || 0);
-      await api.post('/api/programs/install', { program: p.name, version: p.version });
-      bars[p.name].done();
-    }
+  const results = h('div');
+  const dlAll = button('Download what is missing', async () => {
+    const r = await api.post('/api/wizard/programs', { flow: ctx.flow, check: false });
+    for (const b of Object.values(bars)) b.done();
+    replace(results, checksList(r.checks || [], { label: 'Programs' }));
     await load();
-  }, { kind: 'primary', status, icon: 'save' });
-  append(el, [para('Each download is checked against a fingerprint built into this app before it is used.'), buttons(dlAll), status, list]);
-  return { el };
+  }, { kind: 'primary', status, icon: 'save', busyLabel: 'Downloading…' });
+  append(el, [para('Each download is checked against a fingerprint built into this app before it is used. Together they are about 150 MB.'), buttons(dlAll), status, results, list]);
+  return { el, collect: () => ({}) };
 }
 
-// Step 3: the game folder.
+// Step: the game folder.
 export function gameStep(ctx) {
-  const a = ctx.answers.game || {};
+  const a = ctx.answers;
   const el = h('div');
   const report = h('div');
   const status = statusArea();
-  const existing = folderField({ label: 'Game folder', value: a.dir || '', help: 'The folder with the game\'s program (Ikemen_GO.exe or similar), data/ and external/.' });
+  const existing = folderField({ label: 'Game folder', value: a.game_dir || '', help: 'The folder with the game\'s program (Ikemen_GO.exe or similar), data/ and external/.' });
   const showReport = (r) => { replace(report, r ? reportView(r) : null); };
   const inspect = button('Look at this folder', async () => {
     const r = await api.post('/api/game/inspect', { dir: existing.get() });
-    a.report = r; a.dir = existing.get();
-    showReport(r);
+    showReport(r.report);
   }, { status, icon: 'folder' });
 
-  // Option C: update the engine files.
+  // Update the engine files.
   const updStatus = statusArea();
   const tagU = releaseChoice('upd');
   const update = button('Update the engine files from the fork…', async () => {
-    const plan = await api.post('/api/game/install-engine', { dir: existing.get(), mode: 'plan-update', tag: tagU.get() });
+    const rel = tagU.get();
+    const plan = await api.post('/api/game/install-engine', { dir: existing.get(), engine: { mode: 'plan-update', ...rel } });
     const files = plan.files || [];
     const ok = await confirm('Replace these files?', [para('A backup zip of the current files is made first.'), pre(files.join('\n') || '(nothing to replace)')], 'Back up and replace', 'danger');
     if (!ok) return;
-    const r = await api.post('/api/game/install-engine', { dir: existing.get(), mode: 'update', tag: tagU.get() });
-    replace(updStatus, notice('ok', 'Updated ' + (r.files || []).length + ' files. Backup: ', code(r.backup || '')));
+    const r = await api.post('/api/game/install-engine', { dir: existing.get(), engine: { mode: 'update', ...rel } });
+    replace(updStatus, notice('ok', 'Updated ' + (r.files || []).length + ' files from ' + (r.release || 'the fork') + '. The backup is in the app\'s backups folder.'));
   }, { status: updStatus });
 
-  // Option B: a new folder from the fork.
-  const newDir = folderField({ label: 'Make the game folder here', value: a.new_dir || '', help: 'A new, empty folder.' });
+  // A new folder from the fork.
+  const newDir = folderField({ label: 'Make the game folder here', value: '', help: 'A new, empty folder (its full path).' });
   const tagN = releaseChoice('new');
-  const plats = ['windows', 'linux', 'macos', 'android', 'ios'].map((p) => checkbox({ label: { windows: 'Windows', linux: 'Linux', macos: 'macOS', android: 'Android', ios: 'iOS' }[p], checked: ['windows', 'linux', 'macos'].includes(p) }));
+  const PLATS = ['windows', 'linux', 'macos', 'android', 'ios'];
+  const plats = PLATS.map((p) => checkbox({ label: { windows: 'Windows', linux: 'Linux', macos: 'macOS', android: 'Android', ios: 'iOS' }[p], checked: ['windows', 'linux', 'macos'].includes(p) }));
   const newStatus = statusArea();
-  const install = button('Download and unpack', async () => {
-    const platforms = ['windows', 'linux', 'macos', 'android', 'ios'].filter((_, i) => plats[i].get());
+  let unpacked = '';
+  const engineNew = () => {
+    const platforms = PLATS.filter((_, i) => plats[i].get());
     need(platforms.length, 'Tick at least one system.');
-    const r = await api.post('/api/game/install-engine', { dir: newDir.get(), mode: 'new', tag: tagN.get(), platforms });
-    replace(newStatus, notice('ok', 'Unpacked ' + (r.files || []).length + ' files.' + (r.mobile_dir ? ' Phone files are in ' + r.mobile_dir + '.' : '')));
+    return { mode: 'new', ...tagN.get(), platforms };
+  };
+  const install = button('Download and unpack', async () => {
+    const r = await api.post('/api/game/install-engine', { dir: newDir.get(), engine: engineNew() });
+    unpacked = newDir.get();
+    replace(newStatus, notice('ok', 'Unpacked ' + (r.files || []).length + ' files from ' + (r.release || 'the fork') + '.'));
     existing.set(newDir.get());
     const rep = await api.post('/api/game/inspect', { dir: newDir.get() });
-    a.report = rep; a.dir = newDir.get();
-    showReport(rep);
+    showReport(rep.report);
   }, { kind: 'primary', status: newStatus });
 
   const optA = h('div', null, existing.el, buttons(inspect), status, report,
@@ -211,17 +223,27 @@ export function gameStep(ctx) {
     h('fieldset', { class: 'choices-inline' }, h('legend', null, 'Systems to include'), plats.map((p) => p.el)),
     small('Each download is checked against the fork\'s signed checksums before it is unpacked.'), buttons(install), newStatus);
   const choice = choiceCards({
-    legend: 'Your game folder', value: a.option || 'existing', compact: true,
+    legend: 'Your game folder', value: 'existing', compact: true,
     options: [
       { value: 'existing', label: 'I already have a game folder' },
       { value: 'new', label: 'Start a new game folder from the IKEMEN GO fork' },
     ],
     onchange: (v) => { optA.hidden = v !== 'existing'; optB.hidden = v !== 'new'; },
   });
-  optA.hidden = choice.get() !== 'existing'; optB.hidden = choice.get() !== 'existing' ? false : true;
-  if (a.report) showReport(a.report);
   append(el, [choice.el, optA, optB]);
-  return { el, collect: () => ({ option: choice.get(), dir: existing.get() }) };
+  return {
+    el,
+    collect: () => {
+      if (choice.get() === 'new' && unpacked !== newDir.get()) {
+        need(newDir.get(), 'Choose the folder for the new game.');
+        return { game_dir: newDir.get(), engine: engineNew() };
+      }
+      const dir = choice.get() === 'new' ? newDir.get() : existing.get();
+      need(dir, 'Choose the game folder.');
+      return { game_dir: dir, engine: null };
+    },
+    onResult: (r) => { if (r.data && r.data.report) showReport(r.data.report); },
+  };
 }
 
 function releaseChoice(name) {
@@ -236,11 +258,12 @@ function releaseChoice(name) {
   });
   return {
     el: h('div', { 'data-release': name }, c.el, box, nbox),
+    // The engine answers' tag fields (EngineAnswers: tag, nightly_ok).
     get() {
       const v = c.get();
-      if (v === 'nightly') { need(nightlyOK.get(), 'Tick the nightly warning first.'); return 'nightly'; }
-      if (v === 'tag') { need(tag.get(), 'Type the release tag.'); return tag.get(); }
-      return '';
+      if (v === 'nightly') { need(nightlyOK.get(), 'Tick the nightly warning first.'); return { tag: 'nightly', nightly_ok: true }; }
+      if (v === 'tag') { need(tag.get(), 'Type the release tag.'); return { tag: tag.get() }; }
+      return { tag: '' };
     },
   };
 }
@@ -262,17 +285,19 @@ export function reportView(r) {
     probs.length ? notice('warn', h('ul', null, probs.map((p) => h('li', null, p)))) : null);
 }
 
-// Step 4: game identity.
-export function identityStep(ctx) {
-  const a = ctx.answers.identity || {};
-  const rep = (ctx.answers.game || {}).report || {};
-  const sj = pick(rep, 'servers_json', 'ServersJSON') || {};
-  const def = (sj.servers || []).find((s) => s.id === sj.default) || (sj.servers || [])[0] || {};
-  const dirName = String((ctx.answers.game || {}).dir || '').split(/[\\/]/).filter(Boolean).pop() || '';
-  const gameSug = a.game || def.game || dirName.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
-  const titleSug = a.title || def.name || dirName;
+// Step: game identity. The suggestions come from the game folder (its name, and an existing
+// servers.json).
+export async function identityStep(ctx) {
+  const a = ctx.answers;
+  let sug = {};
+  if (a.game_dir && !a.game) {
+    try { sug = (await api.post('/api/game/inspect', { dir: a.game_dir })).suggest || {}; } catch (e) { sug = {}; }
+  }
+  const dirName = String(a.game_dir || '').split(/[\\/]/).filter(Boolean).pop() || '';
+  const gameSug = a.game || sug.game || '';
+  const titleSug = a.title || sug.title || dirName;
   const game = textInput({ label: 'Game id', value: gameSug, maxlength: 32, help: 'Lowercase letters, digits and _. Changing it later starts every rating over.' });
-  const build = textInput({ label: 'Build', value: a.build || def.build || (titleSug.replace(/[^A-Za-z0-9]/g, '') + 'Online1'), maxlength: 64, help: 'Change it whenever content, [Common] config, scripts or the engine change: players on different builds never match.' });
+  const build = textInput({ label: 'Build', value: a.build || sug.build || (titleSug.replace(/[^A-Za-z0-9]/g, '') + 'Online1'), maxlength: 64, help: 'Change it whenever content, [Common] config, scripts or the engine change: players on different builds never match.' });
   const title = textInput({ label: 'Title', value: titleSug, maxlength: 48, help: 'Your game\'s name as players see it (up to 48 characters).' });
   const creatorName = textInput({ label: 'Your name as the game\'s creator', value: a.creator_name || '', maxlength: 32, help: 'Shown to regional hosts and in the server menu.' });
   const custom = h('div', { hidden: true });
@@ -290,7 +315,7 @@ export function identityStep(ctx) {
   });
   custom.hidden = regionSel.get() !== 'custom';
   const region = () => (regionSel.get() === 'custom' ? regionId.get() : regionSel.get());
-  const suggest = () => { if (!touched) serverID.set((game.get() || 'game') + '-' + (region() || 'region')); };
+  const suggest = () => { if (!touched) serverID.set((game.get() || 'game').replace(/_/g, '-') + '-' + (region() || 'region')); };
   game.input.addEventListener('input', suggest);
   regionId.input.addEventListener('input', suggest);
   suggest();
@@ -303,36 +328,35 @@ export function identityStep(ctx) {
       need(title.get() && title.get().length <= 48, 'Type a title (up to 48 characters).');
       need(RE.region.test(region()), 'The region id may use only a-z, 0-9 and - (1 to 16).');
       need(RE.server.test(serverID.get()), 'The server id starts with a letter or digit and uses only a-z, 0-9 and - (up to 32).');
-      need(!creatorName.get() || RE.ascii.test(creatorName.get()), 'Use plain letters, digits and punctuation in your name.');
+      need(creatorName.get() && RE.ascii.test(creatorName.get()), 'Type your name with plain letters, digits and punctuation.');
       const label = regionSel.get() === 'custom' ? regionLabel.get() : (REGIONS.find(([v]) => v === region()) || [])[1];
       return { game: game.get(), build: build.get(), title: title.get(), creator_name: creatorName.get(), region: region(), region_label: label, server_id: serverID.get() };
     },
   };
 }
 
-// Step 5: ranking (read-only in list-only mode).
-export async function rankingStep(ctx, readonly) {
-  const a = ctx.answers.ranking || {};
-  const imp = (ctx.answers.existing || {}).imported || {};
-  const panel = await rankingPanel(ctx.server, readonly ? imp.ranking : a.ranking, readonly ? imp.ranked_rules : a.ranked_rules, { readonly });
-  return { el: panel.el, collect: () => (readonly ? {} : panel.get()) };
+// Step: ranking.
+export async function rankingStep(ctx) {
+  const a = ctx.answers;
+  const panel = await rankingPanel(liveServer(ctx), a.ranking, a.ranked_rules);
+  return { el: panel.el, collect: () => panel.get() };
 }
 
-// Step 6: public name.
+// Step: public name.
 export function publicStep(ctx) {
   const a = ctx.answers.public || {};
-  const wan = (ctx.answers.computer || ctx.answers.invite || {}).wan || {};
-  const sid = ctx.server || 'server';
+  const sid = ctx.answers.server_id || ctx.server || 'server';
   const el = h('div');
+  const saved = !!ctx.state.duckdns_token_saved;
 
-  const token = textInput({ label: 'DuckDNS token', type: 'password', autocomplete: 'off', placeholder: a.token_saved ? 'Saved. Type a new one to replace it.' : '', help: 'It is kept in a protected file on this computer and only sent to DuckDNS.' });
-  const name = textInput({ label: 'Your DuckDNS name', value: a.name || '', placeholder: 'mygame', help: 'Only the name part, without .duckdns.org.' });
-  const useSub = checkbox({ label: 'Put this server under a sub-name', checked: a.use_sub !== false, help: 'Lets one DuckDNS name serve several servers.' });
+  const token = textInput({ label: 'DuckDNS token', type: 'password', autocomplete: 'off', placeholder: saved ? 'Saved. Type a new one to replace it.' : '', help: 'It is kept in a protected file on this computer and only sent to DuckDNS.' });
+  const name = textInput({ label: 'Your DuckDNS name', value: a.kind === 'duckdns' ? a.name || '' : '', placeholder: 'mygame', help: 'Only the name part, without .duckdns.org.' });
+  const useSub = checkbox({ label: 'Put this server under a sub-name', checked: a.kind !== 'duckdns' || !!a.sub, help: 'Lets one DuckDNS name serve several servers.' });
   const preview = h('p', { class: 'preview' });
   const upd = () => { preview.textContent = 'Players will connect to: ' + (useSub.get() ? sid + '.' : '') + (name.get() || 'name') + '.duckdns.org' + (alt.get() ? ':' + (ext.get() || 8443) : ''); };
   const alt = checkbox({ label: 'My internet provider blocks incoming port 443', checked: !!a.alt_port, onchange: (v) => { altBox.hidden = !v; upd(); } });
-  const ext = numberInput({ label: 'Outside port', value: a.external_port || 8443, min: 1024, max: 65535, whole: true, onchange: upd });
-  const altBox = h('div', { hidden: !a.alt_port }, ext.el, small('The certificate then comes through DuckDNS instead of port 443, using a Caddy build with the DuckDNS add-on (downloaded at the Programs step). Players\' games get the port from your server list, so they need nothing extra.'));
+  const ext = numberInput({ label: 'Outside port', value: a.alt_port && a.port ? a.port : 8443, min: 1024, max: 65535, whole: true, onchange: upd });
+  const altBox = h('div', { hidden: !a.alt_port }, ext.el, small('The certificate then comes through DuckDNS instead of port 443, using a Caddy build with the DuckDNS add-on. Players\' games get the port from your server list, so they need nothing extra.'));
   name.input.addEventListener('input', upd);
   useSub.input.addEventListener('change', upd);
   upd();
@@ -343,105 +367,114 @@ export function publicStep(ctx) {
       h('li', null, 'Copy the "token" shown at the top of the page and paste it here.')),
     token.el, name.el, useSub.el, preview, alt.el, altBox);
 
-  const host = textInput({ label: 'Server name (host)', value: a.host || '', placeholder: 'play.example.org', help: 'The full name players connect to.' });
-  const ipNote = wan.router_wan ? notice('info', 'Point an A record for this name to your public address: ', strong(wan.router_wan), ' (from your router).') : notice('info', 'Point an A record for this name to your public internet address. Your router\'s status page shows it as "WAN IP" or "Internet IP".');
-  const domain = h('div', null, para('In your domain\'s DNS settings, make an A record for the name below.'), ipNote, host.el);
-  const vpsHost = textInput({ label: 'Server name (host)', value: a.host || '', placeholder: 'play.example.org', help: 'A name with an A record pointing to the VPS\'s address.' });
+  const host = textInput({ label: 'Server name (host)', value: a.kind === 'domain' ? a.host || '' : '', placeholder: 'play.example.org', help: 'The full name players connect to.' });
+  const domain = h('div', null, para('In your domain\'s DNS settings, make an A record for the name below.'),
+    notice('info', 'Point an A record for this name to your public internet address. Your router\'s status page shows it as "WAN IP" or "Internet IP".'), host.el);
+  const vpsHost = textInput({ label: 'Server name (host)', value: a.kind === 'vps' ? a.host || '' : '', placeholder: 'play.example.org', help: 'A name with an A record pointing to the VPS\'s address.' });
   const vps = h('div', null, para('On a VPS, players reach the server directly on port 443; the Ports step shows the one-time command that allows it.'), vpsHost.el);
+  // Test mode only (IKEMEN_HOST_TEST=1): a *.ikemen.test name served on a local port.
+  const testHost = textInput({ label: 'Test name', value: a.kind === 'test' ? a.host || '' : '', placeholder: 'creator.ikemen.test' });
+  const testPort = numberInput({ label: 'Port', value: a.kind === 'test' ? a.port || '' : '', min: 1024, max: 65535, whole: true });
+  const test = h('div', null, notice('warn', 'Test mode: this name works only on this computer.'), testHost.el, testPort.el);
 
-  const kind = choiceCards({
-    legend: 'How players find your server', value: a.kind || 'duckdns',
-    options: [
-      { value: 'duckdns', label: 'Free DuckDNS name', help: 'Recommended. Free, and it follows your home address when it changes.' },
-      { value: 'domain', label: 'My own domain', help: 'A name you already own.' },
-      { value: 'vps', label: 'A rented server (VPS)', help: 'This app runs on a server in a data centre.' },
-    ],
-    onchange: (v) => { duck.hidden = v !== 'duckdns'; domain.hidden = v !== 'domain'; vps.hidden = v !== 'vps'; },
-  });
-  duck.hidden = kind.get() !== 'duckdns'; domain.hidden = kind.get() !== 'domain'; vps.hidden = kind.get() !== 'vps';
-  append(el, [kind.el, duck, domain, vps]);
+  const options = [
+    { value: 'duckdns', label: 'Free DuckDNS name', help: 'Recommended. Free, and it follows your home address when it changes.' },
+    { value: 'domain', label: 'My own domain', help: 'A name you already own.' },
+    { value: 'vps', label: 'A rented server (VPS)', help: 'This app runs on a server in a data centre.' },
+  ];
+  if (ctx.state.test_mode) options.push({ value: 'test', label: 'Test name (test mode)', help: 'A *.ikemen.test name for tests on this computer.' });
+  const show = (v) => { duck.hidden = v !== 'duckdns'; domain.hidden = v !== 'domain'; vps.hidden = v !== 'vps'; test.hidden = v !== 'test'; };
+  const kind = choiceCards({ legend: 'How players find your server', value: a.kind || 'duckdns', options, onchange: show });
+  show(kind.get());
+  append(el, [kind.el, duck, domain, vps, test]);
   return {
     el,
     collect: () => {
       const k = kind.get();
+      const pub = { kind: k, name: '', sub: '', host: '', port: 0, alt_port: false };
       if (k === 'duckdns') {
-        need(token.get() || a.token_saved, 'Paste your DuckDNS token.');
+        need(token.get() || saved, 'Paste your DuckDNS token.');
         need(/^[a-z0-9-]{1,63}$/i.test(name.get()), 'Type your DuckDNS name (letters, digits and -).');
-        const b = { kind: k, name: name.get(), use_sub: useSub.get(), alt_port: alt.get(), external_port: alt.get() ? ext.get() : 443 };
-        if (token.get()) b.duckdns_token = token.get();
+        Object.assign(pub, { name: name.get().toLowerCase(), sub: useSub.get() ? sid : '', alt_port: alt.get(), port: alt.get() ? ext.get() : 443 });
+        const b = { public: pub };
+        if (token.get()) b.token = token.get();
         return b;
+      }
+      if (k === 'test') {
+        need(/\.ikemen\.test$/.test(testHost.get()), 'Type a name ending in .ikemen.test.');
+        need(testPort.get(), 'Type the port.');
+        return { public: Object.assign(pub, { host: testHost.get().toLowerCase(), port: testPort.get() }) };
       }
       const hv = (k === 'vps' ? vpsHost : host).get().toLowerCase();
       need(RE.host.test(hv), 'Type a full name such as play.example.org.');
-      return { kind: k, host: hv, external_port: 443 };
+      return { public: Object.assign(pub, { host: hv, port: 443 }) };
     },
-    onResult: () => { token.set(''); },
-    // A volunteer's server is created once its public name is known (regional.SetupFromInvite).
-    afterNext: ctx.flow !== 'join' ? null : async (r, body) => {
-      const inv = ctx.answers.invite || {};
-      const sv = ctx.answers.server || {};
-      const host = body.kind === 'duckdns' ? (body.use_sub ? sv.server_id + '.' : '') + body.name + '.duckdns.org' : body.host;
-      await api.post('/api/join/setup', {
-        code: inv.code, fingerprint_prefix: inv.fingerprint_prefix,
-        answers: {
-          server_id: sv.server_id, region: sv.region, region_label: sv.region_label, server_name: sv.server_name, operator: sv.operator,
-          public_host: host, public_port: body.external_port || 443, accept_custom_modules: !!inv.accept_custom_modules, publish_consent: false,
-        },
-      });
-    },
+    onResult: (r, checkOnly) => { if (!checkOnly) token.set(''); },
   };
 }
 
-// Step 7: ports and router.
+// Step: ports and router.
 export async function portsStep(ctx) {
-  const a = ctx.answers.ports || {};
+  const a = ctx.answers;
   const el = h('div');
-  const panel = await portsPanel(ctx.server, ctx.answers.public || {}, a);
+  const panel = await portsPanel(ctx, liveServer(ctx), a.public || {}, a);
   el.append(panel.el);
   return { el, collect: () => panel.get() };
 }
 
-// o.dashboard: shown on a server's page, where the relay choice is not saved (it is a setup
-// answer), so the toggle is left out.
-export async function portsPanel(serverID, pub, a, o = {}) {
-  const r = await api.get('/api/ports' + q({ server: serverID }));
+// portsPanel is the Ports page (GET /api/ports: StepResult whose data holds the forwards, this
+// computer's address, the router, the firewall). o.dashboard: shown on a server's page, where
+// the relay choice is not saved (it is a setup answer), so the toggle is left out.
+export async function portsPanel(ctx, serverID, pub, a, o = {}) {
+  const res = await api.get('/api/ports' + q({ server: serverID }));
+  const d = res.data || {};
+  const hostCfg = ctx.state.host || {};
+  const relayCfg = hostCfg.relay || {};
   const el = h('div');
-  const isVPS = pub.kind === 'vps' || r.vps;
-  const lan = (r.lan || [])[0] || {};
-  const forwards = r.forwards || [];
+  const isVPS = pub.kind === 'vps';
+  const lan = d.lan || {};
+  const gw = d.gateway || {};
+  const forwards = d.forwards || [];
   if (!isVPS) {
     el.append(sub('This computer on your network',
       table(null, [['k', 'What'], ['v', 'Value']], [
         { k: 'Address', v: String(lan.ip || '?') + (lan.interface ? ' (' + lan.interface + ')' : '') },
         { k: 'Hardware address (MAC)', v: lan.mac || '?' },
-        { k: 'Router', v: r.gateway ? routerLink(r.router_url, r.gateway) : 'not found' },
+        { k: 'Router', v: gw.address ? routerLink(gw.admin_url, gw.address) : 'not found' },
       ]),
       small('These stay on this computer; they are never sent anywhere.')));
     el.append(sub('Forward this port on your router',
-      table('Port forwarding', [['proto', 'Type'], ['ext', 'Outside port'], ['to', 'Send to'], ['need', 'Needed?'], ['what', 'What for']],
-        forwards.map((f) => ({ proto: String(f.protocol || '').toUpperCase(), ext: String(f.external_port), to: String(f.internal_ip) + ':' + f.internal_port, need: f.required ? 'Yes' : 'Optional', what: f.purpose || '' }))),
-      notice('warn', strong('Never forward 7350, 7351 or the database port.'), ' Only the ports above.'),
-      r.caddy_port && r.caddy_port !== 8443 ? small('Port 8443 is already used by another program on this computer, so the server uses ' + r.caddy_port + ' instead. The table above already shows it.') : null,
-      r.dhcp_text ? para(r.dhcp_text) : null,
+      forwards.length ? table('Port forwarding', [['proto', 'Type'], ['ext', 'Outside port'], ['to', 'Send to'], ['need', 'Needed?'], ['what', 'What for']],
+        forwards.map((f) => ({ proto: String(f.protocol || '').toUpperCase(), ext: String(f.external_port), to: String(f.internal_ip) + ':' + f.internal_port, need: f.required ? 'Yes' : 'Optional', what: f.purpose || '' })))
+        : para('This computer\'s network address was not found, so the table can\'t be filled in.'),
+      notice('warn', strong(d.never_forward || 'Never forward 7350, 7351 or the database port.'), ' Only the ports above.'),
+      d.caddy_port && d.caddy_port !== 8443 ? small('Port 8443 is already used by another program on this computer, so the server uses ' + d.caddy_port + ' instead. The table above already shows it.') : null,
+      d.dhcp_reservation ? para(d.dhcp_reservation) : null,
       small('Why reserve the address: otherwise the forward breaks when the computer gets a new address from the router.'),
-      (r.brand_hints || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Where to find it on common routers'),
-        table(null, [['brand', 'Router'], ['forwarding', 'Port forwarding'], ['reservation', 'Address reservation']], r.brand_hints)) : null));
+      (d.brand_hints || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Where to find it on common routers'),
+        table(null, [['brand', 'Router'], ['forwarding', 'Port forwarding'], ['reservation', 'Address reservation']], d.brand_hints)) : null));
   } else {
     el.append(sub('Open the port on your VPS',
-      para('A VPS has no router. Open TCP 443 (and UDP ' + ((r.relay || {}).port || 17360) + ' for the relay) in your provider\'s firewall.'),
+      para('A VPS has no router. Open TCP 443 (and UDP ' + (relayCfg.port || 17360) + ' for the relay) in your provider\'s firewall.'),
       para('The server must listen on port 443 directly. Linux allows that only after one admin command. Run one of these once (this app never runs them):'),
-      pre((r.vps_commands || ['echo \'net.ipv4.ip_unprivileged_port_start=443\' | sudo tee /etc/sysctl.d/50-ikemen-host.conf && sudo sysctl --system']).join('\n')),
+      pre('echo \'net.ipv4.ip_unprivileged_port_start=443\' | sudo tee /etc/sysctl.d/50-ikemen-host.conf && sudo sysctl --system\nsudo setcap cap_net_bind_service=+ep <data folder>/programs/caddy/caddy'),
       small('The first lets any program of any user use port 443 and up. The second (setcap) must be run again after each Caddy update. If you prefer neither, redirect port 443 to 8443 in your provider\'s firewall.')));
   }
-  if (r.firewall) el.append(firewallView(r.firewall));
-  if (r.wan) el.append(sub('Your connection', wanText(r.wan)));
+  if (d.firewall) el.append(firewallView(d.firewall));
+  if (d.wan) el.append(sub('Your connection', wanText(d.wan)));
 
-  const relay = checkbox({ label: 'UDP relay', checked: a.relay !== undefined ? a.relay : (r.relay || {}).enabled !== false, help: 'Helps players whose connection can\'t reach each other directly; needs the UDP forward.' });
+  const relay = checkbox({ label: 'UDP relay', checked: a.relay !== undefined && a.relay !== null ? !!a.relay : relayCfg.enabled !== false, help: 'Helps players whose connection can\'t reach each other directly; needs the UDP forward.' });
   const upStatus = statusArea();
+  const showMaps = (list) => replace(upStatus, (list || []).map((m) => notice(m.mapped ? 'ok' : 'warn',
+    (m.mapped ? 'Forwarded ' : 'Not forwarded ') + String(m.protocol || '').toUpperCase() + ' ' + (m.external_port || '') + '. ', m.message || '')));
   const upnp = button('Try automatic (UPnP/NAT-PMP)', async () => {
-    const res = await api.post('/api/ports/upnp', { enable: true, server: serverID });
-    replace(upStatus, (res.status || []).map((m) => notice(m.mapped ? 'ok' : 'warn', (m.mapped ? 'Forwarded ' : 'Not forwarded ') + String(m.protocol || '').toUpperCase() + ' ' + (m.external_port || '') + '. ', m.message || '')));
+    const r = await api.post('/api/ports/upnp', { enable: true });
+    replace(upStatus, notice('info', r.note || 'Turned on. The router is asked in the background.'));
+    await new Promise((ok) => setTimeout(ok, 3000));
+    const again = await api.get('/api/ports' + q({ server: serverID }));
+    if (((again.data || {}).upnp_status || []).length) showMaps(again.data.upnp_status);
   }, { status: upStatus });
+  if ((d.upnp_status || []).length) showMaps(d.upnp_status);
   el.append(sub('Options', o.dashboard ? null : relay.el,
     isVPS ? null : h('div', null,
       notice('info', 'Most routers refuse to open port 443 automatically; you will probably need the manual steps above. Automatic forwarding lasts while the app runs and is removed when it stops.'),
@@ -462,57 +495,40 @@ function routerLink(url, gw) {
 export function firewallView(f) {
   const finds = f.findings || [];
   return sub('Firewall',
-    finds.length ? h('ul', { class: 'bare' }, finds.map((x) => h('li', null, notice(x.severity === 'error' || x.level === 'error' ? 'bad' : x.severity === 'warn' || x.level === 'warning' ? 'warn' : 'info', x.text || x.message || x.title || '')))) : small('Nothing to change.'),
+    finds.length ? h('ul', { class: 'bare' }, finds.map((x) => h('li', null, notice(x.severity === 'error' ? 'bad' : x.severity === 'warn' ? 'warn' : 'info', x.text || '')))) : small('Nothing to change.'),
     (f.commands || []).length ? h('div', null, small('To fix it, run these in an administrator terminal (this app never runs them):'), pre(f.commands.join('\n'))) : null);
 }
 
-// Step 8: start, with the live checklist.
-const CHECK_ORDER = ['pg_init', 'db', 'migrate', 'nakama', 'caddy', 'internet', 'relay', 'hairpin'];
-const CHECK_LABELS = {
-  pg_init: 'Database folder created and started', db: 'Database "nakama" created', migrate: 'Database prepared for Nakama',
-  nakama: 'Nakama running and healthy', caddy: 'Caddy running; a local secure request works',
-  internet: 'The internet reached this computer (certificate obtained)', relay: 'UDP relay listening',
-  hairpin: 'Players on your own network can reach it',
-};
-
+// Step: start, with the checklist the API answers (internal/api checklist).
 export function startStep(ctx) {
   const el = h('div');
   const listBox = h('div');
   const extra = h('div');
   const status = statusArea();
-  const checks = {};
-  const draw = () => {
-    const list = CHECK_ORDER.filter((id) => checks[id] || id !== 'relay').map((id) => checks[id] || { id, label: CHECK_LABELS[id], state: 'wait' });
-    replace(listBox, checksList(list, { label: 'Start checklist' }));
+  const draw = (checks) => {
+    replace(listBox, checks.length ? checksList(checks, { label: 'Start checklist' }) : null);
     clear(extra);
-    const inet = checks.internet;
-    if (inet && inet.state !== 'ok') extra.append(troubleshooting());
-    const hp = checks.hairpin;
-    if (hp && hp.state !== 'ok' && hp.state !== 'wait') {
+    const by = Object.fromEntries(checks.map((c) => [c.id, c]));
+    const cert = by.certificate;
+    if (cert && (cert.warn || !cert.ok)) extra.append(troubleshooting());
+    const hp = by.hairpin;
+    if (hp && hp.warn && ctx.answers.game_dir) {
       const lpStatus = statusArea();
       extra.append(notice('warn', 'Your router doesn\'t let this network reach your public address. Players outside are fine; for your own copy of the game use the local profile.'),
         buttons(button('Write a local profile for my copy', async () => {
-          const r = await api.post('/api/game/write-local-profile', { server: ctx.server });
-          replace(lpStatus, notice('ok', 'Written to ', code(r.path || ''), '. Start your own copy of the game with ', code('-nakama-config ' + (r.path || 'data/online/servers-local.json')), '.'));
+          const r = await api.post('/api/game/write-local-profile', { dir: ctx.answers.game_dir, server: ctx.server || ctx.answers.server_id });
+          replace(lpStatus, checksList(r.checks || [], { label: 'Local profile' }));
         }, { status: lpStatus })), lpStatus);
     }
   };
-  const take = (list) => { for (const c of list || []) checks[c.id] = { ...c, label: c.label || CHECK_LABELS[c.id] }; draw(); };
-  const off = onEvent((ev) => {
-    if (ev.type === 'check' && (!ev.server || ev.server === ctx.server) && ev.check) take([ev.check]);
-  });
-  ctx.app.onLeave(off);
   const start = button('Start the server', async () => {
-    const r = await api.post('/api/wizard/start', { flow: ctx.flow, start: true });
-    take(r.checks);
-  }, { kind: 'primary', status });
-  draw();
-  append(el, [para('Each line turns green when that part works. The certificate line can take a few minutes.'), buttons(start), status, listBox, extra]);
-  return {
-    el, nextLabel: 'Next',
-    onResult: (r) => take(r.checks),
-    canNext: () => true,
-  };
+    replace(listBox, notice('info', 'Starting: the database, Nakama and Caddy start in turn. The first start takes a minute or two.'));
+    const r = await api.post('/api/wizard/start', { flow: ctx.flow, check: false });
+    draw(r.checks || []);
+    await ctx.app.refresh();
+  }, { kind: 'primary', status, busyLabel: 'Starting…' });
+  append(el, [para('Each line turns green when that part works. The certificate line can take a few minutes; press Check to look again.'), buttons(start), status, listBox, extra]);
+  return { el, onResult: (r) => draw(r.checks || []) };
 }
 
 function troubleshooting() {
@@ -526,19 +542,18 @@ function troubleshooting() {
       h('li', null, 'Test from a phone on mobile data (not your Wi-Fi): open your server\'s name followed by /healthcheck in its browser.')));
 }
 
-// Step 9: autostart.
+// Step: autostart.
 export function autostartStep(ctx) {
-  const a = ctx.answers.autostart || {};
+  const a = ctx.answers;
   const os = (ctx.state.machine || {}).os;
   const status = statusArea();
   const t = checkbox({
-    label: 'Start the server when I log in to this computer', checked: a.autostart !== undefined ? a.autostart : !!(ctx.state.host || {}).autostart, strong: true,
+    label: 'Start the server when I log in to this computer', checked: a.autostart !== undefined && a.autostart !== null ? !!a.autostart : !!(ctx.state.autostart || {}).on, strong: true,
     onchange: async (v) => {
       clear(status);
       try {
         const r = await api.post('/api/autostart', { enable: v });
-        replace(status, notice(r.enabled === v ? 'ok' : 'warn', r.message || (v ? 'Turned on' : 'Turned off') + (r.mechanism ? ' (' + r.mechanism + ').' : '.')),
-          r.linger ? notice(r.linger.ok ? 'ok' : 'info', r.linger.message || '') : null);
+        replace(status, checksList(r.checks || [], { label: 'Start with this computer' }));
       } catch (e) { showError(e, status); t.set(!v); }
     },
   });
@@ -551,39 +566,42 @@ export function autostartStep(ctx) {
   return { el, collect: () => ({ autostart: t.get() }) };
 }
 
-// Step 10: keys (root, recovery, publishing key + delegation in one go).
+// Step: keys (root, recovery, publishing key and the first signed list in one go, through
+// POST /api/key/setup; its answer holds the key files, offered only on this page).
 export function keysStep(ctx) {
   const keys = ctx.state.keys || {};
-  const a = ctx.answers.keys || {};
+  const a = ctx.answers.recovery_key || {};
   const el = h('div');
   const status = statusArea();
   const done = h('div');
   let files = null;
   let recoverySkipped = false;
 
-  const showDone = (r) => {
-    files = r;
-    const fp = r.fingerprint || keys.fingerprint;
+  const savedTick = checkbox({ label: 'I saved the recovery file somewhere other than this computer', checked: !!a.saved || !!keys.recovery_saved, strong: true });
+  const rootTick = checkbox({ label: 'I downloaded the root key file and keep a copy outside this computer', strong: true });
+  const showDone = (d) => {
+    files = d;
+    const fp = d.fingerprint || keys.fingerprint;
     replace(done,
       section('Your key fingerprint',
         h('p', { class: 'fingerprint', 'aria-label': 'Fingerprint' }, fp || ''),
-        para('Regional hosts type the first 12 characters of this to make sure an invite really comes from you. You can always see it on the Keys page.')),
-      r.root_file || r.recovery_file ? notice('warn', strong('Download your files now. '), 'They are offered only on this page: leaving or reloading it before you saved them loses them.') : null,
-      r.root_file ? sub('Root key backup',
+        para('Regional hosts type the first 12 characters of this to make sure an invite really comes from you. Tell it to them another way than the invite (a call, a different app). You can always see it on the Keys page.')),
+      d.root_file || d.recovery_file ? notice('warn', strong('Download your files now. '), 'They are offered only on this page: leaving or reloading it before you saved them loses them.') : null,
+      d.root_file ? sub('Root key backup',
         para('This file is your root key, locked with your passphrase. Keep it somewhere safe outside this computer, such as a USB stick or a password manager.'),
-        r.root_kept === false ? notice('bad', 'You chose not to keep the root key on this computer, so this file is its only copy.') : null,
-        buttons(button('Download the root key', async () => saveBase64(r.root_file.name, r.root_file.content_b64), { icon: 'save', kind: 'primary' })),
+        d.kept_on_disk === false ? notice('bad', 'You chose not to keep the root key on this computer, so this file is its only copy.') : null,
+        buttons(button('Download the root key', async () => saveBase64(d.root_file_name || 'root.ikkey', d.root_file), { icon: 'save', kind: 'primary' })),
         rootTick.el) : null,
-      r.recovery_file ? sub('Recovery key',
+      d.recovery_file ? sub('Recovery key',
         para('Use it only if your root key is lost or stolen. Keep it away from this computer: if this computer is broken into, the recovery file must not be here.'),
-        buttons(button('Download the recovery file', async () => saveBase64(r.recovery_file.name, r.recovery_file.content_b64), { icon: 'save', kind: 'primary' })),
+        buttons(button('Download the recovery file', async () => saveBase64(d.recovery_file_name || 'recovery.ikkey', d.recovery_file), { icon: 'save', kind: 'primary' })),
         savedTick.el) : null,
-      r.delegation || keys.delegation ? notice('ok', 'Your publishing key is ready. It signs your server list automatically until ' + fmtDate((r.delegation || keys.delegation).expires_at) + '; the dashboard reminds you to renew it 30 days before.') : null);
-    if (r.root_file) saveBase64(r.root_file.name, r.root_file.content_b64);
-    if (r.root_file || r.recovery_file) {
+      keys.delegation || d.root_file ? notice('ok', 'Your publishing key is ready. It signs your server list automatically for 120 days at a time; the dashboard reminds you to renew it 30 days before.') : null);
+    if (d.root_file) saveBase64(d.root_file_name || 'root.ikkey', d.root_file);
+    if (d.root_file || d.recovery_file) {
       // Closing or reloading the tab before both files are saved would lose them for good.
       const guard = (e) => {
-        if (rootTick.get() && (!r.recovery_file || savedTick.get())) return;
+        if (rootTick.get() && (!d.recovery_file || savedTick.get())) return;
         e.preventDefault();
         e.returnValue = '';
       };
@@ -591,14 +609,12 @@ export function keysStep(ctx) {
       ctx.app.onLeave(() => window.removeEventListener('beforeunload', guard));
     }
   };
-  const savedTick = checkbox({ label: 'I saved the recovery file somewhere other than this computer', checked: !!a.recovery_saved, strong: true });
-  const rootTick = checkbox({ label: 'I downloaded the root key file and keep a copy outside this computer', strong: true });
 
-  if (keys.has_root || keys.fingerprint) {
-    showDone({ fingerprint: keys.fingerprint, delegation: keys.delegation });
+  if (keys.fingerprint) {
+    showDone({ fingerprint: keys.fingerprint });
     if (keys.recovery && !keys.recovery_saved) done.append(savedTick.el);
     el.append(notice('ok', 'Your keys already exist.'), done);
-    return { el, collect: () => ({ recovery_saved: savedTick.get() || !!keys.recovery_saved }) };
+    return { el, collect: () => ({ recovery_key: { saved: savedTick.get() || !!keys.recovery_saved } }) };
   }
 
   const root = passphrasePair('Root key passphrase');
@@ -608,12 +624,12 @@ export function keysStep(ctx) {
   const understand = checkbox({ label: 'I understand that without it, a stolen or lost root key means shipping a new game zip', strong: true });
   const skipWarn = h('div', { hidden: true }, understand.el);
   const recBox = h('div', null, rec.el);
+  const checksBox = h('div');
   const make = button('Make my keys', async () => {
     const rp = root.get();
     let recp = '';
     if (skip.get()) {
       need(understand.get(), 'Tick that you understand what skipping the recovery key means.');
-      recoverySkipped = true;
     } else {
       recp = rec.get();
       if (recp === rp) {
@@ -621,10 +637,17 @@ export function keysStep(ctx) {
         if (!ok) return;
       }
     }
-    const r = await api.post('/api/key/root', { passphrase: rp, recovery_passphrase: recp, keep_on_disk: !keep.get() });
+    const r = await api.post('/api/key/setup', {
+      passphrase: rp, recovery_passphrase: recp, keep_root: !keep.get(),
+      recovery_skip: skip.get(), recovery_skip_understood: skip.get() && understand.get(),
+    });
+    replace(checksBox, checksList(r.checks || [], { label: 'Your keys' }));
+    if (!r.ok) return;
     root.clear(); rec.clear();
+    recoverySkipped = skip.get();
     form.hidden = true;
-    showDone({ ...r, root_kept: !keep.get() });
+    showDone(r.data || {});
+    await ctx.app.refresh();
   }, { kind: 'primary', status, icon: 'key' });
   const form = h('div', null,
     sub('(a) Root key', para('Your root key is your game\'s identity. Its public part goes into your game; the private part is locked with a passphrase you choose.'), root.el, keep.el),
@@ -632,9 +655,10 @@ export function keysStep(ctx) {
     sub('(c) Publishing key', para('Made automatically. It signs your server list every day without asking for your passphrase, and your root key vouches for it for 120 days at a time.')),
     notice('warn', 'Write your passphrases down somewhere safe. Nobody can recover them, not even this app.'),
     buttons(make), status);
-  el.append(form, done);
+  el.append(form, checksBox, done);
   return {
     el,
+    hideCheck: true,
     canNext: () => {
       if (!files && !keys.fingerprint) { replace(status, notice('bad', 'Make your keys first.')); return false; }
       return true;
@@ -642,169 +666,176 @@ export function keysStep(ctx) {
     collect: () => {
       if (files && files.root_file) need(rootTick.get(), 'Download the root key file and tick that you keep a copy outside this computer.');
       if (files && files.recovery_file) need(savedTick.get(), 'Tick that you saved the recovery file somewhere other than this computer.');
-      return { recovery_saved: savedTick.get(), skip_recovery: recoverySkipped };
+      return { recovery_key: { saved: savedTick.get(), skip: recoverySkipped, skip_understood: recoverySkipped } };
     },
   };
 }
 
-// Step 10 (d)-(f): publish, write the game's server file, menu items.
+// Step: publish, write the game's server file, menu items (POST /api/wizard/profile).
 export async function gameFilesStep(ctx) {
-  const dir = (ctx.answers.game || {}).dir || '';
+  const dir = ctx.answers.game_dir || '';
+  const sid = ctx.server || ctx.answers.server_id || '';
   const el = h('div');
   const pubStatus = statusArea();
   const profStatus = statusArea();
   const menuStatus = statusArea();
-  let published = false;
   let written = false;
-  const publish = button('Publish my server list', async () => {
+  const publish = button('Publish my server list again', async () => {
     const r = await api.post('/api/publish', {});
-    published = true;
     replace(pubStatus, notice('ok', 'Published (list number ' + (r.seq || '?') + ').'));
-  }, { kind: 'primary', status: pubStatus });
+  }, { status: pubStatus });
   const write = button('Write the game\'s server file', async () => {
-    const r = await api.post('/api/game/write-profile', { server: ctx.server, dir });
-    written = true;
-    replace(profStatus, notice('ok', 'Written: ', code(r.path || 'data/online/servers.json'), r.backup ? '. The old file is kept as ' + r.backup + '.' : '.'));
+    const r = await api.post('/api/game/write-profile', { dir, server: sid });
+    written = r.ok !== false;
+    replace(profStatus, checksList(r.checks || [], { label: 'Server file' }));
   }, { kind: 'primary', status: profStatus });
 
   const menuBox = h('div');
   const loadMenu = async () => {
-    const rep = await api.post('/api/game/inspect', { dir });
+    const rep = (await api.post('/api/game/inspect', { dir })).report || {};
     const items = pick(rep, 'menu_items', 'MenuItems') || {};
     const missing = Object.keys(items).filter((k) => !items[k]);
     replace(menuBox,
       para('Screenpack: ', code(pick(rep, 'motif', 'Motif') || '?')),
-      checksList(Object.entries(items).map(([k, v]) => ({ label: k, ok: v, warn: !v, detail: v ? '' : 'missing' })), { label: 'Online menu items' }),
+      checksList(Object.entries(items).map(([k, v]) => ({ label: k, ok: true, warn: !v, detail: v ? '' : 'missing' })), { label: 'Online menu items' }),
       missing.length ? buttons(button('Add the missing items', async () => {
         const r = await api.post('/api/game/add-menu-items', { dir, items: missing });
-        replace(menuStatus, notice('ok', 'Added. A backup of the screenpack file is at ', code(r.backup || ''), '.'));
+        replace(menuStatus, notice('ok', 'Added. A backup of the screenpack file is kept next to it' + (r.backup ? ': ' + String(r.backup).split(/[\\/]/).pop() : '') + '.'));
         await loadMenu();
       }, { status: menuStatus })) : notice('ok', 'All online menu items are there.'));
   };
-  try { await loadMenu(); } catch (e) { showError(e, menuBox); }
+  if (dir) { try { await loadMenu(); } catch (e) { showError(e, menuBox); } } else menuBox.append(notice('bad', 'Choose the game folder first (step "Your game folder").'));
 
   append(el, [
-    sub('(d) Publish your server list', para('Your signed list goes online now, with your own server in it.'), buttons(publish), pubStatus),
-    sub('(e) Write the game\'s server file', para('Writes data/online/servers.json in your game folder: your server, your public keys and a copy of the list. The old file is kept as a backup.'), buttons(write), profStatus),
+    sub('(d) Your server list', para('Your signed list went online when your keys were made, with your own server in it.'), buttons(publish), pubStatus),
+    sub('(e) Write the game\'s server file', para('Writes data/online/servers.json in your game folder: your server, your public keys and a copy of the list. The old file is kept as a backup. Next writes it too if you haven\'t.'), buttons(write), profStatus),
     sub('(f) Online menu items', para('Players reach the online modes through these menu items. The app adds missing ones in the right place and keeps a backup.'), menuBox, menuStatus),
   ]);
+  return { el, collect: () => ({ write_game_profile: !written, add_menu_items: false, write_local_profile: false }) };
+}
+
+// Step: the zip (the last step; Make the zip saves it and shows the files).
+export async function zipStep(ctx) {
+  let bins = '';
+  if (ctx.answers.game_dir) {
+    try { bins = (pick((await api.post('/api/game/inspect', { dir: ctx.answers.game_dir })).report || {}, 'engine_binaries', 'EngineBinaries') || []).join(' ').toLowerCase(); } catch (e) { bins = ''; }
+  }
+  const plats = [['windows', 'Windows', /\.exe/], ['linux', 'Linux', /linux/], ['macos', 'macOS', /mac|\.app|\.command/]].map(([v, l, re]) => [v, checkbox({ label: l, checked: !bins || re.test(bins) })]);
+  const apk = textInput({ label: 'Android: the fork\'s APK file (optional)', placeholder: 'full path to Ikemen_GO.apk', help: 'Only if you also want an Android zip.' });
+  const out = h('div');
+  const el = h('div', null,
+    h('fieldset', { class: 'choices-inline' }, h('legend', null, 'Systems'), plats.map(([, c]) => c.el)), apk.el, out);
   return {
     el,
-    canNext: () => {
-      if (!published && !ctx.answers.gamefiles) { replace(pubStatus, notice('bad', 'Publish your list first.')); return false; }
-      if (!written && !ctx.answers.gamefiles) { replace(profStatus, notice('bad', 'Write the server file first.')); return false; }
-      return true;
+    nextLabel: 'Make the zip',
+    collect: () => {
+      const platforms = plats.filter(([, c]) => c.get()).map(([v]) => v);
+      need(platforms.length || apk.get(), 'Tick at least one system.');
+      return { zip: { platforms, android_apk: apk.get() } };
+    },
+    afterNext: (r) => {
+      const files = (r.data || {}).files || [];
+      replace(out, notice('ok', 'Made ' + files.length + ' zip file(s):'),
+        h('ul', { class: 'plain-list' }, files.map((f) => h('li', null, code(f)))),
+        para('Share these with your players. Your saves, logs, keys and passwords are never put in them.'));
+      return 'stay';
     },
   };
 }
 
-// Step 11: the zip.
-export function zipStep(ctx) {
-  const dir = (ctx.answers.game || {}).dir || '';
-  const rep = (ctx.answers.game || {}).report || {};
-  const bins = (pick(rep, 'engine_binaries', 'EngineBinaries') || []).join(' ').toLowerCase();
-  const plats = [['windows', 'Windows', /\.exe/], ['linux', 'Linux', /linux/], ['macos', 'macOS', /mac|\.app/]].map(([v, l, re]) => [v, checkbox({ label: l, checked: !bins || re.test(bins) })]);
-  const apk = textInput({ label: 'Android: the fork\'s APK file (optional)', placeholder: 'path to Ikemen_GO.apk', help: 'Only if you also want an Android zip.' });
-  const status = statusArea();
-  const out = h('div');
-  const make = button('Make the zip', async () => {
-    const r = await api.post('/api/game/zip', { server: ctx.server, dir, platforms: plats.filter(([, c]) => c.get()).map(([v]) => v), android_apk: apk.get() });
-    const files = r.files || [];
-    replace(out, notice('ok', 'Made ' + files.length + ' zip file(s) in ', code(r.out_dir || ''), ':'),
-      h('ul', { class: 'plain-list' }, files.map((f) => h('li', null, code(typeof f === 'string' ? f : f.name || f.path), typeof f === 'object' && f.size ? ' (' + fmtBytes(f.size) + ')' : ''))),
-      para('Share these with your players. Your saves, logs, keys and passwords are never put in them.'));
-  }, { kind: 'primary', status, icon: 'save' });
-  const el = h('div', null,
-    h('fieldset', { class: 'choices-inline' }, h('legend', null, 'Systems'), plats.map(([, c]) => c.el)), apk.el,
-    buttons(make), status, out);
-  return { el, nextLabel: 'Finish' };
-}
-
-// List-only: the existing server.
-export function existingStep(ctx) {
-  const a = ctx.answers.existing || {};
-  const id = ctx.answers.identity || {};
-  const rep = (ctx.answers.game || {}).report || {};
-  const sj = pick(rep, 'servers_json', 'ServersJSON') || {};
-  const profs = sj.servers || [];
-  const def = profs.find((s) => s.id === (a.server_id || sj.default)) || profs[0] || {};
+// List-only: the existing server, its settings and where the list files go.
+export async function existingStep(ctx) {
+  const all = ctx.answers;
+  const a = all.existing || {};
+  let profs = [];
+  let defID = '';
+  if (all.game_dir) {
+    try {
+      const rep = (await api.post('/api/game/inspect', { dir: all.game_dir })).report || {};
+      const sj = pick(rep, 'servers_json', 'ServersJSON') || {};
+      profs = sj.servers || [];
+      defID = sj.default || '';
+    } catch (e) { profs = []; }
+  }
+  const def = profs.find((s) => s.id === (a.server_id || defID)) || profs[0] || {};
   const f = {
-    server_id: textInput({ label: 'Server id', value: a.server_id || def.id || id.server_id || '' }),
+    server_id: textInput({ label: 'Server id', value: a.server_id || def.id || all.server_id || '' }),
     public_host: textInput({ label: 'Host', value: a.public_host || def.host || '', placeholder: 'play.example.org' }),
     public_port: numberInput({ label: 'Port', value: a.public_port || def.port || 443, min: 1, max: 65535, whole: true }),
     server_key: textInput({ label: 'Server key', value: a.server_key || def.server_key || '', help: 'Public by design: the game already ships it.' }),
-    region: textInput({ label: 'Region id', value: a.region || def.region || id.region || '' }),
-    region_label: textInput({ label: 'Region name', value: a.region_label || id.region_label || '' }),
+    region: textInput({ label: 'Region id', value: a.region || def.region || all.region || '' }),
+    region_label: textInput({ label: 'Region name', value: a.region_label || all.region_label || '' }),
   };
   const pickSel = profs.length > 1 ? selectInput({
     label: 'Which of the game\'s servers is yours?', value: def.id, options: profs.map((p) => [p.id, (p.name || p.id) + ' (' + p.host + ')']),
     onchange: (v) => { const p = profs.find((x) => x.id === v) || {}; f.server_id.set(p.id || ''); f.public_host.set(p.host || ''); f.public_port.set(p.port || 443); f.server_key.set(p.server_key || ''); f.region.set(p.region || ''); },
   }) : null;
-  const yml = textInput({ label: 'Its Nakama config file (nakama.yml), optional', value: a.nakama_yaml || '', placeholder: 'path to nakama.yml', help: 'The app reads only the ranking settings and the modules folder from it; its passwords stay where they are.' });
+  const yml = textInput({ label: 'Its Nakama config file (nakama.yml), optional', value: a.nakama_yaml || '', placeholder: 'full path to nakama.yml', help: 'The app reads only the ranking settings and the modules folder from it; its passwords stay where they are.' });
   const mods = folderField({ label: 'Its modules folder', value: a.modules_dir || '', help: 'Leave empty to use the one named in nakama.yml.' });
   const nver = textInput({ label: 'Nakama version', value: a.nakama_version || '', placeholder: '3.41.0' });
-  const nprog = textInput({ label: 'Or: path to its nakama program (to read the version)', value: a.nakama_program || '' });
-  const impBox = h('div');
-  const showImp = (im) => {
-    if (!im) return;
-    replace(impBox, checksList([
-      { label: 'Ranking: ' + (im.ranking ? 'set' : 'the modules\' defaults'), ok: true },
-      { label: 'Ranked rules: ' + (im.ranked_rules ? 'set' : 'the modules\' defaults'), ok: true },
-      { label: 'Modules: ' + (im.modules_digest || im.modules_dir || '?'), ok: !!(im.modules_digest || im.modules_dir) },
-    ], { label: 'Imported' }));
-  };
-  showImp(a.imported);
+  const nprog = textInput({ label: 'Or: path to its nakama program (to read the version)', value: (all.program_paths || {}).nakama || '' });
+  const exp = folderField({ label: 'Export folder', value: a.export_dir || (ctx.state.paths || {}).export_dir || '', help: 'Every publish writes servers.json, info.json and the modules bundle here. Leave empty for a folder inside the app\'s data folder.' });
+  const snip = h('div');
   const el = h('div', null,
     pickSel ? pickSel.el : null,
     h('div', { class: 'grid2' }, Object.values(f).map((x) => x.el)),
-    sub('Import settings from its Nakama config', yml.el, mods.el, h('div', { class: 'grid2' }, nver.el, nprog.el), impBox));
+    sub('Import settings from its Nakama config', small('Regional hosts copy the ranking settings from here. Changing ranking stays your existing server\'s job: change it there, then import again.'), yml.el, mods.el, h('div', { class: 'grid2' }, nver.el, nprog.el)),
+    sub('Where the list files go', exp.el), snip);
   return {
     el,
     collect: () => {
       need(RE.server.test(f.server_id.get()), 'Type the server id.');
       need(RE.host.test(f.public_host.get()), 'Type the host name players connect to.');
       need(nver.get() || nprog.get(), 'Type the Nakama version, or the path to its program.');
-      return {
-        server_id: f.server_id.get(), public_host: f.public_host.get().toLowerCase(), public_port: f.public_port.get(), server_key: f.server_key.get(),
-        region: f.region.get(), region_label: f.region_label.get(), nakama_yaml: yml.get(), modules_dir: mods.get(), nakama_version: nver.get(), nakama_program: nprog.get(),
+      const body = {
+        existing: {
+          server_id: f.server_id.get(), public_host: f.public_host.get().toLowerCase(), public_port: f.public_port.get(), server_key: f.server_key.get(),
+          region: f.region.get(), region_label: f.region_label.get(), nakama_yaml: yml.get(), modules_dir: mods.get(), nakama_version: nver.get(),
+          export_dir: exp.get(),
+        },
       };
+      if (nprog.get()) body.program_paths = { nakama: nprog.get() };
+      return body;
     },
-    onResult: (r) => { if (r.data && r.data.imported) showImp(r.data.imported); },
+    onResult: (r) => { if (r.data && r.data.caddy_snippet) replace(snip, caddySnippet(r.data.caddy_snippet)); },
   };
 }
 
-// List-only: where the list is served.
+function caddySnippet(text) {
+  const b = h('button', { type: 'button', class: 'btn btn-secondary' }, 'Copy');
+  b.addEventListener('click', () => copyText(text, b));
+  return h('div', null, para('Add this to your web server\'s Caddyfile, inside your site\'s block, then reload Caddy:'), pre(text), buttons(b));
+}
+
+// List-only: where the list is served. Check looks whether the web server serves the latest list.
 export function exportStep(ctx) {
-  const a = ctx.answers.export || {};
-  const dir = folderField({ label: 'Export folder', value: a.export_dir || (ctx.state.paths || {}).export_dir || '', help: 'Every publish writes servers.json, info.json and the modules bundle here.' });
   const snip = h('div');
+  const urls = h('div');
   const show = (d) => {
     if (!d) return;
-    replace(snip,
-      d.snippet ? h('div', null, para('Add this to your web server\'s Caddyfile, inside your site\'s block, then reload Caddy:'), pre(d.snippet),
-        buttons(h('button', { type: 'button', class: 'btn btn-secondary', onclick: (e) => copyText(d.snippet, e.currentTarget) }, 'Copy'))) : null,
-      d.url ? para('The app then checks ', code(d.url), ' until it shows your latest list' + (d.latest_seq ? ' (number ' + d.latest_seq + ')' : '') + '.') : null);
+    replace(snip, d.caddy_snippet ? caddySnippet(d.caddy_snippet) : null);
+    replace(urls, (d.list_urls || []).length ? para('Players\' games download the list from ', code(d.list_urls.join(', ')), '.') : null,
+      d.export_dir ? para('The files are in ', code(d.export_dir), '.') : null);
   };
-  show(a);
-  const el = h('div', null, dir.el, snip,
+  const el = h('div', null, para('Press Check to see whether your web server serves your latest list.'), urls, snip,
     h('details', { class: 'inline-details' }, h('summary', null, 'No Caddy? Upload the files instead'),
       para('Run ', code('ikemen-host publish --export-dir <folder>'), ' after each change and upload the folder\'s files to any HTTPS web host (for example GitHub Pages). The game then needs that address as its list address.')));
-  return { el, collect: () => ({ export_dir: dir.get() }), onResult: (r) => show(r.data) };
+  return { el, collect: () => ({}), onResult: (r) => show(r.data) };
 }
 
-// Join step 1: the invite.
+// Join: the invite.
 export function inviteStep(ctx) {
-  const a = ctx.answers.invite || {};
+  const a = ctx.answers;
   const codeIn = h('textarea', { class: 'code', rows: 5, spellcheck: 'false', placeholder: 'IKH1-INV-…' });
-  codeIn.value = a.code || '';
+  codeIn.value = a.invite || '';
   const codeId = 'invite-code';
   codeIn.id = codeId;
   const file = h('input', { type: 'file', accept: '.ikinvite,.txt', id: 'invite-file' });
   file.addEventListener('change', async () => { if (file.files[0]) codeIn.value = (await file.files[0].text()).trim(); });
-  const fp = textInput({ label: 'The first 12 characters of the creator\'s fingerprint', value: a.fingerprint_prefix || '', placeholder: 'XXXX-XXXX-XXXX', maxlength: 19, help: 'The creator tells you this another way (a call, a different app). It is not in the code on purpose.' });
+  const fp = textInput({ label: 'The first 12 characters of the creator\'s fingerprint', value: a.fingerprint || '', placeholder: 'XXXX-XXXX-XXXX', maxlength: 19, help: 'The creator tells you this another way (a call, a different app). It is not in the code on purpose.' });
   const summary = h('div');
   const accept = checkbox({ label: 'I reviewed the custom server code above and accept to run it', strong: true, checked: !!a.accept_custom_modules });
-  let sum = a.summary || null;
+  let sum = null;
   const draw = (s) => {
     sum = s;
     if (!s) { clear(summary); return; }
@@ -816,7 +847,7 @@ export function inviteStep(ctx) {
       notice('ok', 'This code was made by the person whose fingerprint you typed: ', strong(s.fingerprint || '')),
       table(null, [['k', 'What'], ['v', 'Value']], [
         { k: 'Game', v: (gs.title || '') + ' (' + (gs.game || '') + ')' }, { k: 'Build', v: gs.build || '' },
-        { k: 'Creator', v: gs.creator_name || inv.creator_name || '' },
+        { k: 'Creator', v: gs.creator_name || '' },
         { k: 'Suggested region', v: (lockedRegion.label || '') + ' (' + (lockedRegion.id || '') + ')' + (lockedRegion.locked ? ', fixed by the creator' : '') },
         { k: 'Nakama version', v: gs.nakama_version || '' },
         { k: 'Server code (modules)', v: s.official ? 'Official fork release' + (s.official_tag ? ' ' + s.official_tag : '') : 'Custom (review below)' },
@@ -827,28 +858,26 @@ export function inviteStep(ctx) {
       (s.ranking_lines || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranking settings'), h('ul', { class: 'plain-list' }, s.ranking_lines.map((l) => h('li', null, l)))) : null,
       rules ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranked match rules'), table(null, [['k', 'Rule'], ['v', 'Value']], Object.entries(rules).map(([k, v]) => ({ k, v: String(v) })))) : null,
       s.modules_error ? notice('bad', 'The server code could not be checked: ' + s.modules_error) : null,
-      s.review ? modulesReview(s.review, accept) : null,
-      a.wan || s.wan ? sub('Can people reach this computer?', wanText(a.wan || s.wan)) : null));
+      s.review ? modulesReview(s.review, accept) : null));
   };
-  draw(sum);
   const status = statusArea();
-  const check = button('Check this code', async () => {
-    const r = await api.post('/api/join/parse', { code: codeIn.value.trim(), fingerprint_prefix: fp.get() });
-    draw(r);
-  }, { kind: 'primary', status });
+  const parse = async () => draw(await api.post('/api/join/parse', { code: codeIn.value.trim(), fingerprint_prefix: fp.get() }));
+  const check = button('Check this code', parse, { kind: 'primary', status });
+  if (a.invite && a.fingerprint) parse().catch(() => {});
   const el = h('div', null,
     h('div', { class: 'field' }, h('label', { for: codeId }, 'Invite code'), codeIn,
       h('div', { class: 'inline' }, h('label', { for: 'invite-file', class: 'small' }, 'Or load the .ikinvite file: '), file)),
     fp.el, buttons(check), status, summary, phonesNote());
   return {
     el,
+    hideCheck: true,
     collect: () => {
       need(codeIn.value.trim().startsWith('IKH1-INV-'), 'Paste the invite code (it starts with IKH1-INV-).');
       need(fp.get().replace(/[^A-Za-z0-9]/g, '').length >= 12, 'Type at least the first 12 characters of the fingerprint.');
       if (sum && sum.review) need(accept.get(), 'Review the custom server code and tick that you accept it.');
-      return { code: codeIn.value.trim(), fingerprint_prefix: fp.get(), accept_custom_modules: accept.get() };
+      return { invite: codeIn.value.trim(), fingerprint: fp.get(), accept_custom_modules: accept.get() };
     },
-    onResult: (r) => { if (r.data && r.data.summary) draw(r.data.summary); },
+    onResult: (r) => { if (r.data && r.data.invite) draw(r.data); },
   };
 }
 
@@ -862,17 +891,14 @@ export function modulesReview(rv, accept) {
     accept ? accept.el : null);
 }
 
-// Join step 3: your server.
+// Join: your server. The defaults come from the invite (wizard.json "join").
 export function joinServerStep(ctx) {
-  const a = ctx.answers.server || {};
-  const s = (ctx.answers.invite || {}).summary || {};
-  const inv = s.invite || {};
-  const gs = s.settings || {};
-  const reg = inv.region || {};
-  const regionId = textInput({ label: 'Region id', value: a.region || reg.id || '', readonly: !!reg.locked, help: reg.locked ? 'The creator fixed the region for this invite.' : 'Lowercase letters, digits and -.' });
-  const regionLabel = textInput({ label: 'Region name', value: a.region_label || reg.label || '', maxlength: 32 });
-  const sid = textInput({ label: 'Server id', value: a.server_id || ((gs.game || 'game') + '-' + (reg.id || 'region')), maxlength: 32 });
-  const name = textInput({ label: 'Server name players see', value: a.server_name || ((gs.title || '') + ' (' + (reg.label || '') + ')'), maxlength: 64 });
+  const a = ctx.answers;
+  const j = ctx.join || {};
+  const regionId = textInput({ label: 'Region id', value: a.region || j.region || '', readonly: !!j.region_locked, help: j.region_locked ? 'The creator fixed the region for this invite.' : 'Lowercase letters, digits and -.' });
+  const regionLabel = textInput({ label: 'Region name', value: a.region_label || j.region_label || '', maxlength: 32 });
+  const sid = textInput({ label: 'Server id', value: a.server_id || (String(j.game || 'game').replace(/_/g, '-') + '-' + (j.region || 'region')), maxlength: 32 });
+  const name = textInput({ label: 'Server name players see', value: a.server_name || ((j.title || '') + ' (' + (j.region_label || '') + ')'), maxlength: 64 });
   const op = textInput({ label: 'Your name (operator)', value: a.operator || '', maxlength: 32, help: 'Shown to players and to the creator, e.g. "Toni". Plain letters, digits and punctuation, 1 to 32 characters.' });
   const el = h('div', { class: 'grid2' }, regionId.el, regionLabel.el, sid.el, name.el, op.el);
   const plain = (v, n, max) => need(v && v.length <= max && RE.ascii.test(v) && v === v.trim() && !v.includes('  '), n + ': use 1 to ' + max + ' plain characters, no double spaces.');
@@ -887,32 +913,31 @@ export function joinServerStep(ctx) {
   };
 }
 
-// Join step 8: consent and the reply code.
+// Join: consent and the reply code. The consent is saved only by a real post (check: false).
 export function replyStep(ctx) {
   const st = ctx.state;
   const sid = ctx.server;
-  const sv = (st.servers || []).find((x) => pick(x, 'id', 'ID') === sid) || {};
-  const host = pick(sv, 'public_host', 'PublicHost') || '<your server>';
-  const title = ((ctx.answers.invite || {}).summary || {}).settings ? ctx.answers.invite.summary.settings.title : pick(sv, 'title', 'Title') || 'the game';
-  const creator = (((ctx.answers.invite || {}).summary || {}).settings || {}).creator_name || 'the creator';
+  const sv = (st.servers || []).find((x) => x.id === sid) || {};
+  const j = ctx.join || {};
+  const host = sv.public_host ? sv.public_host + (sv.public_port && sv.public_port !== 443 ? ':' + sv.public_port : '') : '<your server>';
+  const title = j.title || sv.game_title || 'the game';
+  const creator = j.creator_name || 'the creator';
   const consent = checkbox({
-    strong: true, checked: !!(ctx.answers.reply || {}).publish_consent,
+    strong: true, checked: !!ctx.answers.publish_consent,
     label: 'Your server\'s address ' + host + ' (and so this connection\'s public IP) will be listed for every player of ' + title + '. Players\' games will contact it to measure ping. I agree.',
   });
   const out = h('div');
-  const status = statusArea();
-  const make = button('Make my reply code', async () => {
-    need(consent.get(), 'Tick the box first: the reply code is only made with your agreement.');
-    // check: false — this saves the consent (SetPublishConsent); a check-only call has no effects.
-    await api.post('/api/wizard/reply', { flow: ctx.flow, publish_consent: true, check: false });
-    const r = await api.get('/api/join/reply' + q({ server: sid }));
-    replace(out, codeBox('Your reply code', r.code || '', r.filename || (sid + '.ikreply')),
-      para('Send this code to ' + creator + '. You\'ll see "Approved" on the dashboard when they add you.'),
-      r.status === 'listed' ? notice('ok', 'Listed since ' + fmtDate(r.listed_since) + '.') : notice('info', 'Waiting for approval.'));
-  }, { kind: 'primary', status });
+  const show = (r) => {
+    const c = (r.data || {}).code || '';
+    if (!c) return;
+    replace(out, codeBox('Your reply code', c, sid + '.ikreply'),
+      para('Send this code to ' + creator + '. You\'ll see "Approved" on the dashboard when they add you.'));
+  };
   return {
-    el: h('div', null, consent.el, buttons(make), status, out),
-    collect: () => { need(consent.get(), 'Tick the box first.'); return { publish_consent: true }; },
+    el: h('div', null, consent.el, out),
+    nextLabel: 'Make my reply code',
+    collect: () => { need(consent.get(), 'Tick the box first: the reply code is only made with your agreement.'); return { publish_consent: true }; },
+    afterNext: (r) => { show(r); return 'stay'; },
   };
 }
 

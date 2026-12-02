@@ -40,6 +40,9 @@ type ProgramView struct {
 	Home      string           `json:"home"`
 	Update    bool             `json:"update_available"`
 	Pending   bool             `json:"pending_swap"` // a downloaded update waits for the servers to stop
+	// The default version's download for this computer.
+	URL  string `json:"url,omitempty"`
+	Size int64  `json:"size,omitempty"`
 }
 
 func (s *Server) programsList(r *http.Request) (any, error) {
@@ -55,6 +58,9 @@ func (s *Server) programsList(r *http.Request) (any, error) {
 		out = append(out, ProgramView{Program: string(p), Installed: ref, Default: info.Default, License: info.License,
 			Home: info.Home, Update: ref.Source == "download" && ref.Version != "" && ref.Version != info.Default,
 			Pending: fileExists(programs.Dir(s.st, p) + ".new")})
+		if as, err := man.Asset(p, "", runtime.GOOS, runtime.GOARCH); err == nil {
+			out[len(out)-1].URL, out[len(out)-1].Size = as.URL, as.Size
+		}
 	}
 	return out, nil
 }
@@ -685,7 +691,7 @@ func (s *Server) postAutostart(r *http.Request) (any, error) {
 	return res.finish(), nil
 }
 
-// postHostSettings is POST /api/settings/host: the dashboard's Settings card (wake lock, the
+// postHostSettings is POST /api/settings/host (and POST /api/settings): the dashboard's Settings card (wake lock, the
 // weekly update check, the UI port for the next start) and a regional server's auto-apply.
 func (s *Server) postHostSettings(r *http.Request) (any, error) {
 	var in struct {
@@ -710,7 +716,10 @@ func (s *Server) postHostSettings(r *http.Request) (any, error) {
 	if in.UpdateCheck != nil {
 		host.UpdateCheck = *in.UpdateCheck
 	}
-	if in.UIPort != 0 {
+	if in.UIPort != 0 && in.UIPort != host.UIPort {
+		if err := s.checkUIPort(in.UIPort); err != nil {
+			return nil, err
+		}
 		host.UIPort = in.UIPort
 	}
 	if err := s.st.SaveHost(host); err != nil {

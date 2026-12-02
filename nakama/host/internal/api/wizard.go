@@ -75,13 +75,20 @@ func (r *StepResult) finish() StepResult {
 // WizardState is wizard.json: the flow, the answers so far (never a secret) and the steps that
 // passed, so closing the browser loses nothing (spec §1.1).
 type WizardState struct {
-	V         int             `json:"v"`
-	Flow      string          `json:"flow"`
-	Answers   Answers         `json:"answers"`
-	Done      map[string]bool `json:"done"`
-	ServerID  string          `json:"server_id,omitempty"` // the server the flow made
-	Join      *JoinNote       `json:"join,omitempty"`      // what the invite step found
-	UpdatedAt time.Time       `json:"updated_at"`
+	V        int             `json:"v"`
+	Flow     string          `json:"flow"`
+	Answers  Answers         `json:"answers"`
+	Done     map[string]bool `json:"done"`
+	ServerID string          `json:"server_id,omitempty"` // the server the flow made
+	Join     *JoinNote       `json:"join,omitempty"`      // what the invite step found
+	// Step is the last step that passed when posted for real (not a check): the UI continues
+	// after it, and the flow is finished once it is the flow's last step.
+	Step      string    `json:"step,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// check: this post only checks (POST /api/wizard/{step} with "check": true). A check
+	// changes nothing: no download, no server, no key, no file and no wizard.json write.
+	check bool
 }
 
 // JoinNote is what the invite step verified, for the later steps of the join flow.
@@ -167,9 +174,10 @@ var stepFuncs = map[string]stepFunc{
 	"reply":     (*Server).stepReply,
 }
 
-// postWizard runs one wizard step: the body's fields (any subset of Answers, plus "flow" and
-// the Secrets fields) are merged into wizard.json's answers, the step's checks and action run,
-// and the answer says which checks passed.
+// postWizard runs one wizard step: the body's fields (any subset of Answers, plus "flow",
+// "check" and the Secrets fields) are merged into wizard.json's answers, the step's checks and
+// action run, and the answer says which checks passed. With "check": true the step only
+// checks: nothing is changed or saved (the UI's Check button and its first look at a step).
 func (s *Server) postWizard(r *http.Request) (any, error) {
 	step := r.PathValue("step")
 	f, ok := stepFuncs[step]
@@ -184,7 +192,8 @@ func (s *Server) postWizard(r *http.Request) (any, error) {
 		raw = []byte("{}")
 	}
 	var head struct {
-		Flow string `json:"flow"`
+		Flow  string `json:"flow"`
+		Check bool   `json:"check"`
 	}
 	var sec Secrets
 	if json.Unmarshal(raw, &head) != nil || json.Unmarshal(raw, &sec) != nil {
@@ -213,12 +222,19 @@ func (s *Server) postWizard(r *http.Request) (any, error) {
 	}
 	ctx, cancel := ctxFor(r, 30*time.Minute)
 	defer cancel()
+	ws.check = head.Check
 	res, err := f(s, ctx, &ws, sec)
 	if err != nil {
 		return nil, err
 	}
 	res = res.finish()
+	if head.Check {
+		return res, nil
+	}
 	ws.Done[step] = res.OK
+	if res.OK {
+		ws.Step = step
+	}
 	if err := s.saveWizard(ws); err != nil {
 		return nil, err
 	}

@@ -105,6 +105,8 @@ type Server struct {
 	jobs   map[string]bool
 	upnp   *upnpJob
 
+	update updateState
+
 	autoMu   sync.Mutex
 	autoView AutostartView
 	autoAt   time.Time
@@ -292,6 +294,9 @@ func (s *Server) mux(withUI bool) http.Handler {
 	m.HandleFunc("POST /api/autostart", s.h(s.postAutostart))
 	m.HandleFunc("POST /api/settings/apply-pending", s.h(s.applyPending))
 	m.HandleFunc("POST /api/settings/host", s.h(s.postHostSettings))
+	m.HandleFunc("POST /api/settings", s.h(s.postHostSettings))
+	m.HandleFunc("POST /api/update-check", s.h(s.postUpdateCheck))
+	m.HandleFunc("GET /api/servers/{id}/settings", s.h(s.getServerSettings))
 
 	m.HandleFunc("POST /api/invites", s.h(s.postInvite))
 	m.HandleFunc("GET /api/invites", s.h(s.getInvites))

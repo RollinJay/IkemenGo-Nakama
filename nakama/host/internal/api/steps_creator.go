@@ -70,6 +70,15 @@ func (s *Server) stepGame(ctx context.Context, ws *WizardState, _ Secrets) (Step
 		mode = a.Engine.Mode
 	}
 	data := map[string]any{}
+	if ws.check && (mode == gamefolder.InstallNew || mode == gamefolder.InstallUpdate) {
+		// A check changes nothing: the engine files are written when the step is saved.
+		r.add("engine", "Engine files", levelOK, "the fork's files are downloaded and put in place when you press Next")
+		if mode == gamefolder.InstallNew {
+			r.Data = data
+			return r.finish(), nil
+		}
+		mode = ""
+	}
 	if mode != "" && mode != gamefolder.InstallPlanUpdate {
 		if err := s.gameWritesAllowed(); err != nil {
 			r.addErr("background", "Game folder", err)
@@ -81,7 +90,7 @@ func (s *Server) stepGame(ctx context.Context, ws *WizardState, _ Secrets) (Step
 	case gamefolder.InstallNew, gamefolder.InstallUpdate, gamefolder.InstallPlanUpdate:
 		e := a.Engine
 		if e.Tag == "nightly" && !e.NightlyOK {
-			r.add("release", "Fork release", levelFail, "nightly is a moving build; confirm that you want it (nightly_ok)")
+			r.add("release", "Fork release", levelFail, "the nightly build changes all the time; tick that you understand before using it")
 			return r.finish(), nil
 		}
 		repo := e.Repo
@@ -112,7 +121,7 @@ func (s *Server) stepGame(ctx context.Context, ws *WizardState, _ Secrets) (Step
 			return r.finish(), nil
 		}
 	default:
-		r.add("engine", "Engine files", levelFail, "engine mode is existing, new, update or plan-update")
+		r.add("engine", "Engine files", levelFail, "choose an existing game folder, a new one, or an update of the engine files")
 		return r.finish(), nil
 	}
 	rep, err := gamefolder.Inspect(a.GameDir)
@@ -331,6 +340,10 @@ func (s *Server) stepStart(ctx context.Context, ws *WizardState, sec Secrets) (S
 		return s.stepJoinStart(ctx, ws, sec)
 	}
 	var r StepResult
+	if ws.check {
+		s.checkStarted(ctx, ws.ServerID, &r)
+		return r.finish(), nil
+	}
 	cfg, err := s.makeCreatorServer(ws)
 	if err != nil {
 		r.addErr("server", "Server set up", err)
@@ -467,6 +480,24 @@ func (s *Server) localCAPool() *x509.CertPool {
 	return p
 }
 
+// checkStarted is the start step's check: the live checklist of a server that exists and runs,
+// without starting or changing anything.
+func (s *Server) checkStarted(ctx context.Context, id string, r *StepResult) {
+	if id == "" {
+		r.add("server", "Server set up", levelFail, "press Start the server")
+		return
+	}
+	if _, err := s.st.LoadServer(id); err != nil {
+		r.addErr("server", "Server set up", err)
+		return
+	}
+	if !s.cfg.Live || s.cfg.Sup == nil {
+		r.add("start", "Server started", levelOK, "saved; it starts when the supervisor runs (ikemen-host run)")
+		return
+	}
+	s.checklist(ctx, id, r)
+}
+
 // startAndCheck starts a server (when the supervisor runs) and runs the live checklist of
 // spec §1.1 step 8.
 func (s *Server) startAndCheck(ctx context.Context, id string, r *StepResult) {
@@ -596,6 +627,10 @@ func (s *Server) stepKeys(ctx context.Context, ws *WizardState, sec Secrets) (St
 	}
 	if len(ck.Roots) > 0 {
 		r.add("keys", "Creator keys", levelOK, "the keys exist; fingerprint "+ck.Fingerprint)
+		if ws.check {
+			r.Data = map[string]any{"fingerprint": ck.Fingerprint}
+			return r.finish(), nil
+		}
 		if ls, err := creator.LoadListState(s.st); err == nil && ls.Seq == 0 {
 			s.publishInto(&r)
 		}
@@ -628,6 +663,10 @@ func (s *Server) stepKeys(ctx context.Context, ws *WizardState, sec Secrets) (St
 	} else if recPass == sec.RootPassphrase {
 		r.add("recovery", "Recovery key passphrase", levelWarn, "the same passphrase as the root key: one leak opens both")
 	}
+	if ws.check {
+		r.add("keys", "Creator keys", levelOK, "the keys are made when you press Make my keys")
+		return r.finish(), nil
+	}
 	keep := boolOr(a.RootKey.KeepOnDisk, true)
 	rootFile, recFile, err := creator.SetupKeys(s.st, sec.RootPassphrase, recPass, keep)
 	if err != nil {
@@ -648,7 +687,7 @@ func (s *Server) stepKeys(ctx context.Context, ws *WizardState, sec Secrets) (St
 	if recFile != nil {
 		r.add("recovery", "Recovery key", levelOK, "Download the recovery file and keep it somewhere other than this computer.")
 	}
-	r.add("publishing", "Publishing key", levelOK, "delegated by the root key for 120 days; renew it from 30 days before (ikemen-host key delegate)")
+	r.add("publishing", "Publishing key", levelOK, "made; your root key vouches for it for 120 days. Renew it on the Keys page (or with ikemen-host key delegate) in the last 30 days.")
 	s.publishInto(&r)
 	game := ws.Answers.Game
 	if game == "" {
@@ -666,7 +705,7 @@ func (s *Server) publishInto(r *StepResult) {
 		r.addErr("publish", "Signed server list published", err)
 		return
 	}
-	r.add("publish", "Signed server list published", levelOK, fmt.Sprintf("seq %d, %d server(s)", l.Seq, len(l.Servers)))
+	r.add("publish", "Signed server list published", levelOK, fmt.Sprintf("list number %d, %d server(s)", l.Seq, len(l.Servers)))
 }
 
 // stepProfile is spec §1.1 step 10 e-f: the game's servers.json (the creator's profile and the
@@ -681,6 +720,10 @@ func (s *Server) stepProfile(ctx context.Context, ws *WizardState, _ Secrets) (S
 	if a.GameDir == "" {
 		r.add("game_dir", "Game folder", levelFail, "choose the game folder first")
 		return r.finish(), nil
+	}
+	if ws.check {
+		f := false
+		a.WriteGameProfile, a.AddMenuItems, a.LocalProfile = &f, &f, &f
 	}
 	id := ws.ServerID
 	if id == "" {
@@ -784,6 +827,14 @@ func (s *Server) stepZip(ctx context.Context, ws *WizardState, _ Secrets) (StepR
 	if a.Zip != nil {
 		z = *a.Zip
 	}
+	if ws.check {
+		if _, err := os.Stat(a.GameDir); err != nil {
+			r.addErr("game_dir", "Game folder", err)
+		} else {
+			r.add("zip", "Zips", levelOK, "the zips are made when you press Make the zip")
+		}
+		return r.finish(), nil
+	}
 	files, err := s.packageZip(a.GameDir, z)
 	if err != nil {
 		r.addErr("zip", "Zips", err)
@@ -839,6 +890,14 @@ func (s *Server) stepExisting(ctx context.Context, ws *WizardState, _ Secrets) (
 		}
 		r.add("import", "Settings imported from the Nakama config", levelOK, "ranking, ranked rules and modules folder "+imp.ModulesDir)
 	}
+	if ws.check {
+		if !hostproto.ValidServerID(e.ServerID) || !hostproto.ValidHost(e.PublicHost) {
+			r.add("existing", "Existing server", levelFail, "type the server id and the host name players connect to")
+		} else {
+			r.add("existing", "Existing server", levelOK, e.ServerID+" at "+publicURL(e.PublicHost, e.PublicPort))
+		}
+		return r.finish(), nil
+	}
 	if err := creator.SetupExternal(s.st, e); err != nil {
 		r.addErr("existing", "Existing server", err)
 		return r.finish(), nil
@@ -875,7 +934,7 @@ func (s *Server) stepExport(ctx context.Context, ws *WizardState, _ Secrets) (St
 	if err != nil {
 		return r, err
 	}
-	if ls.Seq == 0 {
+	if ls.Seq == 0 && !ws.check {
 		s.publishInto(&r)
 	}
 	var files []string

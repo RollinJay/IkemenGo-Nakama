@@ -37,6 +37,14 @@ type State struct {
 	Auto    AutostartView        `json:"autostart"`
 	Awake   wakelock.State       `json:"wake_lock"`
 	UPnP    []netcheck.MapStatus `json:"upnp,omitempty"`
+
+	// For the web UI: this computer (the first wizard step), the fork's releases page (named
+	// in invite messages), whether a DuckDNS token is stored (never the token), and the last
+	// update check.
+	System            SystemView  `json:"system"`
+	ReleasesURL       string      `json:"releases_url"`
+	DuckDNSTokenSaved bool        `json:"duckdns_token_saved"`
+	Update            *UpdateInfo `json:"update,omitempty"`
 }
 
 // Roles are the dashboard's role flags.
@@ -160,6 +168,10 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	}
 	st.Auto = s.autostartView()
 	st.UPnP = s.upnp.status()
+	st.System = s.systemView()
+	st.ReleasesURL = ReleasesURL
+	st.DuckDNSTokenSaved = duckTokenSaved(s)
+	st.Update = s.lastUpdate()
 	return st, nil
 }
 

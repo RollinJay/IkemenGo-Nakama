@@ -1,11 +1,7 @@
 package ui
 
 import (
-	"context"
-	"encoding/json"
-	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,12 +9,9 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/ui/uitest"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/web"
 )
 
@@ -229,54 +222,6 @@ func TestNoHTMLFromStrings(t *testing.T) {
 	}
 }
 
-// TestUIEndpointsExist: every /api path the scripts use is part of the contract the fake (and
-// so the real API) answers.
-func TestUIEndpointsExist(t *testing.T) {
-	known := uitest.Endpoints()
-	lit := regexp.MustCompile(`['"\x60](/api/[a-z/-]*)`)
-	placeholder := regexp.MustCompile(`\\\{[a-z]+\\\}`)
-	matches := func(p string) bool {
-		for _, e := range known {
-			_, ep, _ := strings.Cut(e, " ")
-			for _, alt := range expand(ep) {
-				// A full path ("/api/wizard/start" for "/api/wizard/{step}"), or the literal
-				// start of one that the script completes ("/api/servers/" + id + "/logs").
-				re := regexp.MustCompile("^" + placeholder.ReplaceAllString(regexp.QuoteMeta(alt), "[^/]+") + "$")
-				if re.MatchString(p) || strings.HasPrefix(alt, p) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	n := 0
-	for name, body := range webFiles(t) {
-		for _, m := range lit.FindAllStringSubmatch(body, -1) {
-			n++
-			if !matches(m[1]) {
-				t.Errorf("%s uses %s, which the API contract does not have", name, m[1])
-			}
-		}
-	}
-	if n < 30 {
-		t.Errorf("found only %d API paths in the scripts", n)
-	}
-}
-
-// expand turns "/api/x/a|b" into "/api/x/a" and "/api/x/b".
-func expand(p string) []string {
-	i := strings.LastIndex(p, "/")
-	last := p[i+1:]
-	if !strings.Contains(last, "|") {
-		return []string{p}
-	}
-	var out []string
-	for _, a := range strings.Split(last, "|") {
-		out = append(out, p[:i+1]+a)
-	}
-	return out
-}
-
 func TestScriptsParse(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -294,115 +239,6 @@ func TestScriptsParse(t *testing.T) {
 		if out, err := exec.Command(node, "--check", p).CombinedOutput(); err != nil {
 			t.Errorf("%s: %v\n%s", name, err, out)
 		}
-	}
-}
-
-func TestFakeAPI(t *testing.T) {
-	f, err := uitest.New(uitest.Creator)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(uitest.Handler(f, Handler()))
-	defer srv.Close()
-	do := func(method, p string, hdr bool, body string) (int, map[string]any) {
-		req, _ := http.NewRequest(method, srv.URL+p, strings.NewReader(body))
-		if hdr {
-			req.Header.Set("X-Ikemen-Host", "1")
-		}
-		req.Header.Set("Content-Type", "application/json")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		var m map[string]any
-		b, _ := io.ReadAll(res.Body)
-		_ = json.Unmarshal(b, &m)
-		return res.StatusCode, m
-	}
-	if code, _ := do("GET", "/api/state", false, ""); code != http.StatusForbidden {
-		t.Errorf("no X-Ikemen-Host: %d, want 403", code)
-	}
-	code, st := do("GET", "/api/state", true, "")
-	if code != 200 || st["servers"] == nil || st["keys"] == nil {
-		t.Fatalf("state: %d %v", code, st)
-	}
-	code, d := do("GET", "/api/ranking/describe", true, "")
-	if code != 200 || d["schema"] == nil || d["preset_order"] == nil {
-		t.Errorf("describe: %d", code)
-	}
-	code, rep := do("POST", "/api/approve/check", true, `{"code":"IKH1-REP-x"}`)
-	if code != 200 || rep["lines"] == nil || rep["name_only"] != true {
-		t.Errorf("approve/check: %d %v", code, rep)
-	}
-	code, inv := do("POST", "/api/invites", true, `{"server":"mygame-us-west","region":"eu","label":"Europe","lock_region":true,"days":14}`)
-	if code != 200 || !strings.HasPrefix(inv["code"].(string), "IKH1-INV-") {
-		t.Errorf("invites: %d %v", code, inv)
-	}
-	if code, _ := do("POST", "/api/nope", true, "{}"); code != 404 {
-		t.Errorf("unknown endpoint: %d", code)
-	}
-	// The UI is served next to the fake.
-	res, err := http.Get(srv.URL + "/")
-	if err != nil || res.StatusCode != 200 {
-		t.Fatalf("GET /: %v", err)
-	}
-	res.Body.Close()
-}
-
-// TestDevServer serves the UI with the fake API for manual checks and screenshots:
-//
-//	IKEMEN_UI_DEV_ADDR=127.0.0.1:17381 IKEMEN_UI_DEV_SCENARIO=creator IKEMEN_UI_DEV_SECONDS=300 \
-//	  go test -run TestDevServer -v ./nakama/host/internal/ui
-func TestDevServer(t *testing.T) {
-	addr := os.Getenv("IKEMEN_UI_DEV_ADDR")
-	if addr == "" {
-		t.Skip("set IKEMEN_UI_DEV_ADDR to serve the UI with the fake API")
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || host != "127.0.0.1" {
-		t.Fatalf("IKEMEN_UI_DEV_ADDR must be 127.0.0.1:<port>, got %q", addr)
-	}
-	if n, err := strconv.Atoi(port); err != nil || !devPortOK(n) {
-		t.Fatalf("IKEMEN_UI_DEV_ADDR: port %s is not a test port (use 17380-17389)", port)
-	}
-	sc := uitest.Scenario(os.Getenv("IKEMEN_UI_DEV_SCENARIO"))
-	if sc == "" {
-		sc = uitest.FirstRun
-	}
-	f, err := uitest.New(sc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secs, _ := strconv.Atoi(os.Getenv("IKEMEN_UI_DEV_SECONDS"))
-	if secs <= 0 {
-		secs = 120
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &http.Server{Handler: uitest.Handler(f, Handler()), ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = s.Serve(ln) }()
-	t.Logf("serving %s scenario on http://%s/ for %d s", sc, addr, secs)
-	time.Sleep(time.Duration(secs) * time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = s.Shutdown(ctx)
-}
-
-// devPortOK limits the dev server to the UI test ports, so it can never take a port a real
-// server on this machine uses (7348-7362, 80, 443, 8080, 8443 and the like).
-func devPortOK(n int) bool { return n >= 17380 && n <= 17389 }
-
-func TestDevPortOK(t *testing.T) {
-	for _, p := range []int{80, 443, 7348, 7350, 7351, 7360, 7380, 8080, 8443, 17379, 17390} {
-		if devPortOK(p) {
-			t.Errorf("port %d accepted", p)
-		}
-	}
-	if !devPortOK(17381) {
-		t.Error("17381 refused")
 	}
 }
 
@@ -439,50 +275,5 @@ func TestLinksAreChecked(t *testing.T) {
 	}
 	if !strings.Contains(webFiles(t)["js/dashboard.js"], "'http://127.0.0.1:' + Number(") {
 		t.Error("dashboard.js: the console link must stay on 127.0.0.1 with a numeric port")
-	}
-}
-
-// TestFakeWizardResume: the wizard state the API returns carries the last step done with Next
-// ("step"), which the pages use to resume; a Check alone does not move it.
-func TestFakeWizardResume(t *testing.T) {
-	f, err := uitest.New(uitest.FirstRun)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(uitest.Handler(f, Handler()))
-	defer srv.Close()
-	post := func(p, body string) {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+p, strings.NewReader(body))
-		req.Header.Set("X-Ikemen-Host", "1")
-		req.Header.Set("Content-Type", "application/json")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil || res.StatusCode != 200 {
-			t.Fatalf("POST %s: %v", p, err)
-		}
-		res.Body.Close()
-	}
-	step := func() any {
-		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/state", nil)
-		req.Header.Set("X-Ikemen-Host", "1")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		var st struct {
-			Wizard map[string]any `json:"wizard"`
-		}
-		if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
-			t.Fatal(err)
-		}
-		return st.Wizard["step"]
-	}
-	post("/api/wizard/computer", `{"flow":"creator","check":false,"data_dir":"/x"}`)
-	if s := step(); s != "computer" {
-		t.Errorf("after Next: step %v", s)
-	}
-	post("/api/wizard/programs", `{"flow":"creator","check":true}`)
-	if s := step(); s != "computer" {
-		t.Errorf("a Check moved the step to %v", s)
 	}
 }

@@ -2,6 +2,7 @@
 // single page and the browser's Back button works.
 import { h, replace, icon, pick } from './dom.js';
 import { api, setSessionLostHandler, onConnection, onEvent } from './api.js';
+import { normalizeState } from './state.js';
 import { notice, para, small, showError, phonesNote } from './ui.js';
 import { renderWizard, resumeInfo, FLOWS } from './wizard.js';
 import { regionalPage } from './regional.js';
@@ -16,7 +17,7 @@ const app = {
   leaveFns: [],
   onLeave(fn) { this.leaveFns.push(fn); },
   async refresh() {
-    this.state = await api.get('/api/state');
+    this.state = normalizeState(await api.get('/api/state'));
     drawNav();
     return this.state;
   },
@@ -55,7 +56,7 @@ function homePage(root) {
     resume ? notice('info', 'You started "' + resume.title + '". ', h('a', { href: resume.href }, 'Continue where you left off'), '.') : null,
     h('nav', { class: 'home-choices', 'aria-label': 'What do you want to do?' },
       choice('#/creator/1', 'Make a server for my game', 'You made a game and want online play for it. This computer runs the server.', 'server'),
-      choice('#/listonly/1', 'I already run a server for my game (list only)', 'Your server runs already. This app adds keys, invites and a signed server list for regional hosts.', 'globe'),
+      choice('#/external/1', 'I already run a server for my game (list only)', 'Your server runs already. This app adds keys, invites and a signed server list for regional hosts.', 'globe'),
       choice('#/join/1', 'I have an invite code (regional host)', 'A game\'s creator invited you to run a server for your region.', 'ticket')),
     phonesNote(),
     small('Everything happens on this computer. This page is only reachable from this computer.')));

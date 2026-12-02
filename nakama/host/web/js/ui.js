@@ -327,7 +327,7 @@ export async function pickFolder(start) {
       const items = [];
       if (r.parent !== undefined && r.parent !== null && r.parent !== current) items.push({ name: '.. (up one folder)', path: r.parent });
       for (const d of r.roots || []) items.push({ name: d, path: d });
-      for (const d of r.dirs || []) items.push({ name: d, path: r.path ? joinPath(r.path, d, r.sep) : d });
+      for (const d of r.dirs || []) items.push({ name: d, path: r.path ? joinPath(r.path, d, r.separator || r.sep) : d });
       replace(list, items.map((it) => {
         const b = h('button', { type: 'button', class: 'folder' }, icon('folder'), h('span', null, it.name));
         b.addEventListener('click', () => load(it.path));
