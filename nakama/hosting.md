@@ -133,7 +133,7 @@ When it starts, IKEMEN Server Host opens a page in your browser at `http://127.0
 
 **Smart App Control.** On a Windows 11 PC where Smart App Control is on, Windows blocks unsigned programs with no way to allow them, and that includes Nakama and PostgreSQL. The first page of the wizard reads its state and says so. Smart App Control can be turned off in Windows Security → App & browser control → Smart App Control; read Windows' note there first, since on some Windows versions it cannot simply be turned back on. A VPS is the other way.
 
-**A user name with letters outside English** (`C:\Users\Jürgen`): PostgreSQL may fail in such a folder. The wizard says so and offers `C:\IkemenHost` as the data folder instead.
+**A user name with letters outside English** (`C:\Users\Jürgen`): PostgreSQL may fail in such a folder. The wizard says so and offers `C:\IkemenHost` as the data folder instead. Let ikemen-host make that folder itself: a folder made by hand under `C:\` lets every user on the PC change it, so ikemen-host refuses it.
 
 The **Windows firewall** asks once whether Caddy and ikemen-host may use the network: see [Firewalls](#firewalls).
 
@@ -701,7 +701,7 @@ The fields:
 | A regional host's check fails "healthcheck" | Their port forward or their name; ask them to open `https://<their name>/healthcheck` from a phone on mobile data. |
 | A regional host's check says the settings or modules differ | Their server has not followed your last change yet (it checks every 15 minutes), or a modules or Nakama change waits for their OK on their Dashboard. |
 | "Waiting for approval" never changes (regional host) | The creator has not added your reply yet, or your server cannot fetch their list: check that your computer reaches `https://<creator's name>/healthcheck`. |
-| PostgreSQL does not start on Windows | Smart App Control blocks it; or the data folder's path has non-English letters (move it to `C:\IkemenHost`); or the Visual C++ runtime DLLs were not kept next to `ikemen-host.exe`. |
+| PostgreSQL does not start on Windows | Smart App Control blocks it; or the data folder's path has non-English letters (use `C:\IkemenHost`, made by ikemen-host itself); or the Visual C++ runtime DLLs were not kept next to `ikemen-host.exe`. |
 | The Dashboard says the computer could not be kept awake | Linux without a desktop session may refuse; set the system's own sleep settings to never sleep. |
 | An old Nakama, PostgreSQL or Caddy keeps running after a crash | The program ends leftovers of its own downloaded programs at the next start. Leftovers of programs you chose with "Use a copy I already have" are only reported, not ended: stop them yourself. |
 | "Could not open a connection to the other player, either directly or through the server." | Rare: neither a direct way nor the relay through the server worked within 30 seconds. Both games' logs name each way they tried. |

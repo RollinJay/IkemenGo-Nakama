@@ -73,7 +73,7 @@ func cmdRun(a *app, args []string) int {
 		return a.openRunning(root, false)
 	}
 	if errors.Is(err, store.ErrUnsafePermissions) {
-		return a.fail(fmt.Errorf("%w. Choose another data folder with --data (not a FAT/exFAT drive or a network share)", err))
+		return a.fail(fmt.Errorf("%w. Choose another data folder with --data: a new folder that ikemen-host makes itself (it keeps other users on this PC out), not one on a FAT/exFAT drive or a network share", err))
 	}
 	if err != nil {
 		return a.fail(err)

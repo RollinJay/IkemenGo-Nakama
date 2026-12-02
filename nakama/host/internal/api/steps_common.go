@@ -63,7 +63,7 @@ func (s *Server) stepComputer(ctx context.Context, ws *WizardState, _ Secrets) (
 	}
 	folder := "Secrets in " + s.st.Root + " are private to you. To use another folder, start ikemen-host with --data <folder>."
 	if goos == "windows" && !isASCII(s.st.Root) {
-		r.add("data_folder", "Data folder", levelWarn, "PostgreSQL may fail in a folder whose path has non-English letters. Start ikemen-host with --data C:\\IkemenHost instead.")
+		r.add("data_folder", "Data folder", levelWarn, "PostgreSQL may fail in a folder whose path has non-English letters. Start ikemen-host with --data C:\\IkemenHost instead, and let ikemen-host make that folder itself.")
 	} else {
 		r.add("data_folder", "Data folder", levelOK, folder)
 	}
