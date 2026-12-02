@@ -117,10 +117,6 @@ func verifySD(path string, sd *windows.SECURITY_DESCRIPTOR) error {
 // the real DACL and pass the strict check). The rebuilt DACL still shows whether others can
 // read the file, so that is what is checked. Real Windows always needs the protected flag.
 func verifySDOn(path string, sd *windows.SECURITY_DESCRIPTOR, wine bool) error {
-	user, err := userSID()
-	if err != nil {
-		return err
-	}
 	control, _, err := sd.Control()
 	if err != nil {
 		return unsafeErr(path, err.Error())
@@ -132,15 +128,60 @@ func verifySDOn(path string, sd *windows.SECURITY_DESCRIPTOR, wine bool) error {
 		}
 		relaxed = true
 	}
+	ownerEntry, err := checkEntries(path, sd, false)
+	if err != nil {
+		return err
+	}
+	if relaxed {
+		// Wine rebuilds the owner's entry from the owner bits; a list without it is not one
+		// Wine made for a private file (and an empty or absent list proves nothing).
+		if !ownerEntry {
+			return unsafeErr(path, "access list is not protected and does not name its owner")
+		}
+		wineNotice()
+	}
+	return nil
+}
+
+// VerifyClosed checks a folder that holds programs, scripts or backups rather than secrets: the
+// access list that took effect (inherited or not) must allow nobody but the current user,
+// SYSTEM and Administrators (and CREATOR OWNER, which only passes the creator's own access on).
+// Unlike Verify it does not need the protected flag, so a folder inside the user's profile,
+// which inherits exactly those entries, passes, while one under C:\ that inherits access for
+// Users or Authenticated Users is refused.
+func VerifyClosed(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return unsafeErr(path, "is a symbolic link")
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return unsafeErr(path, "cannot read its access list: "+err.Error())
+	}
+	_, err = checkEntries(path, sd, true)
+	return err
+}
+
+// checkEntries refuses a missing DACL and any allow entry for someone other than the user,
+// SYSTEM and Administrators (plus CREATOR OWNER when creatorOwner is set). It reports whether
+// the user's own entry was present.
+func checkEntries(path string, sd *windows.SECURITY_DESCRIPTOR, creatorOwner bool) (bool, error) {
+	user, err := userSID()
+	if err != nil {
+		return false, err
+	}
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
-		return unsafeErr(path, "no access list (everyone has access)")
+		return false, unsafeErr(path, "no access list (everyone has access)")
 	}
 	ownerEntry := false
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
-			return unsafeErr(path, err.Error())
+			return false, unsafeErr(path, err.Error())
 		}
 		switch ace.Header.AceType {
 		case windows.ACCESS_DENIED_ACE_TYPE:
@@ -152,23 +193,16 @@ func verifySDOn(path string, sd *windows.SECURITY_DESCRIPTOR, wine bool) error {
 				continue
 			}
 			if sid.IsWellKnown(windows.WinLocalSystemSid) ||
-				sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+				sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
+				(creatorOwner && sid.IsWellKnown(windows.WinCreatorOwnerSid)) {
 				continue
 			}
-			return unsafeErr(path, "grants access to "+sid.String())
+			return false, unsafeErr(path, "other users on this computer can open or change it (access for "+sid.String()+")")
 		default:
-			return unsafeErr(path, fmt.Sprintf("unexpected access entry type %d", ace.Header.AceType))
+			return false, unsafeErr(path, fmt.Sprintf("unexpected access entry type %d", ace.Header.AceType))
 		}
 	}
-	if relaxed {
-		// Wine rebuilds the owner's entry from the owner bits; a list without it is not one
-		// Wine made for a private file (and an empty or absent list proves nothing).
-		if !ownerEntry {
-			return unsafeErr(path, "access list is not protected and does not name its owner")
-		}
-		wineNotice()
-	}
-	return nil
+	return ownerEntry, nil
 }
 
 // UnderWine reports whether this program runs under Wine: ntdll.dll exports wine_get_version

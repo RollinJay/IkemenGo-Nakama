@@ -95,3 +95,33 @@ func TestWriteIgnoresUmask(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyClosedUnix(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		mode os.FileMode
+		bad  bool
+	}{{0o700, false}, {0o755, false}, {0o750, false}, {0o770, true}, {0o757, true}, {0o777, true}} {
+		p := filepath.Join(dir, tc.mode.String())
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		err := VerifyClosed(p)
+		if tc.bad != (err != nil) {
+			t.Fatalf("mode %v: VerifyClosed = %v, want bad=%v", tc.mode, err, tc.bad)
+		}
+		if err != nil && !errors.Is(err, ErrUnsafe) {
+			t.Fatalf("%v does not wrap ErrUnsafe", err)
+		}
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyClosed(link); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("symlink: %v", err)
+	}
+}

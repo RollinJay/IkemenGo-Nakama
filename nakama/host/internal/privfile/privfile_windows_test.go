@@ -169,3 +169,67 @@ func TestVerifySDWine(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckEntriesClosed covers VerifyClosed's rule on descriptors built in memory: inherited
+// entries are fine as long as only the user, SYSTEM, Administrators and CREATOR OWNER have
+// access; the entries a new folder under C:\ inherits (Users, Authenticated Users) are refused.
+func TestCheckEntriesClosed(t *testing.T) {
+	sid, err := userSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := sid.String()
+	tests := []struct {
+		name string
+		sddl string
+		bad  bool
+	}{
+		{"profile inherited", fmt.Sprintf("D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;%s)", me), false},
+		{"protected private", fmt.Sprintf("D:P(A;OICI;FA;;;%s)(A;OICI;FA;;;SY)(A;OICI;FR;;;BA)", me), false},
+		{"creator owner", fmt.Sprintf("D:(A;OICIIOID;GA;;;CO)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;%s)", me), false},
+		{"drive root users", fmt.Sprintf("D:(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)(A;OICIID;FA;;;%s)", me), true},
+		{"drive root authenticated users", fmt.Sprintf("D:(A;OICIID;FA;;;SY)(A;OICIID;0x1301bf;;;AU)(A;OICIID;FA;;;%s)", me), true},
+		{"everyone", fmt.Sprintf("D:(A;OICIID;FA;;;%s)(A;OICIID;FR;;;WD)", me), true},
+		{"no dacl", "D:NO_ACCESS_CONTROL", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(tc.sddl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = checkEntries("x", sd, true)
+			if tc.bad != (err != nil) {
+				t.Fatalf("checkEntries = %v, want bad=%v", err, tc.bad)
+			}
+			if err != nil && !errors.Is(err, ErrUnsafe) {
+				t.Fatalf("%v does not wrap ErrUnsafe", err)
+			}
+		})
+	}
+	// Verify itself still refuses CREATOR OWNER on a private file's list.
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;CO)", me))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySDOn("x", sd, false); err == nil {
+		t.Fatal("Verify accepted a CREATOR OWNER entry")
+	}
+}
+
+func TestVerifyClosedPrivateFolder(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "root")
+	if err := MkdirPrivate(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyClosed(d); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(d, "bin")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyClosed(sub); err != nil {
+		t.Fatalf("a folder inheriting from a private root: %v", err)
+	}
+}

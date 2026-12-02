@@ -43,6 +43,16 @@ func TestOpenCreatesPrivateFoldersAndLocks(t *testing.T) {
 			t.Fatalf("%s: %v", d, err)
 		}
 	}
+	// A new data folder is itself private, so on Windows bin/, programs/, servers/ and
+	// backups/ inherit only the user, SYSTEM and Administrators wherever the folder is.
+	if err := privfile.Verify(root); err != nil {
+		t.Fatalf("data folder: %v", err)
+	}
+	for _, d := range plainDirs {
+		if err := privfile.VerifyClosed(s.Path(d)); err != nil {
+			t.Fatalf("%s: %v", d, err)
+		}
+	}
 	if _, err := Open(root); !errors.Is(err, ErrLocked) {
 		t.Fatalf("second Open = %v, want ErrLocked", err)
 	}

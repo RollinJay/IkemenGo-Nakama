@@ -45,6 +45,27 @@ func verifyInfo(path string, fi os.FileInfo) error {
 	return nil
 }
 
+// VerifyClosed checks a folder that holds programs, scripts or backups rather than secrets: it
+// must not be a symlink, must be owned by the current user, and no other user may change it (no
+// group or other write bit). Its files and folders are created 0700/0600, so read bits on the
+// folder itself reveal only names.
+func VerifyClosed(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return unsafeErr(path, "is a symbolic link")
+	}
+	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
+		return unsafeErr(path, "other users can change it (mode "+perm.String()+")")
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != currentUID() {
+		return unsafeErr(path, "owned by another user")
+	}
+	return nil
+}
+
 // verifyOpen checks the file Write just created through its descriptor, so the check is about
 // that file and not whatever the name points to by now.
 func verifyOpen(f *os.File) error {

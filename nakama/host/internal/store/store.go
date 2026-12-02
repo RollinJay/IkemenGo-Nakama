@@ -22,7 +22,8 @@ var (
 	// ErrLocked is returned by Open when another supervisor holds run/lock.
 	ErrLocked = errors.New("store: the data folder is in use by another ikemen-host")
 	// ErrUnsafePermissions is returned by Open when keys/, secrets/, run/ or a file in them can
-	// be read by other users, or the file system cannot keep them private (FAT/exFAT, shares).
+	// be read by other users, when other users can change the data folder or its program,
+	// script and backup folders, or the file system cannot keep them private (FAT/exFAT, shares).
 	ErrUnsafePermissions = errors.New("store: the data folder cannot keep secrets private")
 	// ErrClosed is returned by Store methods after Close.
 	ErrClosed = errors.New("store: closed")
@@ -70,7 +71,8 @@ func DefaultRoot() (string, error) {
 	}
 }
 
-// Open creates the data root's folders (0700; the private ones with privfile protection),
+// Open creates the data root's folders (the root itself and the private ones with privfile
+// protection, the rest 0700), refuses a root or plain folder that other users can change,
 // takes run/lock and verifies that keys/, secrets/, run/, caddy/data/ and every file in keys/
 // and secrets/ are private. Nothing secret is created or read before that check passes.
 func Open(root string) (*Store, error) {
@@ -81,12 +83,23 @@ func Open(root string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
-	if err := os.MkdirAll(abs, 0o700); err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+	// The root is created private, so on Windows every folder made below it inherits only the
+	// user, SYSTEM and Administrators even when the root sits outside the profile (C:\IkemenHost).
+	if err := privfile.MkdirPrivate(abs); err != nil {
+		return nil, unsafeErr(err)
+	}
+	// An existing root (and the plain folders below) must not let other users change the
+	// programs, scripts and backups the host runs or keeps (spec §4.5).
+	if err := privfile.VerifyClosed(abs); err != nil {
+		return nil, unsafeErr(err)
 	}
 	for _, d := range plainDirs {
-		if err := os.MkdirAll(filepath.Join(abs, d), 0o700); err != nil {
+		p := filepath.Join(abs, d)
+		if err := os.MkdirAll(p, 0o700); err != nil {
 			return nil, fmt.Errorf("store: %w", err)
+		}
+		if err := privfile.VerifyClosed(p); err != nil {
+			return nil, unsafeErr(err)
 		}
 	}
 	for _, d := range privateDirs {
