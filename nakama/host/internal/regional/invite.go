@@ -76,13 +76,22 @@ type InviteSummary struct {
 	// ModulesError: the bundle could not be fetched or did not match the settings.
 	ModulesError string `json:"modules_error,omitempty"`
 
+	// HostCode is set when the invite came with a host code from the game folder's directory
+	// (no fingerprint was typed: the game's own keys vouch for it).
+	HostCode *HostCodeInfo `json:"host_code,omitempty"`
+
 	RankingProblems []string `json:"ranking_problems,omitempty"`
 	RankingLines    []string `json:"ranking_lines,omitempty"`
 
 	anchors  hostproto.TrustAnchors
 	listBody []byte
 	trust    hostproto.TrustState
+	// inviteCode is the IKH1-INV code fetched with a host code.
+	inviteCode string
 }
+
+// InviteCode is the invite code a host code fetched ("" for a pasted invite).
+func (s InviteSummary) InviteCode() string { return s.inviteCode }
 
 // ModulesReview is the custom-modules review (§6.2 2(f)): the files that differ from the
 // embedded fork modules and the risky patterns found in them.
@@ -244,6 +253,14 @@ func parseInvite(ctx context.Context, c *http.Client, code, prefix, bundlePath s
 	if err != nil {
 		return InviteSummary{}, err
 	}
+	return summarize(ctx, c, inv, anchors, bundlePath, now)
+}
+
+// summarize is the part of opening an invite that follows the trust check, shared by the typed
+// fingerprint path (parseInvite) and the host code path (parseHostCode): the settings, the
+// creator's list from list_urls verified against anchors (the invite's own keys, already
+// trusted), the modules bundle, whether the modules are official, and the review.
+func summarize(ctx context.Context, c *http.Client, inv hostproto.Invite, anchors hostproto.TrustAnchors, bundlePath string, now time.Time) (InviteSummary, error) {
 	gs, err := inv.GameSettings()
 	if err != nil {
 		return InviteSummary{}, err
