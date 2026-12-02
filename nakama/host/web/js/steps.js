@@ -55,8 +55,8 @@ export function vpsHelp() {
     h('ol', null,
       h('li', null, 'Rent a small 64-bit Linux server (1 GB of memory or more).'),
       h('li', null, 'Log in with SSH and create a normal user: ', code('adduser ikemen'), ', then ', code('loginctl enable-linger ikemen'), '.'),
-      h('li', null, 'Copy IKEMEN Server Host there and run ', code('ikemen-host run --no-browser'), ' as that user.'),
-      h('li', null, 'On your own computer run ', code('ssh -L 7380:127.0.0.1:7380 ikemen@<your server>'), ', then ', code('ssh ikemen@<your server> ikemen-host open --print'), ' and open the address it prints.'),
+      h('li', null, 'As that user, unpack IKEMEN Server Host into the folder ', code('~/ikemen-host'), ' and run ', code('~/ikemen-host/ikemen-host run --no-browser'), '.'),
+      h('li', null, 'On your own computer run ', code('ssh -L 7380:127.0.0.1:7380 ikemen@<your server>'), ', then ', code('ssh ikemen@<your server> ~/ikemen-host/ikemen-host open --print'), ' and open the address it prints.'),
       h('li', null, 'Choose "A rented server (VPS)" at the public-name step.')));
 }
 
@@ -779,23 +779,27 @@ export async function existingStep(ctx) {
   const nver = textInput({ label: 'Nakama version', value: a.nakama_version || '', placeholder: '3.41.0' });
   const nprog = textInput({ label: 'Or: path to its nakama program (to read the version)', value: (all.program_paths || {}).nakama || '' });
   const exp = folderField({ label: 'Export folder', value: a.export_dir || (ctx.state.paths || {}).export_dir || '', help: 'Every publish writes servers.json, info.json and the modules bundle here. Leave empty for a folder inside the app\'s data folder.' });
+  const listURL = textInput({ label: 'List address (only if another web host serves the files)', value: a.list_url || '', placeholder: 'https://…/servers.json',
+    help: 'Leave empty when your server serves the export folder at /.well-known/ikemen/. If you upload the files somewhere else (GitHub Pages, for example), type the full address of the uploaded servers.json.' });
   const snip = h('div');
   const el = h('div', null,
     pickSel ? pickSel.el : null,
     h('div', { class: 'grid2' }, Object.values(f).map((x) => x.el)),
     sub('Import settings from its Nakama config', small('Regional hosts copy the ranking settings from here. Changing ranking stays your existing server\'s job: change it there, then import again.'), yml.el, mods.el, h('div', { class: 'grid2' }, nver.el, nprog.el)),
-    sub('Where the list files go', exp.el), snip);
+    sub('Where the list files go', exp.el, listURL.el), snip);
   return {
     el,
     collect: () => {
       need(RE.server.test(f.server_id.get()), 'Type the server id.');
       need(RE.host.test(f.public_host.get()), 'Type the host name players connect to.');
       need(nver.get() || nprog.get(), 'Type the Nakama version, or the path to its program.');
+      const lu = listURL.get().trim();
+      need(!lu || /^https:\/\/[^\s/]+\/\S*$/i.test(lu), 'The list address must be a full address starting with https://, ending with the uploaded servers.json.');
       const body = {
         existing: {
           server_id: f.server_id.get(), public_host: f.public_host.get().toLowerCase(), public_port: f.public_port.get(), server_key: f.server_key.get(),
           region: f.region.get(), region_label: f.region_label.get(), nakama_yaml: yml.get(), modules_dir: mods.get(), nakama_version: nver.get(),
-          export_dir: exp.get(),
+          export_dir: exp.get(), list_url: lu,
         },
       };
       if (nprog.get()) body.program_paths = { nakama: nprog.get() };
@@ -823,7 +827,7 @@ export function exportStep(ctx) {
   };
   const el = h('div', null, para('Press Check to see whether your web server serves your latest list.'), urls, snip,
     h('details', { class: 'inline-details' }, h('summary', null, 'No Caddy? Upload the files instead'),
-      para('Run ', code('ikemen-host publish --export-dir <folder>'), ' after each change and upload the folder\'s files to any HTTPS web host (for example GitHub Pages). The game then needs that address as its list address.')));
+      para('Run ', code('ikemen-host publish --export-dir <folder>'), ' after each change and upload the folder\'s files to any HTTPS web host (for example GitHub Pages). Then go back to the step "Your existing server" and type the uploaded servers.json\'s address in "List address", so your list, your invites and the game\'s server file point there.')));
   return { el, collect: () => ({}), onResult: (r) => show(r.data) };
 }
 

@@ -100,7 +100,7 @@ func init() {
 		"reply":           {cmdReply, "reply <server-id> [--consent]"},
 		"apply-pending":   {cmdApplyPending, "apply-pending <server-id> [--review]"},
 		"game":            {cmdGame, "game inspect|write-profile|write-local-profile|add-menu-items|install-engine|zip --dir <game folder> [...]"},
-		"key":             {cmdKey, "key fingerprint | delegate [--days 120] | backup --out root.ikkey | import root.ikkey | recovery --out f.ikkey | add-root --out new.ikkey | recover --recovery f.ikkey [--revoke key]... [--new-root --out f.ikkey] | revoke-publishing"},
+		"key":             {cmdKey, "key fingerprint | delegate [--days 120] [--recovery f.ikkey] | backup --out root.ikkey | import root.ikkey | recovery --out f.ikkey | add-root --out new.ikkey [--recovery f.ikkey] | recover --recovery f.ikkey [--revoke key]... [--new-root --out f.ikkey] | revoke-publishing [--recovery f.ikkey]"},
 		"version":         {cmdVersion, "version"},
 		"install-desktop": {cmdInstallDesktop, "install-desktop"},
 		"modules":         {cmdModules, "modules bundle --out <dir>"},

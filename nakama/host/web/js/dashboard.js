@@ -156,7 +156,7 @@ async function overviewTab(body, app, v) {
   }
   if (v.role === 'regional') {
     const astat = statusArea();
-    const follow = checkbox({ label: 'Apply the creator\'s new settings by myself', checked: v.autoApply,
+    const follow = checkbox({ label: 'Apply the creator\'s new settings automatically', checked: v.autoApply,
       help: 'When off, new settings wait under Updates until you apply them.', onchange: async (on) => {
         try { await api.post('/api/settings/host', { server: v.id, auto_apply_settings: on }); replace(astat, notice('ok', 'Saved.')); } catch (e) { replace(astat, notice('bad', e.message)); follow.set(!on); }
       } });
@@ -254,8 +254,14 @@ async function rankingTab(body, app, v) {
       buttons(reset), resetStatus));
 }
 
+// publicKind tells portsPanel whether players reach this computer directly (a VPS: the
+// public-name step makes Caddy listen on port 443 only for a VPS) or through a home router.
+export function publicKind(host) {
+  return Number(((host || {}).caddy || {}).https_port) === 443 ? 'vps' : '';
+}
+
 async function portsTab(body, app, v) {
-  const panel = await portsPanel(app, v.id, {}, {}, { dashboard: true });
+  const panel = await portsPanel(app, v.id, { kind: publicKind(app.state.host) }, {}, { dashboard: true });
   const status = statusArea();
   const out = h('div');
   replace(body, section('Public name and ports', panel.el,
@@ -331,26 +337,58 @@ export async function keysPage(root, app) {
   const fileIn = h('input', { type: 'file', id: 'root-file', accept: '.ikkey' });
   const pass = passphraseOne('Root key passphrase');
   const rootFileField = k.has_root ? null : h('div', { class: 'field' }, h('label', { for: 'root-file' }, 'Your root key file (root.ikkey)'), fileIn, small('Your root key is not kept on this computer, so the backup file is needed.'));
+  // After a new root key (a recovery that made one, or add-root), the zips players have don't
+  // know it yet: renewing and replacing the publishing key then need the recovery key too.
+  let info = {};
+  try { info = await api.get('/api/key'); } catch (e) { info = {}; }
+  const needsRecovery = !!(info.renew_needs_recovery || d.needs_recovery_cosign);
+  const coFile = h('input', { type: 'file', id: 'co-file', accept: '.ikkey' });
+  const coPass = passphraseOne('Recovery passphrase');
+  const coBox = h('details', { class: 'inline-details', open: needsRecovery },
+    h('summary', null, needsRecovery ? 'Your recovery key (needed)' : 'Your recovery key (only if the page asks for it)'),
+    para('Needed after you made a new root key: the game zips your players have don\'t know the new root key yet, and the recovery key vouches for it.'),
+    h('div', { class: 'field' }, h('label', { for: 'co-file' }, 'Recovery file'), coFile), coPass.el);
   const rootBody = () => {
-    if (k.has_root) return { passphrase: pass.get() };
-    // Not kept here: the backup file goes along (multipart).
+    const withRecovery = !!coFile.files[0];
+    if (needsRecovery && !withRecovery) throw new Error('Choose your recovery file too (under "Your recovery key").');
+    if (k.has_root && !withRecovery) return { passphrase: pass.get() };
+    // A file goes along (multipart): the root key's backup when it is not kept here, the recovery file.
     const fd = new FormData();
-    if (!fileIn.files[0]) throw new Error('Choose your root key file.');
-    fd.append('file', fileIn.files[0]);
+    if (!k.has_root) {
+      if (!fileIn.files[0]) throw new Error('Choose your root key file.');
+      fd.append('file', fileIn.files[0]);
+    }
     fd.append('passphrase', pass.get());
+    if (withRecovery) {
+      fd.append('recovery_file', coFile.files[0]);
+      fd.append('recovery_passphrase', coPass.get());
+    }
     return fd;
   };
+  // keyPost sends a renewal or a replacement; when the server says the recovery key is needed,
+  // the recovery fields open and say so.
+  const keyPost = async (send) => {
+    try {
+      return await send(rootBody());
+    } catch (e) {
+      if (e.error === 'recovery_cosign') {
+        coBox.open = true;
+        throw new Error('This also needs your recovery key: your players\' game zips don\'t know your newest root key yet. Choose your recovery file and type its passphrase under "Your recovery key", then try again.');
+      }
+      throw e;
+    } finally {
+      pass.clear(); coPass.clear();
+    }
+  };
   const renew = button('Renew the publishing key', async () => {
-    const r = await api.post('/api/key/delegate', rootBody());
-    pass.clear();
+    const r = await keyPost((b) => api.post('/api/key/delegate', b));
     replace(renewStatus, notice('ok', 'Renewed until ' + fmtDate((r.delegation || r).expires_at) + '.'));
     await app.refresh();
   }, { kind: 'primary', status: renewStatus });
   const revokeStatus = statusArea();
   const revoke = button('My publishing key was stolen: replace it', async () => {
     if (!await confirm('Replace the publishing key?', 'Use this if this computer (or a copy of its files) was broken into. A new publishing key is made, the old one is revoked in a list signed by your root key, and players follow.', 'Replace', 'danger')) return;
-    await api.post('/api/key/revoke-publishing', rootBody());
-    pass.clear();
+    await keyPost((b) => api.post('/api/key/revoke-publishing', b));
     replace(revokeStatus, notice('ok', 'The old publishing key is revoked.'), keyChangeAdvice());
     await app.refresh();
   }, { kind: 'danger', status: revokeStatus });
@@ -405,10 +443,10 @@ export async function keysPage(root, app) {
     section('Publishing key',
       d.expires_at ? para('Valid until ', strong(fmtDate(d.expires_at)), '.') : para('No publishing key yet.'),
       d.expired ? notice('bad', 'It has expired: your server list is no longer updated.') : d.renew_soon ? notice('warn', 'It expires soon. Renew it now.') : null,
-      d.needs_recovery_cosign ? notice('info', 'Renewing also needs your recovery key, because older game zips only know your previous root key.') : null,
-      para('Your root key vouches for the publishing key for 120 days at a time. Renewing asks for your root passphrase.'),
-      rootFileField, pass.el, buttons(renew), renewStatus,
-      h('details', { class: 'inline-details' }, h('summary', null, 'The publishing key was stolen'), para('If this computer was broken into, replace the publishing key. It needs your root passphrase.'), buttons(revoke), revokeStatus)),
+      needsRecovery ? notice('info', 'Renewing also needs your recovery key, because the game zips your players have only know your previous root key.') : null,
+      para('Your root key vouches for the publishing key for 120 days at a time. Renewing asks for your root passphrase' + (needsRecovery ? ' and your recovery key.' : '.')),
+      rootFileField, pass.el, coBox, buttons(renew), renewStatus,
+      h('details', { class: 'inline-details' }, h('summary', null, 'The publishing key was stolen'), para('If this computer was broken into, replace the publishing key. It needs your root passphrase' + (needsRecovery ? ' and your recovery key (above).' : '.')), buttons(revoke), revokeStatus)),
     section('Recovery key',
       k.recovery ? para(k.recovery_saved ? 'You saved the recovery file. Keep it away from this computer.' : 'Make sure the recovery file is saved somewhere other than this computer.') : notice('warn', 'You have no recovery key.'),
       h('details', { class: 'inline-details' }, h('summary', null, 'Use the recovery key…'),
