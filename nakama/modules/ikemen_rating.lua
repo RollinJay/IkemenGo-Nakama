@@ -2,6 +2,7 @@ local nk = require("nakama")
 local ranked = require("ikemen_ranked")
 local levels = require("ikemen_levels")
 local ranking = require("ikemen_ranking")
+local limits = require("ikemen_limits")
 
 -- IKEMEN GO Elo storage and ranked set results.
 --
@@ -837,6 +838,27 @@ local function username_in(value, user_id)
     return ""
 end
 
+-- New opponents: with IKEMEN_RANKED_NEW_OPPONENT_SETS = n in runtime.env, a
+-- win over a player with fewer than n ranked sets gains the winner only
+-- part of what it would: games / n of it (with n = 3: nothing against an
+-- opponent's first set, a third against their second, two thirds against
+-- their third). A player then cannot climb by beating accounts made for the
+-- purpose; the new player's own result counts in full. Off (0) by default:
+-- on a new ladder every player is new, and the first sets would give the
+-- winners nothing. A server that has been running a while can turn it on.
+local NEW_OPPONENT_SETS = 0
+
+-- new_opponent_share: the part of the winner's gain a set counts, by the
+-- loser's ranked sets before it.
+local function new_opponent_share(context, loser_games)
+    local n = limits.env_number(context, "IKEMEN_RANKED_NEW_OPPONENT_SETS", NEW_OPPONENT_SETS, 0)
+    local games = tonumber(loser_games) or 0
+    if n <= 0 or games >= n then
+        return 1
+    end
+    return math.max(0, games) / n
+end
+
 -- Settles a set read at version: winner_id wins it. One storage transaction
 -- inserts the system-owned ikemen_settlement/<set id> marker (version "*":
 -- only if absent), writes both players' new ratings over the versions read,
@@ -888,6 +910,23 @@ local function settle_set(context, value, version, winner_id, by)
             -- loser's best tier before it (the tier floor).
             w.points, l.points = ranking.points_changes(cfg, w_before, l_before, weight)
         end
+        local share = new_opponent_share(context, l_before.games)
+        if share < 1 then
+            local gained = w.rating - w_before.rating
+            if gained > 0 then
+                w.rating = w_before.rating + gained * share
+            end
+            if cfg.points ~= nil then
+                local before = ranking.points_of(cfg, w_before)
+                local points = tonumber(w.points) or before
+                if points > before then
+                    w.points = before + math.floor((points - before) * share + 0.5)
+                end
+            end
+            value.new_opponent = l_before.games
+        else
+            value.new_opponent = nil
+        end
         w.games, l.games = w.games + 1, l.games + 1
         w.wins, l.losses = w.wins + 1, l.losses + 1
         ranking.update_stats(cfg, w, l, w_before, l_before, pair_version == "*", now, weight)
@@ -931,6 +970,10 @@ local function settle_set(context, value, version, winner_id, by)
             if weight < 1 then
                 counted = string.format(", counted %s (set %d against each other within %s hours)", tostring(weight),
                     new_pair.window_sets, tostring(cfg["repeat"].window_hours))
+            end
+            if share < 1 then
+                counted = counted .. string.format(", %s of the gain (the loser's set %d)", tostring(share),
+                    (tonumber(l_before.games) or 0) + 1)
             end
             nk.logger_info(string.format("ikemen ranked: set %s settled by %s: %s won (%.1f), %s lost (%.1f)%s",
                 value.match_id, by, winner_id, w.rating, loser_id, l.rating, counted))

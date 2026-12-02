@@ -121,6 +121,14 @@ type Config struct {
 	BytesPerSecond, ByteBurst     float64
 	// MaxSessions bounds the sessions held at once. Default 4096.
 	MaxSessions int
+	// MaxSidesPerPrefix bounds the sides joined at once from one source
+	// prefix (a /24, or a /64 for IPv6), so that one place cannot fill the
+	// session table with tokens of its own. Default 16.
+	MaxSidesPerPrefix int
+	// HalfOpen: a session whose other side has not joined this long after
+	// its first side did (or after the other side was forgotten) ends.
+	// Default 60 s.
+	HalfOpen time.Duration
 	// MaxDatagram is the largest datagram read and forwarded. Default 2048.
 	MaxDatagram int
 	// AnswerRate bounds the answers to datagrams that hold no valid token
@@ -157,6 +165,12 @@ func (c *Config) defaults() {
 	}
 	if c.MaxSessions <= 0 {
 		c.MaxSessions = 4096
+	}
+	if c.MaxSidesPerPrefix <= 0 {
+		c.MaxSidesPerPrefix = 16
+	}
+	if c.HalfOpen <= 0 {
+		c.HalfOpen = 60 * time.Second
 	}
 	if c.MaxDatagram <= 0 {
 		c.MaxDatagram = 2048
@@ -275,6 +289,9 @@ type session struct {
 	id      string
 	sides   [2]side
 	answers bucket
+	// halfSince is when the session last had one side joined and not the
+	// other (HalfOpen).
+	halfSince time.Time
 }
 
 // prefixLimit counts the answers to one source prefix.
@@ -304,7 +321,9 @@ type Server struct {
 	sessions map[string]*session
 	byAddr   map[netip.AddrPort]sideRef
 	prefixes map[netip.Prefix]*prefixLimit
-	stats    Stats
+	// sidesOf counts the joined sides by source prefix (MaxSidesPerPrefix).
+	sidesOf map[netip.Prefix]int
+	stats   Stats
 }
 
 // New makes a relay serving conn (nil for a test that calls Handle).
@@ -319,6 +338,7 @@ func New(conn *net.UDPConn, cfg Config) (*Server, error) {
 		sessions: map[string]*session{},
 		byAddr:   map[netip.AddrPort]sideRef{},
 		prefixes: map[netip.Prefix]*prefixLimit{},
+		sidesOf:  map[netip.Prefix]int{},
 	}
 	if conn != nil {
 		s.send = func(b []byte, to netip.AddrPort) { _, _ = conn.WriteToUDPAddrPort(b, to) }
@@ -513,13 +533,26 @@ func (s *Server) join(b []byte, from netip.AddrPort, now time.Time) {
 		}
 		s.unjoin(old.s, old.side)
 	}
+	if p := prefixOf(from.Addr()); s.sidesOf[p] >= s.cfg.MaxSidesPerPrefix {
+		// The prefix holds as many sides as it may. This side moving
+		// within it frees its old address below, and so does the other
+		// side of this session at this very address (the only side an
+		// address can still hold here: one of another session gave it up
+		// above); anything else would take one more.
+		mine := ses != nil && ses.sides[sd].joined && prefixOf(ses.sides[sd].addr.Addr()) == p
+		if _, held := s.byAddr[from]; !mine && !held {
+			s.stats.Refused++
+			s.answerJoin([]byte{MsgError, ErrFull}, from, nil, now)
+			return
+		}
+	}
 	if ses == nil {
 		if len(s.sessions) >= s.cfg.MaxSessions {
 			s.stats.Refused++
 			s.answerJoin([]byte{MsgError, ErrFull}, from, nil, now)
 			return
 		}
-		ses = &session{id: id, answers: newBucket(s.cfg.SessionAnswerRate, s.cfg.SessionAnswerRate, now)}
+		ses = &session{id: id, answers: newBucket(s.cfg.SessionAnswerRate, s.cfg.SessionAnswerRate, now), halfSince: now}
 		s.sessions[id] = ses
 	}
 	if old, ok := s.byAddr[from]; ok && old.s == ses && old.side != sd {
@@ -535,9 +568,11 @@ func (s *Server) join(b []byte, from netip.AddrPort, now time.Time) {
 	// anew): the old address gets nothing more.
 	if me.joined {
 		delete(s.byAddr, me.addr)
+		s.countSide(me.addr, -1)
 	}
 	wasJoined := me.joined
 	me.addr, me.joined = from, true
+	s.countSide(from, 1)
 	if !wasJoined {
 		me.packets = newBucket(s.cfg.PacketsPerSecond, s.cfg.PacketBurst, now)
 		me.bytes = newBucket(s.cfg.BytesPerSecond, s.cfg.ByteBurst, now)
@@ -581,14 +616,30 @@ func (s *Server) keepalive(b []byte, from netip.AddrPort, now time.Time) {
 	}
 }
 
+// countSide counts a side joined (n = 1) or no longer joined (n = -1) at
+// addr under its prefix. Called with s.mu held.
+func (s *Server) countSide(addr netip.AddrPort, n int) {
+	p := prefixOf(addr.Addr())
+	if c := s.sidesOf[p] + n; c > 0 {
+		s.sidesOf[p] = c
+	} else {
+		delete(s.sidesOf, p)
+	}
+}
+
 func (s *Server) unjoin(ses *session, sd int) {
 	sp := &ses.sides[sd]
-	if sp.joined && s.byAddr[sp.addr].s == ses {
-		delete(s.byAddr, sp.addr)
+	if sp.joined {
+		if s.byAddr[sp.addr].s == ses {
+			delete(s.byAddr, sp.addr)
+		}
+		s.countSide(sp.addr, -1)
 	}
 	*sp = side{}
 	if !ses.sides[0].joined && !ses.sides[1].joined {
 		delete(s.sessions, ses.id)
+	} else {
+		ses.halfSince = s.cfg.Now()
 	}
 }
 
@@ -633,6 +684,15 @@ func (s *Server) Sweep() {
 		for sd := range ses.sides {
 			if ses.sides[sd].joined && now.Sub(ses.sides[sd].lastSeen) > s.cfg.Idle {
 				s.unjoin(ses, sd)
+			}
+		}
+		// A session that waited HalfOpen for its other side ends: a token
+		// holds a session only while both its players use it.
+		if ses.sides[0].joined != ses.sides[1].joined && now.Sub(ses.halfSince) > s.cfg.HalfOpen {
+			for sd := range ses.sides {
+				if ses.sides[sd].joined {
+					s.unjoin(ses, sd)
+				}
 			}
 		}
 	}

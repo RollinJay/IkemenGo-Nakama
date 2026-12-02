@@ -1,4 +1,5 @@
 local nk = require("nakama")
+local limits = require("ikemen_limits")
 
 -- IKEMEN GO relay match, for the two players of a P2P session.
 --
@@ -218,6 +219,9 @@ end
 -- token); the format is the relay's (nakama/udp-relay/relay/relay.go, Sign).
 -- The answer also carries the TTL, which the game counts from its own clock.
 local UDP_TTL_DEFAULT = 14400
+-- ikemen_relay calls a player may make a minute (IKEMEN_RELAY_PER_MINUTE in
+-- runtime.env; 0 turns the limit off).
+local RPC_PER_MINUTE = 20
 local UDP_SECRET_MIN = 16
 
 local function udp_config(context)
@@ -265,7 +269,8 @@ end
 -- answers the RPC's signal (see answer above) with the relay it made for the
 -- two before, while that runs, or a new one. Errors: 3 without both ids, 9
 -- when match_id is not a running session or lobby that paired the two, 13 when
--- the relay could not be made, and 16 without a player's session. Never 5: a
+-- the relay could not be made, 8 over IKEMEN_RELAY_PER_MINUTE calls a
+-- minute (RPC_PER_MINUTE), and 16 without a player's session. Never 5: a
 -- game takes "not found" for a server without this module, and falls back to
 -- a Nakama relayed match.
 local function rpc_relay(context, payload)
@@ -285,6 +290,12 @@ local function rpc_relay(context, payload)
     local udp = nil
     if request.udp == true then
         udp = udp_config(context)
+    end
+    -- A game asks for a pair's relay once or twice a match; more than
+    -- RPC_PER_MINUTE calls a minute only fill the relays' tables.
+    if not limits.allow("relay:" .. context.user_id, limits.env_number(context, "IKEMEN_RELAY_PER_MINUTE", RPC_PER_MINUTE, 0), 60) then
+        nk.logger_warn(string.format("ikemen relay: %s asks for relays too often", context.user_id))
+        error({ "too many relay requests; wait a minute", 8 })
     end
     local signalled, reply = pcall(nk.match_signal, request.match_id,
         nk.json_encode({ kind = SIGNAL_KIND, user_id = context.user_id, peer_id = request.peer_id, check = udp ~= nil }))

@@ -453,3 +453,95 @@ func TestServeUDP(t *testing.T) {
 		t.Fatalf("b got %q", got)
 	}
 }
+
+// TestPrefixCap: one /24 holds at most MaxSidesPerPrefix sides, whatever
+// tokens it has; a side moving within the prefix, another prefix and a side
+// freed by the sweep are not held back.
+func TestPrefixCap(t *testing.T) {
+	r := newTestRelay(t, Config{MaxSidesPerPrefix: 3, Idle: 10 * time.Second})
+	tokenOf := func(i int) string {
+		return Sign(testSecret, SessionID(testSecret, "m"+string(rune('a'+i))+".node", "x", "y"), 0, r.now.Unix()+600)
+	}
+	from := func(port uint16) netip.AddrPort {
+		return netip.AddrPortFrom(netip.MustParseAddr("192.0.2.7"), port)
+	}
+	for i := 0; i < 3; i++ {
+		r.joinToken(tokenOf(i), from(uint16(7000+i)))
+	}
+	if st := r.Stats(); st.Sessions != 3 {
+		t.Fatalf("sessions %d", st.Sessions)
+	}
+	r.take()
+	// A fourth token from the same /24 (another address in it) is refused.
+	r.joinToken(tokenOf(3), netip.MustParseAddrPort("192.0.2.200:7100"))
+	if out := r.take(); len(out) != 1 || !bytes.Equal(out[0].b, []byte{MsgError, ErrFull}) {
+		t.Fatalf("fourth side of the prefix: %v", out)
+	}
+	if st := r.Stats(); st.Sessions != 3 {
+		t.Fatalf("sessions after the refusal %d", st.Sessions)
+	}
+	// One of its sides moves within the prefix (the NAT mapped it anew).
+	r.joinToken(tokenOf(0), from(7050))
+	if out := r.take(); len(out) == 0 || out[len(out)-1].b[0] != MsgAck {
+		t.Fatalf("a side moving within the prefix: %v", out)
+	}
+	// Another prefix is not affected.
+	r.join(0, addrB)
+	if out := r.take(); len(out) == 0 || out[len(out)-1].b[0] != MsgAck {
+		t.Fatalf("another prefix: %v", out)
+	}
+	// The sides go quiet and are forgotten: the prefix may join again.
+	r.now = r.now.Add(11 * time.Second)
+	r.Sweep()
+	r.joinToken(tokenOf(3), netip.MustParseAddrPort("192.0.2.200:7100"))
+	if out := r.take(); len(out) == 0 || out[len(out)-1].b[0] != MsgAck {
+		t.Fatalf("after the sweep: %v", out)
+	}
+	if n := r.sidesOf[prefixOf(netip.MustParseAddr("192.0.2.1"))]; n != 1 {
+		t.Fatalf("sides counted for the prefix: %d", n)
+	}
+}
+
+// TestHalfOpenSessionsEnd: a session whose other side never joins ends after
+// HalfOpen even while its one side keeps it alive; a paired session stays.
+func TestHalfOpenSessionsEnd(t *testing.T) {
+	r := newTestRelay(t, Config{HalfOpen: 30 * time.Second, Idle: 60 * time.Second})
+	other := SessionID(testSecret, "other.node", "c", "d")
+	r.joinToken(Sign(testSecret, other, 0, r.now.Unix()+600), addrX)
+	r.join(0, addrA)
+	r.join(1, addrB)
+	for i := 0; i < 4; i++ {
+		r.now = r.now.Add(10 * time.Second)
+		r.Handle([]byte{MsgKeepalive}, addrX)
+		r.Handle([]byte{MsgKeepalive}, addrA)
+		r.Handle([]byte{MsgKeepalive}, addrB)
+		r.Sweep()
+	}
+	if st := r.Stats(); st.Sessions != 1 {
+		t.Fatalf("sessions after 40 s: %d, want the paired one", st.Sessions)
+	}
+	if _, ok := r.sessions[other]; ok {
+		t.Fatal("the half-open session is still held")
+	}
+	if len(r.sidesOf) != 2 {
+		t.Fatalf("sides counted: %v", r.sidesOf)
+	}
+	// A side of the paired session goes quiet (forgotten after Idle, 70 s
+	// on): the other then waits HalfOpen for it at most.
+	for i := 0; i < 7; i++ {
+		r.now = r.now.Add(10 * time.Second)
+		r.Handle([]byte{MsgKeepalive}, addrA)
+		r.Sweep()
+	}
+	if st := r.Stats(); st.Sessions != 1 {
+		t.Fatalf("sessions 70 s after b went quiet: %d", st.Sessions)
+	}
+	for i := 0; i < 4; i++ {
+		r.now = r.now.Add(10 * time.Second)
+		r.Handle([]byte{MsgKeepalive}, addrA)
+		r.Sweep()
+	}
+	if st := r.Stats(); st.Sessions != 0 || len(r.sidesOf) != 0 {
+		t.Fatalf("sessions %d, sides %v after the half-open wait", st.Sessions, r.sidesOf)
+	}
+}

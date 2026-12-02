@@ -52,30 +52,22 @@ func TestMainRequiresGuardFirst(t *testing.T) {
 	}
 }
 
-// guardState loads ikemen_storage_guard.lua with a stand-in nakama module that records the
-// hooks it registers.
+// guardState loads ikemen_storage_guard.lua with the stand-in nakama module
+// (luaharness_test.go), and returns the hooks it registers: the request
+// hooks and the realtime ones, by name.
 func guardState(t *testing.T) (*lua.LState, map[string]*lua.LFunction) {
 	t.Helper()
-	l := lua.NewState()
-	t.Cleanup(l.Close)
+	h := newLuaHarness(t)
+	h.run(t, `guard = require("ikemen_storage_guard")`)
 	hooks := map[string]*lua.LFunction{}
-	l.PreloadModule("nakama", func(l *lua.LState) int {
-		nk := l.NewTable()
-		l.SetField(nk, "register_req_before", l.NewFunction(func(l *lua.LState) int {
-			hooks[l.CheckString(2)] = l.CheckFunction(1)
-			return 0
-		}))
-		l.Push(nk)
-		return 1
-	})
-	src, err := fs.ReadFile(FS, "ikemen_storage_guard.lua")
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"req_before", "rt_before"} {
+		h.l.GetGlobal(name).(*lua.LTable).ForEach(func(k, v lua.LValue) {
+			if fn, ok := v.(*lua.LFunction); ok {
+				hooks[k.String()] = fn
+			}
+		})
 	}
-	if err := l.DoString(string(src)); err != nil {
-		t.Fatal(err)
-	}
-	return l, hooks
+	return h.l, hooks
 }
 
 // call runs a hook with a context (env) and a payload built in Lua, and returns the error
@@ -120,35 +112,102 @@ func TestStorageGuard(t *testing.T) {
 	if write == nil || del == nil {
 		t.Fatalf("hooks registered: %v", hooks)
 	}
+	const server, other = "That collection belongs to the server", "Players cannot store objects on this server"
 	cases := []struct {
 		name    string
 		hook    *lua.LFunction
 		env     string
 		payload string
-		refused bool
+		refused string
 	}{
-		{"write rating", write, "{}", `{objects = {{collection = "ikemen_rating", key = "mygame", value = "{}"}}}`, true},
-		{"write ranked set", write, "{}", `{objects = {{collection = "notes", key = "a"}, {collection = "ikemen_ranked_sets", key = "m"}}}`, true},
-		{"write other case", write, "{}", `{objects = {{collection = "IKEMEN_Rating", key = "mygame"}}}`, true},
-		{"delete rating", del, "{}", `{object_ids = {{collection = "ikemen_rating", key = "mygame"}}}`, true},
-		{"write own notes", write, "{}", `{objects = {{collection = "notes", key = "a", value = "{}"}}}`, false},
-		{"collection named ikemen", write, "{}", `{objects = {{collection = "ikemen", key = "a"}}}`, false},
-		{"delete own notes", del, "{}", `{object_ids = {{collection = "notes", key = "a"}}}`, false},
-		{"empty write", write, "{}", `{objects = {}}`, false},
-		{"no objects field", write, "{}", `{}`, false},
-		{"odd object", write, "{}", `{objects = {"x", 5, {collection = 7}}}`, false},
-		{"nil env", write, "nil", `{objects = {{collection = "ikemen_rating", key = "x"}}}`, true},
-		{"guard off", write, `{IKEMEN_STORAGE_GUARD = "off"}`, `{objects = {{collection = "ikemen_rating", key = "x"}}}`, false},
-		{"guard other value", write, `{IKEMEN_STORAGE_GUARD = "0"}`, `{objects = {{collection = "ikemen_rating", key = "x"}}}`, true},
+		{"write rating", write, "{}", `{objects = {{collection = "ikemen_rating", key = "mygame", value = "{}"}}}`, server},
+		{"write ranked set", write, "{}", `{objects = {{collection = "notes", key = "a"}, {collection = "ikemen_ranked_sets", key = "m"}}}`, server},
+		{"write other case", write, "{}", `{objects = {{collection = "IKEMEN_Rating", key = "mygame"}}}`, server},
+		{"delete rating", del, "{}", `{object_ids = {{collection = "ikemen_rating", key = "mygame"}}}`, server},
+		// server-network-2: the game stores nothing itself, so every other
+		// collection is refused too.
+		{"write own notes", write, "{}", `{objects = {{collection = "notes", key = "a", value = "{}"}}}`, other},
+		{"collection named ikemen", write, "{}", `{objects = {{collection = "ikemen", key = "a"}}}`, other},
+		{"delete own notes", del, "{}", `{object_ids = {{collection = "notes", key = "a"}}}`, other},
+		{"odd object", write, "{}", `{objects = {"x", 5, {collection = 7}}}`, other},
+		{"objects as a map", write, "{}", `{objects = {x = {collection = "notes"}}}`, other},
+		{"empty write", write, "{}", `{objects = {}}`, ""},
+		{"no objects field", write, "{}", `{}`, ""},
+		{"nil env", write, "nil", `{objects = {{collection = "ikemen_rating", key = "x"}}}`, server},
+		{"guard off", write, `{IKEMEN_STORAGE_GUARD = "off"}`, `{objects = {{collection = "ikemen_rating", key = "x"}}}`, ""},
+		{"guard off, notes", write, `{IKEMEN_STORAGE_GUARD = "off"}`, `{objects = {{collection = "notes", key = "x"}}}`, ""},
+		{"guard other value", write, `{IKEMEN_STORAGE_GUARD = "0"}`, `{objects = {{collection = "ikemen_rating", key = "x"}}}`, server},
+		// IKEMEN_STORAGE_GUARD=server: only the server's collections, as
+		// older modules did.
+		{"server only, notes", write, `{IKEMEN_STORAGE_GUARD = "server"}`, `{objects = {{collection = "notes", key = "a"}}}`, ""},
+		{"server only, delete notes", del, `{IKEMEN_STORAGE_GUARD = "server"}`, `{object_ids = {{collection = "notes", key = "a"}}}`, ""},
+		{"server only, rating", write, `{IKEMEN_STORAGE_GUARD = "server"}`, `{objects = {{collection = "ikemen_rating", key = "x"}}}`, server},
 	}
 	for _, c := range cases {
 		msg, code, passed := call(t, l, c.hook, c.env, c.payload)
-		if c.refused {
-			if passed || code != 7 || msg != "That collection belongs to the server" {
-				t.Errorf("%s: msg %q code %d passed %v, want PERMISSION_DENIED", c.name, msg, code, passed)
+		if c.refused != "" {
+			if passed || code != 7 || msg != c.refused {
+				t.Errorf("%s: msg %q code %d passed %v, want PERMISSION_DENIED %q", c.name, msg, code, passed, c.refused)
 			}
 		} else if !passed {
 			t.Errorf("%s: refused (%q %d), want the payload back", c.name, msg, code)
 		}
+	}
+}
+
+// server-network-2: groups and friends are refused (unless IKEMEN_SOCIAL=on),
+// chat channels are joined without persistence (unless
+// IKEMEN_CHAT_PERSIST=on), and chat messages are limited in size and rate.
+func TestSocialAndChatGuard(t *testing.T) {
+	l, hooks := guardState(t)
+	for _, name := range []string{"CreateGroup", "JoinGroup", "AddFriends", "AddGroupUsers", "UpdateGroup"} {
+		hook := hooks[name]
+		if hook == nil {
+			t.Fatalf("no %s hook: %v", name, hooks)
+		}
+		if _, code, passed := call(t, l, hook, "{}", `{name = "x"}`); passed || code != 7 {
+			t.Errorf("%s: code %d passed %v, want refused", name, code, passed)
+		}
+		if _, _, passed := call(t, l, hook, `{IKEMEN_SOCIAL = "on"}`, `{name = "x"}`); !passed {
+			t.Errorf("%s with IKEMEN_SOCIAL=on refused", name)
+		}
+	}
+	join := hooks["ChannelJoin"]
+	if join == nil {
+		t.Fatal("no ChannelJoin hook")
+	}
+	persistence := func(env string) lua.LValue {
+		p, err := eval(l, `return {channel_join = {target = "room", type = 1, persistence = true}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, _ := eval(l, "return {user_id = 'u1', env = "+env+"}")
+		if err := l.CallByParam(lua.P{Fn: join, NRet: 1, Protect: true}, ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		ret := l.Get(-1)
+		l.Pop(1)
+		return ret.(*lua.LTable).RawGetString("channel_join").(*lua.LTable).RawGetString("persistence")
+	}
+	if got := persistence("{}"); got != lua.LFalse {
+		t.Errorf("persistence after the hook: %v", got)
+	}
+	if got := persistence(`{IKEMEN_CHAT_PERSIST = "on"}`); got != lua.LTrue {
+		t.Errorf("persistence with IKEMEN_CHAT_PERSIST=on: %v", got)
+	}
+	send := hooks["ChannelMessageSend"]
+	if send == nil {
+		t.Fatal("no ChannelMessageSend hook")
+	}
+	if _, code, passed := call(t, l, send, "{}", `{channel_message_send = {channel_id = "c", content = string.rep("x", 4096)}}`); passed || code != 3 {
+		t.Errorf("a 4 KB chat message: code %d passed %v", code, passed)
+	}
+	for i := 1; i <= 20; i++ {
+		if msg, code, passed := call(t, l, send, "{}", `{channel_message_send = {channel_id = "c", content = '{"message":"hi"}'}}`); !passed {
+			t.Fatalf("chat message %d refused: %q %d", i, msg, code)
+		}
+	}
+	if _, code, passed := call(t, l, send, "{}", `{channel_message_send = {channel_id = "c", content = '{"message":"hi"}'}}`); passed || code != 8 {
+		t.Errorf("21st chat message in 10 s: code %d passed %v", code, passed)
 	}
 }
