@@ -1915,3 +1915,55 @@ func TestServersLuaHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A pick in which no server answered ends serverReady's wait: it does not
+// start pick after pick while the game waits (the "finding server" screen
+// would ping until its timeout every time the player goes online). A
+// later try, once serverNoAnswerRetry has passed, pings again.
+func TestServerListNoAnswerReadyOnce(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, map[string]time.Duration{"home": 60 * time.Millisecond, "a": 0, "b": 30 * time.Millisecond})
+	for _, ps := range g.pings {
+		ps.status.Store(http.StatusInternalServerError)
+	}
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	if d.ready() {
+		t.Fatal("ready before the pick")
+	}
+	slWaitReady(t, d)
+	hits := int32(0)
+	for _, ps := range g.pings {
+		hits += ps.hits.Load()
+	}
+	for i := 0; i < 5; i++ {
+		if !d.ready() {
+			t.Fatal("serverReady started another pick right after one with no answer")
+		}
+	}
+	if p, _ := d.chosen(); p.ID != "home" {
+		t.Fatalf("chosen %s", p.ID)
+	}
+	if c := g.savedChoice(t); c.ServerID != "home" || !c.PickedAt.IsZero() {
+		t.Fatalf("choice %+v", c)
+	}
+	// The network is back, and the player goes online again later.
+	for _, ps := range g.pings {
+		ps.status.Store(0)
+	}
+	g.clock.set(slT0.Add(serverNoAnswerRetry))
+	if d.ready() {
+		t.Fatal("no new pick after serverNoAnswerRetry")
+	}
+	slWaitReady(t, d)
+	after := int32(0)
+	for _, ps := range g.pings {
+		after += ps.hits.Load()
+	}
+	if after <= hits {
+		t.Fatal("no pings on the retry")
+	}
+	if p, _ := d.chosen(); p.ID != "a" {
+		t.Fatalf("after the retry: %s", p.ID)
+	}
+}

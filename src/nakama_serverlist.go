@@ -63,6 +63,10 @@ const (
 
 	// An automatic choice that never signed in is kept this long.
 	serverChoiceKeep = 7 * 24 * time.Hour
+	// After a pick in which no server answered, serverReady does not start
+	// another one for this long: the game goes on with the shipped default
+	// instead of pinging again and again while it waits.
+	serverNoAnswerRetry = time.Minute
 	// A server this many ms faster than the chosen one, in serverBetterRuns
 	// refreshes in a row, is shown as a closer server.
 	serverBetterMs   = 40
@@ -210,13 +214,14 @@ type serverDirectory struct {
 	choice   serverChoice
 	hasFile  bool // the choice file exists (or was written)
 	pings    map[string]int
-	busy     bool // a refresh is running (startRefresh)
-	wantPing bool // a refresh asked for pings while another one ran
-	fetching bool // the refresh downloads the list
-	pinging  bool // the refresh pings the servers (not for a pick)
-	picking  bool // an automatic pick is running (serverReady is false)
-	ran      bool // a refresh or a pick has ended: the state is "ready"
-	checked  bool // the closer check started in this run (serverReady starts it once)
+	busy     bool      // a refresh is running (startRefresh)
+	wantPing bool      // a refresh asked for pings while another one ran
+	fetching bool      // the refresh downloads the list
+	pinging  bool      // the refresh pings the servers (not for a pick)
+	picking  bool      // an automatic pick is running (serverReady is false)
+	ran      bool      // a refresh or a pick has ended: the state is "ready"
+	checked  bool      // the closer check started in this run (serverReady starts it once)
+	noAnswer time.Time // when the last pick had no answer from any server (zero: it had one)
 	notice   string
 	noticeID int
 	names    map[string]string // id -> name of every server seen, for notices
@@ -999,6 +1004,9 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings}
 	if answered {
 		c.PickedAt = d.now().UTC()
+		d.noAnswer = time.Time{}
+	} else {
+		d.noAnswer = d.now()
 	}
 	if d.list != nil {
 		c.ListSeq = d.list.Seq
@@ -1278,6 +1286,9 @@ func (d *serverDirectory) ready() bool {
 		if d.pinging {
 			return false
 		}
+	} else if !d.noAnswer.IsZero() && d.now().Sub(d.noAnswer) < serverNoAnswerRetry {
+		// The last pick had no answer: go on with the shipped default.
+		return true
 	}
 	d.startPickLocked()
 	return false
