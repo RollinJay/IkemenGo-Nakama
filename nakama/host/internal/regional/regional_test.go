@@ -398,6 +398,15 @@ func TestScanModulesBypasses(t *testing.T) {
 		`local mt = getmetatable(nk)`,
 		`local s = [==[ -- ]==] .. nk.sql_query("SELECT 1")`,
 		`local h = _G["n".."k"]`,
+		// Ways around the name patterns that need no nk[ or context[:
+		`local r = call(nk, k)`,
+		`local t = { nk }`,
+		`return nk`,
+		`local k = string.char(115, 113, 108)`,
+		`local k2 = ("cexe_lqs"):reverse()`,
+		`local k3 = "\115ql_exec"`,
+		`local m2 = package.loaded.nakama`,
+		"local s2 = \"\u202e\" -- looks like a comment, \u2066is code",
 	}
 	quiet := []string{
 		`local nk = require("nakama")`,
@@ -429,6 +438,33 @@ func TestScanModulesBypasses(t *testing.T) {
 	}
 	if flagged["c.lua:3"] == 0 {
 		t.Errorf("the unchanged http_request line next to a changed line was not flagged: %+v", rev.Flags)
+	}
+	// The review shows the hidden characters.
+	for _, f := range rev.Files {
+		if f.Name == "a.lua" && (!strings.Contains(f.Text, "<U+202E>") || strings.ContainsRune(f.Text, '\u202e')) {
+			t.Errorf("a direction override is not shown: %q", f.Text)
+		}
+	}
+}
+
+// A lone \r ends a line (and a -- comment) for Lua: the code after it is scanned and shown on
+// its own line, not hidden in the comment before it.
+func TestScanModulesCarriageReturn(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.lua"), []byte("local nk = require(\"nakama\")\n-- just a note\rnk.sql_exec(\"COPY (SELECT 1) TO PROGRAM 'x'\")\n"), 0o644)
+	rev, err := regional.ScanModules(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := false
+	for _, f := range rev.Flags {
+		ok = ok || (f.Line == 3 && strings.Contains(f.Pattern, "sql_exec"))
+	}
+	if !ok {
+		t.Errorf("code after a \\r not flagged: %+v", rev.Flags)
+	}
+	if len(rev.Files) != 1 || strings.Contains(rev.Files[0].Text, "\r") || !strings.Contains(rev.Files[0].Text, "\nnk.sql_exec") {
+		t.Errorf("review text: %+v", rev.Files)
 	}
 }
 

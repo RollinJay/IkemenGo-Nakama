@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // ModulesReview is the custom-modules review (§6.2 2(f)): the files that differ from the
@@ -64,10 +65,55 @@ var riskyPatterns = []struct {
 	{"env read", regexp.MustCompile(`\.\s*env\b|\[\s*["']env["']\s*\]|\bgetenv\b|\benv\b`)},
 	{"code loading", regexp.MustCompile(`\b(loadstring|dofile|loadfile)\b|\bload\s*\(`)},
 	{"nk or context indexed with a computed key", regexp.MustCompile(`\b(nk|context)\s*\[`)},
-	{"nk or context iterated", regexp.MustCompile(`\b(i?pairs|next)\s*\(\s*(nk|context)\b`)},
+	{"nk or context iterated", regexp.MustCompile(`\b(i?pairs|next)\s*\(\s*(nk|context)\s*[,)]`)},
 	{"nk or context copied to another name", regexp.MustCompile(`=\s*(nk|context)\s*(?:[,;)}\]]|$)`)},
 	{"index built at run time", regexp.MustCompile(`\[[^\]]*(\.\.|\bformat\b|\bchar\b|\breverse\b|\bgsub\b|\brep\b)`)},
-	{"reflection", regexp.MustCompile(`\b(getmetatable|setmetatable|rawget|rawset|rawequal|setfenv|getfenv|newproxy|_G|_ENV)\b|\bdebug\s*[.:\[]|\bdump\b`)},
+	{"reflection", regexp.MustCompile(`\b(getmetatable|setmetatable|rawget|rawset|rawequal|setfenv|getfenv|newproxy|_G|_ENV|package)\b|\bdebug\s*[.:\[]|\bdump\b`)},
+	{"name built from character codes or reversed", regexp.MustCompile(`\b(char|reverse)\b`)},
+	{"escaped characters in a string (can hide a name)", regexp.MustCompile(`\\([0-9]|x[0-9A-Fa-f]|u\{)`)},
+}
+
+// nkWordRE finds the name nk; nkUseOK is the only way the review lets it be used without a
+// flag: nk.name or nk:name. Anything else (nk passed to a function, put in a table,
+// returned, compared) hands the whole Nakama module to code the other patterns do not see.
+var nkWordRE = regexp.MustCompile(`\bnk\b`)
+
+func nkOtherUse(code string) bool {
+	if nkRequireRE.MatchString(code) {
+		return false
+	}
+	for _, m := range nkWordRE.FindAllStringIndex(code, -1) {
+		rest := strings.TrimLeft(code[m[1]:], " \t")
+		if rest == "" || (rest[0] != '.' && rest[0] != ':') {
+			return true
+		}
+	}
+	return false
+}
+
+// hiddenRunes are characters that change how code looks without being visible: Unicode
+// format characters (text direction overrides and isolates, zero-width characters) and
+// control characters other than the tab. Lua names are ASCII, so they can only sit in strings
+// and comments, where a direction override can make code look like a comment (or a comment
+// look like code) in the review.
+func hiddenRune(r rune) bool {
+	return r != '\t' && (unicode.Is(unicode.Cf, r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029')
+}
+
+// showHidden writes every hidden character of s as <U+XXXX>, so the review shows it.
+func showHidden(s string) string {
+	if !strings.ContainsFunc(s, hiddenRune) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if hiddenRune(r) && r != '\n' {
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 var (
@@ -88,6 +134,9 @@ func riskyIn(code string) []string {
 	}
 	if nakamaModuleRE.MatchString(code) && !nkRequireRE.MatchString(code) {
 		out = append(out, "the nakama module under another name")
+	}
+	if nkOtherUse(code) {
+		out = append(out, "nk used other than nk.name (passed on, stored or returned)")
 	}
 	return out
 }
@@ -129,7 +178,11 @@ func ScanModules(dir string, embedded fs.FS) (ModulesReview, error) {
 		switch {
 		case embedded == nil || errors.Is(err, fs.ErrNotExist):
 			rev.Added = append(rev.Added, name)
-			rev.Files = append(rev.Files, ModuleFile{Name: name, Status: "added", Text: string(b)})
+			text := ""
+			if len(lines) > 0 {
+				text = showHidden(strings.Join(lines, "\n")) + "\n"
+			}
+			rev.Files = append(rev.Files, ModuleFile{Name: name, Status: "added", Text: text})
 			rev.Flags = append(rev.Flags, flagLines(name, lines, nil)...)
 		case err != nil:
 			return rev, err
@@ -160,9 +213,14 @@ func ScanModules(dir string, embedded fs.FS) (ModulesReview, error) {
 	return rev, nil
 }
 
+// lineEndRE is every line end Lua knows: \n, \r, \r\n and \n\r. A lone \r ends a line (and a
+// -- comment) for Lua, so the review splits there too: otherwise code after a \r would look
+// like part of the comment before it, and the scan would skip it.
+var lineEndRE = regexp.MustCompile(`\r\n|\n\r|\r|\n`)
+
 // splitLines splits a file into lines without their line ends.
 func splitLines(b []byte) []string {
-	s := strings.ReplaceAll(string(b), "\r\n", "\n")
+	s := lineEndRE.ReplaceAllString(string(b), "\n")
 	s = strings.TrimSuffix(s, "\n")
 	if s == "" {
 		return nil
@@ -179,8 +237,13 @@ func flagLines(name string, lines []string, only map[int]bool) []ModuleFlag {
 		if only != nil && !only[i] {
 			continue
 		}
-		for _, p := range riskyIn(c) {
-			text := strings.TrimSpace(lines[i])
+		pats := riskyIn(c)
+		if strings.ContainsFunc(lines[i], hiddenRune) {
+			pats = append(pats, "invisible or text-direction characters (shown as <U+...>)")
+		}
+		for _, p := range pats {
+			// Runs of spaces are shortened so that code pushed far to the right shows.
+			text := showHidden(strings.Join(strings.Fields(lines[i]), " "))
 			if len(text) > 160 {
 				text = text[:160]
 			}
@@ -440,7 +503,7 @@ func unifiedDiff(name string, a, b []string) (string, map[int]bool) {
 				line = a[op.a]
 			}
 			w.WriteByte(op.kind)
-			w.WriteString(line)
+			w.WriteString(showHidden(line))
 			w.WriteByte('\n')
 		}
 		i = stop
