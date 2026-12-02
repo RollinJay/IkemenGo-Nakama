@@ -407,3 +407,43 @@ func TestWindowsScriptOutput(t *testing.T) {
 		}
 	}
 }
+
+// parsePSSingleQuoted reads a PowerShell single-quoted string the way PowerShell's tokenizer
+// does: U+0027 and U+2018 to U+201B all open and close it, and a quote character followed by
+// another one stands for the second. It returns the value and the text after the string.
+func parsePSSingleQuoted(s string) (val, rest string, ok bool) {
+	isQ := func(r rune) bool { return r == '\'' || (r >= '\u2018' && r <= '\u201b') }
+	rs := []rune(s)
+	if len(rs) == 0 || !isQ(rs[0]) {
+		return "", "", false
+	}
+	var b strings.Builder
+	for i := 1; i < len(rs); i++ {
+		if isQ(rs[i]) {
+			if i+1 < len(rs) && isQ(rs[i+1]) {
+				i++
+				b.WriteRune(rs[i])
+				continue
+			}
+			return b.String(), string(rs[i+1:]), true
+		}
+		b.WriteRune(rs[i])
+	}
+	return "", "", false
+}
+
+func TestPSQuoteTypographicQuotes(t *testing.T) {
+	for _, in := range []string{
+		`C:\Users\x\AppData\Local\ikemen-host\bin\ikemen-host.exe`,
+		`C:\Users\O'Brien\bin\ikemen-host.exe`,
+		"C:\\Users\\O\u2019Brien\\AppData\\Local\\ikemen-host\\bin\\ikemen-host.exe",
+		"C:\\a\u2018b\u201ac\u201bd\\'\u2019\\x.exe",
+		"\u2019; Remove-Item x; \u2019",
+		"",
+	} {
+		got, rest, ok := parsePSSingleQuoted(psQuote(in) + ", 'next'")
+		if !ok || got != in || rest != ", 'next'" {
+			t.Errorf("psQuote(%q) = %s: read back %q, rest %q", in, psQuote(in), got, rest)
+		}
+	}
+}

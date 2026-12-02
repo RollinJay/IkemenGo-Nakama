@@ -31,8 +31,13 @@ $o.firewall = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ nam
 $o.rules = @(Get-NetFirewallApplicationFilter | Where-Object { $progs -contains [Environment]::ExpandEnvironmentVariables($_.Program) } | ForEach-Object { $f = $_; $_ | Get-NetFirewallRule | Where-Object { [string]$_.Direction -eq 'Inbound' } | ForEach-Object { [pscustomobject]@{ program = [Environment]::ExpandEnvironmentVariables($f.Program); name = [string]$_.DisplayName; enabled = [string]$_.Enabled; action = [string]$_.Action; profile = [string]$_.Profile } } })
 $o | ConvertTo-Json -Compress -Depth 4`
 
-// psQuote quotes s as a PowerShell single-quoted string.
-func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+// psQuote quotes s as a PowerShell single-quoted string. PowerShell also ends such a string at
+// the typographic single quotes U+2018 to U+201B (a profile such as C:\Users\O’Brien), and reads
+// any doubled quote character as that one character, so each of them is doubled too.
+func psQuote(s string) string { return "'" + psQuoter.Replace(s) + "'" }
+
+var psQuoter = strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b")
 
 // encodeCommand is PowerShell's -EncodedCommand form of a script: base64 of UTF-16LE. It
 // avoids every quoting problem of passing a script on the command line.
