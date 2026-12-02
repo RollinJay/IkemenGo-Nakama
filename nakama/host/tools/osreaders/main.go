@@ -65,6 +65,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	// The Windows check gives each command its own deadline (up to 100 s in all).
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	if *strict {
+		firewall.Debugf = func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
+	}
 	var r result
 	var err error
 	r.Firewall, err = firewall.Check(ctx, firewall.Params{Root: *root, CaddyPort: *caddyPort, RelayPort: *relayPort})

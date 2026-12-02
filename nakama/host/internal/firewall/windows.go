@@ -35,9 +35,29 @@ $o | ConvertTo-Json -Compress -Depth 4`
 // The Windows check's deadlines: the full PowerShell query, then each fallback (variables for
 // the tests).
 var (
-	psTimeout       = 60 * time.Second
-	fallbackTimeout = 20 * time.Second
+	psTimeout = 60 * time.Second
+	// Get-NetConnectionProfile alone took 23 s on a Windows on ARM VM whose NlaSvc was stopped.
+	fallbackTimeout = 45 * time.Second
 )
+
+// Debugf, when set, receives why a Windows command of the check failed (the command's time,
+// error and the start of its output). Nothing secret is in that output: profile names, firewall
+// states and program paths. The osreaders tool sets it for CI.
+var Debugf func(format string, args ...any)
+
+func debugf(format string, args ...any) {
+	if Debugf != nil {
+		Debugf(format, args...)
+	}
+}
+
+// clip returns at most n bytes of b, for a debug line.
+func clip(b []byte, n int) string {
+	if len(b) > n {
+		return string(b[:n]) + "…"
+	}
+	return string(b)
+}
 
 // psQuote quotes s as a PowerShell single-quoted string. PowerShell also ends such a string at
 // the typographic single quotes U+2018 to U+201B (a profile such as C:\Users\O’Brien), and reads
@@ -268,10 +288,15 @@ func checkWindows(ctx context.Context, p Params, e env) Report {
 	// and can take half a minute on a slow PC (Windows on ARM), and a first query that ran out
 	// the time must not leave the fallbacks none.
 	pctx, cancel := context.WithTimeout(ctx, psTimeout)
+	start := time.Now()
 	out, err := e.run(pctx, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
 		encodeCommand(fmt.Sprintf(psScript, strings.Join(quoted, ", "))))
 	cancel()
 	res, perr := parsePS(out)
+	if err != nil || perr != nil {
+		debugf("firewall: the PowerShell query failed after %s: run error %v, parse error %v, output %q",
+			time.Since(start).Round(time.Millisecond), err, perr, clip(out, 600))
+	}
 	if err == nil && perr == nil {
 		r.NetworkProfiles = res.Profiles
 		on, off := 0, 0
@@ -294,9 +319,13 @@ func checkWindows(ctx context.Context, p Params, e env) Report {
 	} else {
 		// Fallback: the spec's plain profile query, and netsh for the rules.
 		fctx, cancel := context.WithTimeout(ctx, fallbackTimeout)
+		start := time.Now()
 		if out, err := e.run(fctx, "powershell", "-NoProfile", "-NonInteractive", "-Command",
 			"Get-NetConnectionProfile | Select-Object -ExpandProperty NetworkCategory"); err == nil {
 			r.NetworkProfiles = parseNetworkCategories(out)
+		} else {
+			debugf("firewall: the network profile query failed after %s: %v, output %q",
+				time.Since(start).Round(time.Millisecond), err, clip(out, 300))
 		}
 		cancel()
 		nctx, cancel := context.WithTimeout(ctx, fallbackTimeout)
