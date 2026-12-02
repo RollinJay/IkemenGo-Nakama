@@ -14,7 +14,7 @@ var (
 	buildRe      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	regionIDRe   = regexp.MustCompile(`^[a-z0-9-]{1,16}$`)
 	serverIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-	inviteIDRe   = regexp.MustCompile(`^inv_[a-z0-9]{1,32}$`)
+	inviteIDRe   = regexp.MustCompile(`^(?:inv|hc)_[a-z0-9]{1,32}$`) // hc_: minted for a host code
 	listIDRe     = regexp.MustCompile(`^lst_[a-z0-9]{1,32}$`)
 	versionRe    = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
 	appVersionRe = regexp.MustCompile(`^[0-9A-Za-z.+-]{1,32}$`)
