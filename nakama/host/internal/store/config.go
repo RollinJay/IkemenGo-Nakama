@@ -16,7 +16,10 @@ import (
 type HostConfig struct {
 	Version int `json:"version"` // 1
 	UIPort  int `json:"ui_port"` // 7380
-	Caddy   struct {
+	// InboxPort is where the creator's join service (host code requests) listens, on
+	// 127.0.0.1 only, behind Caddy (7381; 17381 in test mode). See CheckInboxPort.
+	InboxPort int `json:"inbox_port"`
+	Caddy     struct {
 		HTTPSPort int    `json:"https_port"`      // 8443, or the next free port from 8444 when 8443 is taken
 		HTTPPort  int    `json:"http_port"`       // 8080 (not forwarded; ACME uses TLS-ALPN)
 		ACME      string `json:"acme"`            // "tls-alpn" (external port 443) | "dns-duckdns" (alternate port, §5.1)
@@ -97,6 +100,7 @@ func DefaultHostConfig() HostConfig {
 	var c HostConfig
 	c.Version = 1
 	c.UIPort = 7380
+	c.InboxPort = 7381
 	c.Caddy.HTTPSPort = 8443
 	c.Caddy.HTTPPort = 8080
 	c.Caddy.ACME = "tls-alpn"
@@ -107,6 +111,7 @@ func DefaultHostConfig() HostConfig {
 	c.WakeLock = true
 	if TestMode() {
 		c.UIPort = 17380
+		c.InboxPort = 17381
 		c.Caddy.HTTPSPort = 18443
 		c.Caddy.HTTPPort = 18080
 		c.Relay.Port = 17363
@@ -133,6 +138,9 @@ func (s *Store) LoadHost() (HostConfig, error) {
 	if c.Programs == nil {
 		c.Programs = map[string]ProgramRef{}
 	}
+	if c.InboxPort == 0 {
+		c.InboxPort = DefaultHostConfig().InboxPort
+	}
 	return c, nil
 }
 
@@ -150,6 +158,11 @@ func (s *Store) SaveHost(c HostConfig) error {
 	case "tls-alpn", "dns-duckdns":
 	default:
 		return fmt.Errorf("store: unknown caddy.acme %q", c.Caddy.ACME)
+	}
+	if c.InboxPort != 0 {
+		if err := CheckInboxPort(c); err != nil {
+			return err
+		}
 	}
 	return s.locked(func() error { return writeJSON(s.Path("host.json"), c) })
 }

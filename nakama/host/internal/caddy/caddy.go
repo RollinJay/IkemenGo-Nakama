@@ -57,6 +57,9 @@ type Site struct {
 	Host      string // public host name, must pass hostproto.ValidHost
 	APIPort   int    // Nakama API port on 127.0.0.1
 	PublicDir string // <root>/public/<id>, served at /.well-known/ikemen/
+	// InboxPort, when not 0, is the host code join service on 127.0.0.1 that
+	// /.well-known/ikemen/join/* goes to (only the site serving the creator's list).
+	InboxPort int
 }
 
 // Options are the whole Caddyfile's inputs.
@@ -160,7 +163,15 @@ func Generate(o Options) ([]byte, error) {
 		case o.ACME == ACMEDNSDuckDNS:
 			fmt.Fprintf(&b, "\ttls {\n\t\tdns duckdns {env.%s}\n\t}\n", TokenEnv)
 		}
-		fmt.Fprintf(&b, "\timport nakama\n\thandle_path /.well-known/ikemen/* {\n\t\troot * %s\n\t\theader Cache-Control \"max-age=300\"\n\t\tfile_server\n\t}\n\treverse_proxy 127.0.0.1:%d\n}\n", dir, s.APIPort)
+		b.WriteString("\timport nakama\n")
+		if s.InboxPort != 0 {
+			if err := checkPort("inbox", s.InboxPort); err != nil {
+				return nil, err
+			}
+			// Before the static files (Caddy also sorts handle blocks by path specificity).
+			fmt.Fprintf(&b, "\thandle /.well-known/ikemen/join/* {\n\t\treverse_proxy 127.0.0.1:%d\n\t}\n", s.InboxPort)
+		}
+		fmt.Fprintf(&b, "\thandle_path /.well-known/ikemen/* {\n\t\troot * %s\n\t\theader Cache-Control \"max-age=300\"\n\t\tfile_server\n\t}\n\treverse_proxy 127.0.0.1:%d\n}\n", dir, s.APIPort)
 	}
 	return []byte(b.String()), nil
 }

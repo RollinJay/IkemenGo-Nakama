@@ -8,6 +8,7 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/caddy"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
@@ -251,6 +252,15 @@ func CaddySnippet(exportDir string) (string, error) {
 		"\theader Cache-Control \"max-age=300\"\n" +
 		"\tfile_server\n" +
 		"}\n", nil
+}
+
+// JoinCaddySnippet is the second block a list-only creator adds to their Caddy site for host
+// codes: it passes /.well-known/ikemen/join/* to the join service on 127.0.0.1:inboxPort. It
+// goes before the handle_path block of CaddySnippet.
+func JoinCaddySnippet(inboxPort int) string {
+	return "handle /.well-known/ikemen/join/* {\n" +
+		"\treverse_proxy 127.0.0.1:" + strconv.Itoa(inboxPort) + "\n" +
+		"}\n"
 }
 
 // caddyQuote writes s as a Caddyfile quoted token (spec §3.11), through caddy.Quote, which was

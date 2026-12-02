@@ -30,7 +30,8 @@
 //	                                        mirror state), machine components, creator keys and list, roles,
 //	                                        wizard.json, autostart, wake lock, UPnP, system (this computer for
 //	                                        the first step), releases_url, duckdns_token_saved, update
-//	GET    /api/events                      server-sent events (Event): status, log, job, progress, step
+//	GET    /api/events                      server-sent events (Event): status, log, job, progress, step,
+//	                                        requests (a host code request arrived or was decided)
 //	POST   /api/quit                        stop the supervisor
 //	GET    /api/wizard                      {state: WizardState, steps: FlowSteps}
 //	DELETE /api/wizard                      start the wizard over
@@ -60,6 +61,14 @@
 //	DELETE /api/invites/{id}
 //	POST   /api/approve/check               {code} -> creator.ApprovalReport
 //	POST   /api/approve/accept              {code, allow_names} -> {seq, servers}
+//	POST   /api/hostcodes                   {server, note, uses, days, regions:[{id,label}]} -> HostCodeAnswer
+//	GET    /api/hostcodes                   [creator.HostCodeRecord] (status open|used_up|expired|cancelled)
+//	DELETE /api/hostcodes/{id}              cancel a host code
+//	GET    /api/requests                    RequestsAnswer {requests: [creator.HostRequest], pending,
+//	                                        inbox_port, caddy_snippet}; event "requests" when one arrives
+//	POST   /api/requests/{id}/check         -> creator.ApprovalReport
+//	POST   /api/requests/{id}/accept        {allow_names} -> {seq, servers}
+//	POST   /api/requests/{id}/decline       {reason}: at most 200 characters, shown to the host
 //	GET    /api/hosts                       [creator.HostStatus]
 //	POST   /api/hosts/{id}/pause|resume|remove
 //	POST   /api/publish                     {export_dir} -> {seq, servers, export_files}

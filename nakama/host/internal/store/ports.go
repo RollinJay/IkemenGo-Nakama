@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 )
@@ -52,7 +53,7 @@ func (s *Store) takenPorts() (map[int]bool, error) {
 		taken[c.Ports.Postgres] = true
 	}
 	if h, err := s.LoadHost(); err == nil {
-		for _, p := range []int{h.UIPort, h.Caddy.HTTPSPort, h.Caddy.HTTPPort, h.Relay.Port} {
+		for _, p := range []int{h.UIPort, h.InboxPort, h.Caddy.HTTPSPort, h.Caddy.HTTPPort, h.Relay.Port} {
 			taken[p] = true
 		}
 	}
@@ -120,4 +121,24 @@ func portFree(port int) bool {
 		l.Close()
 	}
 	return true
+}
+
+// CheckInboxPort checks host.json's inbox_port, where the creator's join service listens on
+// 127.0.0.1 behind Caddy: CheckPort, 1024 or above, never a port a server of this program
+// uses by default (80, 443, 8080, 8443, 7348-7362: Caddy and the Nakama blocks), and not
+// another port of host.json.
+func CheckInboxPort(c HostConfig) error {
+	p := c.InboxPort
+	if err := CheckPort(p); err != nil {
+		return err
+	}
+	if p < 1024 || p == 8080 || p == 8443 || (p >= 7348 && p <= 7362) {
+		return fmt.Errorf("store: port %d cannot be the inbox port (choose 1024-65535, not 7348-7362, 8080 or 8443)", p)
+	}
+	for _, o := range []int{c.UIPort, c.Caddy.HTTPSPort, c.Caddy.HTTPPort, c.Relay.Port} {
+		if o == p {
+			return fmt.Errorf("store: the inbox port %d is already another port of this program", p)
+		}
+	}
+	return nil
 }

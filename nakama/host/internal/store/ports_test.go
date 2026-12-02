@@ -2,6 +2,8 @@ package store
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 )
@@ -90,5 +92,44 @@ func TestPortFreeAndCaddyFallback(t *testing.T) {
 	ps = portSearch{caddyFirst: got, caddyNext: got + 1}
 	if p, _ := freeCaddyPort(ps, portFree); p != got {
 		t.Fatalf("free first choice not used: %d", p)
+	}
+}
+
+func TestInboxPort(t *testing.T) {
+	t.Setenv("IKEMEN_HOST_TEST", "")
+	c := DefaultHostConfig()
+	if c.InboxPort != 7381 || CheckInboxPort(c) != nil {
+		t.Fatalf("default inbox port %d: %v", c.InboxPort, CheckInboxPort(c))
+	}
+	t.Setenv("IKEMEN_HOST_TEST", "1")
+	c = DefaultHostConfig()
+	if c.InboxPort != 17381 || CheckInboxPort(c) != nil {
+		t.Fatalf("test inbox port %d: %v", c.InboxPort, CheckInboxPort(c))
+	}
+	for _, p := range []int{0, 80, 443, 1023, 7348, 7350, 7362, 8080, 8443, 70000, c.UIPort, c.Caddy.HTTPSPort, c.Caddy.HTTPPort, c.Relay.Port} {
+		bad := c
+		bad.InboxPort = p
+		if CheckInboxPort(bad) == nil {
+			t.Errorf("inbox port %d accepted", p)
+		}
+	}
+
+	// host.json without the field (written before host codes) gets the default; SaveHost
+	// refuses a bad one.
+	s, err := Open(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := os.WriteFile(s.Path("host.json"), []byte(`{"version":1,"ui_port":17380}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.LoadHost()
+	if err != nil || h.InboxPort != 17381 {
+		t.Fatalf("old host.json: %d %v", h.InboxPort, err)
+	}
+	h.InboxPort = h.UIPort
+	if err := s.SaveHost(h); err == nil {
+		t.Fatal("SaveHost accepted the UI port as the inbox port")
 	}
 }

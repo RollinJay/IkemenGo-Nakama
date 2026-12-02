@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -282,14 +283,36 @@ func (s *Supervisor) caddyOptions() (caddy.Options, store.HostConfig, error) {
 	if err != nil {
 		return o, host, err
 	}
+	listServer := creatorListServer(s.st)
 	for _, c := range servers {
 		if c.Role == store.RoleCreatorExternal || c.PublicHost == "" || c.Ports.NakamaAPI == 0 {
 			continue
 		}
-		o.Sites = append(o.Sites, caddy.Site{ID: c.ID, Host: c.PublicHost, APIPort: c.Ports.NakamaAPI,
-			PublicDir: s.st.Path("public", c.ID)})
+		site := caddy.Site{ID: c.ID, Host: c.PublicHost, APIPort: c.Ports.NakamaAPI, PublicDir: s.st.Path("public", c.ID)}
+		// The site that serves the creator's list also takes the host code requests.
+		if c.Role == store.RoleCreator && c.ID == listServer && store.CheckInboxPort(host) == nil {
+			site.InboxPort = host.InboxPort
+		}
+		o.Sites = append(o.Sites, site)
 	}
 	return o, host, nil
+}
+
+// creatorListServer is the creator's default server (creator/list.json default_server), whose
+// site serves the list; "" when there is none. The supervisor reads only this field (package
+// creator imports the supervisor, not the other way round).
+func creatorListServer(st *store.Store) string {
+	b, err := os.ReadFile(st.Path("creator", "list.json"))
+	if err != nil {
+		return ""
+	}
+	var ls struct {
+		DefaultServer string `json:"default_server"`
+	}
+	if json.Unmarshal(b, &ls) != nil {
+		return ""
+	}
+	return ls.DefaultServer
 }
 
 // ReloadCaddy regenerates the Caddyfile and restarts Caddy when it changed or is not running.

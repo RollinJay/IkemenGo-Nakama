@@ -93,6 +93,11 @@ type CreatorView struct {
 	LocalRoot     bool                    `json:"local_root"` // keys/root.ikkey is on this computer
 	Delegation    *creator.DelegationInfo `json:"delegation,omitempty"`
 	List          ListView                `json:"list"`
+	// HostRequestsPending is how many hosts' requests (sent with a host code) wait for the
+	// creator: the Regional hosts page's and the Dashboard's badge.
+	HostRequestsPending int `json:"host_requests_pending"`
+	// OpenHostCodes is how many host codes are open.
+	OpenHostCodes int `json:"open_host_codes"`
 }
 
 // ListView summarizes creator/list.json.
@@ -203,6 +208,12 @@ func (s *Server) creatorView() (*CreatorView, error) {
 		if !ls.PublishedAt.IsZero() {
 			v.List.PublishedAt = ls.PublishedAt.UTC().Format("2006-01-02T15:04:05Z")
 		}
+	}
+	if n, err := creator.PendingRequests(s.st); err == nil {
+		v.HostRequestsPending = n
+	}
+	if n, err := creator.OpenHostCodes(s.st); err == nil {
+		v.OpenHostCodes = n
 	}
 	return v, nil
 }

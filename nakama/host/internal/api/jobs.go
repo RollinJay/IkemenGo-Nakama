@@ -22,7 +22,8 @@ import (
 )
 
 // EnsureJobs adds the jobs each server's role needs to the running supervisor (spec §2.4.3):
-// the publisher and the host poller once there is a creator (or list-only creator) server,
+// the publisher, the host poller and the host code join service (internal/inbox) once there is
+// a creator (or list-only creator) server,
 // InfoJob for every server, MirrorJob for every regional server, and the UPnP job (idle while
 // UPnP is off). It is idempotent: setup steps call it again after adding a server.
 func (s *Server) EnsureJobs() {
@@ -48,6 +49,8 @@ func (s *Server) EnsureJobs() {
 	if hasCreator {
 		s.addJob("publisher", creator.PublisherJob(s.st))
 		s.addJob("poll", creator.PollJob(s.st, lazyProber{s}))
+		// The host code join service (127.0.0.1:inbox_port, behind Caddy).
+		s.addJob("inbox", s.inboxJob())
 	}
 	s.addJob("upnp", s.upnp)
 	s.addJob("update-check", updateJob{s})
