@@ -43,6 +43,14 @@ export async function dashboardPage(root, app) {
       h('a', { href: '#/keys' }, 'Renew it on the Keys page'), '.'));
   }
   if (keys.fingerprint && keys.recovery === false) top.append(notice('warn', 'You have no recovery key. If your root key is lost or stolen, you will need to ship a new game zip.'));
+  const waiting = Number((st.creator || {}).host_requests_pending || 0);
+  if (waiting > 0) {
+    top.append(notice('info', badge(String(waiting), 'warn'), ' ', waiting === 1 ? 'A host asked to run a server for your game. ' : waiting + ' hosts asked to run a server for your game. ',
+      h('a', { href: '#/regional/requests' }, 'Check the requests'), '.'));
+  }
+  // A host's request (sent with a host code) arriving or decided updates the count above.
+  const off = onEvent((ev) => { if (ev.type === 'requests') app.refreshSoon(); });
+  app.onLeave(off);
   const m = st.machine_status || {};
   if (servers.some(running)) {
     top.append(m.kept_awake === false || m.wake_lock_error
@@ -95,10 +103,19 @@ function regionalState(v) {
   return fetchErr ? h('div', null, st, fetchErr) : st;
 }
 
+// A request sent with a host code has a status from the creator's app (request_status in the
+// mirror state: pending, approved, declined or expired; request_reason when declined).
 function regionalListState(v, m) {
   if (m.listed) return notice('ok', 'Approved: listed since ' + fmtDate(m.listed_since) + '.' + (m.creator_seen_at ? ' Creator\'s list last fetched ' + ago(m.creator_seen_at) + '.' : ''));
   if (m.paused) return notice('warn', 'The creator paused your server in the list. Players are not sent to it for now.');
-  return notice('info', 'Waiting for approval. Send your reply code to ' + (v.creatorName || 'the creator') + '. ', h('a', { href: '#/server/' + encodeURIComponent(v.id) + '/reply' }, 'Show the reply code'));
+  const creator = v.creatorName || 'the creator';
+  const replyLink = h('a', { href: '#/server/' + encodeURIComponent(v.id) + '/reply' }, 'Show the reply code');
+  const rs = m.request_status || '';
+  if (rs === 'declined') return notice('bad', 'Declined by the creator' + (m.request_reason ? ': ' + m.request_reason : '.'));
+  if (rs === 'expired') return notice('warn', 'Your request was not answered in 14 days and expired. Send it again, or send your reply code to ' + creator + '. ', replyLink);
+  if (rs === 'approved') return notice('ok', 'Approved by ' + creator + '. Your server shows as listed once this app fetches the new list, within about 15 minutes.');
+  if (rs === 'pending') return notice('info', 'Waiting for approval. Your request was sent to ' + creator + '.');
+  return notice('info', 'Waiting for approval. Send your reply code to ' + creator + '. ', replyLink);
 }
 
 // The server page.

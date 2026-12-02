@@ -353,8 +353,14 @@ export function badge(text, kind) { return h('span', { class: 'badge badge-' + (
 
 export function stateBadge(state) {
   const s = String(state || 'stopped');
-  const kind = { running: 'ok', starting: 'wait', stopped: 'plain', failed: 'bad', active: 'ok', paused: 'warn', open: 'ok', used: 'plain', revoked: 'bad', expired: 'plain' }[s] || 'plain';
-  const words = { running: 'Running', starting: 'Starting', stopped: 'Stopped', failed: 'Failed', active: 'Listed', paused: 'Paused', open: 'Open', used: 'Used', revoked: 'Revoked', expired: 'Expired' };
+  const kind = {
+    running: 'ok', starting: 'wait', stopped: 'plain', failed: 'bad', active: 'ok', paused: 'warn', open: 'ok', used: 'plain', revoked: 'bad', expired: 'plain',
+    used_up: 'plain', cancelled: 'bad', pending: 'wait', added: 'ok', declined: 'bad',
+  }[s] || 'plain';
+  const words = {
+    running: 'Running', starting: 'Starting', stopped: 'Stopped', failed: 'Failed', active: 'Listed', paused: 'Paused', open: 'Open', used: 'Used', revoked: 'Revoked', expired: 'Expired',
+    used_up: 'Used up', cancelled: 'Cancelled', pending: 'Waiting', added: 'Added', declined: 'Declined',
+  };
   return badge(words[s] || s, kind);
 }
 
