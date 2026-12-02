@@ -42,8 +42,9 @@ type ApprovalReport struct {
 	NameReserved bool                  `json:"name_reserved"`
 	NameOnly     bool                  `json:"name_only"`
 	Reply        *hostproto.Reply      `json:"reply,omitempty"`
-	Invite       *InviteRecord         `json:"invite,omitempty"` // with the creator's private note
-	Info         *hostproto.ServerInfo `json:"info,omitempty"`   // reported by the host
+	Invite       *InviteRecord         `json:"invite,omitempty"`    // with the creator's private note
+	HostCode     *HostCodeRecord       `json:"host_code,omitempty"` // for a reply to a host code (its code left out)
+	Info         *hostproto.ServerInfo `json:"info,omitempty"`      // reported by the host
 	RTT          time.Duration         `json:"rtt_ns"`
 	Lines        []CheckLine           `json:"lines"`
 }
@@ -95,42 +96,87 @@ func CheckReply(ctx context.Context, st *store.Store, code string, p probe.Probe
 	mu.Lock()
 	ls, err := loadList(st)
 	var invites []InviteRecord
+	var codes []HostCodeRecord
 	if err == nil {
 		invites, err = loadInvites(st)
+	}
+	if err == nil {
+		codes, err = loadHostCodes(st)
 	}
 	mu.Unlock()
 	if err != nil {
 		return rep, err
 	}
 
-	// The invite.
+	// What the reply answers: an invite, or a host code (an hc_ id).
 	now := time.Now()
-	idx := slices.IndexFunc(invites, func(r InviteRecord) bool { return r.InviteID == reply.InviteID })
-	var inv InviteRecord
-	switch {
-	case idx < 0:
-		rep.add("invite", "Answers an open invite", CheckFail, "no invite "+reply.InviteID+" was made here")
-	default:
-		inv = invites[idx]
-		rep.Invite = &inv
-		switch {
-		case inv.Status == InviteUsed:
-			rep.add("invite", "Answers an open invite", CheckFail, "the invite was already used")
-		case inv.Status == InviteRevoked:
-			rep.add("invite", "Answers an open invite", CheckFail, "the invite was revoked")
-		case now.After(inv.ExpiresAt):
-			rep.add("invite", "Answers an open invite", CheckFail, "the invite expired on "+inv.ExpiresAt.UTC().Format(time.RFC3339))
-		default:
-			rep.add("invite", "Answers an open invite", CheckOK, "note: "+inv.Note)
+	var (
+		found    bool     // the invite or host code was made here
+		serverID string   // the creator server whose settings it carries
+		digests  []string // the settings digests it handed out
+	)
+	if hostproto.IsHostCodeID(reply.InviteID) {
+		const label = "Answers an open host code"
+		i := slices.IndexFunc(codes, func(r HostCodeRecord) bool { return r.ID == reply.InviteID })
+		if i < 0 {
+			rep.add("invite", label, CheckFail, "no host code "+reply.InviteID+" was made here")
+		} else {
+			hc := codes[i]
+			hc.Code = "" // reports are shown and logged: never the code itself
+			hc.Status = hc.state(now)
+			rep.HostCode = &hc
+			found, serverID, digests = true, hc.ServerID, hc.MintedDigests
+			switch hc.Status {
+			case HostCodeCancelled:
+				rep.add("invite", label, CheckFail, "the host code was cancelled")
+			case HostCodeExpired:
+				rep.add("invite", label, CheckFail, "the host code expired on "+hc.ExpiresAt.UTC().Format(time.RFC3339))
+			case HostCodeUsedUp:
+				rep.add("invite", label, CheckFail, fmt.Sprintf("the host code was used %d of %d times", len(hc.UsedBy), hc.MaxUses))
+			default:
+				rep.add("invite", label, CheckOK, fmt.Sprintf("note: %s (%d of %d uses left)", hc.Note, hc.UsesLeft(), hc.MaxUses))
+			}
+			if len(hc.Regions) > 0 {
+				ids := make([]string, len(hc.Regions))
+				for k, r := range hc.Regions {
+					ids[k] = r.ID
+				}
+				if hc.allowsRegion(reply.Server.Region) {
+					rep.add("invite_region", "In the host code's regions", CheckOK, reply.Server.Region)
+				} else {
+					rep.add("invite_region", "In the host code's regions", CheckFail,
+						"the host code is only for "+strings.Join(ids, ", ")+", but the server says "+reply.Server.Region)
+				}
+			}
 		}
-		// The volunteer's app keeps a locked region, but a changed app or a hand-made reply
-		// would not, so the creator checks it too.
-		if inv.Region.Locked {
-			if reply.Server.Region == inv.Region.ID {
-				rep.add("invite_region", "In the invite's region", CheckOK, inv.Region.ID)
-			} else {
-				rep.add("invite_region", "In the invite's region", CheckFail,
-					"the invite is only for region "+inv.Region.ID+", but the server says "+reply.Server.Region)
+	} else {
+		idx := slices.IndexFunc(invites, func(r InviteRecord) bool { return r.InviteID == reply.InviteID })
+		switch {
+		case idx < 0:
+			rep.add("invite", "Answers an open invite", CheckFail, "no invite "+reply.InviteID+" was made here")
+		default:
+			inv := invites[idx]
+			rep.Invite = &inv
+			found, serverID, digests = true, inv.ServerID, []string{inv.SettingsDigest}
+			switch {
+			case inv.Status == InviteUsed:
+				rep.add("invite", "Answers an open invite", CheckFail, "the invite was already used")
+			case inv.Status == InviteRevoked:
+				rep.add("invite", "Answers an open invite", CheckFail, "the invite was revoked")
+			case now.After(inv.ExpiresAt):
+				rep.add("invite", "Answers an open invite", CheckFail, "the invite expired on "+inv.ExpiresAt.UTC().Format(time.RFC3339))
+			default:
+				rep.add("invite", "Answers an open invite", CheckOK, "note: "+inv.Note)
+			}
+			// The volunteer's app keeps a locked region, but a changed app or a hand-made reply
+			// would not, so the creator checks it too.
+			if inv.Region.Locked {
+				if reply.Server.Region == inv.Region.ID {
+					rep.add("invite_region", "In the invite's region", CheckOK, inv.Region.ID)
+				} else {
+					rep.add("invite_region", "In the invite's region", CheckFail,
+						"the invite is only for region "+inv.Region.ID+", but the server says "+reply.Server.Region)
+				}
 			}
 		}
 	}
@@ -140,18 +186,19 @@ func CheckReply(ctx context.Context, st *store.Store, code string, p probe.Probe
 		rep.add("list_id", "For this game's list", CheckFail, "the reply is for list "+reply.ListID)
 	}
 
-	// Settings: the invite's, or the creator's current ones.
+	// Settings: the ones the invite or code handed out, or the creator's current ones.
 	var gs hostproto.GameSettings
-	if idx >= 0 {
-		raw, cur, err := st.Settings(inv.ServerID)
+	var currentRaw []byte
+	if found {
+		raw, cur, err := st.Settings(serverID)
 		if err != nil {
 			return rep, err
 		}
-		gs = cur
-		switch reply.SettingsDigest {
-		case hostproto.SettingsDigest(raw):
+		gs, currentRaw = cur, raw
+		switch {
+		case reply.SettingsDigest == hostproto.SettingsDigest(raw):
 			rep.add("settings", "Same game settings", CheckOK, "")
-		case inv.SettingsDigest:
+		case slices.Contains(digests, reply.SettingsDigest):
 			rep.add("settings", "Same game settings", CheckWarn, "the invite's settings; the host follows the newer ones automatically")
 		default:
 			rep.add("settings", "Same game settings", CheckFail, "the reply's settings digest matches neither the invite nor the current settings")
@@ -235,7 +282,7 @@ func CheckReply(ctx context.Context, st *store.Store, code string, p probe.Probe
 			Build: gs.Build, Region: reply.Server.Region, SettingsDigest: reply.SettingsDigest,
 			ModulesDigest: gs.Modules.Digest, NakamaVersion: gs.NakamaVersion,
 		}
-		if idx >= 0 && reply.SettingsDigest == inv.SettingsDigest && reply.SettingsDigest != hostproto.SettingsDigest(mustRaw(st, inv.ServerID)) {
+		if found && slices.Contains(digests, reply.SettingsDigest) && reply.SettingsDigest != hostproto.SettingsDigest(currentRaw) {
 			// The host runs the invite's settings: their game, build and modules are what
 			// it should report; the field-by-field follow-up happens through the list.
 			want.Game, want.Build, want.ModulesDigest, want.NakamaVersion = "", "", "", ""
@@ -272,11 +319,6 @@ func CheckReply(ctx context.Context, st *store.Store, code string, p probe.Probe
 	return rep, nil
 }
 
-func mustRaw(st *store.Store, id string) []byte {
-	raw, _, _ := st.Settings(id)
-	return raw
-}
-
 // expectedInfo holds the values a host's info.json must report ("" skips a field).
 type expectedInfo struct {
 	ServerID, Host, ListID, Game, Build, Region, SettingsDigest, ModulesDigest, NakamaVersion string
@@ -302,8 +344,9 @@ func (w expectedInfo) compare(x hostproto.ServerInfo) []string {
 }
 
 // AcceptReply re-runs CheckReply and, when it passed (a reserved name only with allowNames),
-// adds the host to the list (status active), marks the invite used and publishes. It returns
-// the published list.
+// adds the host to the list (status active), marks the invite used (for a host code: adds the
+// server to its used_by and marks the host's pending request approved) and publishes. It
+// returns the published list.
 func AcceptReply(ctx context.Context, st *store.Store, code string, p probe.Prober, allowNames bool) (hostproto.ServerList, error) {
 	rep, err := CheckReply(ctx, st, code, p)
 	if err != nil {
@@ -331,6 +374,39 @@ func AcceptReply(ctx context.Context, st *store.Store, code string, p probe.Prob
 		if err != nil {
 			return err
 		}
+		if slices.ContainsFunc(ls.Entries, func(e hostproto.ServerEntry) bool { return e.ID == entry.ID }) {
+			return errors.New("creator: the server id was listed meanwhile")
+		}
+		if len(ls.Entries)+1 >= hostproto.MaxListEntries {
+			return fmt.Errorf("creator: the list holds at most %d servers", hostproto.MaxListEntries)
+		}
+		if hostproto.IsHostCodeID(r.InviteID) {
+			// A host code: one more use (never used up outright), and its pending request
+			// from this host is approved.
+			codes, err := loadHostCodes(st)
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(codes, func(x HostCodeRecord) bool { return x.ID == r.InviteID })
+			if i < 0 {
+				return ErrNoHostCode
+			}
+			if err := codes[i].closedErr(time.Now()); err != nil {
+				return fmt.Errorf("creator: %w", err)
+			}
+			if !codes[i].allowsRegion(r.Server.Region) {
+				return errors.New("creator: the host code is not for this region")
+			}
+			codes[i].UsedBy = append(codes[i].UsedBy, entry.ID)
+			ls.Entries = append(ls.Entries, entry)
+			if err := saveList(st, ls); err != nil {
+				return err
+			}
+			if err := saveHostCodes(st, codes); err != nil {
+				return err
+			}
+			return markApproved(st, r.InviteID, r.HostKey, r.Server.ID, entry.AddedAt)
+		}
 		invites, err := loadInvites(st)
 		if err != nil {
 			return err
@@ -338,12 +414,6 @@ func AcceptReply(ctx context.Context, st *store.Store, code string, p probe.Prob
 		i := slices.IndexFunc(invites, func(x InviteRecord) bool { return x.InviteID == r.InviteID })
 		if i < 0 || invites[i].Status != InviteOpen {
 			return errors.New("creator: the invite is no longer open")
-		}
-		if slices.ContainsFunc(ls.Entries, func(e hostproto.ServerEntry) bool { return e.ID == entry.ID }) {
-			return errors.New("creator: the server id was listed meanwhile")
-		}
-		if len(ls.Entries)+1 >= hostproto.MaxListEntries {
-			return fmt.Errorf("creator: the list holds at most %d servers", hostproto.MaxListEntries)
 		}
 		ls.Entries = append(ls.Entries, entry)
 		invites[i].Status, invites[i].UsedBy = InviteUsed, entry.ID

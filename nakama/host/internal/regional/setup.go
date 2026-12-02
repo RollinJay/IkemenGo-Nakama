@@ -156,6 +156,9 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 	if inv.Region.Locked && region != inv.Region.ID {
 		return store.ServerConfig{}, fmt.Errorf("regional: the invite locks the region to %q", inv.Region.ID)
 	}
+	if !inv.AllowsRegion(region) {
+		return store.ServerConfig{}, fmt.Errorf("regional: the invite is not for region %q", region)
+	}
 	if label == "" {
 		label = inv.Region.Label
 	}
