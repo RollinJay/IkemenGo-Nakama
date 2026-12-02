@@ -222,6 +222,29 @@ func TestMirrorFollowRules(t *testing.T) {
 		t.Fatal("pending left after applying")
 	}
 
+	// ranked_env that keeps replays longer waits for the volunteer's OK (creator-vs-host-4);
+	// one that keeps them shorter follows.
+	setEnv := func(env map[string]string) {
+		t.Helper()
+		_, gs, _ := j.c.St.Settings(j.c.ID)
+		gs.RankedEnv = env
+		raw, err := creator.CompactValidSettings(gs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.c.St.SaveSettings(j.c.ID, raw)
+		creator.Publish(j.c.St)
+	}
+	setEnv(map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "365"})
+	if mr := j.mirror(t); mr.AutoApplied || !mr.Pending || j.sv.Count() != 1 {
+		t.Fatalf("longer replays applied without an OK: %+v", mr)
+	}
+	setEnv(map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "7", "IKEMEN_RANKED_CLAIM_MINUTES": "30"})
+	if mr := j.mirror(t); !mr.AutoApplied || j.sv.Count() != 2 {
+		t.Fatalf("shorter replays did not follow: %+v", mr)
+	}
+	j.sv.Calls = j.sv.Calls[:1] // the counts below go on from the first auto-apply
+
 	// nakama_version: waits, and ApplyPending wants the version installed.
 	raw, gs, _ := j.c.St.Settings(j.c.ID)
 	gs.NakamaVersion = "3.42.0"

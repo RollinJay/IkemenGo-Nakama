@@ -29,7 +29,8 @@ type Restarter interface {
 }
 
 // AutoFields are the settings that follow the creator automatically (§2.4.3): data only.
-// Every other change (modules, nakama_version, game, v) waits for the volunteer's OK.
+// Every other change (modules, nakama_version, game, v) waits for the volunteer's OK, and so
+// does a ranked_env change that keeps replays longer or larger (raisesRetention).
 var AutoFields = []string{"ranking", "ranked_rules", "ranked_env", "build", "title", "creator_name", "stun_servers", "relay_recommended"}
 
 // SettingsChanges lists the top-level settings fields (JSON names) that differ between two
@@ -76,6 +77,30 @@ func jsonEqual(x, y json.RawMessage) bool {
 }
 
 // onlyAuto tells whether every changed field may follow automatically.
+// retentionKeys are the ranked_env values that decide how much of players' data a server
+// keeps and for how long.
+var retentionKeys = []string{"IKEMEN_RANKED_REPLAY_DAYS", "IKEMEN_RANKED_REPLAY_MAX_BYTES"}
+
+// raisesRetention reports whether newRaw keeps replays longer or larger than oldRaw. Such a
+// ranked_env change waits for the volunteer's OK: it is their disk and their players' data.
+// Unreadable settings count as raising it.
+func raisesRetention(oldRaw, newRaw []byte) bool {
+	a, err := hostproto.ParseSettings(oldRaw)
+	if err != nil {
+		return true
+	}
+	b, err := hostproto.ParseSettings(newRaw)
+	if err != nil {
+		return true
+	}
+	for _, k := range retentionKeys {
+		if b.RankedEnvValue(k) > a.RankedEnvValue(k) {
+			return true
+		}
+	}
+	return false
+}
+
 func onlyAuto(changed []string) bool {
 	for _, f := range changed {
 		if !slices.Contains(AutoFields, f) {
@@ -275,7 +300,7 @@ func MirrorOnce(ctx context.Context, st *store.Store, serverID string, sv Restar
 	if res.Changed, err = SettingsChanges(raw, newRaw); err != nil {
 		return res, err
 	}
-	if cfg.AutoApplySettings && onlyAuto(res.Changed) {
+	if cfg.AutoApplySettings && onlyAuto(res.Changed) && !raisesRetention(raw, newRaw) {
 		if err := st.SaveSettings(serverID, newRaw); err != nil {
 			return res, err
 		}
