@@ -970,11 +970,16 @@ func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) 
 	return out
 }
 
-// pickLocked chooses the candidate with the lowest ping ≥ 0; a tie or no
-// answer at all is the shipped default. It saves the choice. d.mu is held.
+// pickLocked chooses the candidate with the lowest ping ≥ 0. A tie is
+// broken among the tied servers only: the shipped default when it is one
+// of them, else the first tied candidate. It saves the choice. When no
+// server answered (no network yet, a captive portal), the shipped default
+// is used but the choice is saved without PickedAt: it does not count as a
+// recent pick, so the next start pings again. d.mu is held.
 func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]int) {
 	prev := d.choice
-	best, bestMs, tie := "", -1, false
+	def := d.shippedDefault().ID
+	best, bestMs, defTied := "", -1, false
 	for _, c := range cands {
 		ms, ok := pings[c.Profile.ID]
 		if !ok || ms < 0 {
@@ -982,15 +987,19 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 		}
 		switch {
 		case bestMs < 0 || ms < bestMs:
-			best, bestMs, tie = c.Profile.ID, ms, false
-		case ms == bestMs:
-			tie = true
+			best, bestMs, defTied = c.Profile.ID, ms, c.Profile.ID == def
+		case ms == bestMs && c.Profile.ID == def:
+			defTied = true
 		}
 	}
-	if best == "" || tie {
-		best = d.shippedDefault().ID
+	answered := best != ""
+	if !answered || defTied {
+		best = def
 	}
-	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PickedAt: d.now().UTC(), PingsMs: pings}
+	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings}
+	if answered {
+		c.PickedAt = d.now().UTC()
+	}
 	if d.list != nil {
 		c.ListSeq = d.list.Seq
 	}
@@ -1005,7 +1014,11 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	}
 	d.choice = c
 	d.saveChoiceLocked()
-	log.Printf("Server list: picked %s (%d ms)", best, pings[best])
+	if answered {
+		log.Printf("Server list: picked %s (%d ms)", best, pings[best])
+	} else {
+		log.Printf("Server list: no server answered, using %s for now", best)
+	}
 }
 
 func (d *serverDirectory) nameOf(id string) string {
