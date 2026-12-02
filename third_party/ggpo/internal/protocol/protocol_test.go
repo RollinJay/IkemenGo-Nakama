@@ -980,6 +980,8 @@ func TestUDPProtocolOnInputRefusesMalformed(t *testing.T) {
 		"input size 0":           inputPacket(messages.UDPMsgMaxPlayers, 0, 0, 4),
 		"partial input":          inputPacket(messages.UDPMsgMaxPlayers, 0, 3, 4),
 		"more inputs than fit":   inputPacket(messages.UDPMsgMaxPlayers, 0, 1, 200),
+		// The input queue would pad 1000 frames and panic.
+		"first frame too far": inputPacket(messages.UDPMsgMaxPlayers, 1000, 4, 4),
 	}
 	for name, p := range cases {
 		endpoint, _ := newInputTestEndpoint()
@@ -999,7 +1001,8 @@ func TestUDPProtocolOnInputRefusesMalformed(t *testing.T) {
 
 func TestUDPProtocolOnInputAcceptsHonest(t *testing.T) {
 	endpoint, _ := newInputTestEndpoint()
-	p := inputPacket(messages.UDPMsgMaxPlayers, 0, 4, 8)
+	// The first inputs start at the peer's frame delay.
+	p := inputPacket(messages.UDPMsgMaxPlayers, 10, 4, 8)
 	ok, err := endpoint.OnInput(p, len(p.ToBytes()))
 	if !ok || err != nil {
 		t.Fatalf("honest packet refused: %v", err)

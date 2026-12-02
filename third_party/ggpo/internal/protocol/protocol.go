@@ -27,6 +27,9 @@ const (
 	NetworkStatsInterval   = 1000
 	UDPShutdownTimer       = 5000
 	MaxSeqDistance         = 1 << 15
+	// MaxFirstInputFrame is the latest frame a peer's first inputs may
+	// start at (they start at its frame delay; OnInput).
+	MaxFirstInputFrame = input.InputQueueLength / 2
 )
 
 type UdpProtocol struct {
@@ -536,6 +539,13 @@ func (u *UdpProtocol) OnInput(msg messages.UDPMessage, length int) (bool, error)
 	// Each new input is one event: a packet with more new inputs than the
 	// event queue takes is refused (the peer sends its unacknowledged
 	// inputs again) instead of overflowing the queue.
+	// The peer's first inputs start at its frame delay. The input queue pads
+	// every frame before the first one it gets, and more padding than the
+	// queue holds stops the game, so a later first frame is refused.
+	if u.lastRecievedInput.Frame < 0 && len(inputMessage.Bits) > 0 && inputMessage.StartFrame > MaxFirstInputFrame {
+		return false, errors.New("ggpo UdpProtocol OnInput: first input frame too far")
+	}
+
 	if inputMessage.InputSize > 0 {
 		count := len(inputMessage.Bits) / int(inputMessage.InputSize)
 		next := int64(u.lastRecievedInput.Frame) + 1
