@@ -337,7 +337,7 @@ Many home routers cannot reach their own public address from inside the home ("h
 
 - **Windows Defender Firewall** asks the first time whether `caddy` and `ikemen-host` may use the network. Tick the network type and click **Allow**; Windows asks for an administrator's approval this one time. If you click **Cancel**, Windows adds a rule that **blocks** them and does not ask again: the Ports page then shows the commands that fix it, or use Windows Security → Firewall & network protection → Allow an app through firewall.
 - **Windows' network profile.** If Windows treats your network as **Public**, it blocks your server even when you allowed it for private networks. The Ports page reads the profile; to change it, go to Settings → Network & internet → your connection → **Private network**. Do this only on your home network.
-- The firewall rules point at fixed paths in the data folder (`programs\caddy\caddy.exe`, `bin\ikemen-host*.exe`), so updates neither ask again nor leave old rules behind.
+- The firewall rules point at fixed paths in the data folder (`programs\caddy\caddy.exe`, `bin\ikemen-host*.exe`), so updates neither ask again nor leave old rules behind. Until autostart copies ikemen-host into `bin`, the relay runs from wherever you started ikemen-host (for example your Downloads folder), so Windows asks about that copy; the firewall check looks at it too and shows the fix if it is blocked.
 - **macOS**: the firewall is off by default; when on, it asks to allow incoming connections for `caddy` and `ikemen-host`.
 - **Linux**: with `ufw` or `firewalld` on, the Ports page shows the commands to run, such as `sudo ufw allow 8443/tcp` and `sudo ufw allow 17360/udp`.
 

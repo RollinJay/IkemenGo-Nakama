@@ -447,3 +447,58 @@ func TestPSQuoteTypographicQuotes(t *testing.T) {
 		}
 	}
 }
+
+// TestRunningCopyChecked covers the wizard before autostart: the relay runs inside the
+// downloaded ikemen-host, so Windows' block rule is on that path, not on <root>\bin.
+func TestRunningCopyChecked(t *testing.T) {
+	caddy := winRoot + `\programs\caddy\caddy.exe`
+	dl := `C:\Users\Example\Downloads\ikemen-host\ikemen-host.exe`
+	allowCaddy := `{"program":"` + strings.ReplaceAll(caddy, `\`, `\\`) + `","name":"caddy","enabled":"True","action":"Allow","profile":"Private"}`
+	blockDL := `{"program":"` + strings.ReplaceAll(dl, `\`, `\\`) + `","name":"ikemen-host","enabled":"True","action":"Block","profile":"Any"}`
+	f := &fakeEnv{goos: "windows", out: map[string]string{"powershell <script>": psJSON("Private", "["+allowCaddy+","+blockDL+"]")}}
+	e := f.env()
+	e.executable = func() string { return dl }
+	r := check(context.Background(), winParams, e)
+	if len(r.Programs) != 4 || r.Programs[3].Path != dl || r.Programs[3].State != "blocked" {
+		t.Fatalf("programs = %+v", r.Programs)
+	}
+	if !strings.Contains(f.called[0], psQuote(dl)) {
+		t.Fatalf("the script does not look for the running copy: %s", f.called[0])
+	}
+	if got := ids(r); !slices.Contains(got, "block_rule") {
+		t.Fatalf("findings = %v", got)
+	}
+	found := false
+	for _, c := range r.Commands {
+		found = found || strings.Contains(c, `program="`+dl+`"`)
+	}
+	if !found {
+		t.Fatalf("no fix for the running copy: %q", r.Commands)
+	}
+
+	// Running from bin (any letter case): no extra entry.
+	e.executable = func() string { return strings.ToUpper(winRoot) + `\BIN\ikemen-host-bg.exe` }
+	if r := check(context.Background(), winParams, e); len(r.Programs) != 3 {
+		t.Fatalf("bin copy listed twice: %+v", r.Programs)
+	}
+	// Relay off: ikemen-host receives nothing, so it is not checked wherever it runs.
+	e.executable = func() string { return dl }
+	if r := check(context.Background(), Params{Root: winRoot, CaddyPort: 8443}, e); len(r.Programs) != 1 {
+		t.Fatalf("relay off: %+v", r.Programs)
+	}
+
+	// macOS asks about the running copy too.
+	const sf = socketfilterfw
+	mdl := "/Users/example/Downloads/ikemen-host"
+	mf := &fakeEnv{goos: "darwin", out: map[string]string{
+		sf + " --getglobalstate":       "Firewall is enabled. (State = 1)\n",
+		sf + " --getblockall":          "Block all INCOMING connections: DISABLED\n",
+		sf + " --getappblocked " + mdl: "The application " + mdl + " is blocked\n",
+	}}
+	me := mf.env()
+	me.executable = func() string { return mdl }
+	mr := check(context.Background(), Params{Root: "/Users/example/Library/Application Support/ikemen-host", CaddyPort: 8443, RelayPort: 17360}, me)
+	if !slices.Contains(mr.Commands, "sudo "+sf+" --unblockapp "+mdl) {
+		t.Fatalf("mac commands = %q", mr.Commands)
+	}
+}

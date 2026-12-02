@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,11 @@ type Params struct {
 	CaddyPort int
 	// RelayPort is the UDP relay's port, or 0 when the relay is off.
 	RelayPort int
+	// Running is the ikemen-host program that is running now, which is where the relay listens
+	// and so the path Windows asks about and puts a block rule on. Until autostart copies the
+	// program into <root>/bin (and for hosts that never turn autostart on) it is the downloaded
+	// copy. Empty means Check reads it from the running process.
+	Running string
 }
 
 // Report is what Check found.
@@ -91,10 +97,24 @@ type env struct {
 	run      runner
 	lookPath func(string) (string, error)
 	getenv   func(string) string // Windows: expands %VARIABLES% in netsh's program paths
+	// executable returns the running program's path ("" when unknown); nil in tests.
+	executable func() string
 }
 
 func realEnv() env {
-	return env{goos: runtime.GOOS, run: runCommand, lookPath: lookPath, getenv: os.Getenv}
+	return env{goos: runtime.GOOS, run: runCommand, lookPath: lookPath, getenv: os.Getenv, executable: runningExecutable}
+}
+
+// runningExecutable is this program's path with symbolic links resolved, or "".
+func runningExecutable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
+	}
+	return exe
 }
 
 // realReadersAllowed reports whether the real system may be read: always outside test mode,
@@ -117,6 +137,9 @@ func Check(ctx context.Context, p Params) (Report, error) {
 func check(ctx context.Context, p Params, e env) Report {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if p.Running == "" && e.executable != nil {
+		p.Running = e.executable()
+	}
 	switch e.goos {
 	case "windows":
 		return checkWindows(ctx, p, e)
@@ -131,8 +154,9 @@ func check(ctx context.Context, p Params, e env) Report {
 }
 
 // programs lists the programs that receive connections from outside: Caddy always, and
-// ikemen-host (the UDP relay runs inside it) when the relay is on. join builds paths in the
-// target OS's form.
+// ikemen-host (the UDP relay runs inside it) when the relay is on: the copies in <root>/bin,
+// and the running copy when it is somewhere else (during the setup wizard, before autostart
+// copies it into bin, it is the downloaded one). join builds paths in the target OS's form.
 func programs(p Params, exe string, join func(...string) string) []ProgramState {
 	out := []ProgramState{{
 		Path:    join(p.Root, "programs", "caddy", "caddy"+exe),
@@ -143,6 +167,15 @@ func programs(p Params, exe string, join func(...string) string) []ProgramState 
 		out = append(out, ProgramState{Path: join(p.Root, "bin", "ikemen-host"+exe), Purpose: purpose})
 		if exe != "" {
 			out = append(out, ProgramState{Path: join(p.Root, "bin", "ikemen-host-bg"+exe), Purpose: purpose})
+		}
+		if p.Running != "" {
+			same := func(x ProgramState) bool { return x.Path == p.Running }
+			if exe != "" {
+				same = func(x ProgramState) bool { return samePath(x.Path, p.Running) }
+			}
+			if !slices.ContainsFunc(out, same) {
+				out = append(out, ProgramState{Path: p.Running, Purpose: "UDP " + strconv.Itoa(p.RelayPort) + " (relay, the copy running now)"})
+			}
 		}
 	}
 	return out
