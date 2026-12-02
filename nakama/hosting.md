@@ -677,6 +677,9 @@ The fields:
 | `zip` | `platforms`, `android_apk`, `out_dir`, `exclude` |
 | `existing` | list-only mode: your existing server's `server_id`, `title`, `region`, `region_label`, `public_host`, `public_port`, `server_key`, `game`, `build`, `creator_name`, `nakama_version`, and either `nakama_yaml` (its Nakama settings file, from which only the ranking settings and the modules folder are read) or `ranking`, `ranked_rules` and `modules_dir`; `export_dir` |
 | `operator`, `server_name`, `accept_custom_modules`, `publish_consent` | a regional host (`setup join`): your name, your server's name, accepting the creator's custom modules, and agreeing to be listed |
+| `ranked_env`, `stun_servers`, `relay_recommended` | rarely needed: extra ranked settings for Nakama, the STUN servers the game is told about, and whether the game recommends the relay |
+| `ports` | fixed local ports, only for a second server on one computer or for tests: `caddy_https`, `caddy_http`, `nakama_api`, `postgres`, `relay`, `ui` (missing or 0 picks free ones) |
+
 ## The Linux alternative: the server kit
 
 [server-kit/](server-kit/README.md) is the older way to run a server, for Linux only: shell scripts, systemd services, a Caddyfile, a DuckDNS updater, a packager for the zip and a GTK window, around [Nakama Matchmaker](https://github.com/RollinJay/Nakama-Matchmaker)'s `nakama-matchmaker-server`. It stays for those who already run it or prefer its tools; it has no regional servers and no signed list, but a kit server can use them through [list-only mode](#8-already-run-a-server-list-only-mode). Moving a kit server's data into IKEMEN Server Host is not offered yet.
