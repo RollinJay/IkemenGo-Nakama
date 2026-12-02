@@ -16,6 +16,10 @@
 // Content-Security-Policy: default-src 'self'; frame-ancestors 'none', X-Content-Type-Options:
 // nosniff and Referrer-Policy: no-referrer.
 //
+// The browser's EventSource cannot send X-Ikemen-Host, so the UI reads GET /api/events with
+// fetch (same origin, the header set, credentials "same-origin") and parses the
+// "event:"/"data:" lines from the response body's stream.
+//
 // # Answers
 //
 // JSON in and out; errors are {error, detail} with an HTTP status. Secrets are never returned,
