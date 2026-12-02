@@ -98,6 +98,7 @@ export function computerStep(ctx, o) {
   return {
     el,
     canNext: () => !blocked,
+    blockedText: 'Start IKEMEN Server Host as a normal user (see the commands above), then open this page again.',
     collect: () => ({ data_dir: dir.get(), router_wan: routerWAN ? routerWAN.get() : undefined }),
     onResult: (r) => { if (wanBox && r.data && r.data.wan) replace(wanBox, wanText(r.data.wan)); },
   };
@@ -400,7 +401,9 @@ export async function portsStep(ctx) {
   return { el, collect: () => panel.get() };
 }
 
-export async function portsPanel(serverID, pub, a) {
+// o.dashboard: shown on a server's page, where the relay choice is not saved (it is a setup
+// answer), so the toggle is left out.
+export async function portsPanel(serverID, pub, a, o = {}) {
   const r = await api.get('/api/ports' + q({ server: serverID }));
   const el = h('div');
   const isVPS = pub.kind === 'vps' || r.vps;
@@ -439,7 +442,7 @@ export async function portsPanel(serverID, pub, a) {
     const res = await api.post('/api/ports/upnp', { enable: true, server: serverID });
     replace(upStatus, (res.status || []).map((m) => notice(m.mapped ? 'ok' : 'warn', (m.mapped ? 'Forwarded ' : 'Not forwarded ') + String(m.protocol || '').toUpperCase() + ' ' + (m.external_port || '') + '. ', m.message || '')));
   }, { status: upStatus });
-  el.append(sub('Options', relay.el,
+  el.append(sub('Options', o.dashboard ? null : relay.el,
     isVPS ? null : h('div', null,
       notice('info', 'Most routers refuse to open port 443 automatically; you will probably need the manual steps above. Automatic forwarding lasts while the app runs and is removed when it stops.'),
       buttons(upnp), upStatus)));
@@ -565,17 +568,31 @@ export function keysStep(ctx) {
       section('Your key fingerprint',
         h('p', { class: 'fingerprint', 'aria-label': 'Fingerprint' }, fp || ''),
         para('Regional hosts type the first 12 characters of this to make sure an invite really comes from you. You can always see it on the Keys page.')),
+      r.root_file || r.recovery_file ? notice('warn', strong('Download your files now. '), 'They are offered only on this page: leaving or reloading it before you saved them loses them.') : null,
       r.root_file ? sub('Root key backup',
         para('This file is your root key, locked with your passphrase. Keep it somewhere safe outside this computer, such as a USB stick or a password manager.'),
-        buttons(button('Download the root key', async () => saveBase64(r.root_file.name, r.root_file.content_b64), { icon: 'save', kind: 'primary' }))) : null,
+        r.root_kept === false ? notice('bad', 'You chose not to keep the root key on this computer, so this file is its only copy.') : null,
+        buttons(button('Download the root key', async () => saveBase64(r.root_file.name, r.root_file.content_b64), { icon: 'save', kind: 'primary' })),
+        rootTick.el) : null,
       r.recovery_file ? sub('Recovery key',
         para('Use it only if your root key is lost or stolen. Keep it away from this computer: if this computer is broken into, the recovery file must not be here.'),
         buttons(button('Download the recovery file', async () => saveBase64(r.recovery_file.name, r.recovery_file.content_b64), { icon: 'save', kind: 'primary' })),
         savedTick.el) : null,
       r.delegation || keys.delegation ? notice('ok', 'Your publishing key is ready. It signs your server list automatically until ' + fmtDate((r.delegation || keys.delegation).expires_at) + '; the dashboard reminds you to renew it 30 days before.') : null);
     if (r.root_file) saveBase64(r.root_file.name, r.root_file.content_b64);
+    if (r.root_file || r.recovery_file) {
+      // Closing or reloading the tab before both files are saved would lose them for good.
+      const guard = (e) => {
+        if (rootTick.get() && (!r.recovery_file || savedTick.get())) return;
+        e.preventDefault();
+        e.returnValue = '';
+      };
+      window.addEventListener('beforeunload', guard);
+      ctx.app.onLeave(() => window.removeEventListener('beforeunload', guard));
+    }
   };
   const savedTick = checkbox({ label: 'I saved the recovery file somewhere other than this computer', checked: !!a.recovery_saved, strong: true });
+  const rootTick = checkbox({ label: 'I downloaded the root key file and keep a copy outside this computer', strong: true });
 
   if (keys.has_root || keys.fingerprint) {
     showDone({ fingerprint: keys.fingerprint, delegation: keys.delegation });
@@ -607,7 +624,7 @@ export function keysStep(ctx) {
     const r = await api.post('/api/key/root', { passphrase: rp, recovery_passphrase: recp, keep_on_disk: !keep.get() });
     root.clear(); rec.clear();
     form.hidden = true;
-    showDone(r);
+    showDone({ ...r, root_kept: !keep.get() });
   }, { kind: 'primary', status, icon: 'key' });
   const form = h('div', null,
     sub('(a) Root key', para('Your root key is your game\'s identity. Its public part goes into your game; the private part is locked with a passphrase you choose.'), root.el, keep.el),
@@ -623,6 +640,7 @@ export function keysStep(ctx) {
       return true;
     },
     collect: () => {
+      if (files && files.root_file) need(rootTick.get(), 'Download the root key file and tick that you keep a copy outside this computer.');
       if (files && files.recovery_file) need(savedTick.get(), 'Tick that you saved the recovery file somewhere other than this computer.');
       return { recovery_saved: savedTick.get(), skip_recovery: recoverySkipped };
     },
@@ -805,6 +823,7 @@ export function inviteStep(ctx) {
         { k: 'Expires', v: fmtDate(inv.expires_at) },
       ]),
       s.list_warning ? notice('warn', 'The creator\'s server list could not be checked right now: ' + s.list_warning + ' You can continue.') : null,
+      (s.ranking_problems || []).length ? notice('warn', 'This app\'s check found problems in the creator\'s ranking settings. Tell the creator before you go on: ', h('ul', null, s.ranking_problems.map((p) => h('li', null, p)))) : null,
       (s.ranking_lines || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranking settings'), h('ul', { class: 'plain-list' }, s.ranking_lines.map((l) => h('li', null, l)))) : null,
       rules ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranked match rules'), table(null, [['k', 'Rule'], ['v', 'Value']], Object.entries(rules).map(([k, v]) => ({ k, v: String(v) })))) : null,
       s.modules_error ? notice('bad', 'The server code could not be checked: ' + s.modules_error) : null,
@@ -884,7 +903,8 @@ export function replyStep(ctx) {
   const status = statusArea();
   const make = button('Make my reply code', async () => {
     need(consent.get(), 'Tick the box first: the reply code is only made with your agreement.');
-    await api.post('/api/wizard/reply', { flow: ctx.flow, publish_consent: true, check: true });
+    // check: false — this saves the consent (SetPublishConsent); a check-only call has no effects.
+    await api.post('/api/wizard/reply', { flow: ctx.flow, publish_consent: true, check: false });
     const r = await api.get('/api/join/reply' + q({ server: sid }));
     replace(out, codeBox('Your reply code', r.code || '', r.filename || (sid + '.ikreply')),
       para('Send this code to ' + creator + '. You\'ll see "Approved" on the dashboard when they add you.'),

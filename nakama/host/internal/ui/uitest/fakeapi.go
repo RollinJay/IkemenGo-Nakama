@@ -83,6 +83,8 @@ type MirrorState struct {
 	Paused        bool      `json:"paused,omitempty"`
 	CreatorSeenAt time.Time `json:"creator_seen_at,omitzero"`
 	ListSeq       int64     `json:"list_seq"`
+	LastError     string    `json:"last_error,omitempty"`
+	LastTry       time.Time `json:"last_try,omitzero"`
 }
 
 // Check is one line of a wizard step result or of the start checklist.
@@ -141,7 +143,7 @@ func New(sc Scenario) (*Fake, error) {
 	case Creator:
 		f.servers = []*Server{{
 			ID: "mygame-us-west", Role: "creator", Enabled: true, Title: "My Game Online", Game: "mygame", Region: "us-west", RegionLabel: "US West",
-			PublicHost: "mygame-us-west.example.org", PublicPort: 443, Ports: map[string]int{"nakama_api": 7350, "nakama_console": 7351, "postgres": 54330},
+			PublicHost: "mygame-us-west.example.org", PublicPort: 443, Ports: map[string]int{"nakama_api": 17350, "nakama_console": 17351, "postgres": 54399},
 			Status: Status{Components: map[string]string{"postgres": "running", "nakama": "running", "caddy": "running", "relay": "running"},
 				Started: now.Add(-26 * time.Hour), CertExpiry: now.Add(80 * 24 * time.Hour), CertObtained: true, KeptAwake: true},
 			Ranking:     json.RawMessage(`{"default":{"preset":"elo_upset_rule","levels":{"label":"Power level","start":9001,"top":1000000000},"titles":[{"name":"Champion","top":10,"min_wins":100}]}}`),
@@ -166,12 +168,12 @@ func New(sc Scenario) (*Fake, error) {
 	case Volunteer:
 		f.servers = []*Server{{
 			ID: "mygame-sa", Role: "regional", Enabled: true, Title: "My Game Online", Game: "mygame", Region: "sa", RegionLabel: "South America", Operator: "Volunteer One",
-			PublicHost: "mygame-sa.example.net", PublicPort: 443, Ports: map[string]int{"nakama_api": 7350, "nakama_console": 7351, "postgres": 54330},
+			PublicHost: "mygame-sa.example.net", PublicPort: 443, Ports: map[string]int{"nakama_api": 17350, "nakama_console": 17351, "postgres": 54399},
 			PendingSettings: "sha256:" + strings.Repeat("ab", 32),
 			CreatorLink:     map[string]any{"creator_name": "Example Creator", "fingerprint": "K7QX-M2PA-9DFE-WJ3R"},
 			Status: Status{Components: map[string]string{"postgres": "running", "nakama": "running", "caddy": "running", "relay": "stopped"},
 				Started: now.Add(-3 * time.Hour), CertExpiry: now.Add(89 * 24 * time.Hour), CertObtained: true, KeptAwake: false, WakeLockError: "the system refused (no active session)"},
-			Mirror: &MirrorState{CreatorSeenAt: now.Add(-6 * time.Minute), ListSeq: f.seq},
+			Mirror: &MirrorState{CreatorSeenAt: now.Add(-6 * time.Minute), ListSeq: f.seq, LastError: "list.example.org answered 503", LastTry: now.Add(-time.Minute)},
 		}}
 	}
 	return f, nil
@@ -492,7 +494,11 @@ func (f *Fake) wizardStep(w http.ResponseWriter, step string, b map[string]any) 
 		all[k] = v
 	}
 	f.wizard["answers"] = all
-	f.wizard["step"] = step
+	// "step" is the last step done with Next (check false): the UI resumes after it, and the
+	// setup counts as finished once it is the flow's final step.
+	if !check {
+		f.wizard["step"] = step
+	}
 	ok := true
 	for _, c := range checks {
 		if !c.OK && c.State != "wait" && c.State != "warn" {
@@ -768,8 +774,8 @@ func (f *Fake) joinSetup(w http.ResponseWriter, b map[string]any) {
 		return
 	}
 	f.servers = append(f.servers, &Server{ID: str(a, "server_id"), Role: "regional", Enabled: true, Title: "My Game Online", Game: "mygame", Region: str(a, "region"), RegionLabel: str(a, "region_label"),
-		Operator: str(a, "operator"), PublicHost: str(a, "public_host"), PublicPort: 443, Ports: map[string]int{"nakama_api": 7350, "nakama_console": 7351},
-		CreatorLink: map[string]any{"creator_name": "Example Creator"}, Status: Status{Components: map[string]string{"postgres": "stopped", "nakama": "stopped", "caddy": "stopped"}}, Mirror: &MirrorState{}})
+		Operator: str(a, "operator"), PublicHost: str(a, "public_host"), PublicPort: 443, Ports: map[string]int{"nakama_api": 17350, "nakama_console": 17351},
+		CreatorLink: map[string]any{"creator_name": "Example Creator", "fingerprint": "K7QX-M2PA-9DFE-WJ3R"}, Status: Status{Components: map[string]string{"postgres": "stopped", "nakama": "stopped", "caddy": "stopped"}}, Mirror: &MirrorState{}})
 	writeJSON(w, 200, map[string]any{"ok": true, "server": str(a, "server_id")})
 }
 

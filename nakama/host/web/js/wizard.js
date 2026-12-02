@@ -3,7 +3,7 @@
 // saved by the API after each step (wizard.json), so closing the browser loses nothing.
 import { h, replace, icon } from './dom.js';
 import { api, seg } from './api.js';
-import { why, checksList, allPassed, statusArea, showError, notice } from './ui.js';
+import { why, checksList, allPassed, checkState, statusArea, showError, notice } from './ui.js';
 import * as S from './steps.js';
 
 export const FLOWS = {
@@ -52,6 +52,25 @@ export const FLOWS = {
     ],
   },
 };
+
+// resumeInfo tells where an unfinished setup continues. GET /api/state "wizard" is
+// {flow, answers, step}: step is the id of the step saved last. The setup is finished once its
+// final step was saved (or when the API says finished). Returns null when nothing is open.
+export function resumeInfo(wz) {
+  const flow = wz && FLOWS[wz.flow];
+  if (!flow || wz.finished) return null;
+  let next = 0;
+  if (typeof wz.index === 'number') next = wz.index;
+  else if (wz.step) {
+    const j = flow.steps.findIndex((s) => s.id === wz.step);
+    if (j >= 0) {
+      if (flow.steps[j].final) return null;
+      next = j + 1;
+    }
+  }
+  next = Math.max(0, Math.min(flow.steps.length - 1, next));
+  return { title: flow.title, href: '#/' + wz.flow + '/' + (next + 1) };
+}
 
 // renderWizard draws step index i of the flow into root.
 export async function renderWizard(root, flowID, i, app) {
@@ -116,10 +135,17 @@ export async function renderWizard(root, flowID, i, app) {
   };
   checkB.addEventListener('click', guard(() => post(true)));
   nextB.addEventListener('click', guard(async () => {
-    if (rendered.canNext && !rendered.canNext()) return;
+    if (rendered.canNext && !rendered.canNext()) {
+      if (rendered.blockedText) replace(results, notice('bad', rendered.blockedText));
+      return;
+    }
     const r = await post(false);
     if (r.ok === false || (r.checks && !allPassed(r.checks))) {
-      results.prepend(notice('warn', 'Fix the lines marked with a cross, then press ' + (step.final ? 'Finish' : 'Next') + ' again.'));
+      const again = (step.final ? 'Finish' : 'Next') + ' again.';
+      const failed = (r.checks || []).some((c) => checkState(c) === 'fail');
+      results.prepend(notice('warn', failed || r.ok === false && !(r.checks || []).length
+        ? 'Fix the lines marked with a cross, then press ' + again
+        : 'Some lines are still being checked. Wait until they turn green, then press ' + again));
       return;
     }
     if (rendered.afterNext) await rendered.afterNext(r, lastBody);

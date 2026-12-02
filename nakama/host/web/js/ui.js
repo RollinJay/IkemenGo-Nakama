@@ -206,7 +206,10 @@ export function codeBox(label, codeText, filename) {
   const ta = h('textarea', { id, class: 'code', readonly: true, rows: 5, spellcheck: 'false' });
   ta.value = codeText;
   const copyB = h('button', { type: 'button', class: 'btn btn-primary' }, icon('copy'), h('span', null, 'Copy'));
-  copyB.addEventListener('click', () => copyText(ta.value, copyB.querySelector('span')));
+  copyB.addEventListener('click', async () => {
+    // Without clipboard access, select the code so Ctrl+C (or a long press) copies it.
+    if (!await copyText(ta.value, copyB.querySelector('span'))) { ta.focus(); ta.select(); }
+  });
   const saveB = h('button', { type: 'button', class: 'btn btn-secondary' }, icon('save'), h('span', null, 'Save as file'));
   saveB.addEventListener('click', () => saveText(filename, ta.value + '\n'));
   return h('div', { class: 'field' }, h('label', { for: id }, label), ta, h('div', { class: 'buttons' }, copyB, filename ? saveB : null));
@@ -282,7 +285,7 @@ export function dialog(title, content, actions) {
 // confirmTyped asks the user to type an exact phrase (ranked reset, replace creator).
 export async function confirmTyped(title, text, phrase, okLabel) {
   const t = textInput({ label: 'Type ' + phrase + ' to confirm' });
-  const v = await dialog(title, [para(text), t.el], [
+  const v = await dialog(title, [Array.isArray(text) ? text : para(text), t.el], [
     { label: 'Cancel', value: false },
     { label: okLabel || 'Confirm', value: true, kind: 'danger', check: () => t.get() === phrase },
   ]);

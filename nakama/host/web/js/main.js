@@ -3,7 +3,7 @@
 import { h, replace, icon, pick } from './dom.js';
 import { api, setSessionLostHandler, onConnection, onEvent } from './api.js';
 import { notice, para, small, showError, phonesNote } from './ui.js';
-import { renderWizard, FLOWS } from './wizard.js';
+import { renderWizard, resumeInfo, FLOWS } from './wizard.js';
 import { regionalPage } from './regional.js';
 import { dashboardPage, serverPage, programsPage, keysPage, settingsPage } from './dashboard.js';
 
@@ -47,12 +47,12 @@ function drawNav() {
 }
 
 function homePage(root) {
-  const wz = app.state.wizard || {};
+  const resume = resumeInfo(app.state.wizard);
   const choice = (href, title, text, ic) => h('a', { class: 'home-choice', href }, icon(ic, 'icon-big'), h('span', { class: 'choice-title' }, title), h('span', { class: 'choice-help' }, text));
   replace(root, h('div', { class: 'home' },
     h('h1', { tabindex: '-1', id: 'page-title' }, 'IKEMEN Server Host'),
     para('Run online servers for your IKEMEN GO game: matchmaking, ranked play and lobbies, on this computer or a rented server.'),
-    wz.flow && FLOWS[wz.flow] && !wz.finished ? notice('info', 'You started "' + FLOWS[wz.flow].title + '". ', h('a', { href: '#/' + wz.flow + '/' + ((wz.index || 0) + 1) }, 'Continue where you left off'), '.') : null,
+    resume ? notice('info', 'You started "' + resume.title + '". ', h('a', { href: resume.href }, 'Continue where you left off'), '.') : null,
     h('nav', { class: 'home-choices', 'aria-label': 'What do you want to do?' },
       choice('#/creator/1', 'Make a server for my game', 'You made a game and want online play for it. This computer runs the server.', 'server'),
       choice('#/listonly/1', 'I already run a server for my game (list only)', 'Your server runs already. This app adds keys, invites and a signed server list for regional hosts.', 'globe'),
@@ -63,7 +63,9 @@ function homePage(root) {
 
 async function route() {
   for (const fn of app.leaveFns.splice(0)) { try { fn(); } catch (e) { /* ignore */ } }
-  const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  // A hand-typed address with a broken %-escape must not stop the page.
+  const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+  const parts = location.hash.replace(/^#\/?/, '').split('/').map(dec);
   const [page, a, b] = parts;
   drawNav();
   try {

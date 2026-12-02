@@ -250,6 +250,10 @@ code.wrap { word-break: break-all; }
 
 /* Codes and fingerprints. */
 .fingerprint { font-size: 1.6rem; font-weight: 700; letter-spacing: .06em; margin: .3rem 0; word-break: break-all; }
+.bad-text { color: var(--bad); }
+.facts.fp-compare { display: block; }
+.fp-compare dt { margin-top: .5rem; }
+.fp-compare .fingerprint { font-size: 1.25rem; }
 .fp-box { border: 2px dashed var(--accent); border-radius: var(--radius); padding: .8rem 1rem; margin: 1rem 0; }
 
 /* Home. */

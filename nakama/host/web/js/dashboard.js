@@ -8,6 +8,7 @@ import {
 } from './ui.js';
 import { rankingPanel } from './ranking.js';
 import { portsPanel, modulesReview } from './steps.js';
+import { resumeInfo } from './wizard.js';
 
 const COMPONENTS = [['postgres', 'Database'], ['nakama', 'Nakama'], ['caddy', 'Caddy'], ['relay', 'Relay']];
 const ROLE_TEXT = { creator: 'Your server', 'creator-external': 'Your existing server (list only)', regional: 'Regional server' };
@@ -19,6 +20,7 @@ export function sv(s) {
     host: pick(s, 'public_host', 'PublicHost') || '', port: pick(s, 'public_port', 'PublicPort') || 443,
     ports: pick(s, 'ports', 'Ports') || {}, game: pick(s, 'game') || '', pending: pick(s, 'pending_settings', 'PendingSettings') || '',
     creatorName: (pick(s, 'creator_link', 'Creator') || {}).creator_name || '',
+    creatorFP: (pick(s, 'creator_link', 'Creator') || {}).fingerprint || '',
     mirror: pick(s, 'mirror') || null,
     comps: pick(st, 'components', 'Components') || {}, lastError: pick(st, 'last_error', 'LastError') || '',
     started: pick(st, 'started', 'Started'), certExpiry: pick(st, 'cert_expiry', 'CertExpiry'), certObtained: pick(st, 'cert_obtained', 'CertObtained'),
@@ -30,6 +32,7 @@ function running(v) { return v.comps.nakama === 'running'; }
 
 export async function dashboardPage(root, app) {
   const st = app.state;
+  const resume = resumeInfo(st.wizard);
   const servers = (st.servers || []).map(sv);
   const keys = st.keys || {};
   const cards = h('div', { class: 'cards' });
@@ -39,7 +42,7 @@ export async function dashboardPage(root, app) {
       keys.delegation.expired ? 'Your publishing key has expired: your server list is no longer updated. ' : 'Your publishing key expires on ' + fmtDate(keys.delegation.expires_at) + '. ',
       h('a', { href: '#/keys' }, 'Renew it on the Keys page'), '.'));
   }
-  if (keys.has_root === false && keys.fingerprint && keys.recovery === false) top.append(notice('warn', 'You have no recovery key. If your root key is lost or stolen, you will need to ship a new game zip.'));
+  if (keys.fingerprint && keys.recovery === false) top.append(notice('warn', 'You have no recovery key. If your root key is lost or stolen, you will need to ship a new game zip.'));
   const m = st.machine_status || {};
   if (servers.some(running)) {
     top.append(m.kept_awake === false || m.wake_lock_error
@@ -51,7 +54,7 @@ export async function dashboardPage(root, app) {
     h('h1', { tabindex: '-1', id: 'page-title' }, 'Dashboard'),
     top,
     servers.length ? cards : h('div', null, para('No servers yet.'), h('a', { class: 'btn btn-primary', href: '#/start' }, 'Set one up')),
-    st.wizard && st.wizard.flow && !st.wizard.finished ? notice('info', 'A setup is not finished. ', h('a', { href: '#/' + st.wizard.flow + '/' + ((st.wizard.index || 0) + 1) }, 'Continue it'), '.') : null));
+    resume ? notice('info', 'A setup is not finished. ', h('a', { href: resume.href }, 'Continue it'), '.') : null));
 
 }
 
@@ -87,6 +90,12 @@ function serverCard(v, app) {
 
 function regionalState(v) {
   const m = v.mirror || {};
+  const fetchErr = m.last_error ? notice('warn', 'The creator\'s server list could not be fetched' + (m.last_try ? ' (' + ago(m.last_try) + ')' : '') + ': ' + m.last_error + '. Your server keeps running with the settings it has.') : null;
+  const st = regionalListState(v, m);
+  return fetchErr ? h('div', null, st, fetchErr) : st;
+}
+
+function regionalListState(v, m) {
   if (m.listed) return notice('ok', 'Approved: listed since ' + fmtDate(m.listed_since) + '.' + (m.creator_seen_at ? ' Creator\'s list last fetched ' + ago(m.creator_seen_at) + '.' : ''));
   if (m.paused) return notice('warn', 'The creator paused your server in the list. Players are not sent to it for now.');
   return notice('info', 'Waiting for approval. Send your reply code to ' + (v.creatorName || 'the creator') + '. ', h('a', { href: '#/server/' + encodeURIComponent(v.id) + '/reply' }, 'Show the reply code'));
@@ -153,8 +162,20 @@ async function overviewTab(body, app, v) {
       notice('bad', strong('Be careful. '), 'A real creator changes keys through their server list, and your app follows by itself. Someone asking you to "replace the key" because they "lost it" may be trying to take over your server. Only do this after talking to the creator another way.'),
       h('div', { class: 'field' }, h('label', { for: 'rc-code' }, 'New invite code from the creator'), codeIn), fp.el,
       buttons(button('Replace the creator…', async () => {
-        if (!await confirmTyped('Replace the creator?', 'Your server will follow the new key from now on. Type REPLACE to confirm.', 'REPLACE', 'Replace')) return;
-        await api.post('/api/join/replace-creator', { server: v.id, code: codeIn.value.trim(), fingerprint: fp.get(), confirm: 'REPLACE' });
+        const code = codeIn.value.trim();
+        if (!code.startsWith('IKH1-INV-')) throw new Error('Paste the new invite code (it starts with IKH1-INV-).');
+        const typed = fp.get().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (typed.length !== 16) throw new Error('Type the whole new fingerprint: all 16 characters.');
+        const newFP = typed.match(/.{4}/g).join('-');
+        // §6.2 5: both fingerprints side by side, in red, before anything changes.
+        const compare = h('dl', { class: 'facts fp-compare' },
+          h('dt', null, 'The key your server follows now'), h('dd', { class: 'fingerprint bad-text' }, v.creatorFP || 'unknown'),
+          h('dt', null, 'The new key you typed'), h('dd', { class: 'fingerprint bad-text' }, newFP));
+        const ok = await confirmTyped('Replace the creator\'s key?', [compare,
+          para('A real creator normally changes keys through the server list, and your app follows by itself without this. Go on only if the creator told you the new fingerprint themselves, another way than the code.'),
+          para('Your server will follow the new key from now on. Type REPLACE to confirm.')], 'REPLACE', 'Replace');
+        if (!ok) return;
+        await api.post('/api/join/replace-creator', { server: v.id, code, fingerprint: newFP, confirm: 'REPLACE' });
         replace(rstat, notice('ok', 'Done. Send the new reply code to the creator.'));
       }, { status: rstat, kind: 'danger' })), rstat));
   }
@@ -224,7 +245,7 @@ async function rankingTab(body, app, v) {
 }
 
 async function portsTab(body, app, v) {
-  const panel = await portsPanel(v.id, { kind: v.port === 443 ? '' : 'duckdns' }, {});
+  const panel = await portsPanel(v.id, { kind: v.port === 443 ? '' : 'duckdns' }, {}, { dashboard: true });
   const status = statusArea();
   const out = h('div');
   replace(body, section('Public name and ports', panel.el,

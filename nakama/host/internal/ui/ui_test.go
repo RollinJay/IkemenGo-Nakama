@@ -359,9 +359,12 @@ func TestDevServer(t *testing.T) {
 	if addr == "" {
 		t.Skip("set IKEMEN_UI_DEV_ADDR to serve the UI with the fake API")
 	}
-	host, _, err := net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host != "127.0.0.1" {
 		t.Fatalf("IKEMEN_UI_DEV_ADDR must be 127.0.0.1:<port>, got %q", addr)
+	}
+	if n, err := strconv.Atoi(port); err != nil || !devPortOK(n) {
+		t.Fatalf("IKEMEN_UI_DEV_ADDR: port %s is not a test port (use 17380-17389)", port)
 	}
 	sc := uitest.Scenario(os.Getenv("IKEMEN_UI_DEV_SCENARIO"))
 	if sc == "" {
@@ -386,4 +389,100 @@ func TestDevServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = s.Shutdown(ctx)
+}
+
+// devPortOK limits the dev server to the UI test ports, so it can never take a port a real
+// server on this machine uses (7348-7362, 80, 443, 8080, 8443 and the like).
+func devPortOK(n int) bool { return n >= 17380 && n <= 17389 }
+
+func TestDevPortOK(t *testing.T) {
+	for _, p := range []int{80, 443, 7348, 7350, 7351, 7360, 7380, 8080, 8443, 17379, 17390} {
+		if devPortOK(p) {
+			t.Errorf("port %d accepted", p)
+		}
+	}
+	if !devPortOK(17381) {
+		t.Error("17381 refused")
+	}
+}
+
+// TestLinksAreChecked: the only places that set a link to something other than an internal
+// "#/..." page are the three audited ones (a blob: download made in dom.js, the router's own
+// http://<address>/ page after a strict pattern check, and the Nakama console on 127.0.0.1),
+// and no script sets src, srcdoc, action or formaction from data.
+func TestLinksAreChecked(t *testing.T) {
+	hrefSet := regexp.MustCompile(`\.href\s*=[^=]`)
+	allowed := map[string]int{"js/dom.js": 1, "js/steps.js": 1, "js/dashboard.js": 1}
+	bad := regexp.MustCompile(`(?:\.(?:src|srcdoc|action|formAction)\s*=[^=])|setAttribute\(\s*['"](?:href|src|srcdoc|action|formaction|xlink:href)['"]|['"\[]\s*innerHTML\s*['"\]]`)
+	for name, body := range webFiles(t) {
+		if !strings.HasSuffix(name, ".js") {
+			continue
+		}
+		if n := len(hrefSet.FindAllString(body, -1)); n != allowed[name] {
+			t.Errorf("%s sets .href %d times, want %d (audit any new link)", name, n, allowed[name])
+		}
+		for i, line := range strings.Split(body, "\n") {
+			if bad.MatchString(line) {
+				t.Errorf("%s:%d: %s", name, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	dom := webFiles(t)["js/dom.js"]
+	for _, want := range []string{"k === 'href' && !String(v).startsWith('#')", "k === 'style'", "k.startsWith('on') && typeof v === 'function'"} {
+		if !strings.Contains(dom, want) {
+			t.Errorf("dom.js h() lost its %q guard", want)
+		}
+	}
+	steps := webFiles(t)["js/steps.js"]
+	if !strings.Contains(steps, `/^http:\/\/(\d{1,3}\.){3}\d{1,3}\/$|^http:\/\/\[[0-9a-f:]+\]\/$/i.test(url)`) {
+		t.Error("steps.js routerLink lost its address check")
+	}
+	if !strings.Contains(webFiles(t)["js/dashboard.js"], "'http://127.0.0.1:' + Number(") {
+		t.Error("dashboard.js: the console link must stay on 127.0.0.1 with a numeric port")
+	}
+}
+
+// TestFakeWizardResume: the wizard state the API returns carries the last step done with Next
+// ("step"), which the pages use to resume; a Check alone does not move it.
+func TestFakeWizardResume(t *testing.T) {
+	f, err := uitest.New(uitest.FirstRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(uitest.Handler(f, Handler()))
+	defer srv.Close()
+	post := func(p, body string) {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+p, strings.NewReader(body))
+		req.Header.Set("X-Ikemen-Host", "1")
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("POST %s: %v", p, err)
+		}
+		res.Body.Close()
+	}
+	step := func() any {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/state", nil)
+		req.Header.Set("X-Ikemen-Host", "1")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var st struct {
+			Wizard map[string]any `json:"wizard"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Wizard["step"]
+	}
+	post("/api/wizard/computer", `{"flow":"creator","check":false,"data_dir":"/x"}`)
+	if s := step(); s != "computer" {
+		t.Errorf("after Next: step %v", s)
+	}
+	post("/api/wizard/programs", `{"flow":"creator","check":true}`)
+	if s := step(); s != "computer" {
+		t.Errorf("a Check moved the step to %v", s)
+	}
 }
