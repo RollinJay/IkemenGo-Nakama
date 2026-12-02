@@ -76,6 +76,7 @@ end
 	src += luaScriptFunction(t, "../external/script/main.lua", "main.f_stageKey")
 	src += luaScriptFunction(t, "../external/script/main.lua", "main.f_findStageRef")
 	src += luaScriptFunction(t, "../external/script/main.lua", "main.f_addStage")
+	src += luaScriptFunction(t, "../external/script/start.lua", "start.f_plainDefName")
 	src += luaScriptFunction(t, "../external/script/start.lua", "start.f_getStageRef")
 	l := lua.NewState()
 	defer l.Close()

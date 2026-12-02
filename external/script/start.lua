@@ -1427,6 +1427,11 @@ function start.f_getStageRef(def)
 	if def == '' then
 		return getStageNo()
 	end
+	-- A name that would add select.def parameters to the entry is not a
+	-- file name (the name can come from an online stream).
+	if not start.f_plainDefName(def) then
+		return nil
+	end
 	-- The same file however it is written (main.f_stageKey): an online
 	-- stream names the file the players' engine loaded, which select.def may
 	-- have listed with backslashes or other case.
@@ -1437,14 +1442,130 @@ function start.f_getStageRef(def)
 	return ref
 end
 
+-- Whether def can only be a file or folder name: a select.def line is split
+-- at ',' and its parameters ('unlock' is Lua code) follow '=', so a name with
+-- ',', ';', '=' or control characters could add parameters to the entry it
+-- is added as. Names can come from replays and online data.
+function start.f_plainDefName(def)
+	return type(def) == 'string' and def ~= '' and def:find('[,;=%c]') == nil
+end
+
 --returns char ref out of def filename
 function start.f_getCharRef(def)
+	if not start.f_plainDefName(def) then
+		panicError("\nUnable to add character. Invalid name.\n")
+	end
 	if main.t_charDef[def:lower()] == nil then
-		if not main.f_addChar(def .. ', order = 0, ordersurvival = 0, exclude = 1', true, false) then
+		if not main.f_addChar(def .. ', order = 0, ordersurvival = 0, exclude = 1', true, false, nil, true) then
 			panicError("\nUnable to add character. No such file or directory: " .. def .. "\n")
 		end
 	end
 	return main.t_charDef[def:lower()]
+end
+
+-- Selections from other players or the server (lobby spectator streams,
+-- online rematch snapshots) name characters by their roster number only:
+-- {ref = n, pal = n}. These check them against this game's roster.
+start.onlineTeamModes = {single = true, simul = true, turns = true, tag = true}
+start.onlineSideMax = 16
+
+-- Whether ref is the number of a character in this game's roster.
+function start.f_validCharRef(ref)
+	if type(ref) ~= 'number' or ref ~= math.floor(ref) or ref < 0 or ref >= #main.t_selChars then
+		return false
+	end
+	local c = main.t_selChars[ref + 1]
+	return type(c) == 'table' and type(c.def) == 'string' and c.char ~= 'randomselect' and c.skip ~= 1
+end
+
+-- Whether pal is nil (the default palette) or a palette number: up to
+-- Config.PaletteMax, or with anyMax, any (before the match's host settings
+-- apply, Config.PaletteMax can still be this game's own).
+function start.f_validPal(pal, anyMax)
+	if pal == nil then
+		return true
+	end
+	if type(pal) ~= 'number' or pal ~= math.floor(pal) or pal < 1 then
+		return false
+	end
+	return anyMax == true or pal <= math.max(tonumber(gameOption('Config.PaletteMax')) or 12, 1)
+end
+
+-- Whether e is one {ref = n, pal = n} entry of an online selection.
+function start.f_validCharEntry(e, anyMax)
+	return type(e) == 'table' and start.f_validCharRef(e.ref) and start.f_validPal(e.pal, anyMax)
+end
+
+-- Whether list is one side of an online selection: 1 to start.onlineSideMax
+-- valid entries.
+function start.f_validSide(list, anyMax)
+	if type(list) ~= 'table' or #list < 1 or #list > start.onlineSideMax then
+		return false
+	end
+	local n = 0
+	for _ in pairs(list) do
+		n = n + 1
+	end
+	if n ~= #list then
+		return false
+	end
+	for i = 1, #list do
+		if not start.f_validCharEntry(list[i], anyMax) then
+			return false
+		end
+	end
+	return true
+end
+
+-- Whether tm is nil or a team mode name.
+function start.f_validTeamModeName(tm)
+	return tm == nil or (type(tm) == 'string' and start.onlineTeamModes[tm] == true)
+end
+
+-- Whether sel ({p1, p2, p1teammode, p2teammode}) is a valid selection
+-- (anyMax: start.f_validPal).
+function start.f_validSelection(sel, anyMax)
+	return type(sel) == 'table' and start.f_validSide(sel.p1, anyMax) and start.f_validSide(sel.p2, anyMax) and
+		start.f_validTeamModeName(sel.p1teammode) and start.f_validTeamModeName(sel.p2teammode)
+end
+
+-- Whether snap is a valid online rematch snapshot (version 1, a stage of
+-- this game's roster and a valid selection).
+function start.f_validRematchSnapshot(snap)
+	if type(snap) ~= 'table' or snap.version ~= 1 then
+		return false
+	end
+	local st = snap.stageNo
+	if type(st) ~= 'number' or st ~= math.floor(st) or st < 1 or st > #main.t_selStages then
+		return false
+	end
+	return type(snap.p1teammode) == 'string' and type(snap.p2teammode) == 'string' and start.f_validSelection(snap)
+end
+
+-- Whether the characters launchFight is given can be used: entries given
+-- as tables ({ref, pal}) are always checked, and an online session or a
+-- forced stage (online rematch, lobby spectator, replay) takes such entries
+-- or roster numbers only, never names.
+function start.f_validLaunchChars(data)
+	local strict = data.onlineSession == true or data.forceStage == true
+	for _, key in ipairs({'p1char', 'p2char'}) do
+		local list = data[key]
+		if list ~= nil then
+			if type(list) ~= 'table' then
+				return false
+			end
+			for _, v in pairs(list) do
+				if type(v) == 'table' then
+					if not start.f_validCharEntry(v) then
+						return false
+					end
+				elseif strict and not start.f_validCharRef(v) then
+					return false
+				end
+			end
+		end
+	end
+	return true
 end
 
 --returns teammode int from string
@@ -2694,6 +2815,12 @@ function launchFight(data)
 	else -- otherwise take all arguments and settings into account
 		-- lets modules adjust launchFight arguments before they are used
 		hook.run("launchFight.data", data)
+		-- Online and replay selections come from others (start.f_validLaunchChars).
+		if not start.f_validLaunchChars(data) then
+			panicError("\n" .. "launchFight(): invalid character selection\n")
+			start.exit = true
+			return false
+		end
 		t.p1numchars = start.p[1].numChars
 		t.p1teammode = start.p[1].teamMode
 		t.p2numchars = start.p[2].numChars
@@ -4992,7 +5119,8 @@ function start.f_captureOnlineRematchSnapshot()
 end
 
 function start.f_prepareOnlineRematchSnapshot(snapshot)
-	if type(snapshot) ~= 'table' then return nil end
+	-- The snapshot comes from the server: only a valid one is used.
+	if not start.f_validRematchSnapshot(snapshot) then return nil end
 	if nakama == nil or nakama.rankedSet == nil then return snapshot end
 	local rs = nakama.rankedSet()
 	-- A ranked side-switch is applied by start.f_game() after the previous

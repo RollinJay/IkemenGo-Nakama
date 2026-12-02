@@ -2576,9 +2576,25 @@ end
 -- (start.f_getStageRef matches it however it is written). The fight is
 -- launched with this reference and forceStage, so neither the stage menu
 -- nor a random stage replaces it.
+-- Whether def, a stream's stage, may be looked up or loaded: a plain file
+-- name (start.f_plainDefName), and unless this game's roster already has
+-- the stage, a .def file inside the game's folder (no absolute path, no
+-- '..'), as a replay's (replay.lua).
+function lobby.f_watchStageName(def)
+	if not start.f_plainDefName(def) then
+		return false
+	end
+	if main.f_findStageRef(def) ~= nil then
+		return true
+	end
+	local slashed = '/' .. (def:gsub('\\', '/')) .. '/'
+	return not def:match('^[/\\]') and not def:match('^%a:') and not slashed:find('/%.%./')
+		and def:lower():match('%.def$') ~= nil
+end
+
 function lobby.f_watchStageRef(def)
-	def = tostring(def or '')
-	if def == '' then
+	if type(def) ~= 'string' or not lobby.f_watchStageName(def) then
+		print('Lobby watch: invalid stage name')
 		return nil
 	end
 	local ok, ref = pcall(start.f_getStageRef, def)
@@ -2650,8 +2666,10 @@ function lobby.f_watchMatch()
 	end
 	local stream = streamOf(seq)
 	local selection = stream.match_info.selection
-	if type(selection) ~= 'table' or type(selection.p1) ~= 'table' or type(selection.p2) ~= 'table' or
-		#selection.p1 == 0 or #selection.p2 == 0 or (stream.stage or '') == '' then
+	-- The stream header comes from the playing member: roster numbers only
+	-- (start.f_validSelection; launchFight checks the palettes once the
+	-- players' settings apply), and a stage file name (lobby.f_watchStageRef).
+	if not start.f_validSelection(selection, true) or type(stream.stage) ~= 'string' or stream.stage == '' then
 		stop('watchfailed')
 		return
 	end
@@ -3589,8 +3607,10 @@ local function watchInRoom(rs, seq)
 	w.done[seq] = true
 	w.manual = nil
 	local selection = stream.match_info.selection
-	if type(selection) ~= 'table' or type(selection.p1) ~= 'table' or type(selection.p2) ~= 'table' or
-		#selection.p1 == 0 or #selection.p2 == 0 or (stream.stage or '') == '' then
+	-- The stream header comes from the playing member: roster numbers only
+	-- (start.f_validSelection; launchFight checks the palettes once the
+	-- players' settings apply), and a stage file name (lobby.f_watchStageRef).
+	if not start.f_validSelection(selection, true) or type(stream.stage) ~= 'string' or stream.stage == '' then
 		addChat({kind = 'error', text = message('watchfailed', 'This match cannot be watched.')})
 		w.seq = nil
 		lobby.f_stopWatchLink(w)
