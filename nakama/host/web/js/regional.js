@@ -1,5 +1,6 @@
-// The creator's Regional hosts pages: invite a host (§1.2), add a host from a reply code with the
-// approval report (§1.4), and the hosts table with pause / resume / remove.
+// The creator's Regional hosts pages: host codes and the hosts' requests (hostcodes.js), invite a
+// host (§1.2), add a host from a reply code with the approval report (§1.4), and the hosts table
+// with pause / resume / remove.
 import { h, append, replace, clear, fmtDate, ago, pick, copyText } from './dom.js';
 import { api, seg } from './api.js';
 import {
@@ -7,17 +8,29 @@ import {
   statusArea, checksList, codeBox, table, confirm, stateBadge, badge, keyChangeAdvice,
 } from './ui.js';
 import { REGIONS } from './steps.js';
+import { hostCodesTab, requestsTab, requestsBadge, onRequests } from './hostcodes.js';
 
 export async function regionalPage(root, app, tab) {
-  const tabs = [['hosts', 'Hosts'], ['invite', 'Invite a host'], ['approve', 'Add a host from a reply code'], ['invites', 'Invites']];
+  const tabs = [['hosts', 'Hosts'], ['codes', 'Host codes'], ['requests', 'Requests'], ['invite', 'Invite a host'], ['approve', 'Add a host from a reply code'], ['invites', 'Invites']];
   tab = tabs.some(([t]) => t === tab) ? tab : 'hosts';
   const body = h('div', { class: 'tab-body' }, h('p', { class: 'loading' }, 'Loading…'));
+  const count = h('span', { class: 'tab-count' });
+  const drawCount = () => {
+    replace(count, requestsBadge(app));
+    reqLink.setAttribute('aria-label', 'Requests' + (count.textContent ? ', ' + count.textContent + ' waiting' : ''));
+  };
+  const links = tabs.map(([t, l]) => h('a', { href: '#/regional/' + t, class: 'tab' + (t === tab ? ' active' : ''), 'aria-current': t === tab ? 'page' : null }, l, t === 'requests' ? [' ', count] : null));
+  const reqLink = links[tabs.findIndex(([t]) => t === 'requests')];
+  drawCount();
   replace(root, h('div', null,
     h('h1', { tabindex: '-1', id: 'page-title' }, 'Regional hosts'),
     para('People in other regions can run a server for your game. Each region has its own players, accounts and ladder, with your exact settings.'),
-    h('nav', { class: 'tabs', 'aria-label': 'Regional hosts' }, tabs.map(([t, l]) => h('a', { href: '#/regional/' + t, class: 'tab' + (t === tab ? ' active' : ''), 'aria-current': t === tab ? 'page' : null }, l))),
+    h('nav', { class: 'tabs', 'aria-label': 'Regional hosts' }, links),
     body));
-  const fn = { hosts: hostsTab, invite: inviteTab, approve: approveTab, invites: invitesTab }[tab];
+  // A request that arrives or is decided updates the count on the Requests tab.
+  onRequests(app, async () => { await app.refresh(); drawCount(); });
+  if (tab === 'requests') { await requestsTab(body, app, approvalReport); return; }
+  const fn = { hosts: hostsTab, codes: hostCodesTab, invite: inviteTab, approve: approveTab, invites: invitesTab }[tab];
   await fn(body, app);
 }
 
@@ -59,6 +72,7 @@ async function inviteTab(body, app) {
         small('Their app asks them to type the first 12 characters. It is deliberately not in the message above: a code alone proves nothing, because anyone could make one.')));
   }, { kind: 'primary', status });
   replace(body, section('Invite a host',
+    para('An invite code is the other way to invite a host: one long code for one host, plus your key fingerprint, which you tell them another way. The easier way is a ', h('a', { href: '#/regional/codes' }, 'host code'), '.'),
     h('div', { class: 'grid2' }, srv.el, region.el, custom, note.el, days.el), lock.el, buttons(make), status, out));
 }
 
@@ -98,17 +112,21 @@ async function approveTab(body) {
     buttons(check), status, report));
 }
 
-export function approvalReport(r, codeText, onDone) {
+// approvalReport shows CheckReply's report with "Add to the list". o.accept(allowNames), when
+// given, adds the host another way (a host code request) instead of posting the reply code.
+export function approvalReport(r, codeText, onDone, o = {}) {
   const rep = r.reply || {};
   const sv = rep.server || {};
   const inv = r.invite || {};
+  const hc = r.host_code || null;
   const info = r.info;
   const allow = checkbox({ label: 'Allow this name anyway', help: 'The name uses a reserved word (such as "official") or your own name. Allow it only if you are sure.' });
   const status = statusArea();
   const canAdd = r.ok || r.name_only;
   const add = button('Add to the list', async () => {
     if (!r.ok && r.name_only && !allow.get()) throw new Error('Tick "Allow this name anyway" first, or ask the host to choose another name.');
-    const res = await api.post('/api/approve/accept', { code: codeText, allow_names: allow.get() });
+    if (o.accept) await o.accept(allow.get());
+    else await api.post('/api/approve/accept', { code: codeText, allow_names: allow.get() });
     replace(status, notice('ok', 'Added and published. The host\'s app will show "Approved" within about 15 minutes.'));
     if (onDone) setTimeout(onDone, 4000);
   }, { kind: 'primary', status, disabled: !canAdd });
@@ -117,7 +135,7 @@ export function approvalReport(r, codeText, onDone) {
     table(null, [['k', 'What'], ['v', 'Value']], [
       { k: 'Operator', v: rep.operator || '' }, { k: 'Server name', v: sv.name || '' },
       { k: 'Region', v: (sv.region_label || '') + ' (' + (sv.region || '') + ')' }, { k: 'Address', v: (sv.host || '') + (sv.port && sv.port !== 443 ? ':' + sv.port : '') },
-      { k: 'Server id', v: sv.id || '' }, { k: 'Your invite note', v: inv.note || '' },
+      { k: 'Server id', v: sv.id || '' }, hc ? { k: 'Your host code note', v: hc.note || '' } : { k: 'Your invite note', v: inv.note || '' },
       { k: 'Round trip', v: r.rtt_ns ? Math.round(r.rtt_ns / 1e6) + ' ms' : '' },
     ]),
     checksList(r.lines || [], { label: 'Checks' }),

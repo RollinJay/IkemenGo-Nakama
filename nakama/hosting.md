@@ -71,24 +71,27 @@ Open your router's settings page (the Ports page links to it; the password is of
 
 ### Let a friend run a server in another region
 
-1. In IKEMEN Server Host, open **Regional hosts** (at the top of the page) and click **Invite a host**.
-2. Pick the **Region** they will serve, add a **Private note (only you see it)** such as their name, and click **Make code**.
-3. Click **Copy the message** and send it to your friend (a chat or an e-mail). It holds the invite code.
-4. **Tell them your fingerprint another way**: read it to them in a call, or send it in a different app. It is on the page under the code, and on **Keys**.
-5. When they send you back a **reply code**, open **Regional hosts** → **Add a host from a reply code**, paste it, click **Check this reply**, read the report, and click **Add to the list**. Players' games find the new server by themselves; no new zip is needed.
+1. In IKEMEN Server Host, open **Regional hosts** (at the top of the page) and click **Host codes**.
+2. Add a **Private note (only you see it)** such as their name, and click **Make a host code**. You get a short code such as `HOST-7K2M-QX4P-9DFA`.
+3. Click **Copy the message** and send it to your friend (a chat or an e-mail). It holds the host code. There is no fingerprint to tell them.
+4. When they have set up their server, their request shows up under **Regional hosts** → **Requests** (the Dashboard says so too). Click **Check**, read the report, and click **Add to the list**, or **Decline**. Players' games find the new server by themselves; no new zip is needed.
+
+The other way is an invite code (**Invite a host**): a long code for one host, plus your fingerprint, which you tell them another way. Use it when your list is uploaded to another web host (see [section 8](#8-already-run-a-server-list-only-mode)), or when your friend can't reach your server. [Section 6](#6-invite-regional-hosts) has both.
 
 ### A friend invited you to run a server
 
-You need a computer that stays on and a router you can set up, as above.
+You need a computer that stays on and a router you can set up, as above, and a copy of the game.
 
-1. Download and start IKEMEN Server Host (steps 1 and 2 above), and click **I have an invite code (regional host)**.
-2. **Your invite**: paste the code (it starts with `IKH1-INV-`), and type the first 12 characters of the fingerprint the creator told you (`XXXX-XXXX-XXXX`). Click **Check this code**. If it says the fingerprint does not match, stop and ask the creator. Read what the page shows about the game, then press **Next**.
+1. Download and start IKEMEN Server Host (steps 1 and 2 above), and click **Host for a game (I have a host code)**.
+2. **Your game folder**: pick the game's folder (the one the creator's zip unpacks to). **Host code**: type the code the creator sent you (`HOST-…`; small letters and missing dashes are fine). Click **Check this code**. Read what the page shows about the game, then press **Next**.
 3. **This computer**: press **Next** (it warns you if a server at home cannot work).
 4. **Programs**: click **Download what is missing**.
-5. **Your server**: type **Your name (operator)**, which players see. Keep the rest.
+5. **Your server**: choose your **Region** and type **Your name (operator)**, which players see. Keep the rest.
 6. **Public name (HTTPS)** and **Ports and router**: the same as for the creator above (your own DuckDNS name, your own router).
 7. **Start the server**, then **Start with this computer**.
-8. **Reply code**: tick the box that agrees your server's address is listed for the game's players, click **Make my reply code**, and send the code to the creator. The **Dashboard** says "Waiting for approval" until they add you.
+8. **Send my request**: tick the box that agrees your server's address is listed for the game's players and click **Send my request**. The **Dashboard** says "Waiting for approval" until the creator adds you, or "Declined by the creator" with their reason.
+
+Got a long invite code (`IKH1-INV-…`) instead? Choose **I have an invite code** and follow [section 7](#7-run-a-regional-server), "With an invite code".
 
 ## 1. What you need
 
@@ -365,6 +368,21 @@ When it starts in the background, open the page with `ikemen-host` (or `ikemen-h
 
 A regional host is a friend who runs a server for your game near players in another region. You stay in charge: nobody is listed until you approve them, and you can pause or remove them at any time.
 
+There are two ways to invite a host. A **host code** is the easy one: a short code that your friend types with your game's folder, and their request comes to you by itself. An **invite code** is the other way: a long code, your key fingerprint told another way, and a reply code sent back by hand. Both end in the same **Approval report** and **Add to the list**.
+
+### With a host code
+
+1. On **Regional hosts**, click **Host codes**. Add a **Private note (only you see it)** (such as who you give it to), and choose **How many hosts can use it** (10 by default, at most 100) and **Valid for (days)** (30 by default, at most 60, and never longer than your publishing key allows). Under **Only these regions (optional)**, you can pick regions with **Add this region** (the same choices as for an invite, including **Other (type it)**); with none, the host chooses any region.
+2. **Make a host code** shows the code, `HOST-XXXX-XXXX-XXXX`, with **Copy** and **Copy the message**: "Want to host <your game> servers? Get IKEMEN Server Host (…), choose 'Host for a game', pick your <your game> game folder and type the host code HOST-…". Send it any way you like. There is no fingerprint to tell: the host's app checks the game's own keys in the game folder.
+3. The host sets up their server ([section 7](#7-run-a-regional-server)) and presses **Send my request**. Their request arrives on **Regional hosts** → **Requests**, with a count on the tab and on the **Dashboard**: the operator, server name, region, address, which host code they used, and when it arrived.
+4. Click **Check**. The **Approval report** is the one described below for a reply code, with the line "Answers an open host code" (and "In the host code's regions" when you chose regions). Read it, then click **Add to the list**. Or click **Decline**, with an optional reason (up to 200 characters) that the host sees.
+
+A host code only lets people *ask*. A use counts when you add a host, not when they ask; when every use is taken, the code shows **Used up**. **Your host codes** lists each code with **Copy**, your note, its regions, how often it was used (`3 of 10`), when it expires and its status; **Cancel** stops one that reached the wrong people. A request that waits 14 days expires.
+
+Host codes reach this app through your own server, so **IKEMEN Server Host must be running** to receive requests. In list-only mode your web server needs one more block ([section 8](#8-already-run-a-server-list-only-mode)); a list uploaded to another web host can't take requests, so use invite codes then.
+
+### With an invite code
+
 1. On **Regional hosts**, click **Invite a host**. Choose the **Region** (such as South America, or **Other (type it)** with a **Region id** and **Region name**), keep **Lock the region id** on unless they should choose, add a **Private note (only you see it)** (such as their name), and **Valid for (days)** (14 by default, at most 60).
 2. **Make code** shows the **Invite code**, `IKH1-INV-…`, with **Copy** and **Save as file** buttons, and **A message to send with it**: **Copy the message** copies it with the code, ready to paste.
 3. **Tell them your key fingerprint another way**: read it to them in a call, or send it in a different app from the code. Their app asks them to type its first 12 characters. This proves the invite came from you: anyone can make an invite that looks like yours, but not one with your fingerprint. The ready-to-paste message leaves the fingerprint out on purpose.
@@ -384,11 +402,22 @@ Changes to your ranking, ranked rules, build or title reach regional servers by 
 
 The **Invites** tab lists your invites. **Revoke** cancels one that was not used yet; a reply to it is then refused.
 
+The **Hosts** tab and the rest of this section are the same for hosts added either way.
+
 ## 7. Run a regional server
 
-You received an invite code from a game's creator. You need the same as a creator ([section 1](#1-what-you-need)): a computer that stays on, a public IPv4 address and a router you can set up, or a VPS.
+You received a host code or an invite code from a game's creator. You need the same as a creator ([section 1](#1-what-you-need)): a computer that stays on, a public IPv4 address and a router you can set up, or a VPS.
 
-1. Download and start IKEMEN Server Host ([section 2](#2-download-and-start-ikemen-server-host)) and choose **I have an invite code (regional host)**.
+### With a host code
+
+1. Download and start IKEMEN Server Host ([section 2](#2-download-and-start-ikemen-server-host)) and choose **Host for a game (I have a host code)**.
+2. **Your game folder**: pick the game's folder, as the creator's zip unpacks it. On a VPS without the whole game, the game's `data/online/servers.json` file alone is enough. **Host code**: type the code (`HOST-…`; case, spaces and dashes don't matter). Click **Check this code**. The app reads the game's own server list address and keys from the folder, asks the creator's server for an invite, and checks that it is signed by the game's keys: no fingerprint is needed. If the folder has no server list, the game's zip was made without online lists: ask the creator for an invite code instead. The page then shows **This invite**, as below.
+3. Go on as with an invite code, steps 3 to 7. On **Your server**, the **Region** list offers only the regions the creator chose, if they chose any.
+4. **Send my request.** Tick the same box as for a reply code (your server's address will be listed for every player of the game), then click **Send my request**. The page says "Sent." and the Dashboard says "Waiting for approval", then "Approved: listed since <date>", or "Declined by the creator: <reason>". If the request can't be sent (the creator's app is not running, or their server can't be reached), the page says why and offers **Make a reply code instead**: send that to the creator as below.
+
+### With an invite code
+
+1. Download and start IKEMEN Server Host ([section 2](#2-download-and-start-ikemen-server-host)) and choose **I have an invite code**.
 2. **Your invite.** Paste the **Invite code** (or load the `.ikinvite` file) and type **the first 12 characters of the creator's fingerprint** (`XXXX-XXXX-XXXX`), which they told you another way, then click **Check this code**. If the characters do not match, stop: the code was not made by the person you talked to. Nothing is downloaded before this check. The page then shows **This invite**: the game, its build, the creator, the suggested region, the Nakama version, the **Server code (modules)**, when the invite expires, and the ranking settings and ranked match rules.
    - **Official fork release** modules are the fork's own (your copy of IKEMEN Server Host checks that itself).
    - **Custom (review below)** modules are code the creator wrote: the page lists the new, changed and removed files and the lines that can reach your network, files or settings, and you must tick **I reviewed the custom server code above and accept to run it** to go on. Accept only from a creator you trust.
@@ -426,6 +455,16 @@ If your game already has a server (the [server kit](server-kit/README.md), `Ikem
    ```
 
    Then reload Caddy. The page checks `https://<your name>/.well-known/ikemen/servers.json` until it shows the newest list. Another web server works the same way. **No Caddy? Upload the files instead**: run `ikemen-host publish --export-dir <folder>` after each change and upload the folder's files to any HTTPS web host (GitHub Pages and the like). Then type the address of the uploaded `servers.json` (such as `https://you.github.io/mygame/servers.json`) in **List address (only if another web host serves the files)** on the **Your existing server** step, before **Your keys**, so your list, your invites and the game's server file name that address.
+
+   **For host codes**, the page shows a second block with a **Copy** button. Add it in the same site, above the first one, then reload Caddy:
+
+   ```caddyfile
+   handle /.well-known/ikemen/join/* {
+   	reverse_proxy 127.0.0.1:7381
+   }
+   ```
+
+   It passes hosts' requests to IKEMEN Server Host on the same computer (port 7381, the `inbox_port` in `host.json`). It works only when Caddy runs on the same computer as IKEMEN Server Host and the app keeps running. Uploaded the files to another web host instead? Host codes need your own web server: use invite codes ([section 6](#6-invite-regional-hosts)).
 7. **Add multiplayer to your game** and **Make the zip** as in [section 3](#3-make-a-server-for-your-game), steps 11 and 12.
 
 The program then only publishes, checks the regional hosts and serves its page.
@@ -508,11 +547,13 @@ What IKEMEN Server Host does for you:
 - **Player records are the server's.** The server modules refuse players' own writes to the records they keep (ratings, rankings, lobbies), so nobody can write themselves a rating. (`IKEMEN_STORAGE_GUARD=off` turns that off on a scratch test server; never on a real one.)
 - **The server key is public by design**: every copy of the game carries it. The HTTP key is not: Caddy refuses it from the internet.
 - **Downloads are checked**: Nakama, PostgreSQL and Caddy against checksums built into the program; the fork's files against the release's signed checksums.
+- **Host code requests go through Caddy.** The part of the app that takes hosts' requests listens on this computer only (port 7381) and Caddy passes it the three addresses under `/.well-known/ikemen/join/` and nothing else. It answers only while a host code is open, limits how often one address may ask and guess codes, keeps at most 100 waiting requests, and never writes a code into a log. A code is only sent in a request header, never in an address. A request adds nobody: you check and add every host yourself.
 
 What you should know:
 
 - **A regional server's info is self-reported.** Your checks of a regional server (its settings, its modules, its version) read what *their* computer says. They catch mistakes and outdated setups; a host who wants to cheat can report the right values while running something else, for example faking ratings on their own ladder. You cannot control another person's computer. Approve people you trust, and pause or remove a server whose players complain.
 - **Regional hosts see their players.** Like any server, a regional server sees the IP addresses, names, chat and matches of the players who use it. The game says who runs each server and asks players before it contacts the servers to find the nearest.
+- **A host code is a key to ask, not to enter.** Anyone who has it can send you a request until it is used up, expires or you cancel it; that is all. Give it to the people you mean, check each request, and cancel a code that went further.
 - **Custom modules are code.** When you give regional hosts your own server modules, their computers run your code; their app shows them what it can do and asks them first.
 - **Anyone can create accounts**, as many as they like, and pick their names. Watch the console, and ban whoever abuses it.
 - **The server sees** accounts, names, chat, matchmaking, ranked claims and the ranked sets' replays. It does not see the fights: they are sealed between the two players' games, and when the server relays a fight it passes on what it cannot read.
@@ -612,6 +653,7 @@ ikemen-host install-desktop    Linux: add IKEMEN Server Host to the app menu
 
 ikemen-host setup creator [--answers f.json]
 ikemen-host setup creator-external [--answers f.json]        list-only mode
+ikemen-host setup join --answers f.json                       with game_folder and host_code in the answers
 ikemen-host setup join <code|@file> --fingerprint XXXX-XXXX-XXXX [--answers f.json]
 
 ikemen-host status
@@ -626,6 +668,9 @@ ikemen-host ranking describe [--server id] | check <file.json> [--server id]
 ikemen-host ranking set <server-id> --ranking f.json [--rules r.json] [--no-publish]
 ikemen-host ranked-reset <server-id> --game <game> --confirm "RESET <game>"
 
+ikemen-host hostcode new [--server id] [--note n] [--uses 10] [--days 30] [--region id[:label]]...
+ikemen-host hostcode list | cancel <id>
+ikemen-host requests list | check <id> | accept <id> [--allow-name] | decline <id> [--reason r]
 ikemen-host invite create [--server id] --region r [--label l] [--note n] [--days 14] [--unlocked] [--out f.ikinvite]
 ikemen-host invite list | revoke <invite-id>
 ikemen-host approve <code|@file> [--yes] [--allow-name]
@@ -633,6 +678,7 @@ ikemen-host hosts list | pause|resume|remove <server-id>
 ikemen-host publish [--export-dir dir]
 
 ikemen-host reply <server-id> [--consent]          a regional host: print the reply code (again)
+ikemen-host request-status <server-id>             a regional host: what the creator answered to your request
 ikemen-host apply-pending <server-id> [--review] [--accept-custom-modules]
                                                    a regional host: apply the creator's update that waits for your OK
 ikemen-host replace-creator <server-id> <code|@file> --fingerprint <all 16 characters> [--confirm REPLACE]
@@ -645,7 +691,7 @@ ikemen-host key recovery --out f.ikkey | add-root --out new.ikkey | revoke-publi
 ikemen-host key recover --recovery f.ikkey [--revoke key]... [--new-root --out f.ikkey]
 ```
 
-Commands that need a key's passphrase ask for it in the terminal, or read it from a file: `--passphrase-file` (the root key), `--recovery-passphrase-file` and `--new-passphrase-file`. `--root-file root.ikkey` gives the root key's backup when it is not kept on the computer. Without `--yes`, `approve` shows the report and asks before it adds the host.
+Commands that need a key's passphrase ask for it in the terminal, or read it from a file: `--passphrase-file` (the root key), `--recovery-passphrase-file` and `--new-passphrase-file`. `--root-file root.ikkey` gives the root key's backup when it is not kept on the computer. Without `--yes`, `approve` shows the report and asks before it adds the host. `hostcode new` prints the code alone on standard output and the message to send on standard error; `--region` may be given several times (with none, any region). `requests check` shows the same report as `approve` and exits with 1 when the host can't be added.
 
 ### Answers files
 
@@ -687,6 +733,7 @@ The fields:
 | `zip` | `platforms`, `android_apk`, `out_dir`, `exclude` |
 | `existing` | list-only mode: your existing server's `server_id`, `title`, `region`, `region_label`, `public_host`, `public_port`, `server_key`, `game`, `build`, `creator_name`, `nakama_version`, and either `nakama_yaml` (its Nakama settings file, from which only the ranking settings and the modules folder are read) or `ranking`, `ranked_rules` and `modules_dir`; `export_dir`; `list_url` (the `https://` address of `servers.json` when another web host serves the export folder's files; default `https://<public_host>/.well-known/ikemen/servers.json`) |
 | `operator`, `server_name`, `accept_custom_modules`, `publish_consent` | a regional host (`setup join`): your name, your server's name, accepting the creator's custom modules, and agreeing to be listed |
+| `game_folder`, `host_code` | a regional host with a host code (`setup join --answers`): the game's folder (or its `data/online/servers.json`) and the code, instead of an invite code and `--fingerprint` |
 | `ranked_env`, `stun_servers`, `relay_recommended` | rarely needed: extra ranked settings for Nakama, the STUN servers the game is told about, and whether the game recommends the relay |
 | `ports` | fixed local ports, only for a second server on one computer or for tests: `caddy_https`, `caddy_http`, `nakama_api`, `postgres`, `relay`, `ui` (missing or 0 picks free ones) |
 

@@ -302,3 +302,12 @@ code.wrap { word-break: break-all; }
   .wizard-buttons .btn-primary { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Host codes */
+.hostcode { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 1.5rem; font-weight: 700; letter-spacing: .06em; margin: .6rem 0; overflow-wrap: anywhere; }
+.hostcode-cell { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.hostcode-cell code { white-space: nowrap; }
+.region-list { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gap: .3rem; }
+.region-list li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.tab-count:empty { display: none; }
+.join-snippet:empty { display: none; }

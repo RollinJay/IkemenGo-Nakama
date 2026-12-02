@@ -189,6 +189,37 @@ func TestWebUIUsabilityFixes(t *testing.T) {
 	webContains(t, js, "steps.js", "const isVPS = pub.kind === 'vps';")
 }
 
+// Host codes: the Regional hosts page has the Host codes and Requests tabs, the code comes
+// with Copy and Copy the message and no fingerprint, a request is added only from its report,
+// the counts follow the "requests" event, and no user-facing text says "inbox".
+func TestHostCodesPage(t *testing.T) {
+	js := webJS(t)
+	webContains(t, js, "regional.js", "['codes', 'Host codes'], ['requests', 'Requests'], ['invite', 'Invite a host']",
+		"await requestsTab(body, app, approvalReport)", "if (o.accept) await o.accept(allow.get());",
+		"else await api.post('/api/approve/accept', { code: codeText, allow_names: allow.get() });")
+	webContains(t, js, "hostcodes.js", "'Make a host code'", "'Copy the message'", "'How many hosts can use it'",
+		"'Valid for (days)'", "value: 30, min: 1, max: 60", "value: 10, min: 1, max: 100",
+		"'/api/requests/' + seg(x.request_id) + '/accept', { allow_names: allow }",
+		"'/api/requests/' + seg(x.request_id) + '/decline', { reason }",
+		"ev.type !== 'requests'", "Host codes need your own web server; use invite codes instead.")
+	hc := js["hostcodes.js"]
+	if strings.Contains(strings.ToLower(hc), "fingerprint") {
+		t.Error("hostcodes.js mentions a fingerprint; host codes need none")
+	}
+	// Add to the list lives in the approval report only, after Check.
+	if strings.Contains(hc, "button('Add to the list'") {
+		t.Error("hostcodes.js has its own Add button; a request is added from its approval report")
+	}
+	webContains(t, js, "dashboard.js", "host_requests_pending", "#/regional/requests", "if (ev.type === 'requests') app.refreshSoon();",
+		"'Declined by the creator'")
+	// The only "inbox" is the API's field name inbox_port.
+	for _, f := range []string{"hostcodes.js", "regional.js", "dashboard.js"} {
+		if strings.Contains(strings.ToLower(strings.ReplaceAll(js[f], "inbox_port", "")), "inbox") {
+			t.Errorf("%s says inbox; the page says requests and host code", f)
+		}
+	}
+}
+
 // U11: the VPS signal portsTab reads: only the VPS choice of the public-name step makes Caddy
 // listen on 443 itself; a home server keeps 8443 (or the next free port).
 func TestOnlyVPSPutsCaddyOn443(t *testing.T) {
@@ -267,6 +298,18 @@ func TestHostingDocMatchesPage(t *testing.T) {
 		}
 		if !strings.Contains(doc, strings.ReplaceAll(label, `\'`, "'")) {
 			t.Errorf("hosting.md does not name %q", label)
+		}
+	}
+	// The host code labels the doc names are on the Regional hosts page.
+	reg := js["regional.js"] + "\n" + js["hostcodes.js"]
+	for _, label := range []string{"Host codes", "Requests", "Make a host code", "Copy the message", "How many hosts can use it",
+		"Valid for (days)", "Only these regions (optional)", "Add this region", "Your host codes", "Add to the list", "Decline",
+		"Check", "Cancel", "Invite a host"} {
+		if !strings.Contains(reg, "'"+label+"'") {
+			t.Errorf("the Regional hosts page has no %q", label)
+		}
+		if !strings.Contains(doc, "**"+label+"**") {
+			t.Errorf("hosting.md does not name **%s**", label)
 		}
 	}
 	for _, want := range []string{"`list_url`", "~/ikemen-host/ikemen-host open --print", "--data \"D:\\IkemenHost\"", "`ikemen-host key delegate --recovery f.ikkey`"} {

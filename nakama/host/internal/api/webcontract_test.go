@@ -162,6 +162,23 @@ func TestWebUICallsAreRouted(t *testing.T) {
 	}
 }
 
+// TestWebUIUsesHostCodeRoutes: the Regional hosts page calls every host code and requests
+// route (the contract test above checks the other direction: every call is routed).
+func TestWebUIUsesHostCodeRoutes(t *testing.T) {
+	have := map[string]bool{}
+	for _, c := range jsCalls(t) {
+		have[c.method+" "+c.path] = true
+	}
+	for _, want := range []string{
+		"POST /api/hostcodes", "GET /api/hostcodes", "DELETE /api/hostcodes/x",
+		"GET /api/requests", "POST /api/requests/x/check", "POST /api/requests/x/accept", "POST /api/requests/x/decline",
+	} {
+		if !have[want] {
+			t.Errorf("no script calls %s", want)
+		}
+	}
+}
+
 // TestWebUIFlowsMatchAPI checks that the UI's wizard flows have exactly the API's steps, in
 // order (wizard.js FLOWS against FlowSteps).
 func TestWebUIFlowsMatchAPI(t *testing.T) {
