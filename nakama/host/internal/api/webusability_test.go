@@ -211,7 +211,7 @@ func TestHostCodesPage(t *testing.T) {
 		t.Error("hostcodes.js has its own Add button; a request is added from its approval report")
 	}
 	webContains(t, js, "dashboard.js", "host_requests_pending", "#/regional/requests", "if (ev.type === 'requests') app.refreshSoon();",
-		"'Declined by the creator'")
+		"'Declined by the creator: '")
 	// The only "inbox" is the API's field name inbox_port.
 	for _, f := range []string{"hostcodes.js", "regional.js", "dashboard.js"} {
 		if strings.Contains(strings.ToLower(strings.ReplaceAll(js[f], "inbox_port", "")), "inbox") {
