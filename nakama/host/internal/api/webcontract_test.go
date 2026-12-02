@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -229,6 +230,34 @@ func TestCheckChangesNothing(t *testing.T) {
 	json.Unmarshal(wizAfter, &ws)
 	if ws.Step != "computer" {
 		t.Errorf("step = %q, want computer", ws.Step)
+	}
+}
+
+// TestUIPortChecked: the Settings card and the wizard's ports step refuse a UI port below
+// 1024 or one another program uses, and save nothing then.
+func TestUIPortChecked(t *testing.T) {
+	e := newEnv(t, false)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	taken := busy.Addr().(*net.TCPAddr).Port
+	for _, p := range []int{80, 70000, taken} {
+		if code, _ := e.do("POST", "/api/settings", map[string]any{"ui_port": p}); code != http.StatusBadRequest {
+			t.Errorf("settings ui_port %d: %d, want 400", p, code)
+		}
+		r := e.step("ports", map[string]any{"flow": "creator", "ports": map[string]any{"ui": p}})
+		if r.OK {
+			t.Errorf("ports step accepted ui port %d", p)
+		}
+	}
+	host, err := e.st.LoadHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.UIPort == 80 || host.UIPort == 70000 || host.UIPort == taken {
+		t.Errorf("a refused UI port was saved: %d", host.UIPort)
 	}
 }
 

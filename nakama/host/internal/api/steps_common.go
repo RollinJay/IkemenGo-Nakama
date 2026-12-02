@@ -467,7 +467,12 @@ func (s *Server) stepPorts(ctx context.Context, ws *WizardState, _ Secrets) (Ste
 	if a.UPnP != nil {
 		host.UPnP = *a.UPnP
 	}
-	if a.Ports.UI != 0 {
+	if a.Ports.UI != 0 && a.Ports.UI != host.UIPort {
+		// The same rule as the Settings card: a port the next start can use.
+		if err := s.checkUIPort(a.Ports.UI); err != nil {
+			r.addErr("ui_port", "Port for this page", err)
+			return r.finish(), nil
+		}
 		host.UIPort = a.Ports.UI
 	}
 	if !ws.check {
