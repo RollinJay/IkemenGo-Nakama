@@ -30,6 +30,30 @@ func createWithSDDL(t *testing.T, path, sddl string) {
 	windows.CloseHandle(h)
 }
 
+// storedGrantsEveryone reads back path's DACL and reports whether it allows Everyone anything.
+func storedGrantsEveryone(t *testing.T, path string) bool {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return true
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			t.Fatal(err)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && sid.IsWellKnown(windows.WinWorldSid) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestVerifyRefusesWindowsDACL(t *testing.T) {
 	dir := t.TempDir()
 	sid, err := userSID()
@@ -58,11 +82,18 @@ func TestVerifyRefusesWindowsDACL(t *testing.T) {
 			}
 			p := filepath.Join(dir, fmt.Sprintf("f%d", i))
 			createWithSDDL(t, p, tc.sddl)
-			err := Verify(p)
-			if tc.bad != (err != nil) {
-				t.Fatalf("Verify = %v, want bad=%v", err, tc.bad)
+			want := tc.bad
+			if UnderWine() && tc.bad && !storedGrantsEveryone(t, p) {
+				// Wine keeps the Everyone entry only as Unix "other" bits, and the umask
+				// (077, as the Wine run uses) may remove them: then the file really is
+				// private, Wine reports no Everyone entry, and Verify is right to accept it.
+				want = false
 			}
-			if tc.bad && !errors.Is(err, ErrUnsafe) {
+			err := Verify(p)
+			if want != (err != nil) {
+				t.Fatalf("Verify = %v, want bad=%v", err, want)
+			}
+			if want && !errors.Is(err, ErrUnsafe) {
 				t.Fatalf("error %v does not wrap ErrUnsafe", err)
 			}
 		})
