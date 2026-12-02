@@ -1513,17 +1513,26 @@ func TestServerListExistingAccountOldFormat(t *testing.T) {
 	}
 }
 
-// A tie, or no answer at all, is the shipped default.
+// A tie is broken among the tied servers only (the shipped default when
+// it is one of them, else the first tied candidate). No answer at all is
+// the shipped default, saved without a date.
 func TestServerListPickTieAndFailure(t *testing.T) {
-	cands := []serverCandidate{{Profile: NakamaServerProfile{ID: "home"}}, {Profile: NakamaServerProfile{ID: "a"}}, {Profile: NakamaServerProfile{ID: "b"}}}
+	cands := []serverCandidate{{Profile: NakamaServerProfile{ID: "a"}}, {Profile: NakamaServerProfile{ID: "home"}}, {Profile: NakamaServerProfile{ID: "b"}}}
 	for _, c := range []struct {
-		pings map[string]int
-		want  string
+		pings   map[string]int
+		want    string
+		undated bool
 	}{
-		{map[string]int{"home": 90, "a": 20, "b": 40}, "a"},
-		{map[string]int{"home": 90, "a": 20, "b": 20}, "home"},
-		{map[string]int{"home": -1, "a": -1, "b": -1}, "home"},
-		{map[string]int{"home": -1, "a": -1, "b": 7}, "b"},
+		{map[string]int{"home": 90, "a": 20, "b": 40}, "a", false},
+		{map[string]int{"home": 90, "a": 20, "b": 20}, "a", false},
+		{map[string]int{"home": -1, "a": 20, "b": 20}, "a", false},
+		{map[string]int{"home": 20, "a": 20, "b": 40}, "home", false},
+		{map[string]int{"home": 20, "a": 40, "b": 20}, "home", false},
+		{map[string]int{"home": 20, "a": 20, "b": 20}, "home", false},
+		{map[string]int{"home": 90, "a": 40, "b": 20}, "b", false},
+		{map[string]int{"home": -1, "a": -1, "b": -1}, "home", true},
+		{map[string]int{}, "home", true},
+		{map[string]int{"home": -1, "a": -1, "b": 7}, "b", false},
 	} {
 		d := &serverDirectory{saveDir: t.TempDir(), now: time.Now, names: map[string]string{},
 			profiles: &NakamaServerProfiles{Default: "home", Servers: []NakamaServerProfile{{ID: "home"}}}}
@@ -1531,6 +1540,42 @@ func TestServerListPickTieAndFailure(t *testing.T) {
 		if d.choice.ServerID != c.want {
 			t.Errorf("pings %v: picked %s, want %s", c.pings, d.choice.ServerID, c.want)
 		}
+		if d.choice.PickedAt.IsZero() != c.undated {
+			t.Errorf("pings %v: picked at %v", c.pings, d.choice.PickedAt)
+		}
+	}
+}
+
+// A pick in which no server answered does not hold for a week: the next
+// start pings again and moves the player to the nearest server.
+func TestServerListPickNoAnswerRetries(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, map[string]time.Duration{"home": 150 * time.Millisecond, "a": 0, "b": 60 * time.Millisecond})
+	d := g.open(t)
+	d.mu.Lock()
+	cands := d.candidatesLocked()
+	d.choice.AutoAllowed = new(bool)
+	*d.choice.AutoAllowed = true
+	d.pickLocked(cands, map[string]int{"home": -1, "a": -1, "b": -1})
+	_, due := d.resolveLocked(cands)
+	d.mu.Unlock()
+	if !due {
+		t.Fatal("a pick with no answer counts as recent")
+	}
+	if c := g.savedChoice(t); c.ServerID != "home" || !c.PickedAt.IsZero() || c.LoggedIn {
+		t.Fatalf("choice %+v", c)
+	}
+	// The next start (network back) pings again and picks the nearest.
+	d2 := g.open(t)
+	if d2.ready() {
+		t.Fatal("ready without a new pick")
+	}
+	slWaitReady(t, d2)
+	if p, _ := d2.chosen(); p.ID != "a" {
+		t.Fatalf("after the retry: %s", p.ID)
+	}
+	if c := g.savedChoice(t); c.ServerID != "a" || c.PickedAt.IsZero() {
+		t.Fatalf("choice %+v", c)
 	}
 }
 
@@ -1868,5 +1913,57 @@ func TestServersLuaHelpers(t *testing.T) {
 		end
 	`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A pick in which no server answered ends serverReady's wait: it does not
+// start pick after pick while the game waits (the "finding server" screen
+// would ping until its timeout every time the player goes online). A
+// later try, once serverNoAnswerRetry has passed, pings again.
+func TestServerListNoAnswerReadyOnce(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newPickGame(t, map[string]time.Duration{"home": 60 * time.Millisecond, "a": 0, "b": 30 * time.Millisecond})
+	for _, ps := range g.pings {
+		ps.status.Store(http.StatusInternalServerError)
+	}
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	if d.ready() {
+		t.Fatal("ready before the pick")
+	}
+	slWaitReady(t, d)
+	hits := int32(0)
+	for _, ps := range g.pings {
+		hits += ps.hits.Load()
+	}
+	for i := 0; i < 5; i++ {
+		if !d.ready() {
+			t.Fatal("serverReady started another pick right after one with no answer")
+		}
+	}
+	if p, _ := d.chosen(); p.ID != "home" {
+		t.Fatalf("chosen %s", p.ID)
+	}
+	if c := g.savedChoice(t); c.ServerID != "home" || !c.PickedAt.IsZero() {
+		t.Fatalf("choice %+v", c)
+	}
+	// The network is back, and the player goes online again later.
+	for _, ps := range g.pings {
+		ps.status.Store(0)
+	}
+	g.clock.set(slT0.Add(serverNoAnswerRetry))
+	if d.ready() {
+		t.Fatal("no new pick after serverNoAnswerRetry")
+	}
+	slWaitReady(t, d)
+	after := int32(0)
+	for _, ps := range g.pings {
+		after += ps.hits.Load()
+	}
+	if after <= hits {
+		t.Fatal("no pings on the retry")
+	}
+	if p, _ := d.chosen(); p.ID != "a" {
+		t.Fatalf("after the retry: %s", p.ID)
 	}
 }
