@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
@@ -135,10 +136,10 @@ func BuildModulesBundle(modulesDir, outDir string) (hexSHA256, digest string, er
 }
 
 // BundlePath is where a volunteer keeps a downloaded modules bundle: <root>/bundles/<hex>.tar.gz.
-// ModulesSource "bundle:<hex>" (store.ServerConfig) names it; the supervisor deploys it with
-// ExtractBundle.
+// ModulesSource "bundle:<hex>" (store.ServerConfig) names it, and the supervisor deploys it
+// from this same place (it is supervisor.BundlePath).
 func BundlePath(st *store.Store, hexSHA256 string) string {
-	return st.Path("bundles", hexSHA256+".tar.gz")
+	return supervisor.BundlePath(st, hexSHA256)
 }
 
 // ExtractBundle checks a modules bundle and unpacks it into destDir, which must not exist yet

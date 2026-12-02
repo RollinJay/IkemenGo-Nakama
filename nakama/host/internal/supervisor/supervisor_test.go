@@ -577,3 +577,64 @@ func TestCheckFree(t *testing.T) {
 		t.Errorf("free port: %v", err)
 	}
 }
+
+func TestOnServerStartedHook(t *testing.T) {
+	st := openStore(t)
+	s := New(st, nil)
+	s.serverStarted("none") // no hook: nothing happens
+	got := make(chan string, 1)
+	s.OnServerStarted(func(id string) error {
+		got <- id
+		return errors.New("hook failed")
+	})
+	s.serverStarted("srv1")
+	select {
+	case id := <-got:
+		if id != "srv1" {
+			t.Fatalf("hook got %q", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hook not called")
+	}
+	s.OnServerStarted(nil)
+	s.serverStarted("srv2")
+	s.Logf("srv1", "exported %s", "logf")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := os.ReadFile(s.logPath("", SupervisorLog))
+		if strings.Contains(string(b), "[srv1] after start: hook failed") &&
+			strings.Contains(string(b), "[srv1] exported logf") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("supervisor.log lacks the hook error or Logf line:\n%s", b)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case id := <-got:
+		t.Fatalf("removed hook still called for %q", id)
+	default:
+	}
+}
+
+// TestBundlePathShared checks that bundles live in one shared place and that a bundle an
+// earlier build copied into servers/<id>/bundles still loads.
+func TestBundlePathShared(t *testing.T) {
+	st := openStore(t)
+	if BundlePath(st, "ab") != st.Path("bundles", "ab.tar.gz") || ModulesBundlePath(st, "x", "ab") != BundlePath(st, "ab") {
+		t.Fatalf("bundle paths differ: %s %s", BundlePath(st, "ab"), ModulesBundlePath(st, "x", "ab"))
+	}
+	good := bundle(t, map[string]string{"main.lua": "-- m"}, tar.TypeReg)
+	sum := sha256.Sum256(good)
+	hexSum := hex.EncodeToString(sum[:])
+	p := legacyBundlePath(st, "old", hexSum)
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	os.WriteFile(p, good, 0o600)
+	if files, err := LoadModules(st, "old", "bundle:"+hexSum); err != nil || len(files) != 1 {
+		t.Fatalf("legacy bundle: %v %v", files, err)
+	}
+	if _, err := LoadModules(st, "other", "bundle:"+hexSum); err == nil {
+		t.Fatal("another server's legacy copy was used")
+	}
+}

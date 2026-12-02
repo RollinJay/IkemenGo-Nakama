@@ -41,15 +41,21 @@ func TestVerifyRefusesWindowsDACL(t *testing.T) {
 		name string
 		sddl string
 		bad  bool
+		wine bool // the case means the same under stock Wine, which keeps only Unix bits
 	}{
-		{"private", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FR;;;BA)", me), false},
-		{"users read", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;BU)", me), true},
-		{"authenticated users", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;AU)", me), true},
-		{"everyone", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;WD)", me), true},
-		{"not protected", fmt.Sprintf("D:(A;;FA;;;%s)", me), true},
+		{"private", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FR;;;BA)", me), false, true},
+		{"users read", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;BU)", me), true, false},
+		{"authenticated users", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;AU)", me), true, false},
+		{"everyone", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;WD)", me), true, true},
+		{"not protected", fmt.Sprintf("D:(A;;FA;;;%s)", me), true, false},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if UnderWine() && !tc.wine {
+				// Stock Wine drops entries for groups other than Everyone and the protected
+				// flag when it stores the DACL as Unix bits; TestVerifySDWine covers the rule.
+				t.Skip("under Wine this access list cannot be stored")
+			}
 			p := filepath.Join(dir, fmt.Sprintf("f%d", i))
 			createWithSDDL(t, p, tc.sddl)
 			err := Verify(p)
@@ -80,5 +86,55 @@ func TestPrivateFolderAndFileWindows(t *testing.T) {
 	}
 	if _, err := os.ReadFile(p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestVerifySDWine checks the Wine-only rule on descriptors built in memory, so it means the
+// same on Windows and under Wine: an unprotected DACL passes only under Wine, and only when it
+// allows nobody but the user, SYSTEM and Administrators.
+func TestVerifySDWine(t *testing.T) {
+	sid, err := userSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := sid.String()
+	tests := []struct {
+		name                  string
+		sddl                  string
+		badWindows, badOnWine bool
+	}{
+		{"protected private", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FR;;;BA)", me), false, false},
+		// What stock Wine reports for a file created private: owner bits as SYSTEM + owner.
+		{"wine rebuilt private", fmt.Sprintf("D:(A;;FA;;;SY)(A;;FA;;;%s)", me), true, false},
+		{"wine rebuilt folder", fmt.Sprintf("D:(A;OICI;FA;;;SY)(A;OICI;FA;;;%s)", me), true, false},
+		// Unix "other" bits come back as an Everyone entry.
+		{"wine rebuilt world read", fmt.Sprintf("D:(A;;FA;;;SY)(A;;FA;;;%s)(A;;0x1200a9;;;WD)", me), true, true},
+		{"unprotected users", fmt.Sprintf("D:(A;;FA;;;%s)(A;;FR;;;BU)", me), true, true},
+		{"inherited everyone", fmt.Sprintf("D:(A;;FA;;;%s)(A;ID;FR;;;WD)", me), true, true},
+		{"protected everyone", fmt.Sprintf("D:P(A;;FA;;;%s)(A;;FR;;;WD)", me), true, true},
+		{"no dacl", "D:NO_ACCESS_CONTROL", true, true},
+		{"empty dacl", "D:", true, true},
+		{"system only", "D:(A;;FA;;;SY)", true, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(tc.sddl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, wine := range []bool{false, true} {
+				want := tc.badWindows
+				if wine {
+					want = tc.badOnWine
+				}
+				err := verifySDOn("x", sd, wine)
+				if want != (err != nil) {
+					t.Errorf("wine=%v: verify = %v, want bad=%v", wine, err, want)
+				}
+				if err != nil && !errors.Is(err, ErrUnsafe) {
+					t.Errorf("wine=%v: %v does not wrap ErrUnsafe", wine, err)
+				}
+			}
+		})
 	}
 }

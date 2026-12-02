@@ -4,7 +4,9 @@
 // Unix: files are created with O_CREATE|O_EXCL and mode 0600, folders with 0700, and Verify
 // requires no group/other bits and the current user as owner. Windows: files and folders are
 // created with a protected DACL (the current user and SYSTEM full access, Administrators read,
-// no inheritance), and Verify requires a protected DACL that allows only those three.
+// no inheritance), and Verify requires a protected DACL that allows only those three. Under
+// Wine, which stores no access lists, the protected flag cannot be kept; there Verify accepts an
+// unprotected DACL that still allows only those three, and says so once through Logf.
 package privfile
 
 import (
@@ -12,9 +14,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 )
+
+// Logf receives privfile's notices (only the one-time Wine notice so far). It writes to the
+// standard logger unless a program sets it.
+var Logf = log.Printf
 
 // ErrUnsafe is returned (wrapped) by Verify, Write and MkdirPrivate when a file or folder is
 // readable by other users, or the file system cannot keep it private (FAT/exFAT, some shares).

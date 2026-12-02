@@ -104,6 +104,19 @@ func Verify(path string) error {
 }
 
 func verifySD(path string, sd *windows.SECURITY_DESCRIPTOR) error {
+	return verifySDOn(path, sd, UnderWine())
+}
+
+// verifySDOn is verifySD with the Wine check chosen by the caller (tests use both).
+//
+// Under Wine only, a DACL that is not marked protected is accepted when it still allows only
+// the user, SYSTEM and Administrators: stock Wine keeps no Windows access lists at all. It turns
+// the DACL a file is created with into Unix permission bits, and every later query rebuilds a
+// DACL from those bits (SYSTEM and the owner from the owner bits, Everyone from the "other"
+// bits), never protected and without the Administrators entry (wine-staging's stored ACLs keep
+// the real DACL and pass the strict check). The rebuilt DACL still shows whether others can
+// read the file, so that is what is checked. Real Windows always needs the protected flag.
+func verifySDOn(path string, sd *windows.SECURITY_DESCRIPTOR, wine bool) error {
 	user, err := userSID()
 	if err != nil {
 		return err
@@ -112,13 +125,18 @@ func verifySD(path string, sd *windows.SECURITY_DESCRIPTOR) error {
 	if err != nil {
 		return unsafeErr(path, err.Error())
 	}
+	relaxed := false
 	if control&windows.SE_DACL_PROTECTED == 0 {
-		return unsafeErr(path, "access list inherits from its parent folder")
+		if !wine {
+			return unsafeErr(path, "access list inherits from its parent folder")
+		}
+		relaxed = true
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
 		return unsafeErr(path, "no access list (everyone has access)")
 	}
+	ownerEntry := false
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
@@ -129,7 +147,11 @@ func verifySD(path string, sd *windows.SECURITY_DESCRIPTOR) error {
 			continue
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-			if sid.Equals(user) || sid.IsWellKnown(windows.WinLocalSystemSid) ||
+			if sid.Equals(user) {
+				ownerEntry = true
+				continue
+			}
+			if sid.IsWellKnown(windows.WinLocalSystemSid) ||
 				sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 				continue
 			}
@@ -138,8 +160,43 @@ func verifySD(path string, sd *windows.SECURITY_DESCRIPTOR) error {
 			return unsafeErr(path, fmt.Sprintf("unexpected access entry type %d", ace.Header.AceType))
 		}
 	}
+	if relaxed {
+		// Wine rebuilds the owner's entry from the owner bits; a list without it is not one
+		// Wine made for a private file (and an empty or absent list proves nothing).
+		if !ownerEntry {
+			return unsafeErr(path, "access list is not protected and does not name its owner")
+		}
+		wineNotice()
+	}
 	return nil
 }
+
+// UnderWine reports whether this program runs under Wine: ntdll.dll exports wine_get_version
+// (the ntdll of real Windows never does, and it is a system DLL a user cannot replace) and
+// HKLM\Software\Wine exists.
+var UnderWine = sync.OnceValue(func() bool {
+	if windows.NewLazySystemDLL("ntdll.dll").NewProc("wine_get_version").Find() != nil {
+		return false
+	}
+	var k windows.Handle
+	name, err := windows.UTF16PtrFromString(`Software\Wine`)
+	if err != nil {
+		return false
+	}
+	if windows.RegOpenKeyEx(windows.HKEY_LOCAL_MACHINE, name, 0, windows.KEY_READ, &k) != nil {
+		return false
+	}
+	windows.RegCloseKey(k)
+	return true
+})
+
+var wineNotice = sync.OnceFunc(func() {
+	Logf("privfile: running under Wine, which keeps no Windows access lists (it rebuilds them " +
+		"from the Unix permission bits), so private files are not marked protected; they are " +
+		"accepted because they allow only this user, SYSTEM and Administrators. Real Windows " +
+		"always needs the protected flag. Under Wine the Unix group bits follow the umask: " +
+		"run with umask 077 to keep the data folder closed to the Unix group too.")
+})
 
 func verifyOpen(f *os.File) error {
 	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)

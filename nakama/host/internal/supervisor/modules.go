@@ -30,15 +30,29 @@ const (
 var moduleNameRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.lua$`)
 var hexSHARE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// ModulesBundlePath is where a downloaded modules bundle (ModulesSource "bundle:<hex>") must
-// be stored before the server starts: servers/<id>/bundles/<hex>.tar.gz.
+// BundlePath is the one place a modules bundle (ModulesSource "bundle:<hex>") is kept:
+// <root>/bundles/<hex>.tar.gz. Bundles are content-addressed, so servers share them; the
+// regional flows store downloads here (publicinfo.BundlePath is this function) and the
+// supervisor deploys from here.
+func BundlePath(st *store.Store, hexSHA string) string {
+	return st.Path("bundles", hexSHA+".tar.gz")
+}
+
+// ModulesBundlePath is BundlePath; id is not used. It is kept for callers written when each
+// server had its own copy.
 func ModulesBundlePath(st *store.Store, id, hexSHA string) string {
+	return BundlePath(st, hexSHA)
+}
+
+// legacyBundlePath is where earlier builds expected a server's bundle:
+// servers/<id>/bundles/<hex>.tar.gz. It is read only when BundlePath has none.
+func legacyBundlePath(st *store.Store, id, hexSHA string) string {
 	return st.Path("servers", id, "bundles", hexSHA+".tar.gz")
 }
 
 // LoadModules reads the modules a server's ModulesSource names: "embedded" (or empty) for the
 // fork modules built into ikemen-host, "folder:<abs path>" for the top-level *.lua files of a
-// folder, "bundle:<sha256 hex>" for a bundle at ModulesBundlePath, checked against that hash.
+// folder, "bundle:<sha256 hex>" for a bundle at BundlePath, checked against that hash.
 func LoadModules(st *store.Store, id, source string) (map[string][]byte, error) {
 	kind, arg, _ := strings.Cut(source, ":")
 	switch kind {
@@ -53,7 +67,10 @@ func LoadModules(st *store.Store, id, source string) (map[string][]byte, error) 
 		if !hexSHARE.MatchString(arg) {
 			return nil, fmt.Errorf("modules bundle %q is not a sha256", arg)
 		}
-		b, err := os.ReadFile(ModulesBundlePath(st, id, arg))
+		b, err := os.ReadFile(BundlePath(st, arg))
+		if errors.Is(err, fs.ErrNotExist) {
+			b, err = os.ReadFile(legacyBundlePath(st, id, arg))
+		}
 		if err != nil {
 			return nil, fmt.Errorf("modules bundle: %w", err)
 		}

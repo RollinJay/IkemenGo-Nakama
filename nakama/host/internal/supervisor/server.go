@@ -248,6 +248,7 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 	if err := wakelock.Hold(); err != nil {
 		s.logf("", "cannot keep this computer awake: %v", err)
 	}
+	s.serverStarted(id)
 	return nil
 }
 
