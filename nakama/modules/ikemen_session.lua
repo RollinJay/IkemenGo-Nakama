@@ -444,13 +444,22 @@ local function player_count(state)
     return count
 end
 
+-- The snapshot's numbers are JSON numbers (a text such as "1" is refused:
+-- the games take a text ref for a select.def line), and its team modes are
+-- words: the games start the rematch from what the server sends them.
 local function valid_integer(value, minimum)
-    local n = tonumber(value)
-    return n ~= nil and n == math.floor(n) and n >= (minimum or 0)
+    return type(value) == "number" and value == math.floor(value) and value >= (minimum or 0) and value <= 1000000
+end
+
+-- The most characters a rematch team has (a Turns or Tag team).
+local REMATCH_TEAM_MAX = 32
+
+local function valid_team_mode(mode)
+    return type(mode) == "string" and mode ~= "" and #mode <= 16 and mode:find("[^%w_]") == nil
 end
 
 local function valid_rematch_team(team)
-    if type(team) ~= "table" or #team < 1 then
+    if type(team) ~= "table" or #team < 1 or #team > REMATCH_TEAM_MAX then
         return false
     end
     for i = 1, #team do
@@ -463,16 +472,35 @@ local function valid_rematch_team(team)
 end
 
 local function valid_rematch_snapshot(snapshot)
-    if type(snapshot) ~= "table" or tonumber(snapshot.version or 0) ~= 1 then
+    if type(snapshot) ~= "table" or snapshot.version ~= 1 then
         return false
     end
     if not valid_integer(snapshot.stageNo, 1) then
         return false
     end
-    if type(snapshot.p1teammode) ~= "string" or type(snapshot.p2teammode) ~= "string" then
+    if not valid_team_mode(snapshot.p1teammode) or not valid_team_mode(snapshot.p2teammode) then
         return false
     end
     return valid_rematch_team(snapshot.p1) and valid_rematch_team(snapshot.p2)
+end
+
+-- clean_rematch_snapshot: a valid snapshot with only the fields the games
+-- read, so that nothing else a player put in it reaches the other game.
+local function clean_rematch_snapshot(snapshot)
+    local out = {
+        version = 1,
+        stageNo = snapshot.stageNo,
+        p1teammode = snapshot.p1teammode,
+        p2teammode = snapshot.p2teammode,
+        p1 = {},
+        p2 = {},
+    }
+    for _, key in ipairs({ "p1", "p2" }) do
+        for i = 1, #snapshot[key] do
+            out[key][i] = { ref = snapshot[key][i].ref, pal = snapshot[key][i].pal }
+        end
+    end
+    return out
 end
 
 local function same_rematch_snapshot(a, b)
@@ -702,7 +730,7 @@ local function match_loop(context, dispatcher, tick, state, messages)
                             elseif not valid_rematch_snapshot(command.snapshot) then
                                 rematch_decision(dispatcher, state, "select", nil, sender_id, "invalid_snapshot")
                             else
-                                state.rematch_choices[sender_id] = command.snapshot
+                                state.rematch_choices[sender_id] = clean_rematch_snapshot(command.snapshot)
                                 if player_count(state) < 2 then
                                     resolve_departure(dispatcher, state, "opponent_left")
                                     return state

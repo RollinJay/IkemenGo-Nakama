@@ -53,6 +53,63 @@ check(sent_to(S.d, "b", OP_SIGNAL) == 32, "a flood of signals: %d passed", sent_
 `)
 }
 
+// players-client-2 (defence in depth): a rematch snapshot is taken only
+// with whole-number refs, palettes and stage and word team modes, and what
+// the session sends both games holds only those fields.
+func TestSessionRematchSnapshotIsClean(t *testing.T) {
+	h := newLuaHarness(t)
+	h.run(t, `
+local session = require("ikemen_session")
+local OP_CHOICE, OP_DECISION = 0x494B5243, 0x494B5244
+local function new_session()
+    local S = { ctx = { env = {}, match_id = "session-1" }, tick = 0, d = new_dispatcher() }
+    S.state = session.match_init(S.ctx, { mode = "unranked", game = "g",
+        expected_users = { { presence = presence("a") }, { presence = presence("b") } } })
+    S.state = session.match_join(S.ctx, S.d, 0, S.state, { presence("a"), presence("b") })
+    return S
+end
+local function choose(S, user, snapshot)
+    S.tick = S.tick + 1
+    S.state = session.match_loop(S.ctx, S.d, S.tick, S.state, { message(user, OP_CHOICE,
+        nk.json_encode({ version = 1, round = 1, action = "rematch", snapshot = snapshot })) })
+end
+local function decision(S)
+    for _, m in ipairs(S.d.sent) do
+        if m.op == OP_DECISION then return nk.json_decode(m.data) end
+    end
+end
+local function snap(p1)
+    return { version = 1, stageNo = 2, p1teammode = "single", p2teammode = "single",
+        p1 = p1, p2 = { { ref = 4, pal = 1 } } }
+end
+-- Honest: both send the same; the decision carries a clean copy.
+local S = new_session()
+local honest = snap({ { ref = 3, pal = 2, def = "chars/x.def, unlock = os.execute(1) --" } })
+honest.extra = "x"
+choose(S, "a", honest)
+choose(S, "b", honest)
+local d = decision(S)
+check(d ~= nil and d.action == "rematch", "honest rematch: %s", tostring(d and d.action))
+check(d.snapshot.extra == nil and d.snapshot.p1[1].def == nil, "extra fields were passed on")
+check(d.snapshot.p1[1].ref == 3 and d.snapshot.p1[1].pal == 2 and d.snapshot.stageNo == 2, "fields kept")
+-- A text ref (the games take it for a select.def line) or team mode.
+local bad = {
+    snap({ { ref = "3", pal = 1 } }),
+    snap({ { ref = "kfm, unlock = os.execute(1) --", pal = 1 } }),
+    snap({ { ref = 3, pal = "1" } }),
+}
+local mode = snap({ { ref = 3, pal = 1 } })
+mode.p1teammode = "single, x"
+bad[#bad + 1] = mode
+for i, b in ipairs(bad) do
+    local B = new_session()
+    choose(B, "a", b)
+    local bd = decision(B)
+    check(bd ~= nil and bd.action == "select" and bd.snapshot == nil, "bad snapshot %d: %s", i, tostring(bd and bd.action))
+end
+`)
+}
+
 // server-network-4: a player asks for at most IKEMEN_RELAY_PER_MINUTE relays
 // (and UDP relay tickets) a minute.
 func TestRelayRPCRateLimit(t *testing.T) {

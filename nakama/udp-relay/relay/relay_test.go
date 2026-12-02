@@ -545,3 +545,29 @@ func TestHalfOpenSessionsEnd(t *testing.T) {
 		t.Fatalf("sessions %d, sides %v after the half-open wait", st.Sessions, r.sidesOf)
 	}
 }
+
+// TestHalfOpenRestartsWhenAddressSwitchesSide: an address that held one side
+// of a session joins its other side (the first game moved on); the session,
+// left with no side and made anew, waits HalfOpen from then, not from when it
+// was first made.
+func TestHalfOpenRestartsWhenAddressSwitchesSide(t *testing.T) {
+	r := newTestRelay(t, Config{HalfOpen: 60 * time.Second, Idle: 120 * time.Second})
+	r.join(0, addrA)
+	for i := 0; i < 5; i++ {
+		r.now = r.now.Add(10 * time.Second)
+		r.Handle([]byte{MsgKeepalive}, addrA)
+	}
+	r.join(1, addrA)
+	ses := r.sessions[r.sess]
+	if ses == nil || !ses.sides[1].joined || ses.sides[0].joined {
+		t.Fatalf("session after the switch: %+v", ses)
+	}
+	for i := 0; i < 2; i++ {
+		r.now = r.now.Add(10 * time.Second)
+		r.Handle([]byte{MsgKeepalive}, addrA)
+		r.Sweep()
+	}
+	if _, ok := r.sessions[r.sess]; !ok {
+		t.Fatal("the session ended 20 s after its side joined; HalfOpen is 60 s")
+	}
+}

@@ -1769,6 +1769,16 @@ local function valid_stream_header(data)
     if not ok or type(header) ~= "table" then
         return false
     end
+    -- The games decode the header into a Go struct, whose field names match
+    -- keys without regard to case (and "ſ", "K", "ı" and "İ" fold to ASCII
+    -- letters there): a second "Match_Info" or "ſtage" would take the place
+    -- of the one checked here. Publishers write the keys in lower case, so
+    -- any other key is refused.
+    for key in pairs(header) do
+        if type(key) ~= "string" or key:find("[^a-z0-9_]") ~= nil then
+            return false
+        end
+    end
     if header.stage ~= nil and header.stage ~= "" and not plain_path(header.stage) then
         return false
     end

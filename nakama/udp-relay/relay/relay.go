@@ -560,7 +560,9 @@ func (s *Server) join(b []byte, from netip.AddrPort, now time.Time) {
 		// moved on.
 		s.unjoin(ses, old.side)
 		if s.sessions[id] == nil {
+			// No side is left: the session starts waiting anew.
 			s.sessions[id] = ses
+			ses.halfSince = now
 		}
 	}
 	me := &ses.sides[sd]

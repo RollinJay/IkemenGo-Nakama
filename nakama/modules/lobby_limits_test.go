@@ -293,6 +293,14 @@ check(not relayed(header(good, "stages/x.def\nunlock")), "a stage with a new lin
 check(relayed(header(good, "C:\\Games\\stages\\x.def")), "an absolute stage path (the publisher's engine names its file)")
 check(not relayed("not json"), "a header that is not JSON")
 check(relayed(nk.json_encode({ version = 1 })), "a header without match_info")
+-- The games' Go decoder matches the header's keys without regard to case:
+-- a second, differently written key must not carry what this check skips.
+local evil = '{"kind":"lobby","selection":{"p1":[{"ref":"kfm, unlock = os.execute(1) --","pal":1}],"p2":[{"ref":1,"pal":1}]}}'
+check(not relayed('{"version":1,"stage":"stages/s.def","match_info":{"kind":"lobby"},"Match_Info":' .. evil .. '}'),
+    "a Match_Info beside match_info")
+check(not relayed('{"version":1,"stage":"stages/s.def","MATCH_INFO":' .. evil .. '}'), "a MATCH_INFO")
+check(not relayed('{"version":1,"stage":"stages/s.def","\\u017ftage":"x.def, unlock = y"}'), "a stage key with a long s")
+check(not relayed('{"version":1,"Stage":"x.def, unlock = y"}'), "a Stage")
 `)
 }
 
