@@ -70,6 +70,12 @@ func (s *Server) stepGame(ctx context.Context, ws *WizardState, _ Secrets) (Step
 		mode = a.Engine.Mode
 	}
 	data := map[string]any{}
+	if mode != "" && mode != gamefolder.InstallPlanUpdate {
+		if err := s.gameWritesAllowed(); err != nil {
+			r.addErr("background", "Game folder", err)
+			return r.finish(), nil
+		}
+	}
 	switch mode {
 	case "":
 	case gamefolder.InstallNew, gamefolder.InstallUpdate, gamefolder.InstallPlanUpdate:
@@ -667,6 +673,10 @@ func (s *Server) publishInto(r *StepResult) {
 // signed directory), the screenpack's online menu items and, for hairpin NAT, the local profile.
 func (s *Server) stepProfile(ctx context.Context, ws *WizardState, _ Secrets) (StepResult, error) {
 	var r StepResult
+	if err := s.gameWritesAllowed(); err != nil {
+		r.addErr("background", "Game folder", err)
+		return r.finish(), nil
+	}
 	a := ws.Answers
 	if a.GameDir == "" {
 		r.add("game_dir", "Game folder", levelFail, "choose the game folder first")
@@ -761,6 +771,10 @@ func (s *Server) writeGameFiles(dir, id string, profile, menu, local bool, r *St
 // stepZip is "Make the zip" (spec §1.1 step 11).
 func (s *Server) stepZip(ctx context.Context, ws *WizardState, _ Secrets) (StepResult, error) {
 	var r StepResult
+	if err := s.gameWritesAllowed(); err != nil {
+		r.addErr("background", "Game folder", err)
+		return r.finish(), nil
+	}
 	a := ws.Answers
 	if a.GameDir == "" {
 		r.add("game_dir", "Game folder", levelFail, "choose the game folder first")

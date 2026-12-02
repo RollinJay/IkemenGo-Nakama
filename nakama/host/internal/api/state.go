@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/netcheck"
@@ -157,11 +158,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	if b, err := os.ReadFile(s.st.Path("wizard.json")); err == nil && json.Valid(b) {
 		st.Wizard = b
 	}
-	if on, mech, err := s.cfg.OS.AutostartStatus(); err != nil {
-		st.Auto.Error = err.Error()
-	} else {
-		st.Auto.On, st.Auto.Mechanism = on, mech
-	}
+	st.Auto = s.autostartView()
 	st.UPnP = s.upnp.status()
 	return st, nil
 }
@@ -196,4 +193,28 @@ func (s *Server) creatorView() (*CreatorView, error) {
 		}
 	}
 	return v, nil
+}
+
+// autostartView asks the system at most every 30 s (the dashboard polls the state; the
+// autostart setting changes only through setAutostart, which forgets the cached answer).
+func (s *Server) autostartView() AutostartView {
+	s.autoMu.Lock()
+	defer s.autoMu.Unlock()
+	if !s.autoAt.IsZero() && timeNow().Sub(s.autoAt) < 30*time.Second {
+		return s.autoView
+	}
+	var v AutostartView
+	if on, mech, err := s.cfg.OS.AutostartStatus(); err != nil {
+		v.Error = err.Error()
+	} else {
+		v.On, v.Mechanism = on, mech
+	}
+	s.autoView, s.autoAt = v, timeNow()
+	return v
+}
+
+func (s *Server) forgetAutostart() {
+	s.autoMu.Lock()
+	s.autoAt = time.Time{}
+	s.autoMu.Unlock()
 }

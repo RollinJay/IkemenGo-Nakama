@@ -104,6 +104,10 @@ type Server struct {
 	jobsMu sync.Mutex
 	jobs   map[string]bool
 	upnp   *upnpJob
+
+	autoMu   sync.Mutex
+	autoView AutostartView
+	autoAt   time.Time
 }
 
 // New returns the API server.

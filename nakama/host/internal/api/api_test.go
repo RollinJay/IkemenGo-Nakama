@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/firewall"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/netcheck"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/programs"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
@@ -624,5 +626,27 @@ func TestSyncBundle(t *testing.T) {
 	b, err := os.ReadFile(supervisor.ModulesBundlePath(e.st, "demo-sa", hex))
 	if err != nil || string(b) != "bundle" {
 		t.Fatalf("copied bundle: %q %v", b, err)
+	}
+}
+
+func TestFinishPendingSwaps(t *testing.T) {
+	e := newEnv(t, false)
+	dir := programs.Dir(e.st, programs.Caddy)
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "VERSION"), []byte("2.11.8\n"), 0o644)
+	os.MkdirAll(dir+".new", 0o755)
+	os.WriteFile(filepath.Join(dir+".new", "VERSION"), []byte("2.11.9\n"), 0o644)
+	host, _ := e.st.LoadHost()
+	host.Programs["caddy"] = store.ProgramRef{Version: "2.11.8", Path: programs.Path(e.st, programs.Caddy, runtime.GOOS), Source: "download"}
+	e.st.SaveHost(host)
+	if err := FinishPendingSwaps(e.st); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(dir + ".new") {
+		t.Fatal("the update was not put in place")
+	}
+	host, _ = e.st.LoadHost()
+	if host.Programs["caddy"].Version != "2.11.9" {
+		t.Fatalf("version: %+v", host.Programs["caddy"])
 	}
 }

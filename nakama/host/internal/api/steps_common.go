@@ -519,6 +519,7 @@ func (s *Server) stepAutostart(ctx context.Context, ws *WizardState, _ Secrets) 
 // setAutostart turns autostart on (after copying this program into <root>/bin) or off. On
 // Linux it also asks logind to keep the user's services running without a login.
 func (s *Server) setAutostart(enable bool, r *StepResult) {
+	defer s.forgetAutostart()
 	host, err := s.st.LoadHost()
 	if err != nil {
 		r.addErr("autostart", "Start with this computer", err)

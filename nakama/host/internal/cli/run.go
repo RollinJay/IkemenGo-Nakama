@@ -113,6 +113,9 @@ func cmdRun(a *app, args []string) int {
 		SafeClient: SafeClient, ForkClient: regional.ForkClient, OS: api.RealOS(), Logf: flog.Logf, Background: !tty,
 		Quit: quit})
 	setFlowLogs(srv.Logf)
+	if err := api.FinishPendingSwaps(st); err != nil {
+		srv.Logf("program updates: %v", err)
+	}
 	if err := api.SyncBundles(st); err != nil {
 		srv.Logf("modules bundles: %v", err)
 	}

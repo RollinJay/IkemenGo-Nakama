@@ -10,6 +10,16 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/gamefolder"
 )
 
+// gameWritesAllowed refuses game-folder changes in a background supervisor on macOS, where a
+// LaunchAgent cannot open folders under Desktop, Documents or Downloads (spec §4.4).
+func (s *Server) gameWritesAllowed() error {
+	if s.cfg.Background && runtime.GOOS == "darwin" {
+		return errf(http.StatusConflict, "background",
+			"ikemen-host runs in the background here; game folder changes need ikemen-host started from Finder or a terminal (macOS keeps background programs out of Desktop, Documents and Downloads)")
+	}
+	return nil
+}
+
 // gameBody is the body of POST /api/game/{action}.
 type gameBody struct {
 	Dir    string         `json:"dir"`
@@ -33,9 +43,10 @@ func (s *Server) gameAction(r *http.Request) (any, error) {
 	}
 	in.Dir = filepath.Clean(in.Dir)
 	action := r.PathValue("action")
-	if action != "inspect" && s.cfg.Background && runtime.GOOS == "darwin" {
-		return nil, errf(http.StatusConflict, "background",
-			"ikemen-host runs in the background here; game folder changes need ikemen-host started from Finder or a terminal (macOS keeps background programs out of Desktop, Documents and Downloads)")
+	if action != "inspect" {
+		if err := s.gameWritesAllowed(); err != nil {
+			return nil, err
+		}
 	}
 	if action != "inspect" && insideDir(s.st.Root, in.Dir) {
 		return nil, badRequest("the ikemen-host data folder is inside this game folder; use another data folder")

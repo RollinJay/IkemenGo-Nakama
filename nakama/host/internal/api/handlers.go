@@ -106,6 +106,7 @@ func (s *Server) programsInstall(r *http.Request) (any, error) {
 			swaps = append(swaps, p)
 		}
 	}
+	pending := false
 	if len(swaps) > 0 {
 		if err := s.withServersStopped(ctx, func() error {
 			for _, p := range swaps {
@@ -115,7 +116,9 @@ func (s *Server) programsInstall(r *http.Request) (any, error) {
 			}
 			return nil
 		}); err != nil {
-			return nil, err
+			// A program in use (Caddy on Windows) cannot be swapped now; the next start does it.
+			s.logf("programs: the update waits for the next start: %v", err)
+			pending = true
 		}
 	}
 	host, err := s.st.LoadHost()
@@ -123,12 +126,53 @@ func (s *Server) programsInstall(r *http.Request) (any, error) {
 		return nil, err
 	}
 	for p, ref := range out {
-		host.Programs[p] = ref
+		if !pending || !fileExists(programs.Dir(s.st, programs.Program(p))+".new") {
+			host.Programs[p] = ref
+		}
 	}
 	if err := s.st.SaveHost(host); err != nil {
 		return nil, err
 	}
-	return map[string]any{"installed": out}, nil
+	res := map[string]any{"installed": out, "pending": pending}
+	if pending {
+		res["note"] = "downloaded; the update is put in place when ikemen-host starts next"
+	}
+	return res, nil
+}
+
+// FinishPendingSwaps puts downloaded program updates (programs/<p>.new) in place before the
+// supervisor starts anything, and records their versions in host.json.
+func FinishPendingSwaps(st *store.Store) error {
+	host, err := st.LoadHost()
+	if err != nil {
+		return err
+	}
+	inst := &programs.Installer{St: st}
+	changed := false
+	var errs []error
+	for _, p := range programs.All {
+		dir := programs.Dir(st, p)
+		if !fileExists(dir + ".new") {
+			continue
+		}
+		if err := inst.Swap(p); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "VERSION"))
+		if ref := host.Programs[string(p)]; err == nil && ref.Source == "download" {
+			ref.Version = strings.TrimSpace(string(b))
+			ref.Path = programs.Path(st, p, runtime.GOOS)
+			host.Programs[string(p)] = ref
+			changed = true
+		}
+	}
+	if changed {
+		if err := st.SaveHost(host); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // withServersStopped stops the running servers and Caddy's users, runs f, and starts the
