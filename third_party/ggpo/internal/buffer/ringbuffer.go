@@ -56,6 +56,11 @@ func (r *RingBuffer[T]) Push(element T) error {
 	return nil
 }
 
+// Free returns how many more elements Push takes.
+func (r *RingBuffer[T]) Free() int {
+	return r.capacity - 1 - r.size
+}
+
 func (r *RingBuffer[T]) Size() int {
 	return r.size
 }
