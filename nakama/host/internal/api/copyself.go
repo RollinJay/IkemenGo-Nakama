@@ -19,9 +19,11 @@ func exeName(base string) string {
 }
 
 // CopySelf copies this program into <root>/bin (spec §4.4 "Stable path first"), and on Windows
-// also ikemen-host-bg.exe when it lies next to it, and returns the copy autostart must run:
-// <root>/bin/ikemen-host, or on Windows <root>\bin\ikemen-host-bg.exe (no console window)
-// when it exists.
+// also ikemen-host-bg.exe and the VC++ runtime DLLs (vcruntime140*.dll, msvcp140*.dll) when
+// they lie next to it, and returns the copy autostart must run: <root>/bin/ikemen-host, or on
+// Windows <root>\bin\ikemen-host-bg.exe (no console window) when it exists. The DLLs go along
+// because programs.CopyVCRuntime takes them from the running program's folder when a
+// PostgreSQL install or update needs them, and after autostart that folder is <root>/bin.
 func CopySelf(root string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -49,6 +51,9 @@ func CopySelf(root string) (string, error) {
 	} else if err := copyExe(exe, main); err != nil {
 		return "", err
 	}
+	if err := copyRuntimeDLLs(filepath.Dir(exe), bin); err != nil {
+		return "", err
+	}
 	if runtime.GOOS == "windows" {
 		bg := filepath.Join(bin, exeName("ikemen-host-bg"))
 		if src := filepath.Join(filepath.Dir(exe), exeName("ikemen-host-bg")); fileExists(src) {
@@ -64,6 +69,34 @@ func CopySelf(root string) (string, error) {
 		return "", errors.New("no ikemen-host program to copy")
 	}
 	return main, nil
+}
+
+// vcRuntimePatterns name the app-local VC++ runtime DLLs the Windows zips ship next to
+// ikemen-host.exe (the files programs.CopyVCRuntime looks for).
+var vcRuntimePatterns = []string{"vcruntime140*.dll", "msvcp140*.dll"}
+
+// copyRuntimeDLLs copies the VC++ runtime DLLs in fromDir into bin. Only the Windows zips carry
+// them, so elsewhere it finds nothing to copy.
+func copyRuntimeDLLs(fromDir, bin string) error {
+	ents, err := os.ReadDir(fromDir)
+	if err != nil {
+		return nil // nothing to copy from; the program itself was already copied
+	}
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		for _, pat := range vcRuntimePatterns {
+			if ok, _ := filepath.Match(pat, name); ok {
+				if err := copyExe(filepath.Join(fromDir, e.Name()), filepath.Join(bin, name)); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // copyExe copies src to dst through a temporary file and a rename. Copying a file onto itself

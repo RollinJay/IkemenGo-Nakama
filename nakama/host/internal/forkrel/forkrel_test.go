@@ -240,3 +240,60 @@ func TestParseSumsAndHelpers(t *testing.T) {
 		t.Fatalf("signature envelope: %v", err)
 	}
 }
+
+// TestBuiltInReleaseKey pins the fork's release key: the public half of the repository secret
+// IKEMEN_RELEASE_SIGNING_KEY.
+func TestBuiltInReleaseKey(t *testing.T) {
+	if len(ReleaseKeys) != 1 {
+		t.Fatalf("%d built-in release keys, want 1", len(ReleaseKeys))
+	}
+	if got := hostproto.FormatPublicKey(ReleaseKeys[0]); got != ReleaseKeyText {
+		t.Fatalf("built-in key %s, want %s", got, ReleaseKeyText)
+	}
+	if fp := hostproto.Fingerprint(ReleaseKeys[0]); fp != "6BUG-RADI-EGC3-2ZBB" {
+		t.Fatalf("built-in key fingerprint %s", fp)
+	}
+}
+
+// TestSignVerifyRoundTrip: what SignSums makes, VerifySums (Fetch's check) accepts, field for
+// field; any change to the sums, repo, tag or key is refused.
+func TestSignVerifyRoundTrip(t *testing.T) {
+	key, other := newKey(t), newKey(t)
+	pub := key.Public().(ed25519.PublicKey)
+	sums := sumsText(map[string]string{"a.zip": "a", "Ikemen_GO-v2.0.0-nakama-modules.tar.gz": "m"})
+	mods := digest("mods")
+	for _, md := range []string{mods, ""} {
+		sig, err := SignSums(key, DefaultRepo, "v2.0.0", testCommit, sums, md)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := VerifySums([]ed25519.PublicKey{other.Public().(ed25519.PublicKey), pub}, DefaultRepo, "v2.0.0", sums, sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, _ := ParseSums(sums)
+		if s.Repo != DefaultRepo || s.Tag != "v2.0.0" || s.Commit != testCommit || s.ModulesDigest != md || len(s.Files) != len(files) {
+			t.Fatalf("round trip gave %+v", s)
+		}
+		// The repository name is case-insensitive on GitHub.
+		if _, err := VerifySums([]ed25519.PublicKey{pub}, strings.ToLower(DefaultRepo), "v2.0.0", sums, sig); err != nil {
+			t.Fatalf("lower-case repo: %v", err)
+		}
+		for name, c := range map[string]struct {
+			keys      []ed25519.PublicKey
+			repo, tag string
+			sums      []byte
+			want      error
+		}{
+			"other key":    {[]ed25519.PublicKey{other.Public().(ed25519.PublicKey)}, DefaultRepo, "v2.0.0", sums, ErrUnsigned},
+			"no key":       {nil, DefaultRepo, "v2.0.0", sums, ErrUnsigned},
+			"other repo":   {[]ed25519.PublicKey{pub}, "someone/else", "v2.0.0", sums, ErrMismatch},
+			"other tag":    {[]ed25519.PublicKey{pub}, DefaultRepo, "v2.0.1", sums, ErrMismatch},
+			"changed sums": {[]ed25519.PublicKey{pub}, DefaultRepo, "v2.0.0", append(append([]byte{}, sums...), sums[:65]...), ErrMismatch},
+		} {
+			if _, err := VerifySums(c.keys, c.repo, c.tag, c.sums, sig); !errors.Is(err, c.want) {
+				t.Errorf("%s: %v, want %v", name, err, c.want)
+			}
+		}
+	}
+}

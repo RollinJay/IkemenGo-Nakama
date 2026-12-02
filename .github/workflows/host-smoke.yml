@@ -7,7 +7,9 @@
 # creator server on the test ports with IKEMEN_HOST_TEST=1 (Caddy's internal
 # CA, no real router, no ACME), checks the healthcheck and the local TLS chain,
 # the relay and the storage guard, and stops it again. Downloads are cached
-# between runs.
+# between runs. Linux runners also run the integration test (TestLive in
+# nakama/host/internal/itest): a creator, a regional host and a list-only
+# creator together.
 #
 # Windows runners also: the same live test in a data folder with a non-ASCII
 # name (its result is recorded, not required), the real Task Scheduler and
@@ -146,6 +148,21 @@ jobs:
           set -euo pipefail
           go test -count=1 -timeout 30m -run '^TestLiveServer$' -v ./nakama/host/internal/supervisor 2>&1 | tee live.log
           grep -q -- '--- PASS: TestLiveServer' live.log
+
+      # The integration test (spec §7.2): the real program as a creator, a
+      # regional host and a list-only creator on this runner, with
+      # *.ikemen.test names, Caddy's local CAs and the test ports only;
+      # invite, reply, approval and the signed list as a game checks it.
+      # Linux only (it needs ss for its production-port guard).
+      - name: Integration test (creator, regional host, list-only)
+        if: ${{ runner.os == 'Linux' }}
+        env:
+          IKEMEN_HOST_TEST: "1"
+          IKEMEN_HOST_LIVE: "1"
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout 40m -run '^TestLive$' -v ./nakama/host/internal/itest 2>&1 | tee itest.log
+          grep -q -- '--- PASS: TestLive' itest.log
 
       # The OS readers on the real system: the firewall check and Smart App
       # Control (spec §4.3, §4.8). They read only and need no admin.
