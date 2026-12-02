@@ -146,7 +146,7 @@ func cmdRun(a *app, args []string) int {
 		fmt.Fprintln(a.out, "Press Ctrl-C to stop the servers.")
 	}
 	if !*noBrowser {
-		if err := a.env.OpenBrowser(auth.LaunchURL()); err != nil && tty {
+		if err := a.openLaunch(st.Root, port, auth.NewLaunchToken()); err != nil && tty {
 			fmt.Fprintf(a.out, "Could not open a browser (%v); use the link above or: ikemen-host open --print\n", err)
 		}
 	}
@@ -173,7 +173,7 @@ func (a *app) openRunning(root string, print bool) int {
 		fmt.Fprintln(a.out, u)
 		return 0
 	}
-	if err := a.env.OpenBrowser(u); err != nil {
+	if err := a.openLaunch(root, port, token); err != nil {
 		if a.stdoutTTY() {
 			fmt.Fprintf(a.out, "Could not open a browser (%v). Open this link (it works once, for a minute): %s\n", err, u)
 			return 0

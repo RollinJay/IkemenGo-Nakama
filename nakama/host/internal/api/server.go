@@ -133,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Auth == nil {
 		panic("api: Handler needs Config.Auth")
 	}
+	s.cfg.Auth.SetWarn(s.Logf)
 	return s.cfg.Auth.Wrap(s.mux(true))
 }
 

@@ -804,6 +804,21 @@ func (s *Server) pendingReview(r *http.Request) (any, error) {
 
 // fsList is GET /api/fs/list?path=: the folders in a folder (never files, never contents), for
 // the folder picker. An empty path starts at the home folder.
+// localDrivePath reports whether the folder picker may read p on goos. On Windows only a
+// drive letter path (C:\...) is local: a UNC path (\\server\share), a device path (\\?\,
+// \\.\) or a \??\ path would make Windows connect to another computer with the user's
+// credentials (an NTLM login to whoever the path names) or open a device.
+func localDrivePath(p, goos string) bool {
+	if goos != "windows" {
+		return true
+	}
+	if len(p) < 3 || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
+		return false
+	}
+	c := p[0] | 0x20
+	return c >= 'a' && c <= 'z'
+}
+
 func (s *Server) fsList(r *http.Request) (any, error) {
 	p := r.URL.Query().Get("path")
 	if p == "" {
@@ -815,6 +830,9 @@ func (s *Server) fsList(r *http.Request) (any, error) {
 	}
 	if !filepath.IsAbs(p) {
 		return nil, badRequest("the path must be absolute")
+	}
+	if !localDrivePath(p, runtime.GOOS) {
+		return nil, badRequest("choose a folder on a drive of this computer (C:\\...), not a network or device path")
 	}
 	p = filepath.Clean(p)
 	ents, err := os.ReadDir(p)
