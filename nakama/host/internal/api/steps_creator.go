@@ -729,6 +729,10 @@ func (s *Server) stepProfile(ctx context.Context, ws *WizardState, _ Secrets) (S
 	if id == "" {
 		var err error
 		if id, err = s.creatorServer(); err != nil {
+			if ws.check { // a check shows a failed line, not an error, before the server exists
+				r.add("server", "Your server", levelFail, "set up the server first")
+				return r.finish(), nil
+			}
 			return r, err
 		}
 	}

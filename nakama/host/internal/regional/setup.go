@@ -272,6 +272,20 @@ func SetPublishConsent(st *store.Store, serverID string, consent bool) error {
 	return saveJoin(st, serverID, j)
 }
 
+// SetServerName changes the name players see for a regional server (a repeated join setup
+// with a new name). An empty name keeps the current one.
+func SetServerName(st *store.Store, serverID, name string) error {
+	if name == "" {
+		return nil
+	}
+	j, err := loadJoin(st, serverID)
+	if err != nil {
+		return err
+	}
+	j.ServerName = name
+	return saveJoin(st, serverID, j)
+}
+
 // Reply makes the reply code (IKH1-REP-…) for a regional server (§1.3 step 8, §3.4),
 // self-signed by this machine's host key. It needs the publish consent.
 func Reply(st *store.Store, serverID string) (string, error) {

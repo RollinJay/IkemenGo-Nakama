@@ -89,6 +89,7 @@ Host names in tests are `creator.ikemen.test` and `volunteer.ikemen.test`. Alway
 | Variable | What it runs |
 |---|---|
 | `IKEMEN_HOST_LIVE=1` (with `IKEMEN_HOST_TEST=1`) | `TestLiveServer` (`internal/supervisor`): installs the real Nakama, PostgreSQL and Caddy, starts a creator server on the test ports, checks the healthcheck, the local TLS chain, the relay, the storage guard, crash restarts, backup and ranked reset, and stops it again. Skips when the test ports are busy. |
+| `IKEMEN_HOST_LIVE=1` (with `IKEMEN_HOST_TEST=1`) | `TestLiveUI` (`internal/api`): builds `ikemen-host`, runs it on UI port 17380, gets a session the way the browser does (the `open --print` link, then the cookie) and sends every request the scripts in `web/js` send: the creator wizard with real programs, the dashboard actions, an invite, a volunteer's join on the same computer, the approval and quit |
 | `IKEMEN_HOST_PROGRAMS_CACHE=<folder>` | keeps the program archives (about 60 MB) between runs, named by their sha256; used by every install, tests included |
 | `IKEMEN_HOST_NET_TEST=1` | `TestRealDownloads` (`internal/programs`): installs this OS's real programs from the manifest and logs their versions, PostgreSQL's `bin/` and, on Windows, the VC++ runtime DLLs PostgreSQL imports. Without it, `forkrel` refuses to contact GitHub from any test binary (tests serve fake releases through their own client or endpoints) |
 | `IKEMEN_HOST_TEST_OS_READERS=1` (with `IKEMEN_HOST_TEST=1`) | lets the firewall and Smart App Control readers read the real system in test mode (`go run ./nakama/host/tools/osreaders -strict` prints what they find) |
@@ -108,6 +109,8 @@ For example, the live test with a shared download cache:
 IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1 IKEMEN_HOST_PROGRAMS_CACHE=$HOME/.cache/ikemen-host-programs \
   go test -count=1 -run TestLiveServer -v ./nakama/host/internal/supervisor
 ```
+
+The live tests share the first test port set, so run them one package at a time (`go test -p 1 ...`); run in parallel, all but one fail with "port in use" or skip.
 
 The server modules' storage guard refuses players' writes to `ikemen_*` collections. Engine live tests in `src/` that seed ratings through a player's writes need a scratch Nakama started with `--runtime.env IKEMEN_STORAGE_GUARD=off`; they skip otherwise.
 

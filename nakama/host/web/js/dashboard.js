@@ -22,7 +22,7 @@ export function sv(s) {
     ports: pick(s, 'ports', 'Ports') || {}, game: pick(s, 'game') || '', pending: !!pick(s, 'pending_settings', 'PendingSettings'),
     creatorName: (pick(s, 'creator_link', 'Creator') || {}).creator_name || '',
     creatorFP: (pick(s, 'creator_link', 'Creator') || {}).fingerprint || '',
-    mirror: pick(s, 'mirror') || null,
+    mirror: pick(s, 'mirror') || null, autoApply: pick(s, 'auto_apply_settings', 'AutoApplySettings') !== false,
     comps: pick(st, 'components', 'Components') || {}, lastError: pick(st, 'last_error', 'LastError') || '',
     started: pick(st, 'started', 'Started'), certExpiry: pick(st, 'cert_expiry', 'CertExpiry'), certObtained: pick(st, 'cert_obtained', 'CertObtained'),
   };
@@ -155,6 +155,12 @@ async function overviewTab(body, app, v) {
       buttons(h('a', { class: 'btn btn-secondary', href: '#/regional/hosts' }, 'Regional hosts'))));
   }
   if (v.role === 'regional') {
+    const astat = statusArea();
+    const follow = checkbox({ label: 'Apply the creator\'s new settings by myself', checked: v.autoApply,
+      help: 'When off, new settings wait under Updates until you apply them.', onchange: async (on) => {
+        try { await api.post('/api/settings/host', { server: v.id, auto_apply_settings: on }); replace(astat, notice('ok', 'Saved.')); } catch (e) { replace(astat, notice('bad', e.message)); follow.set(!on); }
+      } });
+    parts.push(section('Creator\'s settings', follow.el, astat));
     const rstat = statusArea();
     const codeIn = h('textarea', { id: 'rc-code', class: 'code', rows: 4, spellcheck: 'false', placeholder: 'IKH1-INV-…' });
     const fp = textInput({ label: 'The creator\'s new fingerprint (all 16 characters)', placeholder: 'XXXX-XXXX-XXXX-XXXX' });

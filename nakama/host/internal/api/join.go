@@ -214,6 +214,9 @@ func (s *Server) sameInviteServer(a Answers) (store.ServerConfig, bool, error) {
 	if err := s.st.SaveServer(cfg); err != nil {
 		return cfg, true, err
 	}
+	if err := regional.SetServerName(s.st, cfg.ID, a.ServerName); err != nil {
+		return cfg, true, err
+	}
 	return cfg, true, SyncBundle(s.st, cfg.ID)
 }
 
