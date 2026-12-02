@@ -361,7 +361,7 @@ export function publicStep(ctx) {
   const upd = () => { preview.textContent = 'Players will connect to: ' + (useSub.get() ? sid + '.' : '') + (name.get() || 'name') + '.duckdns.org' + (alt.get() ? ':' + (ext.get() || 8443) : ''); };
   const alt = checkbox({ label: 'My internet provider blocks incoming port 443', checked: !!a.alt_port, onchange: (v) => { altBox.hidden = !v; upd(); } });
   const ext = numberInput({ label: 'Outside port', value: a.alt_port && a.port ? a.port : 8443, min: 1024, max: 65535, whole: true, onchange: upd });
-  const altBox = h('div', { hidden: !a.alt_port }, ext.el, small('The certificate then comes through DuckDNS instead of port 443. That needs Caddy with the DuckDNS add-on, which this app does not download: get the caddy-duckdns file for your system from the IKEMEN release page and run ', code('ikemen-host programs use caddy <that file>'), ' first. Players\' games get the port from your server list, so they need nothing extra.'));
+  const altBox = h('div', { hidden: !a.alt_port }, ext.el, small('The certificate then comes through DuckDNS instead of port 443. That needs Caddy with the DuckDNS add-on, which this app does not download: get the caddy-duckdns file for your system from the IKEMEN release page, unpack it and run ', code('ikemen-host programs use caddy <the caddy program from it>'), ' first. Players\' games get the port from your server list, so they need nothing extra.'));
   name.input.addEventListener('input', upd);
   useSub.input.addEventListener('change', upd);
   upd();

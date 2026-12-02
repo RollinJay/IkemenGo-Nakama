@@ -196,13 +196,17 @@ func TestOnlyVPSPutsCaddyOn443(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set := regexp.MustCompile(`(?m)^.*Caddy\.HTTPSPort = 443.*$`).FindAllString(string(src), -1)
-	if len(set) != 1 {
-		t.Fatalf("Caddy.HTTPSPort = 443 is set %d times; dashboard.js publicKind relies on it meaning a VPS", len(set))
+	// Every place that sets 443 must sit in a VPS branch (the public-name step's
+	// p.Kind == "vps", or chooseCaddyPort's "case vps:").
+	locs := regexp.MustCompile(`(?m)^.*Caddy\.HTTPSPort = 443.*$`).FindAllStringIndex(string(src), -1)
+	if len(locs) == 0 {
+		t.Fatal("Caddy.HTTPSPort = 443 is never set; a VPS needs it")
 	}
-	i := strings.Index(string(src), set[0])
-	if !strings.Contains(string(src)[i-200:i], `p.Kind == "vps"`) {
-		t.Fatal("Caddy.HTTPSPort = 443 is no longer set only for a VPS; update dashboard.js publicKind")
+	for _, l := range locs {
+		before := string(src)[max(0, l[0]-200):l[0]]
+		if !strings.Contains(before, `p.Kind == "vps"`) && !strings.Contains(before, "case vps:") {
+			t.Fatalf("Caddy.HTTPSPort = 443 is set outside a VPS branch (%q); update dashboard.js publicKind", string(src)[l[0]:l[1]])
+		}
 	}
 	if d := store.DefaultHostConfig(); d.Caddy.HTTPSPort == 443 {
 		t.Fatal("the default Caddy port is 443")

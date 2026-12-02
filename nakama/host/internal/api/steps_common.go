@@ -577,7 +577,7 @@ type serverUpdater interface {
 // noDuckDNSCaddyAdvice says what to do when the alternate port is chosen with a Caddy that
 // has no DuckDNS add-on.
 const noDuckDNSCaddyAdvice = "The alternate port needs Caddy with the DuckDNS add-on, and the Caddy on this computer does not have it. " +
-	"Download the caddy-duckdns file for your system from the IKEMEN release page, then run: ikemen-host programs use caddy <that file>. " +
+	"Download the caddy-duckdns file for your system from the IKEMEN release page, unpack it, then run: ikemen-host programs use caddy <the caddy program from it>. " +
 	"Or untick the alternate port and use a rented server (VPS) instead."
 
 // caddyHasDuckDNS reports whether the Caddy at exe has the DuckDNS add-on (tests replace it).

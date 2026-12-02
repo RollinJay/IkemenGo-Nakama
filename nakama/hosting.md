@@ -322,7 +322,7 @@ This one has to be run again after every Caddy update (the dashboard shows the c
 Some internet providers block incoming port 443 at home. Let's Encrypt then cannot reach your computer, and neither can players. With a DuckDNS name, choose **My internet provider blocks incoming port 443** on the Public name page:
 
 - forward the outside port **8443** (or another between 1024 and 65535 that you choose) instead of 443, to the same inside port as before (Caddy's, 8443 unless the Ports page names another);
-- the certificate then comes through DuckDNS (a DNS check). That needs Caddy with the DuckDNS add-on, which IKEMEN Server Host does not download: get the `caddy-duckdns-…` file for your system from the IKEMEN release page and run `ikemen-host programs use caddy <that file>` first. The Public name page refuses the alternate port until the installed Caddy has the add-on;
+- the certificate then comes through DuckDNS (a DNS check). That needs Caddy with the DuckDNS add-on, which IKEMEN Server Host does not download: get the `caddy-duckdns-…` file for your system from the IKEMEN release page, unpack it and run `ikemen-host programs use caddy <the caddy program from it>` first. The Public name page refuses the alternate port until the installed Caddy has the add-on;
 - the game's server profile carries the port, so players need nothing extra; regional hosts' approval checks mark the port as unusual, which is expected.
 
 With your own domain and a provider that blocks 443, use a VPS.
