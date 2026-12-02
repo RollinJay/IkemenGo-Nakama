@@ -4,7 +4,8 @@
 # tests, and IKEMEN Server Host's packages (nakama/) with their tests and
 # cross-builds for every OS and architecture it ships for. Release packages
 # for every platform come from releases.yml; host-smoke.yml runs IKEMEN Server
-# Host on real Windows, macOS and Linux runners.
+# Host on real Windows, macOS and Linux runners. The workflows job lints the
+# workflows and checks the supply-chain rules (pinned actions and sources).
 on:
   push:
     branches: [ main, develop ]
@@ -68,6 +69,33 @@ jobs:
 
   # IKEMEN Server Host and the packages it shares with the engine (nakama/):
   # pure Go, so every OS and architecture is cross-built here without cgo.
+  # Workflows and build scripts: actionlint, the supply-chain rules
+  # (.github/scripts/check_workflows.py) and build/pins.sh's tests.
+  workflows:
+    name: workflows and pinned sources
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      # Without its shellcheck and pyflakes passes: the runner's shellcheck
+      # would flag long-standing style points in the existing run: scripts.
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
+
+      - name: Supply-chain rules
+        run: python3 .github/scripts/check_workflows.py
+
+      - name: build/pins.sh tests
+        run: bash build/pins_test.sh
+
   host:
     name: IKEMEN Server Host packages and cross-builds
     runs-on: ubuntu-24.04

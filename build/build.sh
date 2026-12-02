@@ -45,6 +45,11 @@ ensure_go_flags_android() {
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$REPO_ROOT"
 
+# Pinned upstream revisions (FFMPEG_REV, LIBVPX_REV, SDL2_REV, LIBXMP_REV,
+# SCREENPACK_REF/SCREENPACK_REV, GAMECONTROLLERDB_REV) and git_fetch_rev.
+# shellcheck source=build/pins.sh
+. "$REPO_ROOT/build/pins.sh"
+
 # Fail fast on unsafe repo paths (MSYS2/Cygwin): only allow [A-Za-z0-9._/-]
 require_safe_path() {
   case "$OSTYPE" in
@@ -82,7 +87,11 @@ MSYS_ENV_STAMP="$BUILDDIR/.msys-env"
 
 # Screenpack assets
 SCREENPACK_REPO="${SCREENPACK_REPO:-https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git}"
-SCREENPACK_REF="${SCREENPACK_REF:-master}"
+# SCREENPACK_REF is the older name of SCREENPACK_REV and still wins when set.
+if [[ -n "${SCREENPACK_REF:-}" ]]; then
+	SCREENPACK_REV="$SCREENPACK_REF"
+	SCREENPACK_COMMIT="${SCREENPACK_REF_COMMIT:-}"
+fi
 SCREENPACK_DIR="$REPO_ROOT/$BUILDDIR/screenpack"
 
 # Android APK packaging (ikemen-droid)
@@ -130,17 +139,16 @@ IOS_APP_BUILDDIR="ios-app"            # under $BUILDDIR: wrapper copy, framework
 IOS_SIM_APP_OUT="${IOS_SIM_APP_OUT:-$REPO_ROOT/bin/ios-simulator}"
 
 # FFmpeg config
-FFMPEG_REV="${FFMPEG_REV:-release/7.1}"
+# FFMPEG_REV, LIBVPX_REV: build/pins.sh
 # Always default to build/ffmpeg under the repo root (absolute path).
 FFMPEG_PREFIX="${FFMPEG_PREFIX:-$REPO_ROOT/$BUILDDIR/ffmpeg}"
 BUILD_FFMPEG="${BUILD_FFMPEG:-auto}"   # auto|yes|no
-LIBVPX_REV="${LIBVPX_REV:-v1.15.2}"
 LIBVPX_PREFIX="${LIBVPX_PREFIX:-$FFMPEG_PREFIX}"
 FFMPEG_REBUILT=0
 
 # SDL2 config. Defaults to "no": only release builds need it, to avoid pinning the
 # archive to the runner's glibc. Local builds should use system SDL2.
-SDL2_REV="${SDL2_REV:-release-2.32.10}"
+# SDL2_REV: build/pins.sh
 SDL2_PREFIX="${SDL2_PREFIX:-$REPO_ROOT/$BUILDDIR/sdl2}"
 BUILD_SDL2="${BUILD_SDL2:-no}"   # yes|no
 
@@ -284,8 +292,7 @@ function build_sdl2() {
 
 	echo "==> Building SDL2 $SDL2_REV to $SDL2_PREFIX"
 	if [[ ! -d "$SDL2_SRCDIR/.git" ]]; then
-		rm -rf "$SDL2_SRCDIR"
-		git clone --depth=1 -b "$SDL2_REV" https://github.com/libsdl-org/SDL.git "$SDL2_SRCDIR"
+		git_fetch_rev https://github.com/libsdl-org/SDL.git "$SDL2_REV" "$SDL2_SRCDIR" "$SDL2_COMMIT"
 	fi
 
 	local build_dir="$SDL2_SRCDIR/build-$GOOS-${GOARCH:-amd64}"
@@ -672,8 +679,7 @@ function build_libvpx() {
 
 	echo "==> Building decoder-only libvpx $LIBVPX_REV to $prefix"
 	if [[ ! -d "$LIBVPX_SRCDIR/.git" ]]; then
-		rm -rf "$LIBVPX_SRCDIR"
-		git clone --depth=1 -b "$LIBVPX_REV" https://github.com/webmproject/libvpx.git "$LIBVPX_SRCDIR"
+		git_fetch_rev https://github.com/webmproject/libvpx.git "$LIBVPX_REV" "$LIBVPX_SRCDIR" "$LIBVPX_COMMIT"
 	fi
 
 	local arch="${GOARCH:-amd64}"
@@ -783,9 +789,8 @@ function build_ffmpeg() {
 	echo "==> Building minimal FFmpeg to $FFMPEG_PREFIX (sources in $FFMPEG_SRCDIR)"
 	mkdir -p "$BUILDDIR"
 	rm -rf "$FFMPEG_SRCDIR"
-	git clone --depth=1 -b "$FFMPEG_REV" https://github.com/FFmpeg/FFmpeg.git "$FFMPEG_SRCDIR"
+	git_fetch_rev https://github.com/FFmpeg/FFmpeg.git "$FFMPEG_REV" "$FFMPEG_SRCDIR" "$FFMPEG_COMMIT"
 	pushd "$FFMPEG_SRCDIR" >/dev/null
-	git checkout "$FFMPEG_REV"
 
 	echo "==> Starting configure..."
 	if [[ "$GOOS" == "android" ]]; then
@@ -930,7 +935,7 @@ function build_libxmp_android() {
 		return 0
 	fi
 	echo "==> Building LibXMP for Android..."
-	[[ -d "$src" ]] || git clone https://github.com/libxmp/libxmp.git "$src"
+	git_fetch_rev https://github.com/libxmp/libxmp.git "$LIBXMP_REV" "$src" "$LIBXMP_COMMIT"
 	
 	mkdir -p "$src/build-android"
 	pushd "$src/build-android" >/dev/null
@@ -964,12 +969,7 @@ function build_sdl2_android() {
 	fi
 	echo "==> Building SDL2 for Android..."
 	local src="$BUILDDIR/sdl2-src"
-	[[ -d "$src" ]] || git clone https://github.com/libsdl-org/SDL.git "$src"
-
-	pushd "$src" >/dev/null
-	git fetch --tags
-	git checkout tags/release-2.32.10
-	popd >/dev/null
+	git_fetch_rev https://github.com/libsdl-org/SDL.git "$SDL2_REV" "$src" "$SDL2_COMMIT"
 	
 	mkdir -p "$src/build-android"
 	pushd "$src/build-android" >/dev/null
@@ -1082,14 +1082,11 @@ ensure_screenpack() {
 	mkdir -p "$(dirname "$SCREENPACK_DIR")"
 	if [[ ! -d "$SCREENPACK_DIR/.git" ]]; then
 		rm -rf "$SCREENPACK_DIR"
-		echo "==> Cloning Elecbyte screenpack: $SCREENPACK_REPO ($SCREENPACK_REF) -> $SCREENPACK_DIR"
-		git clone --depth=1 -b "$SCREENPACK_REF" "$SCREENPACK_REPO" "$SCREENPACK_DIR"
+		echo "==> Cloning Elecbyte screenpack: $SCREENPACK_REPO ($SCREENPACK_REV) -> $SCREENPACK_DIR"
 	else
-		echo "==> Updating Elecbyte screenpack in $SCREENPACK_DIR ($SCREENPACK_REF)"
-		( cd "$SCREENPACK_DIR" \
-			&& git fetch --depth=1 origin "$SCREENPACK_REF" \
-			&& git checkout -f FETCH_HEAD )
+		echo "==> Updating Elecbyte screenpack in $SCREENPACK_DIR ($SCREENPACK_REV)"
 	fi
+	git_fetch_rev "$SCREENPACK_REPO" "$SCREENPACK_REV" "$SCREENPACK_DIR" "$SCREENPACK_COMMIT"
 	# Avoid "dubious ownership" on volume mounts
 	git config --system --add safe.directory "$SCREENPACK_DIR" >/dev/null 2>&1 || true
 }
@@ -1106,7 +1103,7 @@ ensure_mobile_runtime_assets() {
 	if [[ ! -f "$db" ]]; then
 		echo "==> Downloading SDL GameController DB..."
 		download_file \
-			"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/refs/heads/master/gamecontrollerdb.txt" \
+			"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/$GAMECONTROLLERDB_REV/gamecontrollerdb.txt" \
 			"$db"
 	fi
 
@@ -1658,9 +1655,8 @@ function build_libxmp_ios() {
     fi
 
     if [[ ! -d "$src/.git" ]]; then
-        rm -rf "$src"
-        echo "==> Cloning LibXMP..."
-        git clone https://github.com/libxmp/libxmp.git "$src"
+        echo "==> Cloning LibXMP $LIBXMP_REV..."
+        git_fetch_rev https://github.com/libxmp/libxmp.git "$LIBXMP_REV" "$src" "$LIBXMP_COMMIT"
     else
         echo "==> LibXMP sources already exist in $src"
     fi
@@ -1766,8 +1762,7 @@ function ensure_ios_sdl2_framework() {
 	fi
 
 	if [[ ! -d "$SDL2_SRCDIR/.git" ]]; then
-		rm -rf "$SDL2_SRCDIR"
-		git clone --depth=1 -b "$SDL2_REV" https://github.com/libsdl-org/SDL.git "$SDL2_SRCDIR"
+		git_fetch_rev https://github.com/libsdl-org/SDL.git "$SDL2_REV" "$SDL2_SRCDIR" "$SDL2_COMMIT"
 	fi
 
 	local archive="$REPO_ROOT/$BUILDDIR/$IOS_APP_BUILDDIR/SDL2-$IOS_SDK.xcarchive"
