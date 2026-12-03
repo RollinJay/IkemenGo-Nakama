@@ -72,6 +72,12 @@ type Answers struct {
 	ServerName          string `json:"server_name,omitempty"`
 	AcceptCustomModules bool   `json:"accept_custom_modules,omitempty"`
 	PublishConsent      bool   `json:"publish_consent,omitempty"`
+	// Host code join (host codes spec §1): JoinMode "host_code" uses GameFolder (the game
+	// folder or its servers.json) and HostCode instead of Invite and FingerprintPrefix; the
+	// invite step then keeps the invite it fetched in Invite.
+	JoinMode   string `json:"join_mode,omitempty"`
+	GameFolder string `json:"game_folder,omitempty"`
+	HostCode   string `json:"host_code,omitempty"`
 }
 
 // EngineAnswers start a new game folder from the fork's release zips, or update one.

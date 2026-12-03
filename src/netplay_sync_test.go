@@ -157,3 +157,66 @@ func TestSessionOverrideBounds(t *testing.T) {
 		t.Fatalf("the failed session changed the game: active %v, Life %v", s.netplayOverride.Active, s.cfg.Options.Life)
 	}
 }
+
+// A netplay host or a replay file cannot switch on this game's debug
+// switches (disk logs, the desync test): they keep this game's values, both
+// ways, while the host's other settings apply. They stay host settings, so
+// the settings list both games compare is unchanged.
+func TestSessionHostSettingsKeepLocalDebugSwitches(t *testing.T) {
+	warning := sys.sessionWarning
+	t.Cleanup(func() { sys.sessionWarning = warning })
+	debug := func(cfg *Config, on bool, frames int) {
+		r := &cfg.Netplay.Rollback
+		r.StateLogsEnabled, r.GgpoLogsEnabled, r.DesyncTest, r.DesyncTestAI = on, on, on, on
+		r.DesyncTestFrames = frames
+	}
+	guest := syncTestConfig("print('ok')", 100)
+	debug(&guest, false, 0)
+	host := syncTestConfig("print('ok')", 50)
+	debug(&host, true, 8)
+	local, incoming := syncTestSettings(t, guest), syncTestSettings(t, host)
+	for path := range localOnlySyncPaths {
+		found := false
+		for _, st := range incoming {
+			found = found || strings.EqualFold(st.Path, path)
+		}
+		if !found {
+			t.Fatalf("%s is not a host setting (sent in %v)", path, incoming)
+		}
+	}
+	if err := validateHostSignature(local, incoming); err != nil {
+		t.Fatalf("the settings lists differ: %v", err)
+	}
+	out, err := sessionHostSettings(local, incoming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range out {
+		if isLocalOnlySyncPath(st.Path) {
+			t.Errorf("the host's %s=%s is applied", st.Path, st.Value)
+		}
+	}
+
+	s := &System{}
+	for _, c := range []struct {
+		name         string
+		own, session Config
+		on           bool
+	}{{"guest off, host on", guest, host, false}, {"guest on, host off", host, guest, true}} {
+		s.cfg = c.own
+		if err := s.beginSessionOverride("netplay", nil, syncTestSettings(t, c.session), ""); err != nil {
+			t.Fatal(err)
+		}
+		r := s.cfg.Netplay.Rollback
+		if r.StateLogsEnabled != c.on || r.GgpoLogsEnabled != c.on || r.DesyncTest != c.on || r.DesyncTestAI != c.on ||
+			(r.DesyncTestFrames > 0) != c.on {
+			t.Errorf("%s: the session's debug switches are %+v", c.name, r)
+		}
+		if s.cfg.Options.Life != c.session.Options.Life {
+			t.Errorf("%s: Life %v, want the host's %v", c.name, s.cfg.Options.Life, c.session.Options.Life)
+		}
+		if err := s.endSyncSessionOverride(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

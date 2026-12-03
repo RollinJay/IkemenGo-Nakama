@@ -22,7 +22,7 @@ export function sv(s) {
     ports: pick(s, 'ports', 'Ports') || {}, game: pick(s, 'game') || '', pending: !!pick(s, 'pending_settings', 'PendingSettings'),
     creatorName: (pick(s, 'creator_link', 'Creator') || {}).creator_name || '',
     creatorFP: (pick(s, 'creator_link', 'Creator') || {}).fingerprint || '',
-    mirror: pick(s, 'mirror') || null, autoApply: pick(s, 'auto_apply_settings', 'AutoApplySettings') !== false,
+    mirror: pick(s, 'mirror') || null, request: pick(s, 'request') || null, autoApply: pick(s, 'auto_apply_settings', 'AutoApplySettings') !== false,
     comps: pick(st, 'components', 'Components') || {}, lastError: pick(st, 'last_error', 'LastError') || '',
     started: pick(st, 'started', 'Started'), certExpiry: pick(st, 'cert_expiry', 'CertExpiry'), certObtained: pick(st, 'cert_obtained', 'CertObtained'),
   };
@@ -43,6 +43,14 @@ export async function dashboardPage(root, app) {
       h('a', { href: '#/keys' }, 'Renew it on the Keys page'), '.'));
   }
   if (keys.fingerprint && keys.recovery === false) top.append(notice('warn', 'You have no recovery key. If your root key is lost or stolen, you will need to ship a new game zip.'));
+  const waiting = Number((st.creator || {}).host_requests_pending || 0);
+  if (waiting > 0) {
+    top.append(notice('info', badge(String(waiting), 'warn'), ' ', waiting === 1 ? 'A host asked to run a server for your game. ' : waiting + ' hosts asked to run a server for your game. ',
+      h('a', { href: '#/regional/requests' }, 'Check the requests'), '.'));
+  }
+  // A host's request (sent with a host code) arriving or decided updates the count above.
+  const off = onEvent((ev) => { if (ev.type === 'requests') app.refreshSoon(); });
+  app.onLeave(off);
   const m = st.machine_status || {};
   if (servers.some(running)) {
     top.append(m.kept_awake === false || m.wake_lock_error
@@ -95,10 +103,40 @@ function regionalState(v) {
   return fetchErr ? h('div', null, st, fetchErr) : st;
 }
 
+// A request sent with a host code has a status from the creator's app (request_status in the
+// mirror state: pending, approved, declined or expired; request_reason when declined).
 function regionalListState(v, m) {
   if (m.listed) return notice('ok', 'Approved: listed since ' + fmtDate(m.listed_since) + '.' + (m.creator_seen_at ? ' Creator\'s list last fetched ' + ago(m.creator_seen_at) + '.' : ''));
   if (m.paused) return notice('warn', 'The creator paused your server in the list. Players are not sent to it for now.');
+  if (v.request) return requestState(v, v.request);
   return notice('info', 'Waiting for approval. Send your reply code to ' + (v.creatorName || 'the creator') + '. ', h('a', { href: '#/server/' + encodeURIComponent(v.id) + '/reply' }, 'Show the reply code'));
+}
+
+// requestState is where a host code server's request to the creator stands.
+function requestState(v, rq) {
+  const creator = v.creatorName || 'the creator';
+  const status = statusArea();
+  const sendAgain = (label) => button(label, async () => {
+    await api.post('/api/join/send', { server: v.id, consent: true });
+    replace(status, notice('ok', 'Sent. ' + creator + ' will look at it.'));
+  }, { status, kind: 'secondary', busyLabel: 'Sending…' });
+  const replyLink = h('a', { href: '#/server/' + encodeURIComponent(v.id) + '/reply' }, 'Show a reply code instead');
+  const lastErr = rq.last_error ? small('Last check: ' + rq.last_error) : null;
+  let n;
+  if (rq.status === 'declined') {
+    const reason = rq.reason || 'no reason given';
+    n = notice('bad', 'Declined by the creator: ' + reason + (/[.!?]$/.test(reason) ? '' : '.'));
+  } else if (rq.status === 'approved') {
+    n = notice('ok', 'Approved. Your server appears in the game\'s list within about 15 minutes.');
+  } else if (rq.status === 'expired') {
+    n = notice('warn', 'Your request expired before ' + creator + ' looked at it. You can send it again.');
+  } else if (!rq.sent) {
+    n = notice('info', 'Your request to ' + creator + ' was not sent yet. ', replyLink);
+  } else {
+    return h('div', null, notice('info', 'Waiting for approval. Your request was sent to ' + creator + (rq.sent_at ? ' on ' + fmtDate(rq.sent_at) : '') + '.'), lastErr);
+  }
+  const again = rq.status === 'approved' ? null : buttons(sendAgain(rq.sent ? 'Send my request again' : 'Send my request'));
+  return h('div', null, n, lastErr, again, status);
 }
 
 // The server page.

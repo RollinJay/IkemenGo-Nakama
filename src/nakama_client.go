@@ -1882,6 +1882,13 @@ func (n *NakamaClient) handleJSON(data []byte) {
 				n.deliverSignal(signal)
 			}
 		case nakamaRematchDecisionOp:
+			// Only the match handler decides (it broadcasts without a
+			// sender): a decision another member sent, which the server
+			// relays with that member as its sender, is forged and dropped.
+			if !serverSentMatchData(&p) {
+				log.Printf("Nakama: dropped a rematch decision sent by a match member")
+				return
+			}
 			var decision map[string]any
 			if err := json.Unmarshal(p.BinaryData, &decision); err != nil {
 				n.emit(NakamaEvent{Type: "error", Error: fmt.Errorf("decode rematch decision: %w", err), Raw: raw})
@@ -2270,4 +2277,11 @@ func readWebSocketFrame(r *bufio.Reader) ([]byte, byte, error) {
 		}
 	}
 	return payload, opcode, nil
+}
+
+// serverSentMatchData reports whether match data came from the match handler
+// itself: the server names no sender for its own broadcasts, and names the
+// member for data a member sent.
+func serverSentMatchData(p *NakamaMatchData) bool {
+	return p.Presence.UserID == "" && p.Presence.SessionID == ""
 }

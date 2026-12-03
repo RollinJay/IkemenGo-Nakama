@@ -60,7 +60,8 @@ function homePage(root) {
     h('nav', { class: 'home-choices', 'aria-label': 'What do you want to do?' },
       choice('#/creator/1', 'Make a server for my game', 'You made a game and want online play for it. This computer runs the server.', 'server'),
       choice('#/external/1', 'I already run a server for my game (list only)', 'Your server runs already. This app adds keys, invites and a signed server list for regional hosts.', 'globe'),
-      choice('#/join/1', 'I have an invite code (regional host)', 'A game\'s creator invited you to run a server for your region.', 'ticket')),
+      choice('#/host/1', 'Host for a game (I have a host code)', 'A game\'s creator gave you a host code. You need the game\'s folder and the code.', 'people'),
+      choice('#/join/1', 'I have an invite code', 'A game\'s creator sent you an invite code and told you their fingerprint.', 'ticket')),
     phonesNote(),
     small('Everything happens on this computer. This page is only reachable from this computer.')));
 }
@@ -101,7 +102,7 @@ onConnection((ok) => {
 
 // One event stream for the whole page: status changes refresh the state shown.
 onEvent((ev) => {
-  if (ev.type === 'status' || ev.type === 'job') app.refreshSoon();
+  if (ev.type === 'status' || ev.type === 'job' || ev.type === 'requests') app.refreshSoon();
 });
 
 // The skip link must not change the address (pages live after "#").

@@ -293,13 +293,24 @@ func TestUDPProtocolQueEventPanic(t *testing.T) {
 	endpoint := protocol.NewUdpProtocol(&connection, 0, peerAdress, peerPort, &connectStatus)
 	event := protocol.UdpProtocolEvent{}
 	capcity := 64
+	// A full queue drops the event (it used to panic and stop the game).
 	defer func() {
-		if r := recover(); r == nil {
-			t.Errorf("The code did not panic when QueEvent attempted to add an event higher than the capacity.")
+		if r := recover(); r != nil {
+			t.Errorf("QueueEvent panicked on a full queue: %v", r)
 		}
 	}()
 	for i := 0; i < capcity+1; i++ {
 		endpoint.QueueEvent(&event)
+	}
+	got := 0
+	for {
+		if _, err := endpoint.GetEvent(); err != nil {
+			break
+		}
+		got++
+	}
+	if got != capcity-1 {
+		t.Errorf("expected %d queued events, got %d", capcity-1, got)
 	}
 }
 
@@ -581,12 +592,15 @@ func TestUDPProtocolOnInputAfterSynchronizeCharacterization(t *testing.T) {
 	inputPacket := msg.(*messages.InputPacket)
 	inputPacket.PeerConnectStatus = make([]messages.UdpConnectStatus, 4)
 	inputPacket.Bits = []byte{1, 2, 3, 4}
+	// A packet without its input size is refused (it used to panic).
 	defer func() {
-		if r := recover(); r == nil {
-			t.Errorf("The code did not panic when OnInput recieved a packet without its imput size set")
+		if r := recover(); r != nil {
+			t.Errorf("OnInput panicked on a packet without its input size: %v", r)
 		}
 	}()
-	endpoint.OnInput(inputPacket, inputPacket.PacketSize())
+	if ok, err := endpoint.OnInput(inputPacket, inputPacket.PacketSize()); ok || err == nil {
+		t.Errorf("OnInput accepted a packet without its input size")
+	}
 }
 
 func TestUDPProtocolOnInputAfterSynchronize(t *testing.T) {
@@ -871,9 +885,10 @@ func TestUDPProtocolHeartBeatCharacterization(t *testing.T) {
 		endpoint2.OnLoopPoll(advance)
 	}
 
+	// A connection status shorter than 4 is refused (it used to panic).
 	defer func() {
-		if r := recover(); r == nil {
-			t.Errorf("The code did not panic when OnInput recieved a connection status with length < 4")
+		if r := recover(); r != nil {
+			t.Errorf("OnInput panicked on a connection status with length < 4: %v", r)
 		}
 	}()
 
@@ -937,4 +952,64 @@ func TestUDPProtocolHeartBeat(t *testing.T) {
 		t.Errorf("Endpoint 2 should've sent a heartbeat input prior to the keep alive message")
 	}
 
+}
+
+func newInputTestEndpoint() (protocol.UdpProtocol, []messages.UdpConnectStatus) {
+	connectStatus := []messages.UdpConnectStatus{
+		{Disconnected: false, LastFrame: -1},
+		{Disconnected: false, LastFrame: -1},
+	}
+	connection := mocks.NewFakeConnection()
+	endpoint := protocol.NewUdpProtocol(&connection, 0, "127.2.1.1", 7001, &connectStatus)
+	return endpoint, connectStatus
+}
+
+func inputPacket(statuses int, start uint32, inputSize uint8, bits int) *messages.InputPacket {
+	p := messages.NewUDPMessage(messages.InputMsg).(*messages.InputPacket)
+	p.PeerConnectStatus = make([]messages.UdpConnectStatus, statuses)
+	p.StartFrame = start
+	p.InputSize = inputSize
+	p.Bits = make([]byte, bits)
+	return p
+}
+
+// Malformed input packets from the peer are refused, not a panic or a hang.
+func TestUDPProtocolOnInputRefusesMalformed(t *testing.T) {
+	cases := map[string]*messages.InputPacket{
+		"fewer connect statuses": inputPacket(1, 0, 4, 4),
+		"input size 0":           inputPacket(messages.UDPMsgMaxPlayers, 0, 0, 4),
+		"partial input":          inputPacket(messages.UDPMsgMaxPlayers, 0, 3, 4),
+		"more inputs than fit":   inputPacket(messages.UDPMsgMaxPlayers, 0, 1, 200),
+		// The input queue would pad 1000 frames and panic.
+		"first frame too far": inputPacket(messages.UDPMsgMaxPlayers, 1000, 4, 4),
+	}
+	for name, p := range cases {
+		endpoint, _ := newInputTestEndpoint()
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panic %v", name, r)
+				}
+			}()
+			ok, err := endpoint.OnInput(p, len(p.ToBytes()))
+			if ok || err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}()
+	}
+}
+
+func TestUDPProtocolOnInputAcceptsHonest(t *testing.T) {
+	endpoint, _ := newInputTestEndpoint()
+	// The first inputs start at the peer's frame delay.
+	p := inputPacket(messages.UDPMsgMaxPlayers, 10, 4, 8)
+	ok, err := endpoint.OnInput(p, len(p.ToBytes()))
+	if !ok || err != nil {
+		t.Fatalf("honest packet refused: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := endpoint.GetEvent(); err != nil {
+			t.Fatalf("event %d missing: %v", i, err)
+		}
+	}
 }

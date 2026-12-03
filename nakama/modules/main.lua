@@ -20,11 +20,15 @@ local nk = require("nakama")
 -- keep) is used by the matchmaker and the lobby module.
 --
 -- ikemen_storage_guard comes first: it refuses players' own storage writes and
--- deletes in the "ikemen_" collections, which hold the server's records. It
--- registers the only before-hooks of WriteStorageObjects and
--- DeleteStorageObjects (Nakama keeps one hook per request, the last one
--- registered), and the modules' own nk.storage_write calls never pass through
--- request hooks, so the order does not change what the other modules can do.
+-- deletes (in the "ikemen_" collections, which hold the server's records, and
+-- by default in every other one), the group and friend requests, and limits
+-- chat. It registers the only before-hooks of WriteStorageObjects,
+-- DeleteStorageObjects, ChannelJoin, ChannelMessageSend and the social
+-- requests (Nakama keeps one hook per request, the last one registered), and
+-- the modules' own nk.storage_write calls never pass through request hooks,
+-- so the order does not change what the other modules can do. ikemen_limits
+-- (rate limits and message budgets) registers nothing; the guard, the lobby,
+-- session, relay and rating modules use it.
 require("ikemen_storage_guard")
 require("ikemen_matchmaker")
 require("ikemen_rating")

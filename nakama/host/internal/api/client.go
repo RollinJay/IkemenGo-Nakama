@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +80,7 @@ type Client struct {
 	origin string
 	hc     *http.Client
 	cookie *http.Cookie
+	secret string // the session's secret, sent as SessionHeader
 }
 
 // NewLocalClient calls h (Server.LocalHandler) directly, in this process.
@@ -101,13 +103,18 @@ func Dial(ctx context.Context, root string) (*Client, error) {
 		return nil, err
 	}
 	resp.Body.Close()
+	if loc, err := url.Parse(resp.Header.Get("Location")); err == nil {
+		if v, ok := strings.CutPrefix(loc.Fragment, "s="); ok && len(v) == 64 {
+			c.secret = v
+		}
+	}
 	name := "ikh_" + strconv.Itoa(port)
 	for _, ck := range resp.Cookies() {
 		if ck.Name == name {
 			c.cookie = &http.Cookie{Name: ck.Name, Value: ck.Value}
 		}
 	}
-	if c.cookie == nil {
+	if c.cookie == nil || c.secret == "" {
 		return nil, ErrHandoff
 	}
 	return c, nil
@@ -144,6 +151,7 @@ func (c *Client) Raw(ctx context.Context, method, path, contentType string, body
 		return rec.response(), nil
 	}
 	req.AddCookie(c.cookie)
+	req.Header.Set(SessionHeader, c.secret)
 	req.Header.Set("Origin", c.origin)
 	req.Header.Set(HeaderName, "1")
 	return c.hc.Do(req)

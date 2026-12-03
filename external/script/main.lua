@@ -1446,7 +1446,10 @@ local function addOrderChar(mode, order, ref)
 	table.insert(main.t_orderChars[mode][order], ref)
 end
 
-function main.f_addChar(line, playable, loading, slot)
+-- runtime = true: a character added while the game runs (a replay's or a
+-- launchFight name, start.f_getCharRef), whose line is not from select.def:
+-- it never gets an 'unlock' condition, which is Lua code.
+function main.f_addChar(line, playable, loading, slot, runtime)
 	table.insert(main.t_selChars, {})
 	local row = #main.t_selChars
 	local slot = slot or false
@@ -1457,6 +1460,9 @@ function main.f_addChar(line, playable, loading, slot)
 		unlock = (m1 or ''):match('^%s*(.-)%s*$')
 		return ''
 	end)
+	if runtime == true then
+		unlock = ''
+	end
 	--parse rest of the line
 	for i, c in ipairs(main.f_strsplit(',', line)) do --split using "," delimiter
 		c = c:match('^%s*(.-)%s*$')

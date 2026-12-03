@@ -709,7 +709,11 @@ func TestServerListMirrors(t *testing.T) {
 		wantSeq     int64
 		wantMirrors int32
 	}{
-		{"primary fails: mirror used", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 500) }), nil, seq + 2, 1},
+		// Mirrors are run by the listed servers' operators: they are
+		// contacted only with the player's yes, even when the primary fails.
+		{"primary fails, allowed: mirror used", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 500) }), ptrTo(true), seq + 2, 1},
+		{"primary fails, not answered: no mirror", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 500) }), nil, seq, 0},
+		{"primary fails, declined: no mirror", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 500) }), ptrTo(false), seq, 0},
 		{"primary works, not allowed: no mirror", serveEnvelope(slList(t, slListOpts{seq: seq + 1, mirrors: []string{mirror}})), nil, seq + 1, 0},
 		{"primary has the same list, not allowed: no mirror", serveEnvelope(snap), nil, seq, 0},
 		{"primary works, allowed: highest seq", serveEnvelope(slList(t, slListOpts{seq: seq + 1, mirrors: []string{mirror}})), ptrTo(true), seq + 2, 1},

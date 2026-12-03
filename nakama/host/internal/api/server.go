@@ -133,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Auth == nil {
 		panic("api: Handler needs Config.Auth")
 	}
+	s.cfg.Auth.SetWarn(s.Logf)
 	return s.cfg.Auth.Wrap(s.mux(true))
 }
 
@@ -245,6 +246,9 @@ const maxBody = 1 << 20
 
 // decode reads a JSON body into v (an empty body leaves v as it is).
 func decode(r *http.Request, v any) error {
+	if r.Body == nil { // a body-less call through the in-process client
+		return nil
+	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
 		return badRequest("reading the request: %v", err)
@@ -303,6 +307,11 @@ func (s *Server) mux(withUI bool) http.Handler {
 	m.HandleFunc("DELETE /api/invites/{id}", s.h(s.deleteInvite))
 	m.HandleFunc("POST /api/approve/check", s.h(s.approveCheck))
 	m.HandleFunc("POST /api/approve/accept", s.h(s.approveAccept))
+	m.HandleFunc("POST /api/hostcodes", s.h(s.postHostCode))
+	m.HandleFunc("GET /api/hostcodes", s.h(s.getHostCodes))
+	m.HandleFunc("DELETE /api/hostcodes/{id}", s.h(s.deleteHostCode))
+	m.HandleFunc("GET /api/requests", s.h(s.getRequests))
+	m.HandleFunc("POST /api/requests/{id}/{action}", s.h(s.requestAction))
 	m.HandleFunc("GET /api/hosts", s.h(s.getHosts))
 	m.HandleFunc("POST /api/hosts/{id}/{action}", s.h(s.hostAction))
 	m.HandleFunc("POST /api/publish", s.h(s.postPublish))
@@ -311,6 +320,8 @@ func (s *Server) mux(withUI bool) http.Handler {
 	m.HandleFunc("POST /api/join/setup", s.h(s.joinSetup))
 	m.HandleFunc("GET /api/join/reply", s.h(s.joinReply))
 	m.HandleFunc("POST /api/join/consent", s.h(s.joinConsent))
+	m.HandleFunc("POST /api/join/send", s.h(s.joinSend))
+	m.HandleFunc("GET /api/join/request", s.h(s.joinRequest))
 	m.HandleFunc("GET /api/settings/pending", s.h(s.pendingReview))
 	m.HandleFunc("POST /api/join/replace-creator", s.h(s.replaceCreator))
 

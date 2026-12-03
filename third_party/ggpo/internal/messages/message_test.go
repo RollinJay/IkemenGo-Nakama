@@ -174,7 +174,7 @@ func TestEncodeDecodeKeepAlivePacket(t *testing.T) {
 func TestEncodeInput(t *testing.T) {
 	packet := messages.NewUDPMessage(messages.InputMsg)
 	want := packet.(*messages.InputPacket)
-	want.InputSize = 20
+	want.InputSize = 4
 	want.StartFrame = 50
 	want.NumBits = 643
 	want.Checksum = 98790

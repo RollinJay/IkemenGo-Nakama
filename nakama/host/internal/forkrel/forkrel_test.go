@@ -162,39 +162,51 @@ func TestOfficial(t *testing.T) {
 	key, other := newKey(t), newKey(t)
 	ReleaseKeys = []ed25519.PublicKey{key.Public().(ed25519.PublicKey)}
 	ctx := context.Background()
-	embedded, inRelease, inNightly, forged := digest("embedded"), digest("v2 modules"), digest("nightly modules"), digest("forged")
+	embedded, inRelease, inNightly, forged, inRC := digest("embedded"), digest("v2 modules"), digest("nightly modules"), digest("forged"), digest("rc modules")
 	g.publish(t, key, "v2.0.0", inRelease)
 	g.publish(t, key, "nightly", inNightly)
+	g.publish(t, key, "ci-test", inRelease) // the same modules as v2.0.0
+	g.publish(t, key, "v2.1.0-rc.1", inRC)
+	g.publish(t, key, "branch-feature", inRC)
 	g.publish(t, other, "v3.0.0", forged)
 	g.releases = []map[string]any{
 		{"tag_name": "v3.0.0"}, {"tag_name": "nightly", "prerelease": true}, {"tag_name": "v2.0.0"},
-		{"tag_name": "v0.1.0", "draft": true},
+		{"tag_name": "v0.1.0", "draft": true}, {"tag_name": "branch-feature"},
 	}
 	tests := []struct {
 		name    string
 		digest  string
+		min     string
 		hints   []string
 		tag     string
 		ok      bool
+		refused string
 		network bool
 	}{
-		{"embedded", embedded, nil, "", true, false},
-		{"latest releases", inRelease, nil, "v2.0.0", true, true},
-		{"hinted release", inRelease, []string{"v2.0.0"}, "v2.0.0", true, true},
-		{"nightly only when named", inNightly, nil, "", false, true},
-		{"nightly named", inNightly, []string{"nightly"}, "nightly", true, true},
-		{"signed by another key", forged, []string{"v3.0.0"}, "", false, true},
-		{"unknown digest", digest("custom"), []string{"v2.0.0", "../bad"}, "", false, true},
-		{"malformed digest", "sha256:xyz", nil, "", false, false},
+		{"embedded", embedded, "v9.0.0", nil, "", true, "", false},
+		{"latest releases", inRelease, "", nil, "v2.0.0", true, "", true},
+		{"hinted release", inRelease, "", []string{"v2.0.0"}, "v2.0.0", true, "", true},
+		{"release at the minimum", inRelease, "v2.0.0", []string{"v2.0.0"}, "v2.0.0", true, "", true},
+		// creator-vs-host-3 / supply-chain-2: a hint naming a signed nightly, ci-test, branch or
+		// rc build, or a release older than the app's own, does not make it official.
+		{"nightly only when named", inNightly, "", nil, "", false, "", true},
+		{"nightly named", inNightly, "", []string{"nightly"}, "nightly", false, "pre-release", true},
+		{"rc named", inRC, "", []string{"v2.1.0-rc.1"}, "v2.1.0-rc.1", false, "pre-release", true},
+		{"branch build named", inRC, "", []string{"branch-feature"}, "branch-feature", false, "pre-release", true},
+		{"older than the app", inRelease, "v2.1.0", []string{"v2.0.0"}, "v2.0.0", false, "older", true},
+		{"ci-test named, also in a release", inRelease, "", []string{"ci-test"}, "v2.0.0", true, "", true},
+		{"signed by another key", forged, "", []string{"v3.0.0"}, "", false, "", true},
+		{"unknown digest", digest("custom"), "", []string{"v2.0.0", "../bad"}, "", false, "", true},
+		{"malformed digest", "sha256:xyz", "", nil, "", false, "", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			g.mu.Lock()
 			g.requests = nil
 			g.mu.Unlock()
-			tag, ok := Official(ctx, c, tc.digest, embedded, tc.hints...)
-			if tag != tc.tag || ok != tc.ok {
-				t.Fatalf("Official = %q %v, want %q %v", tag, ok, tc.tag, tc.ok)
+			m := Official(ctx, c, tc.digest, embedded, tc.min, tc.hints...)
+			if m.Tag != tc.tag || m.OK != tc.ok || (tc.refused == "") != (m.Refused == "") || !strings.Contains(m.Refused, tc.refused) {
+				t.Fatalf("Official = %+v, want %q %v %q", m, tc.tag, tc.ok, tc.refused)
 			}
 			if !tc.network && len(g.requests) != 0 {
 				t.Fatalf("made requests %v", g.requests)
@@ -203,12 +215,30 @@ func TestOfficial(t *testing.T) {
 	}
 	// The creator's release hint never decides alone: a hint naming a release without the
 	// digest is not enough.
-	if _, ok := Official(ctx, c, digest("custom"), embedded, "v2.0.0"); ok {
+	if m := Official(ctx, c, digest("custom"), embedded, "", "v2.0.0"); m.OK {
 		t.Fatal("hint alone made a bundle official")
 	}
 	ReleaseKeys = nil
-	if _, ok := Official(ctx, c, inRelease, embedded); ok {
+	if m := Official(ctx, c, inRelease, embedded, ""); m.OK {
 		t.Fatal("official without a built-in key")
+	}
+}
+
+func TestReleaseVersions(t *testing.T) {
+	for in, want := range map[string]string{"1.4.0": "v1.4.0", "1.4.0-rc.2": "v1.4.0", "dev": "", "nightly+1a2b3c4d": "",
+		"branch-x+1a2b3c4d": "", "": "", "1.4": ""} {
+		if got := MinRelease(in); got != want {
+			t.Errorf("MinRelease(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for tag, stable := range map[string]bool{"v1.2.3": true, "v10.0.0": true, "v1.2.3-rc.1": false, "nightly": false,
+		"ci-test": false, "branch-v1.2.3": false, "1.2.3": false} {
+		if StableTag(tag) != stable {
+			t.Errorf("StableTag(%q) = %v", tag, !stable)
+		}
+	}
+	if !olderTag("v1.9.9", "v1.10.0") || olderTag("v1.10.0", "v1.9.9") || olderTag("v1.0.0", "v1.0.0") {
+		t.Error("olderTag")
 	}
 }
 

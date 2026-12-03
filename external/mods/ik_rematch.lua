@@ -308,6 +308,12 @@ local function onlineApplyDecision()
 	if action ~= 'rematch' and action ~= 'select' and action ~= 'exit' and action ~= 'forfeit' and action ~= 'new_set' then
 		return
 	end
+	-- The snapshot comes from the server: one this game cannot use (or a
+	-- forged one) means Character Select instead (start.f_validRematchSnapshot).
+	if action == 'rematch' and start.f_validRematchSnapshot ~= nil and not start.f_validRematchSnapshot(d.snapshot) then
+		print('Nakama rematch: invalid snapshot; using Character Select instead')
+		action = 'select'
+	end
 	online.applied = true
 	online.prompt = false
 	if action == 'rematch' then

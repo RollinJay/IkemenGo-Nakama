@@ -430,6 +430,9 @@ func TestSettingsValidate(t *testing.T) {
 			s.Modules.Release = ""
 		},
 		func(s *GameSettings) { s.StunServers = []string{"203.0.113.7:3478", "[2001:db8::1]:3478"} },
+		func(s *GameSettings) {
+			s.RankedEnv = map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "365", "IKEMEN_RANKED_REPLAY_MAX_BYTES": "67108864", "IKEMEN_RANKED_CLAIM_MINUTES": "1440"}
+		},
 	}
 	for i, mod := range ok {
 		s := exampleSettings()
@@ -445,6 +448,15 @@ func TestSettingsValidate(t *testing.T) {
 		"ranked_env 11 digits": func(s *GameSettings) {
 			s.RankedEnv = map[string]string{"IKEMEN_RANKED_REPLAY_MAX_BYTES": "12345678901"}
 		},
+		// creator-vs-host-4: ranked_env follows the creator onto volunteers' servers, bounded.
+		"replays kept forever": func(s *GameSettings) {
+			s.RankedEnv = map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "9999999999"}
+		},
+		"replays of 10 GB": func(s *GameSettings) {
+			s.RankedEnv = map[string]string{"IKEMEN_RANKED_REPLAY_MAX_BYTES": "9999999999"}
+		},
+		"replays 366 days":      func(s *GameSettings) { s.RankedEnv = map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "366"} },
+		"claims after a day":    func(s *GameSettings) { s.RankedEnv = map[string]string{"IKEMEN_RANKED_CLAIM_MINUTES": "1441"} },
 		"ranking an array":      func(s *GameSettings) { s.Ranking = json.RawMessage(`[1]`) },
 		"ranking a string":      func(s *GameSettings) { s.Ranking = json.RawMessage(`"x"`) },
 		"ranked_rules bad JSON": func(s *GameSettings) { s.RankedRules = json.RawMessage(`{"a":}`) },

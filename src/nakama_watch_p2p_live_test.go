@@ -82,9 +82,7 @@ func TestNakamaLive_LobbyWatchP2PSkipsRelay(t *testing.T) {
 	// A new match clears the flag.
 	_ = c.SendLobbyCommand("watch_p2p", map[string]any{"on": true})
 	time.Sleep(300 * time.Millisecond)
-	if err := host.ReportLobbyResultSeq(host.Session().UserID, other.Session().UserID, int64(seq)); err != nil {
-		t.Fatal(err)
-	}
+	reportResult(t, seq, host.Session().UserID, other.Session().UserID, host, other)
 	st := waitLobby(t, c, "next match", func(st map[string]any) bool {
 		_, _, s := currentPair(st)
 		return s > seq && st["phase"] == "playing"

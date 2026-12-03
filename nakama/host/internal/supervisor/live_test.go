@@ -112,7 +112,12 @@ func TestLiveServer(t *testing.T) {
 		t.Skip("set IKEMEN_HOST_TEST=1 and IKEMEN_HOST_LIVE=1 to run real PostgreSQL, Nakama and Caddy")
 	}
 	var ports livePorts
-	for _, p := range liveInstances {
+	instances := liveInstances
+	// IKEMEN_HOST_LIVE_INSTANCE=<n> uses only test instance n (0 or 1), for parallel test runs.
+	if n, err := strconv.Atoi(os.Getenv("IKEMEN_HOST_LIVE_INSTANCE")); err == nil && n >= 0 && n < len(liveInstances) {
+		instances = liveInstances[n : n+1]
+	}
+	for _, p := range instances {
 		if p.free() {
 			ports = p
 			break
@@ -229,6 +234,20 @@ func TestLiveServer(t *testing.T) {
 	}
 	waitRunning("start")
 
+	// PostgreSQL listens on its private Unix socket only (host-machine-4), and Nakama's
+	// database role is no superuser (creator-vs-host-2).
+	if runtime.GOOS != "windows" {
+		if !tcpFree(ports.pg) {
+			t.Errorf("PostgreSQL listens on TCP port %d", ports.pg)
+		}
+		if _, err := os.Stat(st.Path("run", "pg", ".s.PGSQL."+strconv.Itoa(ports.pg))); err != nil {
+			t.Errorf("no PostgreSQL socket in run/pg: %v", err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(st.Path("servers", id), "database.yml")); err != nil || !strings.Contains(string(b), `"nakama:`) || strings.Contains(string(b), "ikemen_admin") {
+		t.Errorf("database.yml does not use the nakama role: %v", err)
+	}
+
 	// Nakama's healthcheck on 127.0.0.1.
 	api := "http://127.0.0.1:" + strconv.Itoa(ports.api)
 	if code, _ := httpDo(t, http.DefaultClient, "GET", api+"/healthcheck", "", nil); code != 200 {
@@ -263,7 +282,7 @@ func TestLiveServer(t *testing.T) {
 	}
 
 	// The storage guard: a player's own writes and deletes in ikemen_ collections are refused;
-	// other collections and the modules' own writes work.
+	// the modules' own writes work.
 	sessionToken := authenticate(t, api, c.ServerKey)
 	bearer := map[string]string{"Authorization": "Bearer " + sessionToken}
 	code, body = httpDo(t, http.DefaultClient, "PUT", api+"/v2/storage",
@@ -278,9 +297,15 @@ func TestLiveServer(t *testing.T) {
 	if code != 403 {
 		t.Errorf("player delete in ikemen_rating: %d %s, want 403", code, body)
 	}
+	// Writes to any other collection are refused too (a player could fill the server's disk);
+	// so are groups, which the game does not use.
 	if code, body = httpDo(t, http.DefaultClient, "PUT", api+"/v2/storage",
-		`{"objects":[{"collection":"notes","key":"a","value":"{\"x\":1}"}]}`, bearer); code != 200 {
-		t.Errorf("player write to their own collection: %d %s", code, body)
+		`{"objects":[{"collection":"notes","key":"a","value":"{\"x\":1}"}]}`, bearer); code != 403 ||
+		!strings.Contains(string(body), "Players cannot store objects") {
+		t.Errorf("player write to a collection of their own: %d %s, want 403", code, body)
+	}
+	if code, body = httpDo(t, http.DefaultClient, "POST", api+"/v2/group", `{"name":"griefers"}`, bearer); code != 403 {
+		t.Errorf("player group create: %d %s, want 403", code, body)
 	}
 	lobby := rpc(t, api, bearer, "ikemen_lobby_create", `{"game":"mygame","build":"MyGameOnline1","settings":{"name":"test"}}`)
 	found := rpc(t, api, bearer, "ikemen_lobby_find", fmt.Sprintf(`{"code":%q}`, lobby["code"]))

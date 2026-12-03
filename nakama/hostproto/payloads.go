@@ -112,16 +112,21 @@ type InviteRegion struct {
 
 // Invite is the payload of a KindInvite envelope (§3.3).
 type Invite struct {
-	V              int             `json:"v"`
-	InviteID       string          `json:"invite_id"`
-	ListID         string          `json:"list_id"`
-	IssuedAt       time.Time       `json:"issued_at"`
-	ExpiresAt      time.Time       `json:"expires_at"`
-	CreatorName    string          `json:"creator_name"`
-	CreatorKeys    []string        `json:"creator_keys"`
-	RecoveryKeys   []string        `json:"recovery_keys"`
-	ListURLs       []string        `json:"list_urls"`
-	Region         InviteRegion    `json:"region"`
+	V            int          `json:"v"`
+	InviteID     string       `json:"invite_id"`
+	ListID       string       `json:"list_id"`
+	IssuedAt     time.Time    `json:"issued_at"`
+	ExpiresAt    time.Time    `json:"expires_at"`
+	CreatorName  string       `json:"creator_name"`
+	CreatorKeys  []string     `json:"creator_keys"`
+	RecoveryKeys []string     `json:"recovery_keys"`
+	ListURLs     []string     `json:"list_urls"`
+	Region       InviteRegion `json:"region"`
+	// Regions, when not empty, are the only regions a server answering this
+	// invite may be in (a host code limited to some regions). Old apps
+	// ignore the field: payloads are decoded without refusing unknown
+	// fields, and only host-code invites carry it.
+	Regions        []InviteRegion  `json:"regions,omitempty"`
 	Settings       json.RawMessage `json:"settings"`
 	SettingsDigest string          `json:"settings_digest"`
 	HostAppMin     string          `json:"host_app_min,omitempty"`
@@ -135,7 +140,7 @@ func (i Invite) Validate(now time.Time) error {
 		return err
 	}
 	if !inviteIDRe.MatchString(i.InviteID) {
-		return fmt.Errorf("invite: invite_id %q is not inv_<id>", i.InviteID)
+		return fmt.Errorf("invite: invite_id %q is not inv_<id> or hc_<id>", i.InviteID)
 	}
 	if !listIDRe.MatchString(i.ListID) {
 		return fmt.Errorf("invite: list_id %q is not lst_<id>", i.ListID)
@@ -158,10 +163,17 @@ func (i Invite) Validate(now time.Time) error {
 	if err := validURLs("invite: list_urls", i.ListURLs, 1, MaxListURLs); err != nil {
 		return err
 	}
-	if !ValidRegionID(i.Region.ID) {
-		return fmt.Errorf("invite: region.id %q is not [a-z0-9-]{1,16}", i.Region.ID)
+	// A host code's invite suggests no region: {"id":"","label":"","locked":false}.
+	noRegion := i.Region == InviteRegion{}
+	if !(noRegion && IsHostCodeID(i.InviteID)) {
+		if !ValidRegionID(i.Region.ID) {
+			return fmt.Errorf("invite: region.id %q is not [a-z0-9-]{1,16}", i.Region.ID)
+		}
+		if err := validText("invite: region.label", i.Region.Label, 1, 32); err != nil {
+			return err
+		}
 	}
-	if err := validText("invite: region.label", i.Region.Label, 1, 32); err != nil {
+	if err := ValidateInviteRegions(i.Regions); err != nil {
 		return err
 	}
 	if _, err := ParseSettings(i.Settings); err != nil {
@@ -245,7 +257,7 @@ func (r Reply) validateFields() error {
 		return err
 	}
 	if !inviteIDRe.MatchString(r.InviteID) {
-		return fmt.Errorf("reply: invite_id %q is not inv_<id>", r.InviteID)
+		return fmt.Errorf("reply: invite_id %q is not inv_<id> or hc_<id>", r.InviteID)
 	}
 	if !listIDRe.MatchString(r.ListID) {
 		return fmt.Errorf("reply: list_id %q is not lst_<id>", r.ListID)

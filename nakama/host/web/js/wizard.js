@@ -37,6 +37,24 @@ export const FLOWS = {
       { id: 'zip', title: 'Make the zip', why: 'The zip is what you share with players. It leaves out your saves, logs and anything secret.', render: S.zipStep, final: true },
     ],
   },
+  // "Host for a game": the API's join flow in host code mode (Answers.join_mode). The game
+  // folder's own keys vouch for the invite the host code fetches, so no fingerprint is asked.
+  host: {
+    title: 'Host for a game (I have a host code)',
+    api: 'join',
+    mode: 'host_code',
+    steps: [
+      { id: 'invite', title: 'Your host code', why: 'Your copy of the game knows its creator\'s keys, so the app can check by itself that the invite it fetches with your code really comes from the creator. No fingerprint needed.', render: S.inviteStep },
+      { id: 'computer', title: 'This computer', why: 'A server needs a computer that stays on, has room for the programs and the database, and can be reached from the internet. Checking now saves you a 100 MB download on a computer that can\'t host.', render: (c) => S.computerStep(c, { wan: true }) },
+      { id: 'programs', title: 'Programs', why: 'Your server is made of three free programs: Nakama (the game server), PostgreSQL (its database) and Caddy (the secure web front door). The creator\'s game decides the Nakama version.', render: S.programsStep },
+      { id: 'server', title: 'Your server', why: 'Players see your region and your name in the game\'s server menu.', render: S.joinServerStep },
+      { id: 'public', title: 'Public name (HTTPS)', why: 'Players\' games find your server by a name, not by your changing home address, and the connection is encrypted with a free certificate.', render: S.publicStep },
+      { id: 'ports', title: 'Ports and router', why: 'Your router blocks connections from outside unless you tell it where to send them. Only one port is needed.', render: S.portsStep },
+      { id: 'start', title: 'Start the server', why: 'This downloads the creator\'s server code, checks it, then starts everything in order and checks each part.', render: S.startStep },
+      { id: 'autostart', title: 'Start with this computer', why: 'The server is only online while this computer is on and awake. Starting with the computer means you don\'t have to remember.', render: S.autostartStep },
+      { id: 'reply', title: 'Send my request', why: 'The creator adds your server to the game\'s list only after checking it from the outside. Your request tells them where it is.', render: S.replyStep, final: true },
+    ],
+  },
   join: {
     title: 'I have an invite code (regional host)',
     steps: [
@@ -58,7 +76,8 @@ export const FLOWS = {
 // and passed). The setup is finished once its final step was saved. Returns null when nothing
 // is open.
 export function resumeInfo(wz) {
-  const flow = wz && FLOWS[wz.flow];
+  const page = wizardPage(wz);
+  const flow = page && FLOWS[page];
   if (!flow) return null;
   let next = 0;
   if (wz.step) {
@@ -69,7 +88,15 @@ export function resumeInfo(wz) {
     }
   }
   next = Math.max(0, Math.min(flow.steps.length - 1, next));
-  return { title: flow.title, href: '#/' + wz.flow + '/' + (next + 1) };
+  return { title: flow.title, href: '#/' + page + '/' + (next + 1) };
+}
+
+// wizardPage is the page (FLOWS key) of wizard.json: the API's join flow is "host" in host
+// code mode.
+function wizardPage(wz) {
+  if (!wz || !wz.flow) return '';
+  if (wz.flow === 'join' && (wz.answers || {}).join_mode === 'host_code') return 'host';
+  return wz.flow;
 }
 
 // renderWizard draws step index i of the flow into root.
@@ -80,10 +107,11 @@ export async function renderWizard(root, flowID, i, app) {
   const step = flow.steps[i];
   const state = app.state;
   // The answers are wizard.json's, one flat object (internal/api Answers) for every step.
-  const wz = state.wizard && state.wizard.flow === flowID ? state.wizard : { flow: flowID, answers: {} };
+  const apiFlow = flow.api || flowID;
+  const wz = state.wizard && wizardPage(state.wizard) === flowID ? state.wizard : { flow: apiFlow, answers: {} };
   const answers = wz.answers || {};
   const ctx = {
-    app, flow: flowID, step: step.id, state, answers, join: wz.join || null,
+    app, flow: apiFlow, mode: flow.mode || '', step: step.id, state, answers, join: wz.join || null,
     server: wz.server_id || answers.server_id || '',
     canNext: () => true,
     nextLabel: null,
@@ -122,7 +150,7 @@ export async function renderWizard(root, flowID, i, app) {
     let extra = {};
     if (rendered.collect) extra = await rendered.collect(checkOnly);
     lastBody = extra;
-    const r = await api.post('/api/wizard/' + seg(step.id), { flow: flowID, check: !!checkOnly, ...extra });
+    const r = await api.post('/api/wizard/' + seg(step.id), { flow: apiFlow, check: !!checkOnly, ...extra });
     const checks = r.checks || [];
     replace(results, checks.length ? checksList(checks, { label: step.title + ' checks' }) : null,
       r.ok === false && !checks.length ? notice('bad', r.detail || 'This step is not done yet.') : null);

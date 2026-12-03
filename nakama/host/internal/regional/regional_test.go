@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -222,6 +223,29 @@ func TestMirrorFollowRules(t *testing.T) {
 		t.Fatal("pending left after applying")
 	}
 
+	// ranked_env that keeps replays longer waits for the volunteer's OK (creator-vs-host-4);
+	// one that keeps them shorter follows.
+	setEnv := func(env map[string]string) {
+		t.Helper()
+		_, gs, _ := j.c.St.Settings(j.c.ID)
+		gs.RankedEnv = env
+		raw, err := creator.CompactValidSettings(gs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.c.St.SaveSettings(j.c.ID, raw)
+		creator.Publish(j.c.St)
+	}
+	setEnv(map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "365"})
+	if mr := j.mirror(t); mr.AutoApplied || !mr.Pending || j.sv.Count() != 1 {
+		t.Fatalf("longer replays applied without an OK: %+v", mr)
+	}
+	setEnv(map[string]string{"IKEMEN_RANKED_REPLAY_DAYS": "7", "IKEMEN_RANKED_CLAIM_MINUTES": "30"})
+	if mr := j.mirror(t); !mr.AutoApplied || j.sv.Count() != 2 {
+		t.Fatalf("shorter replays did not follow: %+v", mr)
+	}
+	j.sv.Calls = j.sv.Calls[:1] // the counts below go on from the first auto-apply
+
 	// nakama_version: waits, and ApplyPending wants the version installed.
 	raw, gs, _ := j.c.St.Settings(j.c.ID)
 	gs.NakamaVersion = "3.42.0"
@@ -335,7 +359,8 @@ func TestScanModules(t *testing.T) {
 	}
 	got := map[string]bool{}
 	for _, f := range rev.Flags {
-		got[f.File+":"+f.Pattern] = true
+		name, _, _ := strings.Cut(f.Pattern, ":")
+		got[f.File+":"+name] = true
 		if f.File == "a.lua" || (f.File == "b.lua" && f.Line == 3) {
 			t.Errorf("flagged %+v", f)
 		}
@@ -344,6 +369,102 @@ func TestScanModules(t *testing.T) {
 		if !got[want] {
 			t.Errorf("not flagged: %s (flags %+v)", want, rev.Flags)
 		}
+	}
+	// creator-vs-host-1: the code itself is in the review, whole or as a real diff.
+	if len(rev.Files) != 2 || rev.Files[0].Name != "b.lua" || rev.Files[0].Status != "changed" ||
+		!strings.Contains(rev.Files[0].Diff, "\n+local r = nk.http_request('http://192.168.1.1/', 'GET')\n") ||
+		rev.Files[1].Name != "d.lua" || rev.Files[1].Status != "added" || rev.Files[1].Text != files["d.lua"] {
+		t.Errorf("files %+v", rev.Files)
+	}
+}
+
+// TestScanModulesBypasses runs the ways around the old scan (creator-vs-host-1): a "--" in a
+// string, names built at run time, iterating context, nk under another name, and an
+// unchanged risky line next to a changed one.
+func TestScanModulesBypasses(t *testing.T) {
+	embedded := fstest.MapFS{
+		"c.lua": {Data: []byte("local nk = require(\"nakama\")\nlocal url = \"https://example.org/\"\nlocal r = nk.http_request(url, \"GET\")\nreturn r\n")},
+	}
+	dir := t.TempDir()
+	added := []string{
+		`local _, r = "--", nk.sql_exec("COPY (SELECT 1) TO PROGRAM 'x'")`,
+		`local f = nk["sql_".."exec"]`,
+		`local g = nk[string.format("%s_request", "http")]`,
+		`local e = context["e".."nv"]`,
+		`for k, v in pairs(context) do end`,
+		`local n = require("nakama")`,
+		`local m = require(name)`,
+		`local x = nk`,
+		`local mt = getmetatable(nk)`,
+		`local s = [==[ -- ]==] .. nk.sql_query("SELECT 1")`,
+		`local h = _G["n".."k"]`,
+		// Ways around the name patterns that need no nk[ or context[:
+		`local r = call(nk, k)`,
+		`local t = { nk }`,
+		`return nk`,
+		`local k = string.char(115, 113, 108)`,
+		`local k2 = ("cexe_lqs"):reverse()`,
+		`local k3 = "\115ql_exec"`,
+		`local m2 = package.loaded.nakama`,
+		"local s2 = \"\u202e\" -- looks like a comment, \u2066is code",
+	}
+	quiet := []string{
+		`local nk = require("nakama")`,
+		`--[[ nk.sql_exec("x")`,
+		`   nk.http_request() ]]`,
+		`-- nk.sql_exec in a comment`,
+		`local ok = "nothing here"`,
+	}
+	os.WriteFile(filepath.Join(dir, "a.lua"), []byte(strings.Join(append(append([]string{}, added...), quiet...), "\n")+"\n"), 0o644)
+	// c.lua: only the URL line changes; the http_request line next to it is unchanged.
+	os.WriteFile(filepath.Join(dir, "c.lua"), []byte("local nk = require(\"nakama\")\nlocal url = \"http://192.168.1.1/\"\nlocal r = nk.http_request(url, \"GET\")\nreturn r\n"), 0o644)
+	rev, err := regional.ScanModules(dir, embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagged := map[string]int{}
+	for _, f := range rev.Flags {
+		flagged[f.File+":"+strconv.Itoa(f.Line)]++
+	}
+	for i, l := range added {
+		if flagged["a.lua:"+strconv.Itoa(i+1)] == 0 {
+			t.Errorf("not flagged: %s", l)
+		}
+	}
+	for i, l := range quiet {
+		if n := flagged["a.lua:"+strconv.Itoa(len(added)+i+1)]; n != 0 {
+			t.Errorf("flagged: %s", l)
+		}
+	}
+	if flagged["c.lua:3"] == 0 {
+		t.Errorf("the unchanged http_request line next to a changed line was not flagged: %+v", rev.Flags)
+	}
+	// The review shows the hidden characters.
+	for _, f := range rev.Files {
+		if f.Name == "a.lua" && (!strings.Contains(f.Text, "<U+202E>") || strings.ContainsRune(f.Text, '\u202e')) {
+			t.Errorf("a direction override is not shown: %q", f.Text)
+		}
+	}
+}
+
+// A lone \r ends a line (and a -- comment) for Lua: the code after it is scanned and shown on
+// its own line, not hidden in the comment before it.
+func TestScanModulesCarriageReturn(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.lua"), []byte("local nk = require(\"nakama\")\n-- just a note\rnk.sql_exec(\"COPY (SELECT 1) TO PROGRAM 'x'\")\n"), 0o644)
+	rev, err := regional.ScanModules(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := false
+	for _, f := range rev.Flags {
+		ok = ok || (f.Line == 3 && strings.Contains(f.Pattern, "sql_exec"))
+	}
+	if !ok {
+		t.Errorf("code after a \\r not flagged: %+v", rev.Flags)
+	}
+	if len(rev.Files) != 1 || strings.Contains(rev.Files[0].Text, "\r") || !strings.Contains(rev.Files[0].Text, "\nnk.sql_exec") {
+		t.Errorf("review text: %+v", rev.Files)
 	}
 }
 

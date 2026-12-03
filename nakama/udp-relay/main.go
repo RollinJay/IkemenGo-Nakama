@@ -30,6 +30,8 @@ func main() {
 	pps := flag.Float64("pps", 500, "datagrams a second each side may send")
 	bps := flag.Float64("bps", 256*1024, "bytes a second each side may send")
 	maxSessions := flag.Int("max-sessions", 4096, "sessions held at once")
+	maxPerPrefix := flag.Int("max-per-prefix", 16, "sides joined at once from one /24 (IPv4) or /64 (IPv6)")
+	halfOpen := flag.Duration("half-open", 60*time.Second, "end a session whose other side has not joined this long")
 	statsEvery := flag.Duration("stats", 5*time.Minute, "log counters this often (0: never)")
 	flag.Parse()
 
@@ -46,11 +48,13 @@ func main() {
 		log.Fatalf("udp-relay: %v", err)
 	}
 	srv, err := udprelay.New(conn, udprelay.Config{
-		Secret:           []byte(secret),
-		Idle:             *idle,
-		PacketsPerSecond: *pps,
-		BytesPerSecond:   *bps,
-		MaxSessions:      *maxSessions,
+		Secret:            []byte(secret),
+		Idle:              *idle,
+		PacketsPerSecond:  *pps,
+		BytesPerSecond:    *bps,
+		MaxSessions:       *maxSessions,
+		MaxSidesPerPrefix: *maxPerPrefix,
+		HalfOpen:          *halfOpen,
 	})
 	if err != nil {
 		log.Fatalf("udp-relay: %v (set -secret-file or IKEMEN_UDP_RELAY_SECRET)", err)

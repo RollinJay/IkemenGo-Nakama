@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,15 +16,31 @@ import (
 )
 
 // stepInvite is "Paste the code" (spec §1.3 step 1): the typed fingerprint first, then the
-// invite's signature, the creator's list and the modules.
+// invite's signature, the creator's list and the modules. In host code mode it is "Your host
+// code": the game folder's servers.json directory and the host code fetch the invite from the
+// creator's site, and the game's own keys vouch for it (no fingerprint).
 func (s *Server) stepInvite(ctx context.Context, ws *WizardState, _ Secrets) (StepResult, error) {
 	var r StepResult
-	a := ws.Answers
-	sum, err := regional.ParseInvite(ctx, s.cfg.SafeClient(), a.Invite, a.FingerprintPrefix)
+	a := &ws.Answers
+	hostCode := a.JoinMode == JoinModeHostCode
+	var (
+		sum regional.InviteSummary
+		err error
+	)
+	if hostCode {
+		sum, err = regional.ParseHostCode(ctx, s.cfg.SafeClient(), a.GameFolder, a.HostCode)
+	} else {
+		sum, err = regional.ParseInvite(ctx, s.cfg.SafeClient(), a.Invite, a.FingerprintPrefix)
+	}
 	if err != nil {
-		if errors.Is(err, hostproto.ErrFingerprint) {
+		switch {
+		case errors.Is(err, hostproto.ErrFingerprint):
 			r.add("fingerprint", "Creator fingerprint", levelFail, "This code was not made by the person whose fingerprint you typed.")
-		} else {
+		case hostCode && (errors.Is(err, regional.ErrNoDirectory) || errors.Is(err, regional.ErrNoServersJSON)):
+			r.addErr("game_folder", "Your game folder", err)
+		case hostCode:
+			r.add("host_code", "Host code", levelFail, hostCodeError(err))
+		default:
 			r.addErr("invite", "Invite code", err)
 		}
 		ws.Join = nil
@@ -32,14 +49,30 @@ func (s *Server) stepInvite(ctx context.Context, ws *WizardState, _ Secrets) (St
 	inv, gs := sum.Invite, sum.Settings
 	ws.Join = &JoinNote{ListID: inv.ListID, Game: gs.Game, Build: gs.Build, Title: gs.Title, CreatorName: gs.CreatorName,
 		NakamaVersion: gs.NakamaVersion, RegionID: inv.Region.ID, RegionLabel: inv.Region.Label, RegionLocked: inv.Region.Locked,
-		Fingerprint: sum.Fingerprint, Official: sum.Official}
+		Fingerprint: sum.Fingerprint, Official: sum.Official, HostCode: sum.HostCode}
+	if hostCode {
+		// The later steps (and a repeated setup) use the invite this code fetched.
+		a.Invite, a.FingerprintPrefix = sum.InviteCode(), ""
+	}
 	addSummaryChecks(sum, &r)
 	r.Data = sum
 	return r.finish(), nil
 }
 
+// hostCodeError is the sentence for a host code that did not open an invite.
+func hostCodeError(err error) string {
+	if errors.Is(err, hostproto.ErrUntrustedInvite) {
+		return "The invite the creator's site sent was not made with this game's keys, so it was refused. Tell the game's creator. (" + err.Error() + ")"
+	}
+	return strings.TrimPrefix(err.Error(), "regional: ")
+}
+
 func addSummaryChecks(sum regional.InviteSummary, r *StepResult) {
-	r.add("fingerprint", "Creator fingerprint", levelOK, "matches "+sum.Fingerprint)
+	if sum.HostCode != nil {
+		r.add("host_code", "Host code", levelOK, "the game's own keys vouch for this invite")
+	} else {
+		r.add("fingerprint", "Creator fingerprint", levelOK, "matches "+sum.Fingerprint)
+	}
 	if sum.List != nil {
 		r.add("list", "The creator's signed list", levelOK, fmt.Sprintf("checked: %d server(s) in the list", len(sum.List.Servers)))
 	} else {
@@ -71,7 +104,27 @@ func (s *Server) stepServer(ctx context.Context, ws *WizardState, _ Secrets) (St
 	}
 	a := &ws.Answers
 	j := ws.Join
-	if a.Region == "" || j.RegionLocked {
+	var allowed []hostproto.InviteRegion // a host code's regions (empty: any)
+	if j.HostCode != nil {
+		allowed = j.HostCode.Regions
+	}
+	switch {
+	case j.HostCode != nil:
+		if a.Region == "" && len(allowed) == 1 {
+			a.Region = allowed[0].ID
+		}
+		if a.Region == "" {
+			r.add("region", "Region", levelFail, "choose your server's region")
+			return r.finish(), nil
+		}
+		if len(allowed) > 0 && !slices.ContainsFunc(allowed, func(x hostproto.InviteRegion) bool { return x.ID == a.Region }) {
+			ids := make([]string, len(allowed))
+			for i, x := range allowed {
+				ids[i] = x.Label + " (" + x.ID + ")"
+			}
+			r.add("region", "Region", levelFail, "this host code is only for these regions: "+strings.Join(ids, ", "))
+		}
+	case a.Region == "" || j.RegionLocked:
 		if a.Region != "" && a.Region != j.RegionID {
 			r.add("region", "Region", levelFail, "the creator locked the region to "+j.RegionID)
 		}
@@ -79,6 +132,14 @@ func (s *Server) stepServer(ctx context.Context, ws *WizardState, _ Secrets) (St
 	}
 	if a.RegionLabel == "" {
 		a.RegionLabel = j.RegionLabel
+		for _, x := range allowed {
+			if x.ID == a.Region {
+				a.RegionLabel = x.Label
+			}
+		}
+		if a.RegionLabel == "" {
+			a.RegionLabel = Regions[a.Region]
+		}
 	}
 	if a.ServerID == "" {
 		a.ServerID = strings.ReplaceAll(j.Game, "_", "-") + "-" + a.Region
@@ -196,7 +257,16 @@ func (s *Server) setupFromInvite(ctx context.Context, a Answers) (store.ServerCo
 	ja := regional.JoinAnswers{ServerID: a.ServerID, Region: a.Region, RegionLabel: a.RegionLabel, ServerName: a.ServerName,
 		Operator: a.Operator, PublicHost: a.Public.Host, PublicPort: a.Public.Port,
 		AcceptCustomModules: a.AcceptCustomModules, PublishConsent: a.PublishConsent}
-	cfg, err := regional.SetupFromInvite(ctx, s.st, a.Invite, a.FingerprintPrefix, ja)
+	var cfg store.ServerConfig
+	var err error
+	if a.JoinMode == JoinModeHostCode {
+		// The invite the volunteer checked (stepInvite or joinSetup keep it in a.Invite): the
+		// one fetched now must carry the same settings and modules.
+		ja.ReviewedInvite = a.Invite
+		cfg, err = regional.SetupFromHostCode(ctx, s.st, a.GameFolder, a.HostCode, ja)
+	} else {
+		cfg, err = regional.SetupFromInvite(ctx, s.st, a.Invite, a.FingerprintPrefix, ja)
+	}
 	if err != nil {
 		return cfg, err
 	}
@@ -264,29 +334,57 @@ func (s *Server) sameInviteServer(a Answers) (store.ServerConfig, bool, error) {
 	return cfg, true, SyncBundle(s.st, cfg.ID)
 }
 
-// stepReply is "Reply code" (spec §1.3 step 8): only after the consent tick.
+// stepReply is "Reply code" (spec §1.3 step 8): only after the consent tick. In host code
+// mode it is "Send my request": the reply goes to the creator's site as a request; when that
+// fails the answer says so and the UI offers the reply code instead (data.send_failed).
 func (s *Server) stepReply(ctx context.Context, ws *WizardState, _ Secrets) (StepResult, error) {
 	var r StepResult
 	if ws.ServerID == "" {
 		r.add("server", "Your server", levelFail, "set up and start the server first")
 		return r.finish(), nil
 	}
+	hostCode := ws.Answers.JoinMode == JoinModeHostCode
 	if !ws.Answers.PublishConsent {
-		r.add("consent", "Your agreement", levelFail, "tick the box: the reply code is only made with your agreement")
+		what := "the reply code is only made"
+		if hostCode {
+			what = "your request is only sent"
+		}
+		r.add("consent", "Your agreement", levelFail, "tick the box: "+what+" with your agreement")
 		return r.finish(), nil
 	}
 	if ws.check {
-		r.add("consent", "Your agreement", levelOK, "the reply code is made when you press Make my reply code")
+		if hostCode {
+			r.add("consent", "Your agreement", levelOK, "your request is sent when you press Send my request")
+		} else {
+			r.add("consent", "Your agreement", levelOK, "the reply code is made when you press Make my reply code")
+		}
+		return r.finish(), nil
+	}
+	name := "the creator"
+	if ws.Join != nil && ws.Join.CreatorName != "" {
+		name = ws.Join.CreatorName
+	}
+	if hostCode {
+		if err := regional.SetPublishConsent(s.st, ws.ServerID, true); err != nil {
+			r.addErr("consent", "Your agreement", err)
+			return r.finish(), nil
+		}
+		rs, err := regional.SendRequest(ctx, s.st, ws.ServerID)
+		if err != nil {
+			r.add("request", "Your request", levelFail, "It could not be sent: "+strings.TrimPrefix(err.Error(), "regional: ")+
+				". You can try again, or make a reply code and send it to "+name+" yourself.")
+			r.Data = map[string]any{"send_failed": true, "creator_name": name}
+			return r.finish(), nil
+		}
+		s.events.publish(Event{Type: EventRequests, Server: ws.ServerID})
+		r.add("request", "Your request", levelOK, "Sent. "+name+" will look at it. The dashboard shows when they approve or decline it.")
+		r.Data = map[string]any{"request": rs, "creator_name": name, "server": ws.ServerID}
 		return r.finish(), nil
 	}
 	code, err := s.replyCode(ws.ServerID, ws.Answers.PublishConsent)
 	if err != nil {
 		r.addErr("reply", "Reply code", err)
 		return r.finish(), nil
-	}
-	name := "the creator"
-	if ws.Join != nil && ws.Join.CreatorName != "" {
-		name = ws.Join.CreatorName
 	}
 	r.add("reply", "Reply code", levelOK, "Send this code to "+name+". You'll see 'Approved' here when they add you.")
 	r.Data = map[string]any{"code": code, "creator_name": name}
@@ -302,17 +400,31 @@ func (s *Server) replyCode(id string, consent bool) (string, error) {
 	return regional.Reply(s.st, id)
 }
 
-// joinParse is POST /api/join/parse {code, fingerprint_prefix}: the invite summary.
+// joinParse is POST /api/join/parse {code, fingerprint_prefix} or {game_folder, host_code}:
+// the invite summary.
 func (s *Server) joinParse(r *http.Request) (any, error) {
 	var in struct {
-		Code   string `json:"code"`
-		Prefix string `json:"fingerprint_prefix"`
+		Code       string `json:"code"`
+		Prefix     string `json:"fingerprint_prefix"`
+		GameFolder string `json:"game_folder"`
+		HostCode   string `json:"host_code"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
 	ctx, cancel := ctxFor(r, 2*time.Minute)
 	defer cancel()
+	if in.HostCode != "" || in.GameFolder != "" {
+		sum, err := regional.ParseHostCode(ctx, s.cfg.SafeClient(), in.GameFolder, in.HostCode)
+		if err != nil {
+			code := "host_code"
+			if errors.Is(err, regional.ErrNoDirectory) || errors.Is(err, regional.ErrNoServersJSON) {
+				code = "game_folder"
+			}
+			return nil, errf(http.StatusBadRequest, code, "%s", hostCodeError(err))
+		}
+		return sum, nil
+	}
 	sum, err := regional.ParseInvite(ctx, s.cfg.SafeClient(), in.Code, in.Prefix)
 	if errors.Is(err, hostproto.ErrFingerprint) {
 		return nil, errf(http.StatusBadRequest, "fingerprint", "This code was not made by the person whose fingerprint you typed.")
@@ -324,8 +436,10 @@ func (s *Server) joinParse(r *http.Request) (any, error) {
 // server set up from the invite (and started when the supervisor runs).
 func (s *Server) joinSetup(r *http.Request) (any, error) {
 	var in struct {
-		Code   string `json:"code"`
-		Prefix string `json:"fingerprint_prefix"`
+		Code       string `json:"code"`
+		Prefix     string `json:"fingerprint_prefix"`
+		GameFolder string `json:"game_folder"`
+		HostCode   string `json:"host_code"`
 		regional.JoinAnswers
 	}
 	if err := decode(r, &in); err != nil {
@@ -335,7 +449,18 @@ func (s *Server) joinSetup(r *http.Request) (any, error) {
 	defer cancel()
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	a := Answers{Invite: in.Code, FingerprintPrefix: in.Prefix, ServerID: in.ServerID, Region: in.Region,
+	mode := ""
+	if in.HostCode != "" {
+		mode = JoinModeHostCode
+		// The invite this code fetches now, so a repeated setup is recognized.
+		sum, err := regional.ParseHostCode(ctx, s.cfg.SafeClient(), in.GameFolder, in.HostCode)
+		if err != nil {
+			return nil, badRequest("%s", hostCodeError(err))
+		}
+		in.Code = sum.InviteCode()
+	}
+	a := Answers{JoinMode: mode, GameFolder: in.GameFolder, HostCode: in.HostCode,
+		Invite: in.Code, FingerprintPrefix: in.Prefix, ServerID: in.ServerID, Region: in.Region,
 		RegionLabel: in.RegionLabel, ServerName: in.ServerName, Operator: in.Operator,
 		Public: PublicAnswers{Host: in.PublicHost, Port: in.PublicPort}, AcceptCustomModules: in.AcceptCustomModules,
 		PublishConsent: in.PublishConsent}
@@ -376,6 +501,71 @@ func (s *Server) joinReply(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return map[string]string{"code": code}, nil
+}
+
+// joinSend is POST /api/join/send {server, consent}: a host code server's request sent (again)
+// to the creator's site; consent true records the publish consent first.
+func (s *Server) joinSend(r *http.Request) (any, error) {
+	var in struct {
+		Server  string `json:"server"`
+		Consent bool   `json:"consent"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if _, err := s.serverConfig(in.Server); err != nil {
+		return nil, err
+	}
+	if in.Consent {
+		if err := regional.SetPublishConsent(s.st, in.Server, true); err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := ctxFor(r, time.Minute)
+	defer cancel()
+	rs, err := regional.SendRequest(ctx, s.st, in.Server)
+	if err != nil {
+		if errors.Is(err, regional.ErrNotHostCodeServer) {
+			return nil, errf(http.StatusConflict, "not_host_code", "%s", err.Error())
+		}
+		return nil, errf(http.StatusBadGateway, "send_failed", "Your request could not be sent: %s", strings.TrimPrefix(err.Error(), "regional: "))
+	}
+	s.events.publish(Event{Type: EventRequests, Server: in.Server})
+	return rs, nil
+}
+
+// joinRequest is GET /api/join/request?server=[&check=1]: a host code server's request (check
+// asks the creator's site now).
+func (s *Server) joinRequest(r *http.Request) (any, error) {
+	id := r.URL.Query().Get("server")
+	if _, err := s.serverConfig(id); err != nil {
+		return nil, err
+	}
+	rs, ok, err := regional.LoadRequestState(s.st, id)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errf(http.StatusConflict, "not_host_code", "%s", regional.ErrNotHostCodeServer.Error())
+	}
+	if r.URL.Query().Get("check") != "" && rs.Sent {
+		ctx, cancel := ctxFor(r, time.Minute)
+		defer cancel()
+		before := rs.Status
+		if rs, err = regional.PollRequest(ctx, s.st, id); err != nil && rs.Status == "" {
+			return nil, err
+		}
+		if rs.Status != before {
+			s.events.publish(Event{Type: EventRequests, Server: id})
+		}
+	}
+	return rs, nil
+}
+
+// requestJob is the job that follows a host code server's request; a change of status
+// refreshes the UI.
+func (s *Server) requestJob(id string) regional.Job {
+	return regional.RequestJob(s.st, id, func() { s.events.publish(Event{Type: EventRequests, Server: id}) })
 }
 
 // replaceCreator is POST /api/join/replace-creator {server, code, fingerprint, confirm}

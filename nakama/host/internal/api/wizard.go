@@ -12,14 +12,19 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 )
 
 // Setup flows (wizard.json "flow").
 const (
 	FlowCreator  = "creator"  // §1.1: make a server for my game
 	FlowExternal = "external" // §1.1a: I already run a server (list only)
-	FlowJoin     = "join"     // §1.3: I have an invite code
+	FlowJoin     = "join"     // §1.3: I have an invite code (or, with JoinModeHostCode, a host code)
 )
+
+// JoinModeHostCode is Answers.JoinMode for "Host for a game (I have a host code)": the join
+// flow with the game folder and a host code instead of an invite code and a fingerprint.
+const JoinModeHostCode = "host_code"
 
 // FlowSteps are each flow's wizard steps, in order (POST /api/wizard/{step}).
 var FlowSteps = map[string][]string{
@@ -104,6 +109,9 @@ type JoinNote struct {
 	RegionLocked  bool   `json:"region_locked"`
 	Fingerprint   string `json:"fingerprint"`
 	Official      bool   `json:"official"`
+	// HostCode is set when the invite came with a host code: the code's id, the creator's
+	// site and the regions the code allows (empty: any).
+	HostCode *regional.HostCodeInfo `json:"host_code,omitempty"`
 }
 
 func (s *Server) loadWizard() (WizardState, error) {
@@ -192,8 +200,9 @@ func (s *Server) postWizard(r *http.Request) (any, error) {
 		raw = []byte("{}")
 	}
 	var head struct {
-		Flow  string `json:"flow"`
-		Check bool   `json:"check"`
+		Flow     string  `json:"flow"`
+		Check    bool    `json:"check"`
+		JoinMode *string `json:"join_mode"`
 	}
 	var sec Secrets
 	if json.Unmarshal(raw, &head) != nil || json.Unmarshal(raw, &sec) != nil {
@@ -213,6 +222,13 @@ func (s *Server) postWizard(r *http.Request) (any, error) {
 	}
 	if ws.Flow == "" {
 		return nil, badRequest(`the first step needs "flow": creator, external or join`)
+	}
+	// Switching between "I have an invite code" and "Host for a game" starts that setup over.
+	if ws.Flow == FlowJoin && head.JoinMode != nil && *head.JoinMode != ws.Answers.JoinMode {
+		if *head.JoinMode != "" && *head.JoinMode != JoinModeHostCode {
+			return nil, badRequest(`join_mode is "host_code" or ""`)
+		}
+		ws = WizardState{V: 1, Flow: FlowJoin, Done: map[string]bool{}}
 	}
 	if !slices.Contains(FlowSteps[ws.Flow], step) {
 		return nil, badRequest("the %s flow has no step %q", ws.Flow, step)

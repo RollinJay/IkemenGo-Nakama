@@ -38,7 +38,9 @@ func cmdSetup(a *app, args []string) int {
 	default:
 		return a.usageErr("setup")
 	}
-	if (flow == api.FlowJoin) != (len(pos) == 1) || len(pos) > 1 {
+	// setup join takes the invite code as its argument, or no argument for a host code (the
+	// answers file's game_folder and host_code, or the questions).
+	if len(pos) > 1 || (flow != api.FlowJoin && len(pos) == 1) {
 		return a.usageErr("setup")
 	}
 	var ans api.Answers
@@ -56,11 +58,23 @@ func cmdSetup(a *app, args []string) int {
 		resolveAnswerPaths(&ans, base)
 	}
 	if flow == api.FlowJoin {
-		if ans.Invite, err = readCode(pos[0]); err != nil {
-			return a.fail(err)
-		}
-		if *fingerprint != "" {
-			ans.FingerprintPrefix = *fingerprint
+		if len(pos) == 1 {
+			if ans.Invite, err = readCode(pos[0]); err != nil {
+				return a.fail(err)
+			}
+			if *fingerprint != "" {
+				ans.FingerprintPrefix = *fingerprint
+			}
+			ans.JoinMode, ans.GameFolder, ans.HostCode = "", "", ""
+		} else {
+			// Host for a game: the game folder and the host code.
+			if ans.Invite != "" && ans.HostCode == "" {
+				return a.fail(errors.New(`the invite code goes on the command line: ikemen-host setup join <code|@file> --fingerprint XXXX-XXXX-XXXX; for a host code, give "game_folder" and "host_code" in the answers file`))
+			}
+			if *answersFile != "" && (ans.HostCode == "" || ans.GameFolder == "") {
+				return a.fail(errors.New(`setup join without an invite code needs "game_folder" (the game's folder or its servers.json) and "host_code" in the answers file`))
+			}
+			ans.JoinMode, ans.Invite, ans.FingerprintPrefix = api.JoinModeHostCode, "", ""
 		}
 	}
 	if *answersFile == "" {
@@ -116,6 +130,9 @@ func cmdSetup(a *app, args []string) int {
 			if a.json {
 				a.printJSON(results)
 			}
+			if step == "reply" && ans.JoinMode == api.JoinModeHostCode {
+				fmt.Fprintln(a.errw, "Your request could not be sent. Run the same command again later, or make a reply code and send it to the creator yourself: ikemen-host reply <server-id> --consent")
+			}
 			fmt.Fprintf(a.errw, "Setup stopped at %q. Fix it and run the same command again; finished steps are kept.\n", step)
 			return 1
 		}
@@ -123,9 +140,14 @@ func cmdSetup(a *app, args []string) int {
 			var d struct {
 				Code        string `json:"code"`
 				CreatorName string `json:"creator_name"`
+				Server      string `json:"server"`
 			}
 			remarshal(res.Data, &d)
-			fmt.Fprintf(a.out, "\nReply code (send it to %s):\n%s\n\n", d.CreatorName, d.Code)
+			if d.Code != "" {
+				fmt.Fprintf(a.out, "\nReply code (send it to %s):\n%s\n\n", d.CreatorName, d.Code)
+			} else {
+				fmt.Fprintf(a.out, "\nYour request was sent. %s will look at it; see it with: ikemen-host request-status %s\n\n", d.CreatorName, d.Server)
+			}
 		}
 	}
 	if a.json {
@@ -216,6 +238,7 @@ func resolveAnswerPaths(ans *api.Answers, base string) {
 		}
 	}
 	abs(&ans.GameDir)
+	abs(&ans.GameFolder)
 	abs(&ans.Public.TokenFile)
 	abs(&ans.RootKey.BackupOut)
 	abs(&ans.RootKey.PassphraseFile)
@@ -378,9 +401,18 @@ func (a *app) interview(flow string, ans *api.Answers) error {
 	fmt.Fprintln(a.errw, "Answer each question; press Enter to take the value in [brackets].")
 	switch flow {
 	case api.FlowJoin:
-		str(&ans.FingerprintPrefix, "The creator's fingerprint (at least the first 12 characters, sent to you another way)", "")
+		if ans.JoinMode == api.JoinModeHostCode {
+			str(&ans.GameFolder, "The game's folder (full path; or its data/online/servers.json)", "")
+			str(&ans.HostCode, "The host code the game's creator gave you (HOST-XXXX-XXXX-XXXX)", "")
+		} else {
+			str(&ans.FingerprintPrefix, "The creator's fingerprint (at least the first 12 characters, sent to you another way)", "")
+		}
 		str(&ans.Operator, "Your public name, shown to players and the creator", "")
-		str(&ans.Region, "Region id (leave empty for the invite's)", "")
+		if ans.JoinMode == api.JoinModeHostCode {
+			str(&ans.Region, "Region id (us-west, us-east, eu, sa, asia, oce or your own, if the host code allows it)", "")
+		} else {
+			str(&ans.Region, "Region id (leave empty for the invite's)", "")
+		}
 		a.askPublic(ans, &err)
 		if err == nil {
 			var ok bool

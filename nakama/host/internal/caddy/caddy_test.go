@@ -39,7 +39,7 @@ func golden(t *testing.T, name string, got []byte) {
 
 func sites() []Site {
 	return []Site{
-		{ID: "mygame-sa", Host: "mygame-sa.example.org", APIPort: 7360, PublicDir: "/data/ikemen-host/public/mygame-sa"},
+		{ID: "mygame-sa", Host: "mygame-sa.example.org", APIPort: 7360, PublicDir: "/data/ikemen-host/public/mygame-sa", InboxPort: 7381},
 		{ID: "mygame-us-west", Host: "Play.Example.org", APIPort: 7350, PublicDir: `/data/ikemen host/public/my "game"`},
 	}
 }
@@ -55,7 +55,7 @@ func TestGenerateGolden(t *testing.T) {
 			ACME: ACMEDNSDuckDNS, Sites: sites()[:1]}},
 		{"test-mode.Caddyfile", Options{HTTPSPort: 18443, HTTPPort: 18080, StorageDir: "/data/ikemen-host/caddy/data",
 			ACME: ACMEDNSDuckDNS, TestMode: true, Sites: []Site{{ID: "creator", Host: "creator.ikemen.test", APIPort: 17350,
-				PublicDir: "/data/Jöß 測試/ikemen-host/public/creator"}}}},
+				PublicDir: "/data/Jöß 測試/ikemen-host/public/creator", InboxPort: 17381}}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/creator"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/netcheck"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/supervisor"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/wakelock"
@@ -64,6 +65,9 @@ type ServerView struct {
 	// ConsoleURL is the local Nakama console (its password only through console-password).
 	ConsoleURL string `json:"console_url,omitempty"`
 	Pending    bool   `json:"pending_settings"` // an update from the creator needs the volunteer's OK
+	// Request is a regional server's request sent with a host code (pending, approved,
+	// declined with the creator's reason, expired); nil for a server set up from an invite code.
+	Request *regional.RequestState `json:"request,omitempty"`
 }
 
 // SettingsSummary is the part of a server's settings the card shows.
@@ -93,6 +97,11 @@ type CreatorView struct {
 	LocalRoot     bool                    `json:"local_root"` // keys/root.ikkey is on this computer
 	Delegation    *creator.DelegationInfo `json:"delegation,omitempty"`
 	List          ListView                `json:"list"`
+	// HostRequestsPending is how many hosts' requests (sent with a host code) wait for the
+	// creator: the Regional hosts page's and the Dashboard's badge.
+	HostRequestsPending int `json:"host_requests_pending"`
+	// OpenHostCodes is how many host codes are open.
+	OpenHostCodes int `json:"open_host_codes"`
 }
 
 // ListView summarizes creator/list.json.
@@ -153,6 +162,9 @@ func (s *Server) getState(r *http.Request) (any, error) {
 			if m, err := publicinfo.LoadMirrorState(s.st, c.ID); err == nil {
 				v.Mirror = &m
 			}
+			if rs, ok, err := regional.LoadRequestState(s.st, c.ID); err == nil && ok {
+				v.Request = &rs
+			}
 		}
 		if c.Role != store.RoleCreatorExternal && c.Ports.NakamaConsole > 0 {
 			v.ConsoleURL = "http://127.0.0.1:" + strconv.Itoa(c.Ports.NakamaConsole) + "/"
@@ -203,6 +215,12 @@ func (s *Server) creatorView() (*CreatorView, error) {
 		if !ls.PublishedAt.IsZero() {
 			v.List.PublishedAt = ls.PublishedAt.UTC().Format("2006-01-02T15:04:05Z")
 		}
+	}
+	if n, err := creator.PendingRequests(s.st); err == nil {
+		v.HostRequestsPending = n
+	}
+	if n, err := creator.OpenHostCodes(s.st); err == nil {
+		v.OpenHostCodes = n
 	}
 	return v, nil
 }

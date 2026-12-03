@@ -852,8 +852,8 @@ func (d *serverDirectory) applyFetchedLocked(lists []fetchedList) (accepted, ver
 }
 
 // refreshList downloads the list (§2.3 Refresh): directory.urls first,
-// then the current list's mirrors, when the player allowed contacting the
-// listed servers or no directory URL gave a list that verifies. At most once per
+// then the current list's mirrors, only when the player allowed contacting
+// the listed servers. At most once per
 // serverListInterval unless force. Returns whether a new list was
 // accepted.
 func (d *serverDirectory) refreshList(ctx context.Context, force bool) bool {
@@ -868,9 +868,13 @@ func (d *serverDirectory) refreshList(ctx context.Context, force bool) bool {
 
 	primary := d.fetchAll(ctx, urls)
 	d.mu.Lock()
-	ok, verified := d.applyFetchedLocked(primary)
+	ok, _ := d.applyFetchedLocked(primary)
+	// The mirrors are run by the listed servers' operators: they see the
+	// player's IP address, so they are contacted only with the player's yes
+	// (as the pings), even when no URL answered; the cached or shipped list
+	// stays in use otherwise.
 	var mirrors []string
-	if d.list != nil && (d.autoAllowedLocked() || !verified) {
+	if d.list != nil && d.autoAllowedLocked() {
 		for _, m := range d.list.Mirrors {
 			if !slices.Contains(urls, m) {
 				mirrors = append(mirrors, m)

@@ -7,8 +7,10 @@ import (
 	"flag"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/api"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/regional"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 )
@@ -284,9 +287,25 @@ func TestRunTokenOnlyOnTerminal(t *testing.T) {
 		}
 		// A second plain ikemen-host opens the running one through the hand-off.
 		var third testIO
+		// The browser opener gets the path of a private launch file, never the token: another
+		// local user can read a command line.
 		if c := Main([]string{"--data", root}, third.env(false)); c != 0 || third.openedCount() != 1 ||
-			!strings.HasPrefix(third.opened[0], "http://127.0.0.1:"+strconv.Itoa(port)+"/launch?t=") {
+			!strings.HasPrefix(third.opened[0], filepath.Join(root, "run", "launch-")) || strings.Contains(third.opened[0], "?") {
 			t.Errorf("hand-off open: %d %v %q", c, third.opened, third.err.String())
+		} else {
+			if err := privfile.Verify(third.opened[0]); err != nil {
+				t.Errorf("launch file: %v", err)
+			}
+			page, _ := os.ReadFile(third.opened[0])
+			m := regexp.MustCompile(`action="(http://127\.0\.0\.1:` + strconv.Itoa(port) + `/launch)".*name="t" value="([0-9a-f]{64})"`).FindStringSubmatch(string(page))
+			if m == nil {
+				t.Fatalf("launch file: %s", page)
+			}
+			resp, err := http.PostForm(m[1], url.Values{"t": {m[2]}})
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("the launch file's POST: %v %v", resp, err)
+			}
+			resp.Body.Close()
 		}
 		// open --print prints a working one-time link.
 		var pr testIO
@@ -466,12 +485,28 @@ func TestRunWhileACommandHoldsTheFolder(t *testing.T) {
 func TestPrintPendingReview(t *testing.T) {
 	var b strings.Builder
 	printPendingReview(&b, regional.PendingInfo{Changed: []string{"modules"}, Review: &regional.ModulesReview{
+		Note:    "the fork's signed build nightly is a pre-release or test build, not a stable release",
+		Added:   []string{"extra.lua"},
 		Changed: []string{"ikemen_ranking.lua"},
 		Flags:   []regional.ModuleFlag{{File: "ikemen_ranking.lua", Line: 3, Pattern: "http", Text: "nk.http_request(\x1b[2Jx)"}},
+		Files: []regional.ModuleFile{
+			{Name: "extra.lua", Status: "added", Text: "local nk = require(\"nakama\")\n\tnk.sql_exec(\"x\x1b[2J\")\n"},
+			{Name: "ikemen_ranking.lua", Status: "changed", Diff: "--- a\n+++ b\n@@ -1,1 +1,1 @@\n-old line\n+new line"},
+		},
 	}})
 	out := b.String()
 	if !strings.Contains(out, "custom") || !strings.Contains(out, "changed: ikemen_ranking.lua") || !strings.Contains(out, "ikemen_ranking.lua:3") {
 		t.Fatalf("review:\n%s", out)
+	}
+	// creator-vs-host-1: the whole new file and the real diff are printed, never a verdict.
+	for _, want := range []string{"Why it is reviewed: the fork's signed build nightly", "===== extra.lua (new file, whole code) =====\nlocal nk = require(\"nakama\")\n\tnk.sql_exec(\"x?[2J\")\n",
+		"+new line\n", "cannot prove this code is safe"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("review lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "No risky") {
+		t.Error("the review gives a safety verdict")
 	}
 	if strings.ContainsRune(out, 0x1b) {
 		t.Fatalf("control character printed: %q", out)

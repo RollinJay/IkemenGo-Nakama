@@ -46,6 +46,9 @@
 creator.ikemen.test:18443 {
 	tls internal
 	import nakama
+	handle /.well-known/ikemen/join/* {
+		reverse_proxy 127.0.0.1:17381
+	}
 	handle_path /.well-known/ikemen/* {
 		root * "/data/Jöß 測試/ikemen-host/public/creator"
 		header Cache-Control "max-age=300"

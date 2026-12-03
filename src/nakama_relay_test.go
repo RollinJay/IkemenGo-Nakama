@@ -187,8 +187,9 @@ func TestNakamaServerRelayJoin(t *testing.T) {
 	if _, _, ok := n.LobbyState(); ok {
 		t.Fatal("the server relay set the lobby state")
 	}
-	// The client's own match still gets through.
-	n.handleJSON(data("session-match", "peer", nakamaRematchDecisionOp, decision))
+	// The client's own match still gets through (the match handler's
+	// broadcast: no sender).
+	n.handleJSON(data("session-match", "", nakamaRematchDecisionOp, decision))
 	if _, ok := rec.waitFor(t, time.Second, func(ev NakamaEvent) bool { return ev.Type == "rematch_decision" }); !ok {
 		t.Fatal("the client's own match data was dropped")
 	}

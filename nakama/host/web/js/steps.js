@@ -5,6 +5,7 @@
 // {ok, checks, data}. afterNext may return 'stay' to keep the page after the last step.
 import { h, append, replace, clear, fmtBytes, fmtDate, pick, saveBase64, copyText } from './dom.js';
 import { api, q, onEvent } from './api.js';
+import { joinSnippetBox } from './hostcodes.js';
 import {
   notice, section, sub, para, small, code, strong, textInput, numberInput, selectInput, checkbox, choiceCards,
   button, buttons, statusArea, checksList, progressBar, codeBox, copyLine, pre, table, passphrasePair, folderField,
@@ -825,14 +826,16 @@ export function exportStep(ctx) {
     replace(urls, (d.list_urls || []).length ? para('Players\' games download the list from ', code(d.list_urls.join(', ')), '.') : null,
       d.export_dir ? para('The files are in ', code(d.export_dir), '.') : null);
   };
-  const el = h('div', null, para('Press Check to see whether your web server serves your latest list.'), urls, snip,
+  const el = h('div', null, para('Press Check to see whether your web server serves your latest list.'), urls, snip, joinSnippetBox(ctx.app || { state: ctx.state }),
     h('details', { class: 'inline-details' }, h('summary', null, 'No Caddy? Upload the files instead'),
       para('Run ', code('ikemen-host publish --export-dir <folder>'), ' after each change and upload the folder\'s files to any HTTPS web host (for example GitHub Pages). Then go back to the step "Your existing server" and type the uploaded servers.json\'s address in "List address", so your list, your invites and the game\'s server file point there.')));
   return { el, collect: () => ({}), onResult: (r) => show(r.data) };
 }
 
-// Join: the invite.
+// Join: the invite (pasted with the fingerprint), or in host code mode the game folder and the
+// host code (the game's own keys vouch for the invite).
 export function inviteStep(ctx) {
+  if (ctx.mode === 'host_code') return hostCodeStep(ctx);
   const a = ctx.answers;
   const codeIn = h('textarea', { class: 'code', rows: 5, spellcheck: 'false', placeholder: 'IKH1-INV-…' });
   codeIn.value = a.invite || '';
@@ -844,35 +847,13 @@ export function inviteStep(ctx) {
   const summary = h('div');
   const accept = checkbox({ label: 'I reviewed the custom server code above and accept to run it', strong: true, checked: !!a.accept_custom_modules });
   let sum = null;
-  const draw = (s) => {
-    sum = s;
-    if (!s) { clear(summary); return; }
-    const gs = s.settings || {};
-    const inv = s.invite || {};
-    const lockedRegion = inv.region || {};
-    const rules = ((gs.ranked_rules || {}).default) || null;
-    replace(summary, section('This invite',
-      notice('ok', 'This code was made by the person whose fingerprint you typed: ', strong(s.fingerprint || '')),
-      table(null, [['k', 'What'], ['v', 'Value']], [
-        { k: 'Game', v: (gs.title || '') + ' (' + (gs.game || '') + ')' }, { k: 'Build', v: gs.build || '' },
-        { k: 'Creator', v: gs.creator_name || '' },
-        { k: 'Suggested region', v: (lockedRegion.label || '') + ' (' + (lockedRegion.id || '') + ')' + (lockedRegion.locked ? ', fixed by the creator' : '') },
-        { k: 'Nakama version', v: gs.nakama_version || '' },
-        { k: 'Server code (modules)', v: s.official ? 'Official fork release' + (s.official_tag ? ' ' + s.official_tag : '') : 'Custom (review below)' },
-        { k: 'Expires', v: fmtDate(inv.expires_at) },
-      ]),
-      s.list_warning ? notice('warn', 'The creator\'s server list could not be checked right now: ' + s.list_warning + ' You can continue.') : null,
-      (s.ranking_problems || []).length ? notice('warn', 'This app\'s check found problems in the creator\'s ranking settings. Tell the creator before you go on: ', h('ul', null, s.ranking_problems.map((p) => h('li', null, p)))) : null,
-      (s.ranking_lines || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranking settings'), h('ul', { class: 'plain-list' }, s.ranking_lines.map((l) => h('li', null, l)))) : null,
-      rules ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranked match rules'), table(null, [['k', 'Rule'], ['v', 'Value']], Object.entries(rules).map(([k, v]) => ({ k, v: String(v) })))) : null,
-      s.modules_error ? notice('bad', 'The server code could not be checked: ' + s.modules_error) : null,
-      s.review ? modulesReview(s.review, accept) : null));
-  };
+  const draw = (s) => { sum = s; inviteSummary(summary, s, accept); };
   const status = statusArea();
   const parse = async () => draw(await api.post('/api/join/parse', { code: codeIn.value.trim(), fingerprint_prefix: fp.get() }));
   const check = button('Check this code', parse, { kind: 'primary', status });
   if (a.invite && a.fingerprint) parse().catch(() => {});
   const el = h('div', null,
+    small('Got a host code (HOST-…) instead? ', h('a', { href: '#/host/1' }, 'Host for a game with a host code'), '.'),
     h('div', { class: 'field' }, h('label', { for: codeId }, 'Invite code'), codeIn,
       h('div', { class: 'inline' }, h('label', { for: 'invite-file', class: 'small' }, 'Or load the .ikinvite file: '), file)),
     fp.el, buttons(check), status, summary, phonesNote());
@@ -883,50 +864,183 @@ export function inviteStep(ctx) {
       need(codeIn.value.trim().startsWith('IKH1-INV-'), 'Paste the invite code (it starts with IKH1-INV-).');
       need(fp.get().replace(/[^A-Za-z0-9]/g, '').length >= 12, 'Type at least the first 12 characters of the fingerprint.');
       if (sum && sum.review) need(accept.get(), 'Review the custom server code and tick that you accept it.');
-      return { invite: codeIn.value.trim(), fingerprint: fp.get(), accept_custom_modules: accept.get() };
+      return { join_mode: '', invite: codeIn.value.trim(), fingerprint: fp.get(), accept_custom_modules: accept.get() };
     },
     onResult: (r) => { if (r.data && r.data.invite) draw(r.data); },
   };
 }
 
+// hostCodeStep is "Your host code": the game folder (or its servers.json) and the code.
+function hostCodeStep(ctx) {
+  const a = ctx.answers;
+  const folder = folderField({ label: 'Your game folder', value: a.game_folder || '',
+    help: 'The folder of the game you want to host for (with its data folder). On a server without the whole game, the game\'s data/online/servers.json file works too.' });
+  const codeIn = textInput({ label: 'Host code', value: a.host_code || '', placeholder: 'HOST-XXXX-XXXX-XXXX', maxlength: 64,
+    help: 'The game\'s creator gave you this code. Capital letters and dashes don\'t matter.' });
+  const summary = h('div');
+  const accept = checkbox({ label: 'I reviewed the custom server code above and accept to run it', strong: true, checked: !!a.accept_custom_modules });
+  let sum = null;
+  const draw = (s) => { sum = s; inviteSummary(summary, s, accept); };
+  const status = statusArea();
+  const noList = h('div');
+  const parse = async () => {
+    clear(noList);
+    try {
+      draw(await api.post('/api/join/parse', { game_folder: folder.get(), host_code: codeIn.get() }));
+    } catch (e) {
+      draw(null);
+      if (e && e.error === 'game_folder') {
+        replace(noList, notice('info', 'Without the online list in the game\'s files, use an invite code instead: ', h('a', { href: '#/join/1' }, 'I have an invite code'), '.'));
+      }
+      throw e;
+    }
+  };
+  const check = button('Check this code', parse, { kind: 'primary', status });
+  // Only a code that already passed is checked again by itself (wrong tries are counted).
+  if (a.game_folder && a.host_code && ctx.join && ctx.join.host_code) parse().catch(() => {});
+  const el = h('div', null, folder.el, codeIn.el, buttons(check), status, noList, summary, phonesNote());
+  return {
+    el,
+    hideCheck: true,
+    collect: () => {
+      need(folder.get(), 'Choose your game folder (or its servers.json file).');
+      need(codeIn.get().replace(/[^A-Za-z0-9]/g, '').length >= 12, 'Type the host code (it looks like HOST-XXXX-XXXX-XXXX).');
+      if (sum && sum.review) need(accept.get(), 'Review the custom server code and tick that you accept it.');
+      return { join_mode: 'host_code', game_folder: folder.get(), host_code: codeIn.get(), accept_custom_modules: accept.get() };
+    },
+    onResult: (r) => { if (r.data && r.data.invite) draw(r.data); },
+  };
+}
+
+// inviteSummary draws "This invite" (the same for a pasted invite and a host code).
+function inviteSummary(summary, s, accept) {
+  if (!s) { clear(summary); return; }
+  const gs = s.settings || {};
+  const inv = s.invite || {};
+  const hc = s.host_code || null;
+  const lockedRegion = inv.region || {};
+  const rules = ((gs.ranked_rules || {}).default) || null;
+  const regionRow = hc
+    ? { k: 'Regions', v: (hc.regions || []).length ? hc.regions.map((r) => r.label + ' (' + r.id + ')').join(', ') : 'Any region' }
+    : { k: 'Suggested region', v: (lockedRegion.label || '') + ' (' + (lockedRegion.id || '') + ')' + (lockedRegion.locked ? ', fixed by the creator' : '') };
+  replace(summary, section('This invite',
+    hc ? notice('ok', 'Your game\'s own keys confirm this invite comes from ', strong(gs.creator_name || 'the game\'s creator'), '.')
+      : notice('ok', 'This code was made by the person whose fingerprint you typed: ', strong(s.fingerprint || '')),
+    table(null, [['k', 'What'], ['v', 'Value']], [
+      { k: 'Game', v: (gs.title || '') + ' (' + (gs.game || '') + ')' }, { k: 'Build', v: gs.build || '' },
+      { k: 'Creator', v: gs.creator_name || '' },
+      regionRow,
+      { k: 'Nakama version', v: gs.nakama_version || '' },
+      { k: 'Server code (modules)', v: s.official ? 'Official fork release' + (s.official_tag ? ' ' + s.official_tag : '') : 'Custom (review below)' },
+      { k: 'Expires', v: fmtDate(inv.expires_at) },
+    ]),
+    s.list_warning ? notice('warn', 'The creator\'s server list could not be checked right now: ' + s.list_warning + ' You can continue.') : null,
+    (s.ranking_problems || []).length ? notice('warn', 'This app\'s check found problems in the creator\'s ranking settings. Tell the creator before you go on: ', h('ul', null, s.ranking_problems.map((p) => h('li', null, p)))) : null,
+    (s.ranking_lines || []).length ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranking settings'), h('ul', { class: 'plain-list' }, s.ranking_lines.map((l) => h('li', null, l)))) : null,
+    rules ? h('details', { class: 'inline-details' }, h('summary', null, 'Ranked match rules'), table(null, [['k', 'Rule'], ['v', 'Value']], Object.entries(rules).map(([k, v]) => ({ k, v: String(v) })))) : null,
+    s.modules_error ? notice('bad', 'The server code could not be checked: ' + s.modules_error) : null,
+    s.review ? modulesReview(s.review, accept) : null));
+}
+
+// The custom-modules review: every added file in full and every changed file as a diff from
+// this app's own modules, with the lines worth a look listed first. The automatic check is a
+// reading aid only; it never says code is safe.
 export function modulesReview(rv, accept) {
   const files = (title, l) => (l && l.length ? h('p', null, strong(title + ': '), l.join(', ')) : null);
+  const diffView = (text) => h('pre', { class: 'pre code-view' }, String(text || '').split('\n').map((l) => {
+    const c = l.startsWith('@@') ? 'diff-hunk' : (l.startsWith('+') && !l.startsWith('+++') ? 'diff-add' : (l.startsWith('-') && !l.startsWith('---') ? 'diff-del' : null));
+    return h('span', c ? { class: c } : null, l + '\n');
+  }));
+  const fileView = (f) => h('details', { class: 'inline-details' },
+    h('summary', null, f.name + (f.status === 'added' ? ' (new file, whole code)' : ' (changed: differences from this app\'s own file)')),
+    f.status === 'added' ? h('pre', { class: 'pre code-view' }, f.text || '') : diffView(f.diff));
   return sub('Custom server code: please review',
-    notice('warn', 'This game uses server code that is not an official fork release. Server code runs on your computer with access to your network and your server\'s database. Only accept it if you trust the creator.'),
+    notice('warn', 'This game uses server code that is not an official fork release. Server code runs on your computer with access to your network and your server\'s whole database (every player\'s data). Only accept it if you trust the creator.'),
+    rv.note ? notice('warn', 'Why it is reviewed: ' + rv.note + '.') : null,
     files('New files', rv.added), files('Changed files', rv.changed), files('Removed files', rv.removed),
-    (rv.flags || []).length ? table('Lines that can reach your network, files or settings', [['file', 'File'], ['line', 'Line'], ['pattern', 'What'], ['text', 'Code']],
-      rv.flags.map((f) => ({ file: f.file, line: String(f.line), pattern: f.pattern, text: h('code', null, f.text) }))) : small('No risky lines were found in the changed files.'),
+    (rv.flags || []).length ? table('Lines worth a look', [['file', 'File'], ['line', 'Line'], ['pattern', 'What'], ['text', 'Code']],
+      rv.flags.map((f) => ({ file: f.file, line: String(f.line), pattern: f.pattern, text: h('code', null, f.text) }))) : null,
+    small('Automatic checks cannot prove this code is safe: they only point at some lines. Read the code below before you accept it.'),
+    (rv.files || []).map(fileView),
     accept ? accept.el : null);
 }
 
-// Join: your server. The defaults come from the invite (wizard.json "join").
+// Join: your server. The defaults come from the invite (wizard.json "join"). With a host code
+// the region is a list: the code's regions when the creator chose some, else the standard
+// regions and "Other (type it)".
 export function joinServerStep(ctx) {
   const a = ctx.answers;
   const j = ctx.join || {};
-  const regionId = textInput({ label: 'Region id', value: a.region || j.region || '', readonly: !!j.region_locked, help: j.region_locked ? 'The creator fixed the region for this invite.' : 'Lowercase letters, digits and -.' });
+  const hc = j.host_code || null;
+  const allowed = hc && (hc.regions || []).length ? hc.regions.map((r) => [r.id, r.label]) : null;
+  let regionId;
+  let regionEls;
   const regionLabel = textInput({ label: 'Region name', value: a.region_label || j.region_label || '', maxlength: 32 });
-  const sid = textInput({ label: 'Server id', value: a.server_id || (String(j.game || 'game').replace(/_/g, '-') + '-' + (j.region || 'region')), maxlength: 32 });
-  const name = textInput({ label: 'Server name players see', value: a.server_name || ((j.title || '') + ' (' + (j.region_label || '') + ')'), maxlength: 64 });
+  if (hc) {
+    const opts = allowed || REGIONS;
+    const known = opts.some(([id]) => id === a.region);
+    const start = a.region ? (known || allowed ? a.region : 'other') : (opts[0] || [''])[0];
+    const other = textInput({ label: 'Your region id', value: known ? '' : a.region || '', maxlength: 16, help: 'Lowercase letters, digits and - (for example br-south).' });
+    const labelOf = (id) => (opts.find(([x]) => x === id) || [id, ''])[1];
+    let prev = start;
+    const regionPick = selectInput({
+      label: 'Region', value: start, options: allowed ? opts : [...opts, ['other', 'Other (type it)']],
+      help: allowed ? 'The creator chose the regions this host code is for.' : 'Where your server is. Players pick servers by region.',
+      onchange: (v) => {
+        other.el.hidden = v !== 'other';
+        // Names that were the defaults for the region before follow the new one.
+        if (sid.get() === defaultID(prev)) sid.set('');
+        if (name.get() === defaultName(labelOf(prev))) name.set('');
+        if (v !== 'other') regionLabel.set(labelOf(v));
+        prev = v;
+      },
+    });
+    other.el.hidden = start !== 'other';
+    if (!regionLabel.get() && start !== 'other') regionLabel.set(labelOf(start));
+    regionId = { get: () => (regionPick.get() === 'other' ? other.get() : regionPick.get()) };
+    regionEls = [regionPick.el, other.el];
+  } else {
+    const t = textInput({ label: 'Region id', value: a.region || j.region || '', readonly: !!j.region_locked, help: j.region_locked ? 'The creator fixed the region for this invite.' : 'Lowercase letters, digits and -.' });
+    regionId = t;
+    regionEls = [t.el];
+  }
+  const defaultID = (region) => String(j.game || 'game').replace(/_/g, '-') + '-' + region;
+  const defaultName = (label) => (j.title || '') + ' (' + label + ')';
+  const sid = textInput({ label: 'Server id', value: a.server_id || defaultID(j.region || regionId.get() || 'region'), maxlength: 32,
+    help: hc ? 'Leave it empty to use the game\'s name and your region.' : undefined });
+  if (hc && !a.server_id) sid.set('');
+  const name = textInput({ label: 'Server name players see', value: a.server_name || (hc ? '' : (j.title || '') + ' (' + (j.region_label || '') + ')'), maxlength: 64,
+    help: hc ? 'Leave it empty for "' + (j.title || 'the game') + ' (your region name)".' : undefined });
   const op = textInput({ label: 'Your name (operator)', value: a.operator || '', maxlength: 32, help: 'Shown to players and to the creator, e.g. "Toni". Plain letters, digits and punctuation, 1 to 32 characters.' });
-  const el = h('div', { class: 'grid2' }, regionId.el, regionLabel.el, sid.el, name.el, op.el);
+  const el = h('div', { class: 'grid2' }, ...regionEls, regionLabel.el, sid.el, name.el, op.el);
   const plain = (v, n, max) => need(v && v.length <= max && RE.ascii.test(v) && v === v.trim() && !v.includes('  '), n + ': use 1 to ' + max + ' plain characters, no double spaces.');
   return {
     el,
     collect: () => {
       need(RE.region.test(regionId.get()), 'The region id may use only a-z, 0-9 and - (1 to 16).');
-      need(RE.server.test(sid.get()), 'The server id starts with a letter or digit and uses only a-z, 0-9 and -.');
-      plain(op.get(), 'Your name', 32); plain(name.get(), 'Server name', 64); plain(regionLabel.get(), 'Region name', 32);
+      if (!hc || sid.get()) need(RE.server.test(sid.get()), 'The server id starts with a letter or digit and uses only a-z, 0-9 and -.');
+      plain(op.get(), 'Your name', 32);
+      if (!hc || name.get()) plain(name.get(), 'Server name', 64);
+      plain(regionLabel.get(), 'Region name', 32);
       return { region: regionId.get(), region_label: regionLabel.get(), server_id: sid.get(), server_name: name.get(), operator: op.get() };
+    },
+    onResult: (r) => {
+      const d = r.data || {};
+      if (hc && d.server_id && !sid.get()) sid.set(d.server_id);
+      if (hc && d.server_name && !name.get()) name.set(d.server_name);
     },
   };
 }
 
 // Join: consent and the reply code. The consent is saved only by a real post (check: false).
+// In host code mode the last step sends the request to the creator's site instead; when that
+// fails, the reply code is offered as the other way.
 export function replyStep(ctx) {
   const st = ctx.state;
   const sid = ctx.server;
   const sv = (st.servers || []).find((x) => x.id === sid) || {};
   const j = ctx.join || {};
+  const hostMode = ctx.mode === 'host_code';
   const host = sv.public_host ? sv.public_host + (sv.public_port && sv.public_port !== 443 ? ':' + sv.public_port : '') : '<your server>';
   const title = j.title || sv.game_title || 'the game';
   const creator = j.creator_name || 'the creator';
@@ -935,17 +1049,38 @@ export function replyStep(ctx) {
     label: 'Your server\'s address ' + host + ' (and so this connection\'s public IP) will be listed for every player of ' + title + '. Players\' games will contact it to measure ping. I agree.',
   });
   const out = h('div');
-  const show = (r) => {
-    const c = (r.data || {}).code || '';
+  const showCode = (c) => {
     if (!c) return;
     replace(out, codeBox('Your reply code', c, sid + '.ikreply'),
       para('Send this code to ' + creator + '. You\'ll see "Approved" on the dashboard when they add you.'));
   };
+  if (!hostMode) {
+    return {
+      el: h('div', null, consent.el, out),
+      nextLabel: 'Make my reply code',
+      collect: () => { need(consent.get(), 'Tick the box first: the reply code is only made with your agreement.'); return { publish_consent: true }; },
+      afterNext: (r) => { showCode((r.data || {}).code || ''); return 'stay'; },
+    };
+  }
+  const fbStatus = statusArea();
+  const fallback = () => buttons(button('Make a reply code instead', async () => {
+    await api.post('/api/join/consent', { server: sid, consent: true });
+    const r = await api.get('/api/join/reply' + q({ server: sid }));
+    showCode(r.code || '');
+  }, { status: fbStatus }));
   return {
-    el: h('div', null, consent.el, out),
-    nextLabel: 'Make my reply code',
-    collect: () => { need(consent.get(), 'Tick the box first: the reply code is only made with your agreement.'); return { publish_consent: true }; },
-    afterNext: (r) => { show(r); return 'stay'; },
+    el: h('div', null, consent.el, out, fbStatus),
+    nextLabel: 'Send my request',
+    collect: () => { need(consent.get(), 'Tick the box first: your request is only sent with your agreement.'); return { publish_consent: true }; },
+    onResult: (r, checkOnly) => {
+      if (!checkOnly && (r.data || {}).send_failed) {
+        replace(out, notice('warn', 'Your request could not be sent (see the line above). Try again later with Send my request, or make a reply code and send it to ' + creator + ' yourself.'), fallback());
+      }
+    },
+    afterNext: () => {
+      replace(out, notice('ok', 'Sent. ' + creator + ' will look at it. The dashboard shows "Waiting for approval" until they decide.'));
+      return 'stay';
+    },
   };
 }
 

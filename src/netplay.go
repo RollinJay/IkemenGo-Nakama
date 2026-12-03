@@ -2086,13 +2086,35 @@ func (s *System) beginSessionOverride(source string, strict, host []SyncSetting,
 	return nil
 }
 
+// localOnlySyncPaths are host settings (sync:"host", so that the settings
+// list, which both games compare, stays the same for every version) that
+// this game never takes from a netplay host or a replay file: they are its
+// own debug switches. StateLogsEnabled and GgpoLogsEnabled write logs to this
+// computer's disk; DesyncTest makes this game check saved states and stop on
+// an error in a rollback frame; DesyncTestFrames and DesyncTestAI apply only
+// to the offline sync test. None of them changes what is simulated or sent:
+// a netplay session compares the checksums of LiveChecksum, which do not
+// depend on them, so the two games may differ in them.
+var localOnlySyncPaths = map[string]bool{
+	"netplay.rollback.statelogsenabled": true,
+	"netplay.rollback.ggpologsenabled":  true,
+	"netplay.rollback.desynctest":       true,
+	"netplay.rollback.desynctestframes": true,
+	"netplay.rollback.desynctestai":     true,
+}
+
+func isLocalOnlySyncPath(path string) bool {
+	return localOnlySyncPaths[strings.ToLower(path)]
+}
+
 // sessionHostSettings returns the host settings of a netplay host or a
 // replay file that this game applies for the session: only settings this
-// game has as host settings. The common files and code (Common.*: state,
-// command, animation, constant and FightFX files, Lua modules and the Lua
-// code the game runs every frame) are never taken from a host or a file,
-// which can come from anyone: they must be the same as this game's, or the
-// session does not start.
+// game has as host settings, other than its own debug switches
+// (localOnlySyncPaths), which keep this game's values. The common files and
+// code (Common.*: state, command, animation, constant and FightFX files, Lua
+// modules and the Lua code the game runs every frame) are never taken from a
+// host or a file, which can come from anyone: they must be the same as this
+// game's, or the session does not start.
 func sessionHostSettings(local, incoming []SyncSetting) ([]SyncSetting, error) {
 	localValues := settingsToMap(local)
 	remoteValues := settingsToMap(incoming)
@@ -2117,6 +2139,8 @@ func sessionHostSettings(local, incoming []SyncSetting) ([]SyncSetting, error) {
 			return nil, mismatch(st.Path)
 		case !ok:
 			log.Printf("Ignoring sync setting %s: not a host setting of this game", st.Path)
+		case isLocalOnlySyncPath(st.Path):
+			// This game's own value stays.
 		case !isCommonSyncPath(st.Path):
 			out = append(out, st)
 		}

@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
@@ -35,13 +37,47 @@ type JoinAnswers struct {
 	// PublishConsent is the tick "my server's address will be listed for every player"; the
 	// reply code is made only with it (it can also be given later with SetPublishConsent).
 	PublishConsent bool `json:"publish_consent"`
+	// ReviewedInvite (host code setups, set by the app, never by a request body) is the
+	// IKH1-INV code the volunteer checked: SetupFromHostCode fetches the invite again and
+	// stops when its settings (and so its modules) are not that invite's, so custom modules
+	// are only installed as they were reviewed.
+	ReviewedInvite string `json:"-"`
 }
 
-// joinState is servers/<id>/join.json: the reply inputs that are not in server.json.
+// joinState is servers/<id>/join.json (private): the reply inputs that are not in
+// server.json, and for a server set up with a host code, the code, its id, the creator's site
+// and the request sent there.
 type joinState struct {
 	V              int    `json:"v"`
 	ServerName     string `json:"server_name"`
 	PublishConsent bool   `json:"publish_consent"`
+
+	HostCode      string    `json:"host_code,omitempty"` // canonical HOST-…; it only lets the host ask
+	CodeID        string    `json:"code_id,omitempty"`   // hc_…
+	Origin        string    `json:"origin,omitempty"`    // https://host[:port] of the creator's join service
+	RequestID     string    `json:"request_id,omitempty"`
+	RequestStatus string    `json:"request_status,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	SentAt        time.Time `json:"sent_at,omitzero"`
+	CheckedAt     time.Time `json:"checked_at,omitzero"`
+	RequestError  string    `json:"request_error,omitempty"`
+}
+
+// joinMu serializes join.json's read-modify-write (the request job and the UI both change it).
+var joinMu sync.Mutex
+
+// updateJoin changes servers/<id>/join.json under joinMu.
+func updateJoin(st *store.Store, id string, f func(*joinState) error) (joinState, error) {
+	joinMu.Lock()
+	defer joinMu.Unlock()
+	j, err := loadJoin(st, id)
+	if err != nil {
+		return j, err
+	}
+	if err := f(&j); err != nil {
+		return j, err
+	}
+	return j, saveJoin(st, id, j)
 }
 
 func loadJoin(st *store.Store, id string) (joinState, error) {
@@ -59,7 +95,7 @@ func loadJoin(st *store.Store, id string) (joinState, error) {
 func saveJoin(st *store.Store, id string, j joinState) error {
 	j.V = 1
 	b, _ := json.MarshalIndent(j, "", "  ")
-	return publicinfo.WriteFileAtomic(st.Path("servers", id, "join.json"), append(b, '\n'))
+	return privfile.Write(st.Path("servers", id, "join.json"), append(b, '\n'))
 }
 
 // LoadTrust reads servers/<id>/creator-trust.json (an empty state when missing).
@@ -137,10 +173,18 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 		return store.ServerConfig{}, err
 	}
 	defer os.RemoveAll(tmp)
-	sum, err := parseInvite(ctx, HTTPClient(), code, fingerprintPrefix, filepath.Join(tmp, "bundle.tar.gz"), time.Now())
+	bundlePath := filepath.Join(tmp, "bundle.tar.gz")
+	sum, err := parseInvite(ctx, HTTPClient(), code, fingerprintPrefix, bundlePath, time.Now())
 	if err != nil {
 		return store.ServerConfig{}, err
 	}
+	return setupFromSummary(st, sum, bundlePath, a, joinState{})
+}
+
+// setupFromSummary is the setup after the invite was opened and summarized (by a typed
+// fingerprint or a host code): the downloaded bundle is at bundlePath; js holds the host code
+// fields to keep in join.json.
+func setupFromSummary(st *store.Store, sum InviteSummary, bundlePath string, a JoinAnswers, js joinState) (store.ServerConfig, error) {
 	inv, gs := sum.Invite, sum.Settings
 	if sum.ModulesError != "" {
 		return store.ServerConfig{}, fmt.Errorf("regional: modules bundle: %s", sum.ModulesError)
@@ -156,8 +200,19 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 	if inv.Region.Locked && region != inv.Region.ID {
 		return store.ServerConfig{}, fmt.Errorf("regional: the invite locks the region to %q", inv.Region.ID)
 	}
+	if !inv.AllowsRegion(region) {
+		return store.ServerConfig{}, fmt.Errorf("regional: the invite is not for region %q", region)
+	}
 	if label == "" {
 		label = inv.Region.Label
+		for _, r := range inv.Regions {
+			if r.ID == region {
+				label = r.Label
+			}
+		}
+	}
+	if !hostproto.ValidRegionID(region) {
+		return store.ServerConfig{}, errors.New("regional: choose your server's region")
 	}
 	id := a.ServerID
 	if id == "" {
@@ -210,7 +265,7 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 	if err := os.MkdirAll(filepath.Dir(bundle), 0o700); err != nil {
 		return store.ServerConfig{}, err
 	}
-	b, err := os.ReadFile(filepath.Join(tmp, "bundle.tar.gz"))
+	b, err := os.ReadFile(bundlePath)
 	if err != nil {
 		return store.ServerConfig{}, err
 	}
@@ -242,7 +297,8 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 	if err := st.SaveSettings(id, inv.Settings); err != nil {
 		return cfg, err
 	}
-	if err := saveJoin(st, id, joinState{ServerName: name, PublishConsent: a.PublishConsent}); err != nil {
+	js.ServerName, js.PublishConsent = name, a.PublishConsent
+	if err := saveJoin(st, id, js); err != nil {
 		return cfg, err
 	}
 	if sum.List != nil {
@@ -264,12 +320,8 @@ func SetupFromInvite(ctx context.Context, st *store.Store, code, fingerprintPref
 
 // SetPublishConsent records the volunteer's consent to be listed (the reply needs it).
 func SetPublishConsent(st *store.Store, serverID string, consent bool) error {
-	j, err := loadJoin(st, serverID)
-	if err != nil {
-		return err
-	}
-	j.PublishConsent = consent
-	return saveJoin(st, serverID, j)
+	_, err := updateJoin(st, serverID, func(j *joinState) error { j.PublishConsent = consent; return nil })
+	return err
 }
 
 // CheckJoinNames checks the names and public address a repeated join setup would save for an
@@ -330,12 +382,8 @@ func SetServerName(st *store.Store, serverID, name string) error {
 	if name == "" {
 		return nil
 	}
-	j, err := loadJoin(st, serverID)
-	if err != nil {
-		return err
-	}
-	j.ServerName = name
-	return saveJoin(st, serverID, j)
+	_, err := updateJoin(st, serverID, func(j *joinState) error { j.ServerName = name; return nil })
+	return err
 }
 
 // Reply makes the reply code (IKH1-REP-…) for a regional server (§1.3 step 8, §3.4),

@@ -1,5 +1,7 @@
-// The local API (spec §2.4.6). Every request is same-origin, sends the session cookie and the
-// X-Ikemen-Host header the server requires against cross-site requests.
+// The local API (spec §2.4.6). Every request is same-origin, sends the session cookie, the
+// X-Ikemen-Host header the server requires against cross-site requests, and the session's
+// secret (X-Ikemen-Session). /launch puts that secret in the address (#s=...); it is moved into
+// sessionStorage, which only this origin (this port) can read, and removed from the address.
 
 export class APIError extends Error {
   constructor(status, error, detail) {
@@ -10,10 +12,27 @@ export class APIError extends Error {
   }
 }
 
-const BASE_HEADERS = { 'X-Ikemen-Host': '1' };
+const SESSION_KEY = 'ikemen-host-session';
+let sessionSecret = '';
+
+function takeSession() {
+  const m = /^#s=([0-9a-f]{64})$/.exec(location.hash);
+  if (m) {
+    sessionSecret = m[1];
+    try { sessionStorage.setItem(SESSION_KEY, sessionSecret); } catch (e) { /* kept in memory */ }
+    history.replaceState(null, '', location.pathname + location.search);
+    return;
+  }
+  try { sessionSecret = sessionStorage.getItem(SESSION_KEY) || ''; } catch (e) { sessionSecret = ''; }
+}
+takeSession();
+
+function baseHeaders() {
+  return { 'X-Ikemen-Host': '1', 'X-Ikemen-Session': sessionSecret };
+}
 
 async function request(method, path, body) {
-  const opt = { method, credentials: 'same-origin', cache: 'no-store', headers: { ...BASE_HEADERS } };
+  const opt = { method, credentials: 'same-origin', cache: 'no-store', headers: baseHeaders() };
   if (body instanceof FormData) {
     opt.body = body; // multipart: the browser sets the boundary
   } else if (body !== undefined) {
@@ -70,7 +89,7 @@ export function q(params) {
 
 export function seg(s) { return encodeURIComponent(String(s)); }
 
-// Server-sent events from GET /api/events. EventSource cannot send the X-Ikemen-Host header,
+// Server-sent events from GET /api/events. EventSource cannot send the X-Ikemen-* headers,
 // so the stream is read with fetch and parsed here. One connection serves every listener and
 // reconnects with a growing delay.
 const listeners = new Set();
@@ -113,7 +132,7 @@ async function startEvents() {
     try {
       const res = await fetch('/api/events', {
         credentials: 'same-origin', cache: 'no-store',
-        headers: { ...BASE_HEADERS, Accept: 'text/event-stream' },
+        headers: { ...baseHeaders(), Accept: 'text/event-stream' },
       });
       if (res.status === 401) { onSessionLost(); setConnected(false); running = false; return; }
       if (!res.ok || !res.body) throw new Error('events ' + res.status);

@@ -146,6 +146,10 @@ func TestLiveUI(t *testing.T) {
 	if resp.StatusCode != 200 || !bytes.Contains(page, []byte("<script")) {
 		t.Fatalf("launch: %d %s", resp.StatusCode, page)
 	}
+	b.secret = strings.TrimPrefix(resp.Request.URL.Fragment, "s=")
+	if code := b.raw("GET", "/api/state", nil, map[string]string{"X-Ikemen-Session": ""}); code != http.StatusUnauthorized {
+		t.Fatalf("state with the cookie but without the session secret: %d, want 401", code)
+	}
 	if code := b.raw("POST", "/api/quit", map[string]any{}, map[string]string{"Origin": "http://evil.example"}); code != http.StatusForbidden {
 		t.Fatalf("a cross-site POST: %d, want 403", code)
 	}
@@ -491,10 +495,11 @@ func TestLiveUI(t *testing.T) {
 }
 
 type browser struct {
-	t    *testing.T
-	c    *http.Client
-	base string
-	flow string
+	t      *testing.T
+	c      *http.Client
+	base   string
+	flow   string
+	secret string // the session's secret from /launch's #s= (api.js keeps it in sessionStorage)
 }
 
 func newBrowser(t *testing.T, port int) *browser {
@@ -517,6 +522,7 @@ func (b *browser) do(method, path string, body any, hdr map[string]string) (int,
 	}
 	req, _ := http.NewRequest(method, b.base+path, rd)
 	req.Header.Set("X-Ikemen-Host", "1")
+	req.Header.Set("X-Ikemen-Session", b.secret)
 	if method != "GET" {
 		req.Header.Set("Origin", b.base) // a same-origin POST carries the Origin
 		req.Header.Set("Content-Type", "application/json")
@@ -642,6 +648,7 @@ func (b *browser) events(t *testing.T) *eventLog {
 	t.Cleanup(cancel)
 	req, _ := http.NewRequestWithContext(ctx, "GET", b.base+"/api/events", nil)
 	req.Header.Set("X-Ikemen-Host", "1")
+	req.Header.Set("X-Ikemen-Session", b.secret)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("Accept", "text/event-stream")
 	c := &http.Client{Jar: b.c.Jar}

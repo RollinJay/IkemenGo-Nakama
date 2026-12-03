@@ -48,6 +48,9 @@ mygame-sa.example.org:8444 {
 		dns duckdns {env.DUCKDNS_TOKEN}
 	}
 	import nakama
+	handle /.well-known/ikemen/join/* {
+		reverse_proxy 127.0.0.1:7381
+	}
 	handle_path /.well-known/ikemen/* {
 		root * "/data/ikemen-host/public/mygame-sa"
 		header Cache-Control "max-age=300"

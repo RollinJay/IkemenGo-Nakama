@@ -14,6 +14,9 @@
 # Publishing uses the IKEMEN_TOKEN secret when the repository has one and the
 # workflow's own token otherwise. Setting the repository variable
 # BUILD_ANDROID to false skips the Android package on pushes and nightly runs.
+# Upstream sources (FFmpeg, libvpx, SDL2, libxmp, the Screenpack and
+# SDL_GameControllerDB) come at the revisions pinned in build/pins.sh, and
+# third-party actions are pinned to commit hashes (Dependabot bumps them).
 #
 # Every release also carries IKEMEN Server Host (ikemen-host, nakama/host) for
 # Windows, Linux and macOS on amd64 and arm64, the Nakama modules bundle
@@ -21,10 +24,16 @@
 # releases, Caddy with the DuckDNS plugin for the alternate-port path. After
 # SHA256SUMS.txt, the release-signing step writes SHA256SUMS.txt.sig with the
 # IKEMEN_RELEASE_SIGNING_KEY secret (nakama/host/tools/signsums); ikemen-host
-# trusts fork downloads only through that signature. Without the secret the
-# step makes a dry run and the release counts as unsigned; setting the
-# repository variable IKEMEN_RELEASE_SIGNING_REQUIRED to true makes a missing
-# secret fail the release instead.
+# trusts fork downloads only through that signature. Only the "sign" job sees
+# the key: it runs in the release-signing environment (keep the secret there,
+# not as a repository secret, and allow only the default branch and release/*
+# to deploy to it; see "Release signing" in nakama/host/README.md), and only
+# for the nightly built from the default branch and for vX.Y.Z[-rc.N]
+# releases. Branch and ci-test pre-releases are never signed, so ikemen-host
+# does not trust them. Without the secret the step makes a dry run and the
+# release counts as unsigned; setting the repository variable
+# IKEMEN_RELEASE_SIGNING_REQUIRED to true makes a missing secret fail the
+# release instead.
 on:
   schedule:
     - cron: '0 20 * * *'
@@ -54,13 +63,14 @@ on:
         required: false
         default: true
       screenpackBranch:
-        description: 'Ikemen-GO-Screenpack branch to bundle. Leave empty for master.'
+        description: 'Ikemen-GO-Screenpack branch to bundle. Leave empty for the commit pinned in build/pins.sh.'
         type: string
         required: false
         default: ''
 
+# Read-only by default; only the publishing job gets write access.
 permissions:
-  contents: write
+  contents: read
 
 name: releases
 
@@ -124,17 +134,21 @@ jobs:
       makeLatest: ${{ steps.meta.outputs.makeLatest }}
       previousTag: ${{ steps.meta.outputs.previousTag }}
       buildTime: ${{ steps.meta.outputs.buildTime }}
+      sign: ${{ steps.meta.outputs.sign }}
+      screenpackCommit: ${{ steps.screenpack.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set version
         id: meta
         shell: bash
         env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
@@ -222,7 +236,7 @@ jobs:
             release_kind="ci-test"
             prerelease="true"
             make_latest="false"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && \
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && \
                [ "$ref_name" != "develop" ] && [ "$ref_name" != "$DEFAULT_BRANCH" ]; then
             version="$ref_name"
             artifact_version="$(printf '%s' "$ref_name" | sed 's#[^A-Za-z0-9._-]#-#g')"
@@ -250,6 +264,59 @@ jobs:
           echo "makeLatest=$make_latest" >> "$GITHUB_OUTPUT"
           echo "previousTag=$previous_tag" >> "$GITHUB_OUTPUT"
           echo "buildTime=$(date -u '+%Y.%m.%d')" >> "$GITHUB_OUTPUT"
+
+          # Which releases the release key signs: versions (checked above to
+          # come from their release/X.Y branch) and the nightly of the default
+          # branch (scheduled runs always build it). Branch, ci-test and
+          # develop builds go out unsigned, so ikemen-host does not trust them.
+          # The release-signing environment enforces the same branches.
+          sign=false
+          if [ "$release_kind" = tagged ]; then
+            sign=true
+          elif [ "$release_kind" = nightly ] && \
+               { [ "$EVENT_NAME" = schedule ] || { [ -n "$DEFAULT_BRANCH" ] && [ "$ref_name" = "$DEFAULT_BRANCH" ]; }; }; then
+            sign=true
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          echo "Release $release_tag ($release_kind); signed: $sign"
+
+      # The Screenpack commit every build job bundles: the one pinned in
+      # build/pins.sh, or the head of the screenpackBranch input of a manual
+      # run, resolved once here so every platform gets the same files. Only a
+      # branch of the upstream repository is accepted: a commit hash or a
+      # refs/pull/N/head ref could name a commit pushed to any fork of it.
+      - name: Screenpack revision
+        id: screenpack
+        shell: bash
+        env:
+          SCREENPACK_INPUT: ${{ inputs.screenpackBranch }}
+        run: |
+          set -euo pipefail
+          . build/pins.sh
+          if [ -n "${SCREENPACK_INPUT:-}" ]; then
+            if ! commit="$(resolve_branch https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git "$SCREENPACK_INPUT")"; then
+              echo "::error title=Invalid screenpackBranch::Name a branch of ikemen-engine/Ikemen-GO-Screenpack (letters, digits, '.', '_', '-', '/')."
+              exit 1
+            fi
+            echo "Screenpack: branch $SCREENPACK_INPUT at $commit"
+          else
+            commit="$SCREENPACK_COMMIT"
+            echo "Screenpack: pinned $commit"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # The release-signing environment only protects the key once it is no
+      # longer also a repository secret, which every run on every branch can
+      # read. This job is outside that environment, so it sees only the
+      # repository secret, and only whether it is set (never its value).
+      - name: Check where the signing key is kept
+        shell: bash
+        env:
+          REPOSITORY_LEVEL_KEY: ${{ secrets.IKEMEN_RELEASE_SIGNING_KEY != '' }}
+        run: |
+          if [ "$REPOSITORY_LEVEL_KEY" = true ]; then
+            echo "::warning title=Signing key is a repository secret::Move IKEMEN_RELEASE_SIGNING_KEY to the release-signing environment and delete the repository secret (see \"Release signing\" in nakama/host/README.md)."
+          fi
 
   checks:
     name: checks
@@ -286,7 +353,7 @@ jobs:
     env:
       # The Android package: off when the repository variable BUILD_ANDROID is
       # false, or when a manual run unticks it.
-      ANDROID_ENABLED: ${{ vars.BUILD_ANDROID != 'false' && (github.event_name != 'workflow_dispatch' || github.event.inputs.buildAndroidApk != 'false') }}
+      ANDROID_ENABLED: ${{ vars.BUILD_ANDROID != 'false' && (github.event_name != 'workflow_dispatch' || inputs.buildAndroidApk) }}
     strategy:
       # Let every platform finish, so one failure does not hide another. The
       # release is still published only when all of them succeed.
@@ -343,7 +410,7 @@ jobs:
 
       - name: Setup MSYS2 (Windows)
         if: ${{ matrix.cfg.runner_os == 'windows' }}
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           update: true
@@ -362,7 +429,7 @@ jobs:
       - name: Prepare Vulkan SDK
         # iOS uses the headers bundled with the Vulkan bindings and MoltenVK from its release.
         if: ${{ matrix.cfg.runner_os != 'ios' }}
-        uses: humbletim/setup-vulkan-sdk@v1.2.1
+        uses: humbletim/setup-vulkan-sdk@c25f41106918cde0bf347e6f201277392b3a9e9d # v1.2.1
         with:
           vulkan-query-version: 1.4.304.1
           vulkan-components: Vulkan-Headers, Vulkan-Loader
@@ -402,26 +469,31 @@ jobs:
 
       - name: Generate LICENSES.txt
         shell: bash
+        env:
+          SCREENPACK_PINNED: ${{ needs.tag.outputs.screenpackCommit }}
         run: |
           set -euo pipefail
 
           # One LICENSES.txt for ALL platforms (including Android).
           # Must exist BEFORE Android Docker Compose runs so it is visible in the bind-mounted workspace.
-          FFMPEG_REV="${FFMPEG_REV:-release/7.1}"
-          LIBVPX_REV="${LIBVPX_REV:-v1.15.2}"
-
-          SCREENPACK_BRANCH="${{ github.event.inputs.screenpackBranch || 'master' }}"
-          SCREENPACK_LIC="https://raw.githubusercontent.com/ikemen-engine/Ikemen-GO-Screenpack/${SCREENPACK_BRANCH}/LICENCE.txt"
+          # FFMPEG_REV, LIBVPX_REV, SDL2_REV, LIBXMP_REV: the pins build.sh uses.
+          . build/pins.sh
+          # The Screenpack commit the tag job chose (pinned, or a manual run's branch).
+          [[ "$SCREENPACK_PINNED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Bad Screenpack commit: $SCREENPACK_PINNED"; exit 1; }
+          SCREENPACK_REV="$SCREENPACK_PINNED"
+          SCREENPACK_LIC="https://raw.githubusercontent.com/ikemen-engine/Ikemen-GO-Screenpack/${SCREENPACK_REV}/LICENCE.txt"
 
           FFMPEG_LGPL="https://raw.githubusercontent.com/FFmpeg/FFmpeg/${FFMPEG_REV}/COPYING.LGPLv2.1"
           FFMPEG_LICENSE_MD="https://raw.githubusercontent.com/FFmpeg/FFmpeg/${FFMPEG_REV}/LICENSE.md"
           FFMPEG_CREDITS="https://raw.githubusercontent.com/FFmpeg/FFmpeg/${FFMPEG_REV}/CREDITS"
           LIBVPX_LICENSE="https://raw.githubusercontent.com/webmproject/libvpx/${LIBVPX_REV}/LICENSE"
 
-          LIBXMP_README="https://raw.githubusercontent.com/libxmp/libxmp/master/README"
-          SDL2_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/SDL2/LICENSE.txt"
-          SDL3_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/main/LICENSE.txt"
-          SDL2_COMPAT_LICENSE="https://raw.githubusercontent.com/libsdl-org/sdl2-compat/main/LICENSE.txt"
+          LIBXMP_README="https://raw.githubusercontent.com/libxmp/libxmp/${LIBXMP_REV}/README"
+          SDL2_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/${SDL2_REV}/LICENSE.txt"
+          # Windows and macOS ship MSYS2's and Homebrew's SDL3 and sdl2-compat; their
+          # licence text, from fixed upstream tags.
+          SDL3_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/release-3.4.22/LICENSE.txt"
+          SDL2_COMPAT_LICENSE="https://raw.githubusercontent.com/libsdl-org/sdl2-compat/release-2.32.74/LICENSE.txt"
 
           {
             echo "============================="
@@ -640,6 +712,11 @@ jobs:
         if: ${{ matrix.cfg.runner_os != 'android' || env.ANDROID_ENABLED == 'true' }}
         id: artifacts
         shell: bash
+        env:
+          SCREENPACK_PINNED: ${{ needs.tag.outputs.screenpackCommit }}
+          RELEASE_KIND: ${{ needs.tag.outputs.releaseKind }}
+          ARTIFACT_VERSION: ${{ needs.tag.outputs.artifactVersion }}
+          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
         run: |
           echo "Preparing files for deployment"
           mkdir -p deploy
@@ -655,11 +732,11 @@ jobs:
             cp -av LICENSES.txt deploy/ 2>/dev/null || true
 
             cd deploy
-            if [ "${{ needs.tag.outputs.releaseKind }}" = "nightly" ]; then
+            if [ "$RELEASE_KIND" = "nightly" ]; then
               ARTIFACT_NAME=Ikemen_GO-dev-android.zip
               echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
             else
-              ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-android.zip
+              ARTIFACT_NAME="Ikemen_GO-${ARTIFACT_VERSION}-android.zip"
               echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
             fi
             zip -r ../$ARTIFACT_NAME *
@@ -671,20 +748,20 @@ jobs:
             # Shipped as a bare IPA (like other sideloaded iOS apps): AltStore/SideStore
             # install directly from its URL. README and LICENSES.txt are inside the app.
             echo "==> Preparing iOS release artifact"
-            if [ "${{ needs.tag.outputs.releaseKind }}" = "nightly" ]; then
+            if [ "$RELEASE_KIND" = "nightly" ]; then
               ARTIFACT_NAME=Ikemen_GO-dev-ios.ipa
             else
-              ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-ios.ipa
+              ARTIFACT_NAME="Ikemen_GO-${ARTIFACT_VERSION}-ios.ipa"
             fi
             cp -v "bin/${{ matrix.cfg.bin }}" "$ARTIFACT_NAME"
             echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
 
-            release_tag="${{ needs.tag.outputs.releaseTag }}"
+            release_tag="$RELEASE_TAG"
             python3 .github/scripts/generate_altstore_source.py \
               --ipa "$ARTIFACT_NAME" \
               --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}/${ARTIFACT_NAME}" \
               --repo "$GITHUB_REPOSITORY" \
-              --kind "${{ needs.tag.outputs.releaseKind }}" \
+              --kind "$RELEASE_KIND" \
               --release-tag "$release_tag" \
               --output altstore-source.json
             echo "Successfully prepared iOS assets for deployment"
@@ -707,8 +784,11 @@ jobs:
           fi
 
           # 2) Bring in runtime assets
-          SCREENPACK_BRANCH="${{ github.event.inputs.screenpackBranch || 'master' }}"
-          git clone --branch "$SCREENPACK_BRANCH" --single-branch https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git
+          # At the commit the tag job chose: the one pinned in build/pins.sh,
+          # or the head of a manual run's screenpackBranch (a branch only).
+          . build/pins.sh
+          [[ "$SCREENPACK_PINNED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Bad Screenpack commit: $SCREENPACK_PINNED"; exit 1; }
+          git_fetch_rev https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git "$SCREENPACK_PINNED" Ikemen-GO-Screenpack "$SCREENPACK_PINNED"
           cp -r data font external \
                 Ikemen-GO-Screenpack/chars \
                 Ikemen-GO-Screenpack/data \
@@ -738,9 +818,9 @@ jobs:
           cp -av LICENSES.txt deploy/ 2>/dev/null || true
 
           # 5) Extra runtime db
-          GAMEPAD_DB_URL="https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/refs/heads/master/gamecontrollerdb.txt"
-          echo "Downloading SDL GameController DB..."
-          curl -L "$GAMEPAD_DB_URL" -o deploy/external/gamecontrollerdb.txt
+          GAMEPAD_DB_URL="https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_REV}/gamecontrollerdb.txt"
+          echo "Downloading SDL GameController DB ($GAMECONTROLLERDB_REV)..."
+          curl -fsSL "$GAMEPAD_DB_URL" -o deploy/external/gamecontrollerdb.txt
 
           # 6) system.base.def
           cp src/resources/defaultMotif.ini deploy/data/system.base.def
@@ -767,11 +847,11 @@ jobs:
           EOF
           fi
 
-          if [ "${{ needs.tag.outputs.releaseKind }}" = "nightly" ]; then
+          if [ "$RELEASE_KIND" = "nightly" ]; then
             ARTIFACT_NAME=Ikemen_GO-dev-${{ matrix.cfg.runner_os }}.zip
             echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
           else
-            ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-${{ matrix.cfg.runner_os }}.zip
+            ARTIFACT_NAME="Ikemen_GO-${ARTIFACT_VERSION}-${{ matrix.cfg.runner_os }}.zip"
             echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
           fi
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -785,15 +865,18 @@ jobs:
       - name: Stage release artifacts
         if: ${{ steps.artifacts.outputs.artifact != '' }}
         shell: bash
+        env:
+          ARTIFACT: ${{ steps.artifacts.outputs.artifact }}
+          ARTIFACT_FFSRC: ${{ steps.artifacts_ffmpeg.outputs.artifact_ffsrc }}
         run: |
           set -euo pipefail
           mkdir -p release-files
 
-          cp -v "${{ steps.artifacts.outputs.artifact }}" release-files/
+          cp -v "$ARTIFACT" release-files/
 
           if [ "${{ matrix.cfg.runner_os }}" = "linux" ] && \
-             [ -n "${{ steps.artifacts_ffmpeg.outputs.artifact_ffsrc }}" ]; then
-            cp -v "${{ steps.artifacts_ffmpeg.outputs.artifact_ffsrc }}" release-files/
+             [ -n "$ARTIFACT_FFSRC" ]; then
+            cp -v "$ARTIFACT_FFSRC" release-files/
           fi
 
           if [ "${{ matrix.cfg.runner_os }}" = "linux" ]; then
@@ -1072,11 +1155,101 @@ jobs:
           path: release-files/*
           if-no-files-found: error
 
-  release:
-    name: publish release
-    if: ${{ github.actor != 'dependabot[bot]' }}
+  # Signs SHA256SUMS.txt with the release key. The only job that can read
+  # IKEMEN_RELEASE_SIGNING_KEY: it runs in the release-signing environment,
+  # whose deployment rule admits only the default branch and release/*, so a
+  # run from any other branch (or a changed workflow on one) never sees the
+  # key. It holds no write token, builds the signer from this run's commit (on
+  # one of those branches) without a cache, and reads only the checksums and
+  # the modules bundle.
+  sign:
+    name: sign checksums
+    if: ${{ github.actor != 'dependabot[bot]' && needs.tag.outputs.sign == 'true' }}
     needs: [tag, build, hostapp]
     runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      # SHA256SUMS.txt.sig: what ikemen-host checks before it uses any file of
+      # this release (spec §3.8). A fresh checkout keeps the tool apart from the
+      # downloaded artifacts.
+      - name: Check out the release signer
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: signer
+          persist-credentials: false
+
+      - name: Setup Go for the release signer
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          # No cache: nothing another run saved reaches the job holding the key.
+          cache: false
+
+      - name: Sign checksums
+        working-directory: signer
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          IKEMEN_RELEASE_SIGNING_KEY: ${{ secrets.IKEMEN_RELEASE_SIGNING_KEY }}
+          SIGNING_REQUIRED: ${{ vars.IKEMEN_RELEASE_SIGNING_REQUIRED }}
+          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
+          MODULES_BUNDLE: ${{ needs.hostapp.outputs.modulesBundle }}
+        run: |
+          set -euo pipefail
+          # ikemen-host fetches only tags of this form (forkrel's tag rule).
+          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "::error title=Release not signed::The tag $RELEASE_TAG does not match forkrel's tag rule."
+            exit 1
+          fi
+          if ! [[ "$MODULES_BUNDLE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Unexpected modules bundle name: $MODULES_BUNDLE"
+            exit 1
+          fi
+          args=(-sums ../release-assets/SHA256SUMS.txt -out ../release-assets/SHA256SUMS.txt.sig
+                -repo "$GITHUB_REPOSITORY" -tag "$RELEASE_TAG" -commit "$GITHUB_SHA"
+                -bundle "../release-assets/$MODULES_BUNDLE")
+          if [ "$SIGNING_REQUIRED" = true ]; then
+            args+=(-require)
+          fi
+          go run ./nakama/host/tools/signsums "${args[@]}"
+
+      # Not release-*: the publish job takes these two files from here.
+      - name: Upload the checksums and signature
+        uses: actions/upload-artifact@v7
+        with:
+          name: signed-checksums
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-assets/SHA256SUMS.txt.sig
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: publish release
+    # Runs when every build succeeded and "sign" either succeeded or was
+    # skipped (branch, ci-test and develop builds are not signed).
+    if: ${{ !cancelled() && github.actor != 'dependabot[bot]' && needs.build.result == 'success' && needs.hostapp.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    needs: [tag, build, hostapp, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Check out source for rolling tag update
         if: ${{ needs.tag.outputs.releaseKind == 'nightly' || needs.tag.outputs.releaseKind == 'ci-test' }}
@@ -1096,6 +1269,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           path: notes-source
+          persist-credentials: false
 
       - name: Download release artifacts
         uses: actions/download-artifact@v8
@@ -1104,69 +1278,52 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Download the signed checksums
+        if: ${{ needs.sign.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: signed-checksums
+          path: signed-checksums
+
       - name: List release artifacts
         shell: bash
         run: |
           set -euo pipefail
           find release-assets -maxdepth 1 -type f -print -exec ls -lh {} \;
 
+      # Signed releases publish the sign job's SHA256SUMS.txt, after checking
+      # that it covers exactly the files downloaded here.
       - name: Generate checksums
         shell: bash
+        env:
+          SIGNED: ${{ needs.sign.result == 'success' }}
         run: |
           set -euo pipefail
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
-
-      # SHA256SUMS.txt.sig: what ikemen-host checks before it uses any file of
-      # this release (spec §3.8). A fresh checkout keeps the tool apart from the
-      # downloaded artifacts.
-      - name: Check out the release signer
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          path: signer
-
-      - name: Setup Go for the release signer
-        uses: actions/setup-go@v7
-        with:
-          go-version: '1.27.x'
-          cache: true
-          cache-dependency-path: signer/go.sum
-
-      - name: Sign checksums
-        working-directory: signer
-        shell: bash
-        env:
-          CGO_ENABLED: "0"
-          IKEMEN_RELEASE_SIGNING_KEY: ${{ secrets.IKEMEN_RELEASE_SIGNING_KEY }}
-          SIGNING_REQUIRED: ${{ vars.IKEMEN_RELEASE_SIGNING_REQUIRED }}
-          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
-          MODULES_BUNDLE: ${{ needs.hostapp.outputs.modulesBundle }}
-        run: |
-          set -euo pipefail
-          # ikemen-host fetches only tags of this form (forkrel's tag rule). A
-          # branch release with a longer name cannot be used by it, so it is
-          # left unsigned rather than failing the game's release.
-          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
-            echo "::warning title=Release not signed::The tag $RELEASE_TAG is longer than 64 characters or has other characters, so ikemen-host cannot use this release; it was not signed."
-            exit 0
+          if [ "$SIGNED" = true ]; then
+            if ! cmp -s release-assets/SHA256SUMS.txt signed-checksums/SHA256SUMS.txt; then
+              echo "::error title=Checksums differ::The files to publish are not the ones the sign job signed."
+              diff release-assets/SHA256SUMS.txt signed-checksums/SHA256SUMS.txt || true
+              exit 1
+            fi
+            if [ -f signed-checksums/SHA256SUMS.txt.sig ]; then
+              cp signed-checksums/SHA256SUMS.txt.sig release-assets/
+            fi
+          else
+            echo "::notice title=Release not signed::Only the default branch's nightly and vX.Y.Z[-rc.N] releases are signed."
           fi
-          args=(-sums ../release-assets/SHA256SUMS.txt -out ../release-assets/SHA256SUMS.txt.sig
-                -repo "$GITHUB_REPOSITORY" -tag "$RELEASE_TAG" -commit "$GITHUB_SHA"
-                -bundle "../release-assets/$MODULES_BUNDLE")
-          if [ "$SIGNING_REQUIRED" = true ]; then
-            args+=(-require)
-          fi
-          go run ./nakama/host/tools/signsums "${args[@]}"
 
       - name: Move rolling tag to this commit
         if: ${{ needs.tag.outputs.releaseKind == 'nightly' || needs.tag.outputs.releaseKind == 'ci-test' }}
         working-directory: source
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          tag="${{ needs.tag.outputs.releaseTag }}"
+          tag="$RELEASE_TAG"
           git fetch --force --tags origin
           git tag -fa "$tag" "$GITHUB_SHA" -m "$tag: $GITHUB_SHA"
           git push --force origin "refs/tags/$tag:refs/tags/$tag"
@@ -1176,13 +1333,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.IKEMEN_TOKEN || github.token }}
+          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
         run: |
           set -euo pipefail
 
           # The rolling tag has already been force-moved after all builds succeeded.
           # Delete only the GitHub Release object so it is recreated with fresh metadata.
           # Do not use --cleanup-tag, because that would delete the moved tag too.
-          tag="${{ needs.tag.outputs.releaseTag }}"
+          tag="$RELEASE_TAG"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
           fi
@@ -1220,6 +1378,8 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.IKEMEN_TOKEN || github.token }}
+          PREVIOUS_TAG: ${{ needs.tag.outputs.previousTag }}
+          RELEASE_TAG: ${{ needs.tag.outputs.releaseTag }}
         working-directory: notes-source
         run: |
           set -euo pipefail
@@ -1229,14 +1389,14 @@ jobs:
           fi
           python3 .github/scripts/generate_release_notes.py \
             --repo "$GITHUB_REPOSITORY" \
-            --previous-tag "${{ needs.tag.outputs.previousTag }}" \
-            --tag "${{ needs.tag.outputs.releaseTag }}" \
+            --previous-tag "$PREVIOUS_TAG" \
+            --tag "$RELEASE_TAG" \
             --head "$GITHUB_SHA" \
             --output "$GITHUB_WORKSPACE/release-notes.md" \
             --prefix "$prefix"
 
       - name: Publish release
-        uses: ncipollo/release-action@v1.21.0
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
           token: ${{ secrets.IKEMEN_TOKEN || github.token }}
 

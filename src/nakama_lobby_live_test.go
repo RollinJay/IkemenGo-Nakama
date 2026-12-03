@@ -93,6 +93,25 @@ func waitLobbyEvent(t *testing.T, c *NakamaClient, what string, pred func(map[st
 	return nil
 }
 
+// reportResult has both players of the pairing seq report that winner beat
+// loser, as both games do: the lobby takes a result only when the two
+// reports agree. players are the clients to pick the two from.
+func reportResult(t *testing.T, seq int, winner, loser string, players ...*NakamaClient) {
+	t.Helper()
+	sent := 0
+	for _, p := range players {
+		if id := p.Session().UserID; id == winner || id == loser {
+			if err := p.ReportLobbyResultSeq(winner, loser, int64(seq)); err != nil {
+				t.Fatal(err)
+			}
+			sent++
+		}
+	}
+	if sent != 2 {
+		t.Fatalf("%d of the pairing's players reported, want 2", sent)
+	}
+}
+
 func ready(t *testing.T, c *NakamaClient, on bool) {
 	t.Helper()
 	if err := c.SendLobbyCommand("ready", map[string]any{"ready": on}); err != nil {
@@ -253,10 +272,7 @@ func TestNakamaLive_LobbyReadyQueue(t *testing.T) {
 		t.Fatalf("member states %v %v", memberField(st, ida, "state"), memberField(st, idc, "state"))
 	}
 
-	if err := a.ReportLobbyResultSeq(ida, idb, int64(seq)); err != nil {
-		t.Fatal(err)
-	}
-	_ = b.ReportLobbyResultSeq(ida, idb, int64(seq)) // the other player's report is ignored
+	reportResult(t, seq, ida, idb, a, b)
 	st = waitLobby(t, c, "results", lobbyPhase("results"))
 	res, _ := st["last_result"].(map[string]any)
 	if res["winner"] != ida || res["winner_name"] == "" {
@@ -473,10 +489,7 @@ func TestNakamaLive_LobbyRoundRobinHostStart(t *testing.T) {
 		if p1 != pair[0] || p2 != pair[1] {
 			t.Fatalf("match %d: %s vs %s", i+1, short(p1), short(p2))
 		}
-		reporter := map[string]*NakamaClient{ida: a, idb: b, idc: c}[p1]
-		if err := reporter.ReportLobbyResultSeq(p1, p2, int64(s)); err != nil {
-			t.Fatal(err)
-		}
+		reportResult(t, s, p1, p2, a, b, c)
 	}
 	st := waitLobby(t, a, "finished", lobbyPhase("finished"))
 	tour, _ := st["tournament"].(map[string]any)
@@ -523,9 +536,7 @@ func TestNakamaLive_LobbyRoundRobinHostStart(t *testing.T) {
 		if w == "" {
 			t.Fatalf("unexpected pairing %s vs %s", short(p1), short(p2))
 		}
-		if err := map[string]*NakamaClient{ida: a, idb: b, idc: c}[w].ReportLobbyResultSeq(w, l, int64(s)); err != nil {
-			t.Fatal(err)
-		}
+		reportResult(t, s, w, l, a, b, c)
 	}
 	st = waitLobby(t, a, "second tournament finished", lobbyPhase("finished"))
 	tour, _ = st["tournament"].(map[string]any)
@@ -578,9 +589,7 @@ func TestNakamaLive_LobbyTournamentAutoRestart(t *testing.T) {
 	ready(t, b, true)
 	st := waitLobby(t, a, "first tournament", lobbyPhase("playing"))
 	_, _, seq := currentPair(st)
-	if err := a.ReportLobbyResultSeq(ida, idb, int64(seq)); err != nil {
-		t.Fatal(err)
-	}
+	reportResult(t, seq, ida, idb, a, b)
 	st = waitLobby(t, a, "finished", lobbyPhase("finished"))
 	if memberField(st, ida, "ready") != false || memberField(st, idb, "ready") != false {
 		t.Fatal("members still ready after the tournament")
