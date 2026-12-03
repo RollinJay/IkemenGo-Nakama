@@ -54,6 +54,9 @@ local nk = require("nakama")
 --                                   ikemen_session.lua)
 --   IKEMEN_RANKED_CLAIM_MINUTES     minutes the second claim may take after the
 --                                   session ends (default 15)
+-- Each is held between 0 and its MAX below (the limits ikemen-host puts on
+-- ranked_env, hostproto.RankedEnvMax), so a server's settings cannot make it
+-- keep replays for years or fill its disk.
 
 local M = {}
 
@@ -90,25 +93,39 @@ local DEFAULT_REPLAY_DAYS = 30
 local DEFAULT_REPLAY_MAX_BYTES = 16 * 1024 * 1024
 local DEFAULT_CLAIM_MINUTES = 15
 
-local function setting(context, name, default)
+-- The largest values the settings may have: a day for claims, a year for
+-- replays, 64 MiB per player and set (as hostproto.RankedEnvMax).
+M.MAX_REPLAY_DAYS = 365
+M.MAX_REPLAY_MAX_BYTES = 64 * 1024 * 1024
+M.MAX_CLAIM_MINUTES = 24 * 60
+
+-- The setting name of context's env as a number between 0 and max, or
+-- default when it is missing or not a number.
+local function setting(context, name, default, max)
     local env = (context and context.env) or {}
     local n = tonumber(env[name])
-    if n == nil then
+    if n == nil or n ~= n then
         return default
+    end
+    if n < 0 then
+        return 0
+    end
+    if n > max then
+        return max
     end
     return n
 end
 
 function M.replay_days(context)
-    return setting(context, "IKEMEN_RANKED_REPLAY_DAYS", DEFAULT_REPLAY_DAYS)
+    return setting(context, "IKEMEN_RANKED_REPLAY_DAYS", DEFAULT_REPLAY_DAYS, M.MAX_REPLAY_DAYS)
 end
 
 function M.replay_max_bytes(context)
-    return math.max(0, math.floor(setting(context, "IKEMEN_RANKED_REPLAY_MAX_BYTES", DEFAULT_REPLAY_MAX_BYTES)))
+    return math.floor(setting(context, "IKEMEN_RANKED_REPLAY_MAX_BYTES", DEFAULT_REPLAY_MAX_BYTES, M.MAX_REPLAY_MAX_BYTES))
 end
 
 function M.claim_minutes(context)
-    return math.max(0, setting(context, "IKEMEN_RANKED_CLAIM_MINUTES", DEFAULT_CLAIM_MINUTES))
+    return setting(context, "IKEMEN_RANKED_CLAIM_MINUTES", DEFAULT_CLAIM_MINUTES, M.MAX_CLAIM_MINUTES)
 end
 
 function M.now()
