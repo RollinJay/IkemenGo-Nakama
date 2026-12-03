@@ -238,6 +238,8 @@ type NetConnection struct {
 	// synchronization after the match is not a cancellation. The next
 	// Synchronize clears it.
 	matchEnded bool
+	// awaitFrame, when set, replaces sys.await in update (tests).
+	awaitFrame func(fps int) bool
 }
 
 func NewNetConnection() *NetConnection {
@@ -869,6 +871,31 @@ func (nc *NetConnection) Synchronize() (err error) {
 	// Reset local and remote input buffers for the current time
 	nc.buf[nc.locIn].reset(nc.time)
 	nc.buf[nc.remIn].reset(nc.time)
+	nc.startInputStreams()
+
+	// Update delay-netplay state after sync. Skip rollback-entry samples;
+	// replay frames are appended later from the authoritative GGPO timeline.
+	nc.update(sys.rollback.session == nil)
+	if nc.st == NS_Error {
+		return Error("Netplay input synchronization failed or timed out")
+	}
+	// update pumps window events and can cancel/close TCP while waiting for input.
+	// Do not let runMatch proceed to rollback setup with a closed connection.
+	if nc.cancelled() || sys.gameEnd || nc.isClosing() {
+		nc.end()
+		return Error("Netplay session cancelled")
+	}
+
+	// Log status
+	log.Printf("Network synchronized: seed=%d pmTime=%d time=%d host=%v", seed, pmTime, nc.time, nc.host)
+
+	return nil
+}
+
+// startInputStreams sets the session playing and starts the goroutines that
+// send this game's input frames and receive the other game's, from the
+// buffers' current time on. Stop ends them.
+func (nc *NetConnection) startInputStreams() {
 	nc.st = NS_Playing
 
 	// Start sending inputs to remote peer in a goroutine
@@ -949,24 +976,29 @@ func (nc *NetConnection) Synchronize() (err error) {
 			nc.st = NS_Error
 		}
 	})
+}
 
-	// Update delay-netplay state after sync. Skip rollback-entry samples;
-	// replay frames are appended later from the authoritative GGPO timeline.
-	nc.update(sys.rollback.session == nil)
-	if nc.st == NS_Error {
-		return Error("Netplay input synchronization failed or timed out")
+// joinInputStreams waits for the input goroutines to end, so the frames
+// they sent and received are all counted (senT, inpT). Only once the other
+// game ended its stream (NS_Stopped): the receiver has returned then and
+// the sender only writes its own end marker.
+func (nc *NetConnection) joinInputStreams() {
+	if nc.sendEnd != nil {
+		<-nc.sendEnd
+		nc.sendEnd <- true
 	}
-	// update pumps window events and can cancel/close TCP while waiting for input.
-	// Do not let runMatch proceed to rollback setup with a closed connection.
-	if nc.cancelled() || sys.gameEnd || nc.isClosing() {
-		nc.end()
-		return Error("Netplay session cancelled")
+	if nc.recvEnd != nil {
+		<-nc.recvEnd
+		nc.recvEnd <- true
 	}
+}
 
-	// Log status
-	log.Printf("Network synchronized: seed=%d pmTime=%d time=%d host=%v", seed, pmTime, nc.time, nc.host)
-
-	return nil
+// await waits for the next frame as the game loop does (sys.await).
+func (nc *NetConnection) await(fps int) bool {
+	if nc.awaitFrame != nil {
+		return nc.awaitFrame(fps)
+	}
+	return sys.await(fps)
 }
 
 func (nc *NetConnection) drainInputs() error {
@@ -1167,15 +1199,30 @@ func (nc *NetConnection) update(recordReplay bool) bool {
 
 				// Break loop if we have reached the frame that both buffers have sent
 				if nc.time >= foo {
-					if nc.cancelled() || !sys.await(sys.gameRenderSpeed()) || nc.st != NS_Playing {
+					if nc.cancelled() || !nc.await(sys.gameRenderSpeed()) {
 						break
 					}
-					// TCP can remain established while packets stop arriving.
-					if time.Since(waitStarted) >= time.Duration(sys.cfg.Netplay.SyncTimeout)*time.Millisecond {
-						nc.fail(Error("Timed out waiting for netplay input"))
+					if nc.st == NS_Playing {
+						// TCP can remain established while packets stop arriving.
+						if time.Since(waitStarted) >= time.Duration(sys.cfg.Netplay.SyncTimeout)*time.Millisecond {
+							nc.fail(Error("Timed out waiting for netplay input"))
+							break
+						}
+						continue
+					}
+					// The other game may have advanced on this frame and
+					// ended its stream (its next Stop) while this one
+					// waited: the frame it advanced with arrived before its
+					// end marker. Advance on it too, or the two games are
+					// one frame apart at the next Synchronize (its time
+					// check fails). Only frames both games sent count.
+					if nc.st != NS_Stopped {
 						break
 					}
-					continue
+					nc.joinInputStreams()
+					if nc.time >= Min(nc.buf[nc.locIn].senT, nc.buf[nc.remIn].senT) {
+						break
+					}
 				}
 
 				// Update current frame time for local and remote buffers
