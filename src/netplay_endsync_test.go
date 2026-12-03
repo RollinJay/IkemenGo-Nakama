@@ -160,3 +160,54 @@ func TestNetplayLockstepThenStop(t *testing.T) {
 		t.Fatalf("B's Stop: %v", err)
 	}
 }
+
+// The other game ended its stream and then stopped reading this one's: the
+// end marker this game's sender then writes never completes (net.Pipe
+// writes block until read, as a full send window would). update must not
+// wait for it forever: it fails the session after the sync timeout instead
+// of hanging the game loop.
+func TestNetplayEndOfStreamPeerNotReading(t *testing.T) {
+	const at = 700
+	savedSync, savedLoading := sys.cfg.Netplay.SyncTimeout, sys.cfg.Netplay.LoadingTimeout
+	savedEsc, savedGameEnd, savedWarning := sys.esc, sys.gameEnd, sys.sessionWarning
+	sys.cfg.Netplay.SyncTimeout, sys.cfg.Netplay.LoadingTimeout = 300, 5000
+	sys.esc, sys.gameEnd, sys.sessionWarning = false, false, ""
+	ca, cb := net.Pipe()
+	a := NewNetConnection()
+	a.conn, a.host = ca, true
+	a.locIn, a.remIn = 0, 1
+	a.time = at
+	a.buf[a.locIn].reset(at)
+	a.buf[a.remIn].reset(at)
+	a.awaitFrame = func(int) bool {
+		time.Sleep(time.Millisecond)
+		return true
+	}
+	a.startInputStreams()
+	t.Cleanup(func() {
+		a.Close()
+		cb.Close()
+		sys.cfg.Netplay.SyncTimeout, sys.cfg.Netplay.LoadingTimeout = savedSync, savedLoading
+		sys.esc, sys.gameEnd, sys.sessionWarning = savedEsc, savedGameEnd, savedWarning
+	})
+	// The other game: its end marker, then it reads nothing more.
+	go cb.Write([]byte{0xff, 0xff})
+	waitStopped(t, a)
+
+	done := make(chan struct{})
+	go func() {
+		a.update(false)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("update hangs while the other game does not read")
+	}
+	if a.time != at {
+		t.Fatalf("A advanced to %d without the other game's frame", a.time)
+	}
+	if a.st != NS_Error && a.st != NS_End {
+		t.Fatalf("session state %d, want it failed", a.st)
+	}
+}

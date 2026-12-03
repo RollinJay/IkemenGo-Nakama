@@ -981,16 +981,25 @@ func (nc *NetConnection) startInputStreams() {
 // joinInputStreams waits for the input goroutines to end, so the frames
 // they sent and received are all counted (senT, inpT). Only once the other
 // game ended its stream (NS_Stopped): the receiver has returned then and
-// the sender only writes its own end marker.
-func (nc *NetConnection) joinInputStreams() {
-	if nc.sendEnd != nil {
-		<-nc.sendEnd
-		nc.sendEnd <- true
+// the sender only writes its own end marker. That write has no connection
+// deadline outside Stop and Synchronize, so the wait is bounded: false
+// when the goroutines did not end within timeout (the other game stopped
+// reading).
+func (nc *NetConnection) joinInputStreams(timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for _, ch := range []chan bool{nc.sendEnd, nc.recvEnd} {
+		if ch == nil {
+			continue
+		}
+		select {
+		case v := <-ch:
+			ch <- v
+		case <-timer.C:
+			return false
+		}
 	}
-	if nc.recvEnd != nil {
-		<-nc.recvEnd
-		nc.recvEnd <- true
-	}
+	return true
 }
 
 // await waits for the next frame as the game loop does (sys.await).
@@ -1219,7 +1228,10 @@ func (nc *NetConnection) update(recordReplay bool) bool {
 					if nc.st != NS_Stopped {
 						break
 					}
-					nc.joinInputStreams()
+					if !nc.joinInputStreams(time.Duration(sys.cfg.Netplay.SyncTimeout) * time.Millisecond) {
+						nc.fail(Error("Timed out waiting for netplay input"))
+						break
+					}
 					if nc.time >= Min(nc.buf[nc.locIn].senT, nc.buf[nc.remIn].senT) {
 						break
 					}
