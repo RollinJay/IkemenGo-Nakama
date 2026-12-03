@@ -147,17 +147,31 @@ IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1 go test -count=1 -v -run TestLive ./nakama
 
 - `checks.yml`, job `host`: gofmt, vet, `go test ./nakama/...` plain and in test mode, and vet plus build for the six OS/arch pairs.
 - `host-smoke.yml` (on demand, weekly, and on pull requests touching the host, its packages or the modules): on ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15 and macos-15-intel, the unit tests (with `src/portmap`), `TestRealDownloads`, `TestLiveServer` and the OS readers; on Windows also the check that every VC++ runtime DLL the real PostgreSQL imports is one the zips ship, the live test in a data folder with a non-ASCII name (recorded, not required) and the real Task Scheduler and Run-key tests; on macOS the real wake lock and loading the LaunchAgent plist under a scratch label; on Linux amd64 the race detector.
-- `releases.yml`, jobs `hostapp-vcruntime` and `hostapp`: the release files above, uploaded as the `release-hostapp` artifact so that `SHA256SUMS.txt` covers them; then the release job signs `SHA256SUMS.txt`.
+- `releases.yml`, jobs `hostapp-vcruntime` and `hostapp`: the release files above, uploaded as the `release-hostapp` artifact so that `SHA256SUMS.txt` covers them; then the `sign` job signs `SHA256SUMS.txt` (see Release signing) and the `release` job publishes it after checking that it covers exactly the files it publishes.
 
 ## Release signing
 
 ikemen-host trusts the fork's files (game zips, modules bundles, the DuckDNS Caddy) only through `SHA256SUMS.txt.sig`, a `KindReleaseSums` envelope over the exact `SHA256SUMS.txt` bytes, the repository, the tag, the commit and the modules bundle's digest, signed with a key in `forkrel.ReleaseKeys`.
 
-To set it up once:
+The fork's release key is built in: `ed25519:0frIaNe0OVOAumfZHOXNXyA6VYNkF-P3yErIDAy7NM4`, fingerprint `6BUG-RADI-EGC3-2ZBB` (`forkrel.ReleaseKeyText`). Its seed lives only in the secret `IKEMEN_RELEASE_SIGNING_KEY` of the GitHub environment `release-signing`.
 
-The fork's release key is built in: `ed25519:0frIaNe0OVOAumfZHOXNXyA6VYNkF-P3yErIDAy7NM4`, fingerprint `6BUG-RADI-EGC3-2ZBB` (`forkrel.ReleaseKeyText`). Its seed lives only in the repository secret `IKEMEN_RELEASE_SIGNING_KEY`.
+What gets signed: the nightly built from the default branch (`main`) and the `vX.Y.Z` / `vX.Y.Z-rc.N` releases run from their `release/X.Y` branch. Branch (`branch-*`), `ci-test` and `develop` pre-releases are published unsigned, so ikemen-host never treats them as the fork's own files. In `releases.yml` only the `sign` job reads the key. It runs in the `release-signing` environment with read-only permissions, builds the signer from the run's commit without a cache, and takes only the checksums and the modules bundle from the build jobs. Every third-party action in the workflows is pinned to a commit hash, and the upstream sources that go into the release files are pinned in `build/pins.sh`. A manual run's `screenpackBranch` must name a branch of the upstream Screenpack repository; its head commit is resolved once and bundled by every platform (a commit hash or pull request ref is refused, since on GitHub those can name a commit from any fork).
 
-To set up a release key (done once for the fork; again only to rotate it):
+### Repository settings for release signing
+
+GitHub cannot be configured from the workflow files, so these are done once by a repository admin (Settings is the tab on the repository page):
+
+1. **Create the environment.** Settings → Environments → New environment → name it `release-signing` → Configure environment.
+2. **Limit it to the release branches.** Under "Deployment branches and tags", choose "Selected branches and tags" → Add deployment branch or tag rule → Ref type Branch, pattern `main` → Add rule; again with pattern `release/*`. A run from any other branch, including a changed `releases.yml` on a pushed branch, then cannot start the `sign` job and never sees the key.
+3. **Optional: require approval.** Tick "Required reviewers" and add yourself (leave "Prevent self-review" unticked if you are the only maintainer) → Save protection rules. Every signed release, the nightly included, then waits on the run page until you click "Review deployments" → Approve and deploy. Leave it off if nightly releases must go out unattended; the branch rule in step 2 still applies.
+4. **Move the secret.** In the environment page, under "Environment secrets" → Add environment secret → name `IKEMEN_RELEASE_SIGNING_KEY`, value: the contents of the key file (see below). Then Settings → Secrets and variables → Actions → Repository secrets → delete `IKEMEN_RELEASE_SIGNING_KEY`. A repository secret can be read by every workflow run on every branch, so it must not stay there. While it is still there, every `releases.yml` run shows the warning "Signing key is a repository secret".
+5. **Protect the release branches.** Settings → Rules → Rulesets → New ruleset → New branch ruleset, name `release branches`, Enforcement status Active. Under Target branches → Add target → Include default branch, and Add target → Include by pattern `release/**`. Tick "Restrict creations", "Restrict deletions", "Require a pull request before merging" and "Block force pushes" → Create. Add Repository admin to the bypass list if you merge your own pull requests or create release branches yourself. Only reviewed commits then reach the branches the environment admits.
+6. **Tighten the publishing token.** The workflows only use `IKEMEN_TOKEN` for publishing releases and for `update-licence.yml`'s push to the default branch (without it they use their own token). If you keep it, replace it with a fine-grained personal access token (your avatar → Settings → Developer settings → Personal access tokens → Fine-grained tokens) limited to this repository, with Contents: Read and write and Discussions: Read and write only, and no Actions or Workflows permission. The linter no longer uses it.
+7. **Default token permissions.** Settings → Actions → General → Workflow permissions → "Read repository contents and packages permissions" → Save. Each workflow asks for the write access it needs itself.
+
+Until steps 1 to 4 are done, the first run creates `release-signing` without rules and the `sign` job still reads the repository secret, so releases stay signed, but without the protection.
+
+To make the key (done once for the fork; again only to rotate it):
 
 1. Make the key on a trusted computer:
 
@@ -166,11 +180,11 @@ To set up a release key (done once for the fork; again only to rotate it):
    ```
 
    It writes the 32-byte seed as hex to `release-signing.key` (readable by you only) and prints the public key (`ed25519:…`) and its fingerprint. It never prints the seed.
-2. Store the file's contents as the repository secret `IKEMEN_RELEASE_SIGNING_KEY` (Settings → Secrets and variables → Actions), then keep the file offline or delete it.
+2. Store the file's contents as the environment secret `IKEMEN_RELEASE_SIGNING_KEY` of `release-signing` (step 4 above), then keep the file offline or delete it.
 3. Add the public key to `forkrel.ReleaseKeys` (`internal/forkrel/forkrel.go`), so new builds of ikemen-host trust it.
 4. Optionally set the repository variable `IKEMEN_RELEASE_SIGNING_REQUIRED` to `true`: a release then fails instead of going out unsigned when the secret is missing, or when it holds a key that is not in `forkrel.ReleaseKeys`.
 
-The release job runs:
+The `sign` job runs:
 
 ```bash
 go run ./nakama/host/tools/signsums -sums SHA256SUMS.txt -out SHA256SUMS.txt.sig \
