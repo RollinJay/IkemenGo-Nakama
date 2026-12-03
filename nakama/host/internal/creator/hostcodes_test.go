@@ -410,12 +410,16 @@ func TestHostRequestCaps(t *testing.T) {
 	if _, err := creator.AddRequest(st, w.rec.Code, next(), "198.51.100.30"); !errors.Is(err, creator.ErrTooManyRequests) {
 		t.Fatalf("51st for one code: %v", err)
 	}
+	other, err := creator.NewHostCode(st, creator.HostCodeOptions{Note: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	editRequests(t, w, func(r []creator.HostRequest) []creator.HostRequest {
 		for k := 0; k < len(r); k++ {
-			r[k].CodeID = "hc_other"
+			r[k].CodeID = other.ID
 		}
 		for k := len(r); k < creator.MaxPendingRequests; k++ {
-			r = append(r, fake("hc_other", 500+k))
+			r = append(r, fake(other.ID, 500+k))
 		}
 		return r
 	})
@@ -425,6 +429,16 @@ func TestHostRequestCaps(t *testing.T) {
 	// A new host is refused while it is full.
 	if _, err := creator.AddRequest(st, w.rec.Code, w.reply, "198.51.100.32"); !errors.Is(err, creator.ErrTooManyRequests) {
 		t.Fatalf("new request while full: %v", err)
+	}
+	// Cancelling the code that filled it frees the room: its requests can never be added.
+	if err := creator.CancelHostCode(st, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creator.AddRequest(st, w.rec.Code, next(), "198.51.100.33"); err != nil {
+		t.Fatalf("after cancelling the other code: %v", err)
+	}
+	if l, err := creator.ListRequests(st); err != nil || len(l) < creator.MaxPendingRequests {
+		t.Fatalf("the cancelled code's requests stay listed: %d %v", len(l), err)
 	}
 
 	// Pending requests older than 14 days expire (and no longer count).

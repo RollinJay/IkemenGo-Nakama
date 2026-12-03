@@ -138,14 +138,16 @@ func parseInvite(ctx context.Context, c *http.Client, code, prefix, bundlePath s
 	if err != nil {
 		return InviteSummary{}, err
 	}
-	return summarize(ctx, c, inv, anchors, bundlePath, now)
+	return summarize(ctx, c, inv, anchors, hostproto.TrustState{}, bundlePath, now)
 }
 
 // summarize is the part of opening an invite that follows the trust check, shared by the typed
 // fingerprint path (parseInvite) and the host code path (parseHostCode): the settings, the
 // creator's list from list_urls verified against anchors (the invite's own keys, already
-// trusted), the modules bundle, whether the modules are official, and the review.
-func summarize(ctx context.Context, c *http.Client, inv hostproto.Invite, anchors hostproto.TrustAnchors, bundlePath string, now time.Time) (InviteSummary, error) {
+// trusted; trust is the state to start from: empty for a pasted invite, the state of the list
+// that vouched for a host code's invite), the modules bundle, whether the modules are
+// official, and the review.
+func summarize(ctx context.Context, c *http.Client, inv hostproto.Invite, anchors hostproto.TrustAnchors, trust hostproto.TrustState, bundlePath string, now time.Time) (InviteSummary, error) {
 	gs, err := inv.GameSettings()
 	if err != nil {
 		return InviteSummary{}, err
@@ -158,7 +160,7 @@ func summarize(ctx context.Context, c *http.Client, inv hostproto.Invite, anchor
 	// The creator's list, from the invite's URLs.
 	var problems []string
 	for _, u := range inv.ListURLs {
-		body, l, st, err := fetchList(ctx, c, u, anchors, hostproto.TrustState{}, now)
+		body, l, st, err := fetchList(ctx, c, u, anchors, trust, now)
 		if err == nil && l.Game != gs.Game {
 			err = fmt.Errorf("the list is for game %q", l.Game)
 		}

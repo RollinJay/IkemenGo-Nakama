@@ -13,9 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/publicinfo"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/safehttp"
@@ -75,19 +78,44 @@ func ServersJSONPath(p string) (string, error) {
 	if p == "" {
 		return "", errors.New("choose the game's folder first")
 	}
+	if !filepath.IsAbs(p) {
+		return "", errors.New("give the game's folder with its full path")
+	}
+	if !localDrivePath(p, runtime.GOOS) {
+		return "", errors.New("choose a game folder on a drive of this computer (C:\\...), not a network or device path")
+	}
 	fi, err := os.Stat(p)
 	if err != nil {
 		return "", fmt.Errorf("the game folder cannot be read: %w", err)
 	}
 	if !fi.IsDir() {
+		if !fi.Mode().IsRegular() {
+			// A pipe or a device would block or never end.
+			return "", errors.New("this is not a servers.json file: pick the game's folder or its servers.json")
+		}
 		return p, nil
 	}
 	for _, c := range []string{filepath.Join(p, "data", "online", "servers.json"), filepath.Join(p, "servers.json")} {
-		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() {
 			return c, nil
 		}
 	}
 	return "", ErrNoServersJSON
+}
+
+// localDrivePath reports whether p may be opened on goos without reaching another computer:
+// on Windows only a drive letter path (C:\...) is; a UNC path (\\server\share) would make
+// Windows log in to whoever it names with the user's credentials, and a device path (\\?\,
+// \\.\) could open a device. (The folder picker's rule, api.localDrivePath.)
+func localDrivePath(p, goos string) bool {
+	if goos != "windows" {
+		return true
+	}
+	if len(p) < 3 || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
+		return false
+	}
+	c := p[0] | 0x20
+	return c >= 'a' && c <= 'z'
 }
 
 // ReadGameDirectory reads the "directory" of a game folder's servers.json (see
@@ -129,6 +157,10 @@ type HostInvite struct {
 	Origin  string           // the creator's site that answered (https://host[:port])
 	ListURL string           // the directory URL whose list verified
 	List    hostproto.ServerList
+
+	listBody []byte               // List as served
+	trust    hostproto.TrustState // the state after List verified (from the directory's anchors)
+	minSeq   int64                // the directory's min_seq
 }
 
 // origins are the distinct https origins of the directory's list URLs, in order. Nothing that
@@ -232,17 +264,24 @@ func joinCall(ctx context.Context, c *http.Client, method, origin, path, code st
 	return nil
 }
 
-// plainLine keeps a server's sentence printable and short.
+// plainLine keeps a server's sentence printable and short: control characters (C0, DEL,
+// C1, which a terminal could read as escape sequences) and bidi controls become spaces,
+// invalid UTF-8 is dropped, and it is cut to at most max bytes on a character boundary.
 func plainLine(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
 			return ' '
 		}
 		return r
 	}, s)
 	s = strings.TrimSpace(s)
 	if len(s) > max {
-		s = s[:max]
+		cut := max
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = strings.TrimSpace(s[:cut])
 	}
 	return s
 }
@@ -293,7 +332,7 @@ func fetchHostInvite(ctx context.Context, c *http.Client, dir hostproto.Director
 			problems = append(problems, err.Error())
 			continue
 		}
-		_, l, st, err := fetchList(ctx, c, u, anchors, state, now)
+		body, l, st, err := fetchList(ctx, c, u, anchors, state, now)
 		if err != nil {
 			if ctx.Err() != nil {
 				return HostInvite{}, ctx.Err()
@@ -339,7 +378,8 @@ func fetchHostInvite(ctx context.Context, c *http.Client, dir hostproto.Director
 		if l.Game != gs.Game {
 			return HostInvite{}, fmt.Errorf("%w: the invite is for game %q, the game's list for %q", hostproto.ErrUntrustedInvite, gs.Game, l.Game)
 		}
-		return HostInvite{Code: out.Invite, Invite: inv, Origin: origin, ListURL: u, List: l}, nil
+		return HostInvite{Code: out.Invite, Invite: inv, Origin: origin, ListURL: u, List: l,
+			listBody: body, trust: st, minSeq: anchors.MinSeq}, nil
 	}
 	if len(problems) == 0 {
 		problems = append(problems, "the game's servers.json names no list address")
@@ -378,9 +418,21 @@ func parseHostCode(ctx context.Context, c *http.Client, gameFolder, code, bundle
 	if err != nil {
 		return InviteSummary{}, err
 	}
-	sum, err := summarize(ctx, c, hi.Invite, inviteAnchors(hi.Invite), bundlePath, now)
+	// The list fetched again from the invite's list URLs must be at least as new as the one
+	// that vouched for the invite: the game's min_seq and the state learned from that list
+	// (its seq, learned and revoked roots) carry over, so the server never starts from an
+	// older list than the one checked here.
+	anchors := inviteAnchors(hi.Invite)
+	anchors.MinSeq = hi.minSeq
+	sum, err := summarize(ctx, c, hi.Invite, anchors, hi.trust, bundlePath, now)
 	if err != nil {
 		return sum, err
+	}
+	if sum.List == nil {
+		// The invite's list URLs did not answer: the list that vouched for the invite is as
+		// good (same keys, same list id) and is the one kept.
+		l := hi.List
+		sum.List, sum.ListURL, sum.listBody, sum.trust, sum.ListWarning = &l, hi.ListURL, hi.listBody, hi.trust, ""
 	}
 	sum.HostCode = &HostCodeInfo{CodeID: hi.Invite.InviteID, Origin: hi.Origin, Regions: slices.Clone(hi.Invite.Regions)}
 	sum.inviteCode = hi.Code
@@ -401,8 +453,41 @@ func SetupFromHostCode(ctx context.Context, st *store.Store, gameFolder, code st
 	if err != nil {
 		return store.ServerConfig{}, err
 	}
+	if a.ReviewedInvite != "" {
+		if err := sameInviteSettings(a.ReviewedInvite, sum.Invite); err != nil {
+			return store.ServerConfig{}, err
+		}
+	}
 	canon, _ := hostproto.NormalizeHostCode(code) // fetchHostInvite checked it
 	return setupFromSummary(st, sum, bundle, a, joinState{HostCode: canon, CodeID: sum.HostCode.CodeID, Origin: sum.HostCode.Origin})
+}
+
+// ErrInviteChanged means the creator's site handed out an invite with other settings than the
+// one the volunteer checked (and whose custom modules they accepted): the setup stops so they
+// check the new one.
+var ErrInviteChanged = errors.New("regional: the creator changed the game's settings or modules since you checked the host code; check the code again")
+
+// sameInviteSettings tells whether inv (fetched now) carries the settings of reviewed, the
+// invite code the volunteer checked. reviewed is only compared, never trusted: inv was opened
+// against the game's keys.
+func sameInviteSettings(reviewed string, inv hostproto.Invite) error {
+	env, err := hostproto.DecodeCode(reviewed)
+	if err != nil {
+		return fmt.Errorf("regional: the checked invite: %w", err)
+	}
+	payload, err := env.PayloadBytes()
+	if err != nil {
+		return fmt.Errorf("regional: the checked invite: %w", err)
+	}
+	var r hostproto.Invite
+	if err := json.Unmarshal(payload, &r); err != nil {
+		return fmt.Errorf("regional: the checked invite: %v", err)
+	}
+	if r.ListID != inv.ListID || r.InviteID != inv.InviteID || r.SettingsDigest != inv.SettingsDigest ||
+		r.SettingsDigest != hostproto.SettingsDigest(inv.Settings) {
+		return ErrInviteChanged
+	}
+	return nil
 }
 
 // RequestState is a host code server's request as the dashboard shows it. The request id is

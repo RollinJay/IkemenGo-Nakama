@@ -360,3 +360,107 @@ func TestHostCodeRefusals(t *testing.T) {
 		}
 	})
 }
+
+// The setup fetches the invite again; when the creator's settings (and so the modules the
+// volunteer reviewed and accepted) changed since the check, it stops instead of installing
+// what nobody reviewed.
+func TestHostCodeSetupNeedsTheReviewedInvite(t *testing.T) {
+	env := setup(t)
+	c := creatortest.NewCreator(t, env, "creator.ikemen.test")
+	rec, err := creator.NewHostCode(c.St, creator.HostCodeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runJoinService(t, c)
+	game := creatorFolder(t, c)
+	ctx := context.Background()
+	sum, err := regional.ParseHostCode(ctx, nil, game, rec.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed := sum.InviteCode()
+	answers := func(v *creatortest.Volunteer) regional.JoinAnswers {
+		return regional.JoinAnswers{Region: "sa", RegionLabel: "South America", Operator: "Volunteer", PublicHost: v.Host.Name, PublicPort: v.Host.Port,
+			AcceptCustomModules: true, ReviewedInvite: reviewed}
+	}
+
+	// Another code's invite is not the one checked.
+	rec2, err := creator.NewHostCode(c.St, creator.HostCodeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v0 := creatortest.NewVolunteer(t, env, "volunteer0.ikemen.test")
+	if _, err := regional.SetupFromHostCode(ctx, v0.St, game, rec2.Code, answers(v0)); !errors.Is(err, regional.ErrInviteChanged) {
+		t.Fatalf("another code: %v", err)
+	}
+
+	// The creator changes the settings after the check.
+	c.SetSettings(t, c.St.Path("servers", c.ID, "modules"), json.RawMessage(`{"default":{"preset":"glicko2"}}`))
+	v := creatortest.NewVolunteer(t, env, "volunteer.ikemen.test")
+	if _, err := regional.SetupFromHostCode(ctx, v.St, game, rec.Code, answers(v)); !errors.Is(err, regional.ErrInviteChanged) {
+		t.Fatalf("changed settings: %v", err)
+	}
+	if servers, _ := v.St.Servers(); len(servers) != 0 {
+		t.Fatal("a server was set up")
+	}
+	// Checked again, it goes through.
+	sum, err = regional.ParseHostCode(ctx, nil, game, rec.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed = sum.InviteCode()
+	if _, err := regional.SetupFromHostCode(ctx, v.St, game, rec.Code, answers(v)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The list fetched again for the summary may not be older than the one that vouched for the
+// invite: a site answering an older signed list the second time is not believed, and the
+// server keeps the newer list.
+func TestHostCodeListNoRollback(t *testing.T) {
+	env := setup(t)
+	c := creatortest.NewCreator(t, env, "creator.ikemen.test")
+	rec, err := creator.NewHostCode(c.St, creator.HostCodeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runJoinService(t, c)
+	game := creatorFolder(t, c)
+	d, err := creator.Directory(c.St)
+	if err != nil || len(d.URLs) == 0 {
+		t.Fatal(d.URLs, err)
+	}
+	u, _ := url.Parse(d.URLs[0])
+	dir, _ := c.Host.Dir.Load().(string)
+	old, err := os.ReadFile(filepath.Join(dir, "servers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // a later seq
+	nl, err := creator.Publish(c.St)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := os.ReadFile(filepath.Join(dir, "servers.json"))
+	if err != nil || string(newer) == string(old) {
+		t.Fatal("the list did not change", err)
+	}
+	var n atomic.Int32
+	c.Host.SetOverride(u.Path, func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			w.Write(newer)
+		} else {
+			w.Write(old)
+		}
+	})
+	sum, err := regional.ParseHostCode(context.Background(), nil, game, rec.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Load() < 2 {
+		t.Fatalf("the list was fetched %d times", n.Load())
+	}
+	if sum.List == nil || sum.List.Seq != nl.Seq || sum.ListWarning != "" {
+		t.Fatalf("kept list seq %v (want %d), warning %q", sum.List, nl.Seq, sum.ListWarning)
+	}
+}

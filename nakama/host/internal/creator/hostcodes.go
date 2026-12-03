@@ -145,7 +145,7 @@ type HostRequest struct {
 	CodeID      string    `json:"code_id"`
 	ReceivedAt  time.Time `json:"received_at"`
 	IPHash      string    `json:"ip_hash,omitempty"`
-	Reply       string    `json:"reply"` // the IKH1-REP- code
+	Reply       string    `json:"reply"` // the IKH1-REP- code; "" once the request was decided or expired
 	Status      string    `json:"status"`
 	Reason      string    `json:"reason,omitempty"` // the creator's decline reason, shown to the host
 	DecidedAt   time.Time `json:"decided_at,omitzero"`
@@ -399,6 +399,14 @@ func lookupOpenCode(st *store.Store, code string, now time.Time) (HostCodeRecord
 	return recs[i], nil
 }
 
+// CheckHostCode tells whether code is an open host code: nil, ErrNoHostCode (unknown or
+// malformed), or the reason a code that exists is closed. The join service asks it before it
+// reads a request's body.
+func CheckHostCode(st *store.Store, code string) error {
+	_, err := lookupOpenCode(st, code, time.Now().UTC().Truncate(time.Second))
+	return err
+}
+
 // minted is a cached invite of a host code.
 type minted struct {
 	key     string // what it was made from: settings, keys, list addresses, delegation
@@ -581,7 +589,7 @@ func expireRequests(reqs []HostRequest, now time.Time) ([]HostRequest, bool) {
 	changed := false
 	for i := range reqs {
 		if reqs[i].Status == RequestPending && now.Sub(reqs[i].ReceivedAt) > RequestTTL {
-			reqs[i].Status, reqs[i].DecidedAt = RequestExpired, now
+			reqs[i].Status, reqs[i].DecidedAt, reqs[i].Reply = RequestExpired, now, ""
 			changed = true
 		}
 	}
@@ -640,6 +648,19 @@ func AddRequest(st *store.Store, code, reply, ip string) (HostRequest, error) {
 	if err != nil {
 		return HostRequest{}, err
 	}
+	codes, err := loadHostCodes(st)
+	if err != nil {
+		return HostRequest{}, err
+	}
+	// Pending requests of a code that is no longer open can never be added: they do not
+	// count towards the caps, so cancelling a code that leaked frees the room its requests
+	// took (they stay listed for the creator to decline).
+	open := map[string]bool{}
+	for _, c := range codes {
+		if c.state(now) == HostCodeOpen {
+			open[c.ID] = true
+		}
+	}
 	reqs, _ = expireRequests(reqs, now)
 	ipHash := IPHash(ip, ls.ListID)
 	req := HostRequest{
@@ -655,7 +676,7 @@ func AddRequest(st *store.Store, code, reply, ip string) (HostRequest, error) {
 	} else {
 		total, perIP, perCode := 0, 0, 0
 		for _, x := range reqs {
-			if x.Status != RequestPending {
+			if x.Status != RequestPending || !open[x.CodeID] {
 				continue
 			}
 			total++
@@ -676,6 +697,12 @@ func AddRequest(st *store.Store, code, reply, ip string) (HostRequest, error) {
 		return HostRequest{}, err
 	}
 	return req, nil
+}
+
+// ReplyDigest is the hex sha256 of a reply code (surrounding spaces ignored).
+func ReplyDigest(code string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(code)))
+	return hex.EncodeToString(sum[:])
 }
 
 // randomHex16 is 16 random bytes in hex (128 bits).
@@ -784,7 +811,9 @@ func DeclineRequest(st *store.Store, id, reason string) error {
 	if reqs[i].Status != RequestPending {
 		return fmt.Errorf("creator: the request is %s already", reqs[i].Status)
 	}
-	reqs[i].Status, reqs[i].Reason, reqs[i].DecidedAt = RequestDeclined, reason, now
+	// The reply itself is only needed while the request waits (a decided request's record
+	// stays small: the join service reads the file for every status question).
+	reqs[i].Status, reqs[i].Reason, reqs[i].DecidedAt, reqs[i].Reply = RequestDeclined, reason, now, ""
 	return saveRequests(st, reqs)
 }
 
@@ -820,7 +849,7 @@ func markApproved(st *store.Store, codeID, hostKey, serverID string, now time.Ti
 	changed := false
 	for i, r := range reqs {
 		if r.Status == RequestPending && r.CodeID == codeID && r.HostKey == hostKey && r.ServerID == serverID {
-			reqs[i].Status, reqs[i].DecidedAt = RequestApproved, now
+			reqs[i].Status, reqs[i].DecidedAt, reqs[i].Reply = RequestApproved, now, ""
 			changed = true
 		}
 	}

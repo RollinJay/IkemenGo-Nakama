@@ -204,7 +204,8 @@ export async function requestsTab(body, app, approvalReport) {
           replace(report, h('p', { class: 'loading' }, 'Checking ' + (x.server_name || x.server_id) + '… The app contacts their server from here, as a player would.'));
           const rep = await api.post('/api/requests/' + seg(x.request_id) + '/check');
           replace(report, approvalReport(rep, '', async () => { clear(report); await app.refresh(); await draw(); }, {
-            accept: (allow) => api.post('/api/requests/' + seg(x.request_id) + '/accept', { allow_names: allow }),
+            // reply_digest: only the reply this report checked is added, not one the host sent since.
+            accept: (allow) => api.post('/api/requests/' + seg(x.request_id) + '/accept', { allow_names: allow, reply_digest: rep.reply_digest || '' }),
           }));
           report.scrollIntoView({ block: 'start', behavior: 'smooth' });
         }, { kind: 'primary', status }),

@@ -37,6 +37,11 @@ type JoinAnswers struct {
 	// PublishConsent is the tick "my server's address will be listed for every player"; the
 	// reply code is made only with it (it can also be given later with SetPublishConsent).
 	PublishConsent bool `json:"publish_consent"`
+	// ReviewedInvite (host code setups, set by the app, never by a request body) is the
+	// IKH1-INV code the volunteer checked: SetupFromHostCode fetches the invite again and
+	// stops when its settings (and so its modules) are not that invite's, so custom modules
+	// are only installed as they were reviewed.
+	ReviewedInvite string `json:"-"`
 }
 
 // joinState is servers/<id>/join.json (private): the reply inputs that are not in

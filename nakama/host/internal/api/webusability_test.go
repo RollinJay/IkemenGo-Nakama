@@ -199,7 +199,7 @@ func TestHostCodesPage(t *testing.T) {
 		"else await api.post('/api/approve/accept', { code: codeText, allow_names: allow.get() });")
 	webContains(t, js, "hostcodes.js", "'Make a host code'", "'Copy the message'", "'How many hosts can use it'",
 		"'Valid for (days)'", "value: 30, min: 1, max: 60", "value: 10, min: 1, max: 100",
-		"'/api/requests/' + seg(x.request_id) + '/accept', { allow_names: allow }",
+		"'/api/requests/' + seg(x.request_id) + '/accept', { allow_names: allow, reply_digest: rep.reply_digest || '' }",
 		"'/api/requests/' + seg(x.request_id) + '/decline', { reason }",
 		"ev.type !== 'requests'", "Host codes need your own web server; use invite codes instead.")
 	hc := js["hostcodes.js"]

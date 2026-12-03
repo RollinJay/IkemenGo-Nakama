@@ -135,12 +135,16 @@ func (s *Server) request(r *http.Request) (creator.HostRequest, error) {
 // requestAction is POST /api/requests/{id}/check|accept|decline.
 //
 //	check                -> creator.ApprovalReport (the same report as a reply code)
-//	accept {allow_names} -> {ok, seq, servers}: adds the host and publishes
+//	accept {allow_names, reply_digest} -> {ok, seq, servers}: adds the host and publishes
+//	                     (reply_digest, from check: refused when the request changed since)
 //	decline {reason}     -> {ok}: the host sees the reason (at most 200 characters)
 func (s *Server) requestAction(r *http.Request) (any, error) {
 	var in struct {
 		AllowNames bool   `json:"allow_names"`
 		Reason     string `json:"reason"`
+		// ReplyDigest (accept) is the check's reply_digest: the request must still hold the
+		// reply that was checked, not one the host sent meanwhile.
+		ReplyDigest string `json:"reply_digest"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -157,6 +161,9 @@ func (s *Server) requestAction(r *http.Request) (any, error) {
 	case "accept":
 		if req.Status != creator.RequestPending {
 			return nil, errf(http.StatusConflict, "not_pending", "the request is %s already", req.Status)
+		}
+		if in.ReplyDigest != "" && in.ReplyDigest != creator.ReplyDigest(req.Reply) {
+			return nil, errf(http.StatusConflict, "request_changed", "the host sent a new request since you checked it; check it again")
 		}
 		ctx, cancel := ctxFor(r, 2*time.Minute)
 		defer cancel()

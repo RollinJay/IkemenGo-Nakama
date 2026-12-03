@@ -47,6 +47,9 @@ type ApprovalReport struct {
 	Info         *hostproto.ServerInfo `json:"info,omitempty"`      // reported by the host
 	RTT          time.Duration         `json:"rtt_ns"`
 	Lines        []CheckLine           `json:"lines"`
+	// ReplyDigest identifies the reply code this report is about (ReplyDigest): accepting a
+	// host's request with it refuses a request the host replaced after this check.
+	ReplyDigest string `json:"reply_digest"`
 }
 
 func (r *ApprovalReport) add(id, label, state, detail string) {
@@ -70,7 +73,7 @@ func (r *ApprovalReport) failed(exceptNames bool) bool {
 // values and age, the server key, the RTT). The error is for local failures only; problems
 // with the reply are lines of the report.
 func CheckReply(ctx context.Context, st *store.Store, code string, p probe.Prober) (ApprovalReport, error) {
-	var rep ApprovalReport
+	rep := ApprovalReport{ReplyDigest: ReplyDigest(code)}
 	env, err := hostproto.DecodeCode(code)
 	if err != nil || env.Format != hostproto.KindReply {
 		detail := "not a reply code"

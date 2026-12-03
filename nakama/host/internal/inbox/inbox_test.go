@@ -520,3 +520,40 @@ func TestRunListensOnLoopbackOnly(t *testing.T) {
 		t.Fatal("still listening after the context ended")
 	}
 }
+
+// trapBody fails the test when the handler reads it.
+type trapBody struct{ read bool }
+
+func (b *trapBody) Read(p []byte) (int, error) { b.read = true; return 0, io.EOF }
+
+// A request with a wrong (or closed) code is answered before its body is read, so nobody
+// without a code can hold one of the few slots with a slow body; the wrong code counts.
+func TestWrongCodeBodyNotRead(t *testing.T) {
+	w := newWorld(t)
+	// Another open code: with none open at all, every code is answered as unknown.
+	if _, err := creator.NewHostCode(w.c.St, creator.HostCodeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"HOST-0000-0000-0000", w.rec.Code} {
+		if code == w.rec.Code {
+			if err := creator.CancelHostCode(w.c.St, w.rec.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tb := &trapBody{}
+		r := httptest.NewRequest("POST", "http://creator.ikemen.test"+PathReq, tb)
+		r.RemoteAddr = "198.51.100.40:40000"
+		r.Header.Set(HeaderCode, code)
+		rec := httptest.NewRecorder()
+		w.h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusForbidden || tb.read {
+			t.Fatalf("%d, body read %v", rec.Code, tb.read)
+		}
+	}
+	w.h.lim.mu.Lock()
+	n := w.h.lim.wrongs["198.51.100.40"].n
+	w.h.lim.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("wrong codes counted: %d (only the unknown one counts)", n)
+	}
+}

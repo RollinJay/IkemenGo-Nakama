@@ -159,12 +159,25 @@ func TestHostCodesAPI(t *testing.T) {
 	if strings.Contains(mustJSON(m), ans.Code) {
 		t.Fatal("the report holds the host code")
 	}
-	code, m = ce.do("POST", "/api/requests/"+id+"/accept", map[string]any{"allow_names": false})
+	digest, _ := m["reply_digest"].(string)
+	if digest != creator.ReplyDigest(reply) {
+		t.Fatalf("reply_digest %q", digest)
+	}
+	// A reply the creator did not check (the host sent a new one meanwhile) is not added.
+	if code, m = ce.do("POST", "/api/requests/"+id+"/accept", map[string]any{"reply_digest": strings.Repeat("0", 64)}); code != http.StatusConflict ||
+		m["error"] != "request_changed" {
+		t.Fatalf("accept a changed request: %d %v", code, m)
+	}
+	code, m = ce.do("POST", "/api/requests/"+id+"/accept", map[string]any{"allow_names": false, "reply_digest": digest})
 	if code != 200 || m["ok"] != true {
 		t.Fatalf("accept: %d %v", code, m)
 	}
 	if s, _, _ := creator.RequestStatus(st, id); s != creator.RequestApproved {
 		t.Fatalf("status %q", s)
+	}
+	// A decided request no longer keeps the reply itself.
+	if r, err := creator.GetRequest(st, id); err != nil || r.Reply != "" || r.ServerID != cfg.ID {
+		t.Fatalf("decided request %+v %v", r, err)
 	}
 	if code, m = ce.do("POST", "/api/requests/"+id+"/accept", nil); code != http.StatusConflict {
 		t.Fatalf("accept twice: %d %v", code, m)

@@ -262,6 +262,12 @@ func (h *Handler) request(w http.ResponseWriter, r *http.Request, ip string) {
 		fail(w, http.StatusRequestEntityTooLarge, msgTooLarge)
 		return
 	}
+	// The code first: a wrong one is answered (and counted) before the body is read, so
+	// nobody without a code can hold a connection open with a slow body.
+	if err := creator.CheckHostCode(h.st, code); err != nil {
+		h.codeErr(w, ip, err)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	if err != nil {
 		var tooBig *http.MaxBytesError

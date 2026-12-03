@@ -260,6 +260,9 @@ func (s *Server) setupFromInvite(ctx context.Context, a Answers) (store.ServerCo
 	var cfg store.ServerConfig
 	var err error
 	if a.JoinMode == JoinModeHostCode {
+		// The invite the volunteer checked (stepInvite or joinSetup keep it in a.Invite): the
+		// one fetched now must carry the same settings and modules.
+		ja.ReviewedInvite = a.Invite
 		cfg, err = regional.SetupFromHostCode(ctx, s.st, a.GameFolder, a.HostCode, ja)
 	} else {
 		cfg, err = regional.SetupFromInvite(ctx, s.st, a.Invite, a.FingerprintPrefix, ja)
