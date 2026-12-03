@@ -183,9 +183,7 @@ func TestNakamaLive_LobbyWatchStream(t *testing.T) {
 		}
 	}
 	// The next match clears watching flags.
-	if err := a.ReportLobbyResultSeq(a.Session().UserID, b.Session().UserID, int64(seq)); err != nil {
-		t.Fatal(err)
-	}
+	reportResult(t, seq, a.Session().UserID, b.Session().UserID, a, b)
 	waitLobby(t, c, "next match", func(st map[string]any) bool {
 		_, _, s := currentPair(st)
 		return s > seq && memberField(st, d.Session().UserID, "watching") == false
@@ -297,9 +295,7 @@ func TestNakamaLive_LobbyWatchRules(t *testing.T) {
 	// waits until c stops watching.
 	ready(t, c, true)
 	_ = c.SendLobbyCommand("watching", map[string]any{"watching": true})
-	if err := host.ReportLobbyResultSeq(host.Session().UserID, guest.Session().UserID, int64(seq)); err != nil {
-		t.Fatal(err)
-	}
+	reportResult(t, seq, host.Session().UserID, guest.Session().UserID, host, guest)
 	uc := c.Session().UserID
 	st = waitLobby(t, a, "c next, waiting", func(st map[string]any) bool {
 		next, _ := st["next"].(map[string]any)
