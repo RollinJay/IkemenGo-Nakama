@@ -388,7 +388,7 @@ func TestLive(t *testing.T) {
 	creatorIn := &instance{name: "creator", root: filepath.Join(scratch, "creator"), api: 17350, pg: 54399,
 		https: 18443, http: 18080, relay: 17363, ui: 17380, host: "creator.ikemen.test"}
 	volIn := &instance{name: "volunteer", root: filepath.Join(scratch, "volunteer"), api: 17450, pg: 54398,
-		https: 18444, http: 18081, ui: 17381, host: "volunteer.ikemen.test"}
+		https: 18444, http: 18081, ui: 17385, host: "volunteer.ikemen.test"}
 	extIn := &instance{name: "external", root: filepath.Join(scratch, "external"), ui: 17382}
 	for _, in := range []*instance{creatorIn, volIn, extIn} {
 		for _, p := range in.tcpPorts() {
@@ -396,6 +396,11 @@ func TestLive(t *testing.T) {
 				t.Skipf("test port %d is in use (another test runs); try again later", p)
 			}
 		}
+	}
+	// The creator's join service for host codes listens on 17381 (inbox_port in test mode), so
+	// no instance's page may use it.
+	if !tcpFree(17381) {
+		t.Skip("test port 17381 (the creator's join service) is in use")
 	}
 	if !udpFree(creatorIn.relay) {
 		t.Skipf("test relay port %d is in use", creatorIn.relay)
