@@ -2,6 +2,7 @@ local nk = require("nakama")
 local p2p_relay = require("ikemen_relay")
 local telemetry = require("ikemen_telemetry")
 local match_rules = require("ikemen_match_rules")
+local limits = require("ikemen_limits")
 
 -- IKEMEN GO authoritative lobby.
 --
@@ -84,9 +85,34 @@ local NAME_LIMIT = 24
 local COMMENT_LIMIT = 40
 local CHAT_LIMIT = 80
 local CHAT_INTERVAL_TICKS = 5
-local EMPTY_TIMEOUT_TICKS = 60 * TICK_RATE
+-- A lobby that nobody joined (its creator joins right after making it) ends
+-- after this long; a lobby whose last member leaves ends at once.
+local EMPTY_TIMEOUT_TICKS = 15 * TICK_RATE
 local MATCH_TIMEOUT_TICKS = 20 * 60 * TICK_RATE
 local MAX_ATTEMPTS = 2
+
+-- Limits on making and finding lobbies (runtime.env can change each; 0
+-- turns a limit off):
+--   IKEMEN_LOBBY_CREATE_PER_MINUTE  lobbies a player may make a minute (4)
+--   IKEMEN_LOBBY_PER_USER           lobbies a player made that may run at
+--                                   once (2)
+--   IKEMEN_LOBBY_MAX                lobbies the server runs at once (300)
+--   IKEMEN_LOBBY_FIND_PER_MINUTE    room IDs a player may look up a minute
+--                                   (10)
+-- Each lobby is a match with a Lua runtime of its own, so without them one
+-- player could make enough lobbies to use up the server's memory.
+local CREATE_PER_MINUTE = 4
+local LOBBIES_PER_USER = 2
+local LOBBIES_MAX = 300
+local FIND_PER_MINUTE = 10
+-- Wrong room IDs a player may try to join a private lobby with.
+local CODE_MISSES_MAX = 5
+-- Results: both players of a pairing report its winner, and the lobby
+-- takes it when the reports agree (IKEMEN_LOBBY_RESULTS=single takes the
+-- first report, as older servers did). Reports that disagree make it a no
+-- contest, and so does a report the other player has not confirmed within
+-- RESULT_CONFIRM_TICKS.
+local RESULT_CONFIRM_TICKS = 90 * TICK_RATE
 
 local DEFAULT_SETTINGS = {
     name = "IKEMEN Lobby",
@@ -1499,6 +1525,17 @@ local function match_init(context, params)
         -- (user_id -> index of the next stored message to send).
         stream = nil,
         backfill = {},
+        -- Each sender's message budget (ikemen_limits.lua take), wrong
+        -- room IDs by user, and the current pairing's result reports
+        -- ({seq, tick, [user_id] = winner}).
+        budgets = {},
+        code_misses = {},
+        result_reports = nil,
+        -- Whether op codes outside the IKEMEN protocol (a mod's, sent with
+        -- nakama.sendMatchData) are passed on (IKEMEN_MATCH_CUSTOM_OPS=off
+        -- drops them), and whether one report decides a result.
+        custom_ops = limits.env_on(context, "IKEMEN_MATCH_CUSTOM_OPS", true),
+        single_result = ((context and context.env) or {}).IKEMEN_LOBBY_RESULTS == "single",
     }
     state.label = build_label(state)
     return state, TICK_RATE, state.label
@@ -1519,8 +1556,16 @@ local function match_join_attempt(context, dispatcher, tick, state, presence, me
     if state.build ~= "" and tostring(metadata.build or "") ~= state.build then
         return state, false, "Lobby build identity does not match"
     end
-    if state.settings.private and existing == nil and normalize_code(metadata.code) ~= state.code then
-        return state, false, "This lobby needs its room ID"
+    if state.settings.private and existing == nil then
+        local misses = state.code_misses or {}
+        state.code_misses = misses
+        if (misses[presence.user_id] or 0) >= CODE_MISSES_MAX then
+            return state, false, "This lobby needs its room ID"
+        end
+        if normalize_code(metadata.code) ~= state.code then
+            misses[presence.user_id] = (misses[presence.user_id] or 0) + 1
+            return state, false, "This lobby needs its room ID"
+        end
     end
     return state, true
 end
@@ -1625,7 +1670,16 @@ local function match_leave(context, dispatcher, tick, state, presences)
     if current and (not state.players[current.player1] or not state.players[current.player2]) then
         local remaining = state.players[current.player1] and current.player1 or
             (state.players[current.player2] and current.player2 or nil)
-        if is_queue_format(state.settings.format) then
+        -- The remaining player's report, which the one who left can no
+        -- longer confirm or dispute: it stands.
+        local reports = state.result_reports
+        local reported = remaining ~= nil and reports ~= nil and reports.seq == state.match_seq and
+            reports.winners[remaining] or nil
+        state.result_reports = nil
+        if reported ~= nil then
+            local loser = reported == current.player1 and current.player2 or current.player1
+            advance_lobby_result(state, reported, loser, tick)
+        elseif is_queue_format(state.settings.format) then
             -- The remaining player keeps their turn at the front of the line.
             if remaining ~= nil then
                 queue_prepend(state, remaining)
@@ -1662,26 +1716,116 @@ local function match_leave(context, dispatcher, tick, state, presences)
     return state
 end
 
--- Delivers a P2P signal only to the member it names. Signals without a
--- receiver go to every member but the sender, as before.
+-- Delivers a P2P signal only to the member it names. A signal without a
+-- receiver (from a game that predates "to") goes to the sender's partner in
+-- the current pairing, and nowhere when the sender is not playing: it is
+-- never broadcast.
 local function relay_signal(dispatcher, state, message, sender_id)
     local ok, signal = pcall(nk.json_decode, message.data or "")
-    if ok and type(signal) == "table" and type(signal.to) == "string" and signal.to ~= "" then
-        local target = state.players[signal.to]
-        if target ~= nil and target.presence ~= nil and signal.to ~= sender_id then
-            dispatcher.broadcast_message(message.op_code, message.data, { target.presence }, message.sender)
-        end
+    if not ok or type(signal) ~= "table" then
         return
     end
-    local targets = {}
-    for user_id, player in pairs(state.players) do
-        if user_id ~= sender_id and player.presence ~= nil then
-            targets[#targets + 1] = player.presence
+    local to = signal.to
+    if type(to) ~= "string" or to == "" then
+        local current = state.current_match
+        to = nil
+        if current ~= nil and sender_id == current.player1 then
+            to = current.player2
+        elseif current ~= nil and sender_id == current.player2 then
+            to = current.player1
         end
     end
-    if #targets > 0 then
-        dispatcher.broadcast_message(message.op_code, message.data, targets, message.sender)
+    local target = to and state.players[to]
+    if target ~= nil and target.presence ~= nil and to ~= sender_id then
+        dispatcher.broadcast_message(message.op_code, message.data, { target.presence }, message.sender)
     end
+end
+
+-- A path of a definition file (a character's or the stage's) that a game
+-- can take for nothing but a path: text without ',', ';', '=' or control
+-- characters, which select.def lines use to add parameters (an "unlock"
+-- above all, which games run as Lua). Where the file is (relative, absolute,
+-- with "..") is left to the watchers' games: the publisher's engine names
+-- the file it loaded, which may be written in any of these ways.
+local function plain_path(path)
+    return type(path) == "string" and path ~= "" and #path <= 512 and path:find("[,;=%c]") == nil
+end
+
+local function whole(value, low, high)
+    return type(value) == "number" and value == math.floor(value) and value >= low and value <= high
+end
+
+-- Whether a replay header's stage and match_info.selection are what the
+-- lobby screens send (replay.f_selection): watchers' games start the match
+-- from them, so they must not carry anything a game could take for more
+-- than a roster entry. Each character is {ref, pal} with whole numbers
+-- (pal may be left out), and char and def plain_path text, name text; the
+-- team modes are words; the stage is a plain_path. A header without them
+-- (another publisher) passes; one that is not JSON does not. (The games
+-- check them too; this keeps a hostile member's header from reaching
+-- older ones.)
+local function valid_stream_header(data)
+    local ok, header = pcall(nk.json_decode, data or "")
+    if not ok or type(header) ~= "table" then
+        return false
+    end
+    -- The games decode the header into a Go struct, whose field names match
+    -- keys without regard to case (and "ſ", "K", "ı" and "İ" fold to ASCII
+    -- letters there): a second "Match_Info" or "ſtage" would take the place
+    -- of the one checked here. Publishers write the keys in lower case, so
+    -- any other key is refused.
+    for key in pairs(header) do
+        if type(key) ~= "string" or key:find("[^a-z0-9_]") ~= nil then
+            return false
+        end
+    end
+    if header.stage ~= nil and header.stage ~= "" and not plain_path(header.stage) then
+        return false
+    end
+    local info = header.match_info
+    if info == nil then
+        return true
+    end
+    if type(info) ~= "table" then
+        return false
+    end
+    local selection = info.selection
+    if selection == nil then
+        return true
+    end
+    if type(selection) ~= "table" then
+        return false
+    end
+    for _, key in ipairs({ "p1teammode", "p2teammode" }) do
+        local mode = selection[key]
+        if mode ~= nil and (type(mode) ~= "string" or #mode > 16 or mode:find("[^%w_]") ~= nil) then
+            return false
+        end
+    end
+    for _, key in ipairs({ "p1", "p2" }) do
+        local team = selection[key]
+        if team ~= nil then
+            if type(team) ~= "table" or #team > 32 then
+                return false
+            end
+            for k, c in pairs(team) do
+                if type(k) ~= "number" or type(c) ~= "table" or not whole(c.ref, 0, 1000000) or
+                    (c.pal ~= nil and not whole(c.pal, 1, 1000)) then
+                    return false
+                end
+                if c.char ~= nil and (type(c.char) ~= "string" or c.char:find("[,;=%c]") ~= nil) then
+                    return false
+                end
+                if c.def ~= nil and c.def ~= "" and not plain_path(c.def) then
+                    return false
+                end
+                if c.name ~= nil and type(c.name) ~= "string" then
+                    return false
+                end
+            end
+        end
+    end
+    return true
 end
 
 local function is_stream_op(op)
@@ -1704,6 +1848,11 @@ local function relay_stream(dispatcher, state, message, sender_id)
     local op = message.op_code
     local size = #(message.data or "")
     if (op == OP_REPLAY_HEADER and size > STREAM_HEADER_MAX) or (op ~= OP_REPLAY_HEADER and size > STREAM_CHUNK_MAX) then
+        return
+    end
+    if op == OP_REPLAY_HEADER and not valid_stream_header(message.data) then
+        nk.logger_warn(string.format("ikemen lobby: dropped a replay header from %s that names its match oddly",
+            tostring(sender_id)))
         return
     end
     local stream = state.stream
@@ -1780,28 +1929,78 @@ local function send_backfill(dispatcher, state)
     end
 end
 
+-- A player of the current pairing reports its winner. The result is taken
+-- when both players' reports agree (or at once with single_result); reports
+-- that disagree make the match a no contest.
+local function report_result(dispatcher, state, sender_id, winner_id, loser_id, tick)
+    local current = state.current_match
+    local valid_pair = (current.player1 == winner_id and current.player2 == loser_id) or
+        (current.player2 == winner_id and current.player1 == loser_id)
+    if not valid_pair then
+        send_error(dispatcher, state, sender_id, "Result does not match the active pairing")
+        return
+    end
+    if state.single_result then
+        local ok, reason = advance_lobby_result(state, winner_id, loser_id, tick)
+        if not ok then
+            send_error(dispatcher, state, sender_id, reason or "invalid result")
+        end
+        return
+    end
+    local reports = state.result_reports
+    if reports == nil or reports.seq ~= state.match_seq then
+        reports = { seq = state.match_seq, tick = tick, winners = {} }
+        state.result_reports = reports
+    end
+    reports.winners[sender_id] = winner_id
+    local other = sender_id == current.player1 and current.player2 or current.player1
+    local theirs = reports.winners[other]
+    if theirs == nil then
+        return
+    end
+    state.result_reports = nil
+    if theirs == winner_id then
+        local ok, reason = advance_lobby_result(state, winner_id, loser_id, tick)
+        if not ok then
+            send_error(dispatcher, state, sender_id, reason or "invalid result")
+        end
+    else
+        nk.logger_warn(string.format("ikemen lobby: %s and %s reported different winners of match %d",
+            tostring(current.player1), tostring(current.player2), state.match_seq or 0))
+        no_contest(state, "disputed", false, tick)
+    end
+end
+
+-- Whether the lobby passes on a message of op from a member: the IKEMEN op
+-- codes it handles above, and other games' own op codes unless the server
+-- turned them off. The server's own messages (the lobby's state, pairing
+-- and events, a session's rematch decision) never come from a member.
+local function relayed_op(state, op)
+    if limits.reserved(op) then
+        return false
+    end
+    return state.custom_ops ~= false
+end
+
 local function match_loop(context, dispatcher, tick, state, messages)
     if state.lobby_id == nil and context ~= nil then
         state.lobby_id = context.match_id
     end
+    state.budgets = state.budgets or {}
     for _, message in ipairs(messages) do
         local sender_id = message.sender and message.sender.user_id or ""
-        if message.op_code == OP_LOBBY_RESULT then
+        if sender_id == "" or state.players[sender_id] == nil or
+            not limits.take(state.budgets, sender_id, #(message.data or ""), tick) then
+            -- Not a member's, or over the sender's budget: dropped.
+        elseif message.op_code == OP_LOBBY_RESULT then
             local ok, command = pcall(nk.json_decode, message.data or "{}")
             local stale = ok and type(command) == "table" and command.seq ~= nil and
                 tonumber(command.seq) ~= (state.match_seq or 0)
             if ok and type(command) == "table" and command.kind == "match_result" and not stale then
                 if state.current_match ~= nil and
                     (sender_id == state.current_match.player1 or sender_id == state.current_match.player2) then
-                    local result_ok, reason = advance_lobby_result(
-                        state,
-                        tostring(command.winner or ""),
-                        tostring(command.loser or ""),
-                        tick
-                    )
-                    if not result_ok then
-                        send_error(dispatcher, state, sender_id, reason or "invalid result")
-                    end
+                    report_result(dispatcher, state, sender_id, tostring(command.winner or ""),
+                        tostring(command.loser or ""), tick)
                 end
             end
         elseif message.op_code == OP_LOBBY_COMMAND then
@@ -1813,8 +2012,8 @@ local function match_loop(context, dispatcher, tick, state, messages)
             relay_signal(dispatcher, state, message, sender_id)
         elseif is_stream_op(message.op_code) then
             relay_stream(dispatcher, state, message, sender_id)
-        else
-            -- Other data goes to everyone but the sender.
+        elseif relayed_op(state, message.op_code) then
+            -- A game's own data goes to everyone but the sender.
             local targets = {}
             for user_id, player in pairs(state.players) do
                 if user_id ~= sender_id and player.presence ~= nil then
@@ -1827,6 +2026,14 @@ local function match_loop(context, dispatcher, tick, state, messages)
         end
     end
 
+    local reports = state.result_reports
+    if reports ~= nil and (reports.seq ~= state.match_seq or state.phase ~= "playing") then
+        state.result_reports = nil
+    elseif reports ~= nil and tick - reports.tick > RESULT_CONFIRM_TICKS then
+        -- One player reported, and the other did not confirm it.
+        state.result_reports = nil
+        no_contest(state, "unconfirmed", false, tick)
+    end
     if state.phase == "playing" and tick - (state.phase_tick or tick) > MATCH_TIMEOUT_TICKS then
         no_contest(state, "timeout", false, tick)
     end
@@ -1875,11 +2082,106 @@ end
 -- ---------------------------------------------------------------------------
 -- RPCs
 
+-- The lobbies user_id made that still run, and the local cache key that
+-- lists them (match ids joined with ",").
+local function owned_key(user_id)
+    return "ikemen_lobby_owned:" .. user_id
+end
+
+local function running_lobbies(user_id)
+    local out = {}
+    local list = limits.cache_get(owned_key(user_id))
+    if type(list) ~= "string" then
+        return out
+    end
+    for id in list:gmatch("[^,]+") do
+        local ok, match = pcall(nk.match_get, id)
+        if ok and match ~= nil then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+-- Nakama lists a new match by its label a moment after it is made (its
+-- label index is updated about once a second), so the lobbies made in the
+-- last RECENT_SECONDS (their ids, in the local cache) are counted besides
+-- the listed ones: a burst of creations cannot overshoot the server's cap.
+local RECENT_SECONDS = 2
+
+local function recent_slot(offset)
+    return "ikemen_lobby_recent:" .. (math.floor(nk.time() / 1000 / RECENT_SECONDS) - offset)
+end
+
+local function note_recent_lobby(match_id)
+    local key = recent_slot(0)
+    local list = limits.cache_get(key)
+    list = type(list) == "string" and list ~= "" and (list .. "," .. match_id) or match_id
+    limits.cache_put(key, list, RECENT_SECONDS * 3)
+end
+
+-- How many lobbies the server runs (up to limit + 1, with the ones made
+-- in the last seconds), nil when Nakama cannot say.
+local function lobby_count(limit)
+    local ok, matches = pcall(nk.match_list, limit + 1, true, nil, nil, nil, "+label.kind:ikemen-lobby")
+    if not ok or type(matches) ~= "table" then
+        return nil
+    end
+    local seen, count = {}, 0
+    for _, m in ipairs(matches) do
+        if type(m) == "table" and m.match_id ~= nil and not seen[m.match_id] then
+            seen[m.match_id] = true
+            count = count + 1
+        end
+    end
+    for offset = 0, 1 do
+        local list = limits.cache_get(recent_slot(offset))
+        if type(list) == "string" then
+            for id in list:gmatch("[^,]+") do
+                if not seen[id] then
+                    seen[id] = true
+                    count = count + 1
+                end
+            end
+        end
+    end
+    return count
+end
+
+-- Refuses a lobby the creator may not make now (see CREATE_PER_MINUTE and
+-- the limits after it), and returns the lobbies they made that run.
+local function check_create(context)
+    local user_id = context.user_id
+    if user_id == nil or user_id == "" then
+        error({ "Lobbies are for players: call this RPC with a player's session", 16 })
+    end
+    local per_minute = limits.env_number(context, "IKEMEN_LOBBY_CREATE_PER_MINUTE", CREATE_PER_MINUTE, 0)
+    if not limits.allow("lobby_create:" .. user_id, per_minute, 60) then
+        error({ "You are making lobbies too fast; wait a minute", 8 })
+    end
+    local owned = running_lobbies(user_id)
+    local per_user = limits.env_number(context, "IKEMEN_LOBBY_PER_USER", LOBBIES_PER_USER, 0)
+    if per_user > 0 and #owned >= per_user then
+        error({ "You already have a lobby open; leave it before making another", 8 })
+    end
+    local max = limits.env_number(context, "IKEMEN_LOBBY_MAX", LOBBIES_MAX, 0)
+    if max > 0 then
+        local count = lobby_count(max)
+        if count ~= nil and count >= max then
+            error({ "The server has as many lobbies as it can hold; join one or try later", 8 })
+        end
+    end
+    return owned
+end
+
 -- ikemen_lobby_create: {settings, game, build} -> {match_id, code}. The
 -- creator joins the returned match afterwards. The first lobby protocol's
 -- top-level name, format, max_games, max_players and rules.{max_games,
 -- rounds} fill in settings that are not given.
+-- Errors: 16 without a player's session, 8 (RESOURCE_EXHAUSTED) over a
+-- limit (check_create).
 local function create_lobby(context, payload)
+    local owned = check_create(context)
     local params = nk.json_decode(payload or "{}") or {}
     local input = type(params.settings) == "table" and params.settings or {}
     local rules = type(params.rules) == "table" and params.rules or {}
@@ -1929,12 +2231,23 @@ local function create_lobby(context, payload)
             permission_write = 0,
         },
     })
+    owned[#owned + 1] = match_id
+    limits.cache_put(owned_key(context.user_id), table.concat(owned, ","), 24 * 3600)
+    note_recent_lobby(match_id)
     return nk.json_encode({ match_id = match_id, code = code })
 end
 
 -- ikemen_lobby_find: {code} -> {match_id}. Private lobbies are only
 -- reachable this way, and joining one still needs the code.
 local function find_lobby(context, payload)
+    if context.user_id == nil or context.user_id == "" then
+        error({ "Lobbies are for players: call this RPC with a player's session", 16 })
+    end
+    local per_minute = limits.env_number(context, "IKEMEN_LOBBY_FIND_PER_MINUTE", FIND_PER_MINUTE, 0)
+    if not limits.allow("lobby_find:" .. context.user_id, per_minute, 60) then
+        nk.logger_warn(string.format("ikemen lobby: %s looks up room IDs too fast", context.user_id))
+        error({ "Too many room IDs tried; wait a minute", 8 })
+    end
     local params = nk.json_decode(payload or "{}") or {}
     local code = normalize_code(params.code)
     if code == "" then

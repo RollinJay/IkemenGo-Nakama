@@ -2,6 +2,7 @@ local nk = require("nakama")
 local ranked = require("ikemen_ranked")
 local p2p_relay = require("ikemen_relay")
 local telemetry = require("ikemen_telemetry")
+local limits = require("ikemen_limits")
 
 -- IKEMEN GO matchmaking/session coordination match.
 -- This match is a Nakama relay for P2P signaling and delayed replay chunks.
@@ -28,6 +29,8 @@ local OP_REMATCH_DECISION = 1229673028
 -- "link" command, the route the players' P2P session runs over
 -- (src/nakama_watch.go reportLink), which it logs (ikemen_telemetry.lua).
 local OP_LOBBY_COMMAND = 0x494B4C13
+-- P2P signals, which the session passes on to the other player.
+local OP_P2P_SIGNAL = 0x494B5347
 
 -- Replay stream messages (src/nakama_client.go) and the largest of each
 -- kept: a header is about 6 KB (more with the players' start state), a
@@ -407,6 +410,11 @@ local function match_init(context, params)
         order = {},
         usernames = {},
         finished = false,
+        -- Each sender's message budget (ikemen_limits.lua take), and
+        -- whether op codes outside the IKEMEN protocol (a mod's) are passed
+        -- on (IKEMEN_MATCH_CUSTOM_OPS=off drops them).
+        budgets = {},
+        custom_ops = limits.env_on(context, "IKEMEN_MATCH_CUSTOM_OPS", true),
     }
     for _, entry in ipairs(params.expected_users or {}) do
         if entry.presence and entry.presence.user_id then
@@ -436,13 +444,22 @@ local function player_count(state)
     return count
 end
 
+-- The snapshot's numbers are JSON numbers (a text such as "1" is refused:
+-- the games take a text ref for a select.def line), and its team modes are
+-- words: the games start the rematch from what the server sends them.
 local function valid_integer(value, minimum)
-    local n = tonumber(value)
-    return n ~= nil and n == math.floor(n) and n >= (minimum or 0)
+    return type(value) == "number" and value == math.floor(value) and value >= (minimum or 0) and value <= 1000000
+end
+
+-- The most characters a rematch team has (a Turns or Tag team).
+local REMATCH_TEAM_MAX = 32
+
+local function valid_team_mode(mode)
+    return type(mode) == "string" and mode ~= "" and #mode <= 16 and mode:find("[^%w_]") == nil
 end
 
 local function valid_rematch_team(team)
-    if type(team) ~= "table" or #team < 1 then
+    if type(team) ~= "table" or #team < 1 or #team > REMATCH_TEAM_MAX then
         return false
     end
     for i = 1, #team do
@@ -455,16 +472,35 @@ local function valid_rematch_team(team)
 end
 
 local function valid_rematch_snapshot(snapshot)
-    if type(snapshot) ~= "table" or tonumber(snapshot.version or 0) ~= 1 then
+    if type(snapshot) ~= "table" or snapshot.version ~= 1 then
         return false
     end
     if not valid_integer(snapshot.stageNo, 1) then
         return false
     end
-    if type(snapshot.p1teammode) ~= "string" or type(snapshot.p2teammode) ~= "string" then
+    if not valid_team_mode(snapshot.p1teammode) or not valid_team_mode(snapshot.p2teammode) then
         return false
     end
     return valid_rematch_team(snapshot.p1) and valid_rematch_team(snapshot.p2)
+end
+
+-- clean_rematch_snapshot: a valid snapshot with only the fields the games
+-- read, so that nothing else a player put in it reaches the other game.
+local function clean_rematch_snapshot(snapshot)
+    local out = {
+        version = 1,
+        stageNo = snapshot.stageNo,
+        p1teammode = snapshot.p1teammode,
+        p2teammode = snapshot.p2teammode,
+        p1 = {},
+        p2 = {},
+    }
+    for _, key in ipairs({ "p1", "p2" }) do
+        for i = 1, #snapshot[key] do
+            out[key][i] = { ref = snapshot[key][i].ref, pal = snapshot[key][i].pal }
+        end
+    end
+    return out
 end
 
 local function same_rematch_snapshot(a, b)
@@ -615,9 +651,32 @@ local function note_link(state, message)
         state.players[b].username or b, link.route, rtt, telemetry.upgrades(command.upgrades))
 end
 
+-- Whether the session passes on a message of op from a player: P2P signals
+-- and replay streams, and other games' own op codes unless the server turned
+-- them off. The other IKEMEN op codes are the server's own (the rematch
+-- decision above all, which the games act on) or not a session's, and a
+-- player's are dropped.
+local function relayed_op(state, op)
+    if op == OP_P2P_SIGNAL or is_replay_op(op) then
+        return true
+    end
+    if limits.reserved(op) then
+        return false
+    end
+    return state.custom_ops ~= false
+end
+
 local function match_loop(context, dispatcher, tick, state, messages)
+    state.budgets = state.budgets or {}
     for _, message in ipairs(messages) do
-        if message.op_code == OP_LOBBY_COMMAND then
+        local from = message.sender and message.sender.user_id or ""
+        -- A ranked session's replay streams are kept, not passed on, and
+        -- keep_stream paces them itself (REPLAY_RATE): the budget counts
+        -- only what the other player would get.
+        local kept = state.ranked and is_replay_op(message.op_code)
+        if from == "" or (not kept and not limits.take(state.budgets, from, #(message.data or ""), tick)) then
+            -- Over the sender's budget: dropped.
+        elseif message.op_code == OP_LOBBY_COMMAND then
             -- Telemetry for the server's log; not passed on.
             note_link(state, message)
         elseif message.op_code == OP_REMATCH_CHOICE then
@@ -671,7 +730,7 @@ local function match_loop(context, dispatcher, tick, state, messages)
                             elseif not valid_rematch_snapshot(command.snapshot) then
                                 rematch_decision(dispatcher, state, "select", nil, sender_id, "invalid_snapshot")
                             else
-                                state.rematch_choices[sender_id] = command.snapshot
+                                state.rematch_choices[sender_id] = clean_rematch_snapshot(command.snapshot)
                                 if player_count(state) < 2 then
                                     resolve_departure(dispatcher, state, "opponent_left")
                                     return state
@@ -703,8 +762,8 @@ local function match_loop(context, dispatcher, tick, state, messages)
         elseif state.ranked and is_replay_op(message.op_code) then
             -- Ranked: kept for moderators (nobody watches these sessions).
             keep_stream(state, message)
-        else
-            -- Signaling, replay, and other match messages are forwarded unchanged.
+        elseif relayed_op(state, message.op_code) then
+            -- Signaling, replay, and a game's own messages are forwarded unchanged.
             relay(dispatcher, state, message)
         end
     end

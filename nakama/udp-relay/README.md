@@ -110,6 +110,8 @@ journalctl --user -u ikemen-udp-relay -f
 | `-pps` | `500` | datagrams a second each side may send |
 | `-bps` | `262144` | bytes a second each side may send |
 | `-max-sessions` | `4096` | sessions held at once |
+| `-max-per-prefix` | `16` | sides joined at once from one /24 (IPv4) or /64 (IPv6), so that one place cannot fill the table with tokens of its own |
+| `-half-open` | `60s` | end a session whose other side has not joined this long |
 | `-stats` | `5m` | log counters this often (`0`: never) |
 
 ## Protocol
