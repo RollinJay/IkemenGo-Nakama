@@ -97,6 +97,12 @@ const (
 	watchViewerRetryDelay = 2 * time.Second
 )
 
+// watchLinksAllowed reports whether this player turned direct watch links
+// on (Netplay.DirectWatch). A link tells each side the other's IP addresses
+// (every candidate of the P2P ladder), so without it a host serves no link
+// and a watcher opens none: the match comes through the lobby's relay.
+var watchLinksAllowed = func() bool { return sys.cfg.Netplay.DirectWatch }
+
 // watchFrameOp is the op code of an encoded frame.
 func watchFrameOp(frame []byte) uint32 {
 	if len(frame) < watchFrameHeaderSize {
@@ -447,7 +453,7 @@ func (w *nakamaWatchP2P) hostedSeq() int64 {
 func (w *nakamaWatchP2P) mayServe(from string) (string, bool) {
 	self := w.selfID()
 	matchID := w.n.CurrentMatchID()
-	if from == "" || self == "" || from == self || matchID == "" || w.n.ReplayPublish().Disabled {
+	if from == "" || self == "" || from == self || matchID == "" || w.n.ReplayPublish().Disabled || !watchLinksAllowed() {
 		return "", false
 	}
 	state, _, ok := w.n.LobbyState()
@@ -751,6 +757,8 @@ func (w *nakamaWatchP2P) StartWatchLink(host string) error {
 		return errors.New("a player cannot watch its own match")
 	case matchID == "":
 		return errors.New("no lobby is joined")
+	case !watchLinksAllowed():
+		return errors.New("direct watch links are off (Netplay.DirectWatch)")
 	}
 	w.mu.Lock()
 	if v := w.viewer; v != nil && v.host == host && v.matchID == matchID && !v.isDone() {

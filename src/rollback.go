@@ -489,6 +489,18 @@ func (ib *InputBits) SetInputAI(in int) {
 		Btoi(sys.aiInput[in].m())<<13)
 }
 
+// maxRollbackFrameDelay bounds Netplay.Rollback.FrameDelay, a host setting
+// the other player's game applies: GGPO's input queue pads the delay's
+// frames at the start, and more than it holds (128) stops the game. The
+// options menu offers 0 to 10.
+const maxRollbackFrameDelay = 30
+
+// rollbackFrameDelay is the frame delay a session uses: delay, within 0 and
+// maxRollbackFrameDelay.
+func rollbackFrameDelay(delay int) int {
+	return Clamp(delay, 0, maxRollbackFrameDelay)
+}
+
 func readI16(b []byte) int16 {
 	if len(b) < 2 {
 		return 0
@@ -1163,7 +1175,7 @@ func (rs *RollbackSession) InitP1(numPlayers int, localPort int, remotePort int,
 
 	peer.SetDisconnectTimeout(rs.config.DisconnectTimeout)
 	peer.SetDisconnectNotifyStart(rs.config.DisconnectNotifyStart)
-	peer.SetFrameDelay(handle, rs.config.FrameDelay)
+	peer.SetFrameDelay(handle, rollbackFrameDelay(rs.config.FrameDelay))
 
 	peer.Start()
 	return nil
@@ -1220,7 +1232,7 @@ func (rs *RollbackSession) InitP2(numPlayers int, localPort int, remotePort int,
 
 	peer.SetDisconnectTimeout(rs.config.DisconnectTimeout)
 	peer.SetDisconnectNotifyStart(rs.config.DisconnectNotifyStart)
-	peer.SetFrameDelay(handle2, rs.config.FrameDelay)
+	peer.SetFrameDelay(handle2, rollbackFrameDelay(rs.config.FrameDelay))
 
 	peer.Start()
 	return nil

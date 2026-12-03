@@ -22,6 +22,9 @@ func TestMain(m *testing.M) {
 		h.unmapPort = func(*portmap.Mapping) error { return nil }
 	})
 	p2pCloseAllPorts = func(time.Duration) {}
+	// The watch link tests run with direct watch links on (they are off by
+	// default: TestWatchLinksOffByDefault).
+	watchLinksAllowed = func() bool { return true }
 	os.Exit(m.Run())
 }
 

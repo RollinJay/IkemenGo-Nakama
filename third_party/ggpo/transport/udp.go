@@ -159,7 +159,9 @@ func (u Udp) Read(messageChan chan MessageChannelItem) {
 			util.Log.Printf("recvfrom returned (len:%d  from:%s).\n", len, addr.String())
 			peer := getPeerAddress(addr)
 
-			msg, err := messages.DecodeMessageBinary(recvBuf)
+			// Only the bytes received: the rest of the buffer is an
+			// earlier packet's.
+			msg, err := messages.DecodeMessageBinary(recvBuf[:len])
 			if err != nil {
 				util.Log.Printf("Error decoding message: %s", err)
 				continue

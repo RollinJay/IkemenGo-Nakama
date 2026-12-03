@@ -196,8 +196,19 @@ modifyGameOption = rec('modifyGameOption')
 jsonDecode = function() error('no prefs') end
 jsonEncode = function() end
 start = {f_game = function() return 1 end, f_selectReset = function() end, f_getOrderChars = function() return {} end, f_getStageRef = function(def) return def == 'stages/a.def' and 1 or nil end}
+-- A roster of two characters (refs 0 and 1): selections name them by number.
+local function validSide(list)
+	if type(list) ~= 'table' or #list < 1 then return false end
+	for _, e in ipairs(list) do
+		if type(e) ~= 'table' or type(e.ref) ~= 'number' or e.ref < 0 or e.ref > 1 then return false end
+	end
+	return true
+end
+start.f_validSelection = function(sel) return type(sel) == 'table' and validSide(sel.p1) and validSide(sel.p2) end
+start.f_plainDefName = function(def) return type(def) == 'string' and def ~= '' and def:find('[,;=%c]') == nil end
 getStageInfo = function() return {def = 'stages/a.def'} end
-main = {f_tableCopy = function(t) return t end, f_saveBaseRemapInput = function() end, f_default = function() end}
+main = {f_tableCopy = function(t) return t end, f_saveBaseRemapInput = function() end, f_default = function() end,
+	f_findStageRef = function(def) return def == 'stages/a.def' and 1 or nil end}
 `
 
 // lobbyLuaNakama is the nakama API as the room uses it, set after
@@ -243,7 +254,7 @@ end
 function readyStream(seq)
 	return {
 		ready = true, transport = 'server', stage = 'stages/a.def',
-		match_info = {kind = 'lobby', seq = seq, selection = {p1 = {'a'}, p2 = {'b'}}, names = {'A', 'B'}},
+		match_info = {kind = 'lobby', seq = seq, selection = {p1 = {{ref = 0, pal = 1}}, p2 = {{ref = 1, pal = 1}}}, names = {'A', 'B'}},
 	}
 end
 function newRoom()
@@ -364,6 +375,23 @@ func TestLobbyWatchInRoomNotReadyRetries(t *testing.T) {
 		check(rs.watch.done[4] == nil, 'pairing marked done')
 		check(rs.watch.seq == nil, 'still waiting')
 		check(count('startSpectatorReplay') == 0, 'replay started')
+	`)
+}
+
+// A stream whose selection names a character by a string (the unlock
+// injection of a forged header) is never launched.
+func TestLobbyWatchInRoomRefusesNamedSelection(t *testing.T) {
+	runLobbyLua(t, `
+		local rs = newRoom()
+		setState(playing(4, true))
+		lobby.f_poll()
+		stream = readyStream(4)
+		stream.match_info.selection.p1 = {{ref = "kfm, unlock = os.exit() --", pal = 1}}
+		lobby.f_setupMatch = function() end
+		launchFight = rec('launchFight')
+		I.watchInRoom(rs, 4)
+		check(count('launchFight') == 0, 'fight launched with a named selection')
+		check(rs.watch.done[4] == true, 'pairing not marked done')
 	`)
 }
 

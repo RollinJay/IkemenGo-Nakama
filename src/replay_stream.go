@@ -19,6 +19,15 @@ const (
 	replayStreamFPS                 = 60
 	replayStreamDelaySeconds        = 10
 	replayStreamChunkFrames         = 30
+	// Limits on what a spectator stores from a stream (the publishing
+	// player, or a server, decides what arrives): frames per chunk (the
+	// publisher sends replayStreamChunkFrames), how far past the first
+	// missing frame a chunk may reach, and the frames of one stream in all
+	// (a match replay's limit, three hours). Past the last, the stream is
+	// reset.
+	replayStreamMaxChunkFrames = 600
+	replayStreamMaxAhead       = 4 * 60 * replayStreamFPS
+	replayStreamMaxFrames      = matchReplayMaxFrames
 )
 
 // ReplayStreamHeader contains everything a remote deterministic spectator needs
@@ -405,7 +414,7 @@ func (b *NakamaReplayBuffer) ApplyChunk(chunk ReplayStreamChunk) error {
 	if b == nil {
 		return errors.New("nil replay buffer")
 	}
-	if chunk.StartFrame < 0 || chunk.FrameCount < 0 {
+	if chunk.StartFrame < 0 || chunk.FrameCount < 0 || chunk.FrameCount > replayStreamMaxChunkFrames {
 		return errors.New("invalid replay chunk frame range")
 	}
 	expected := int(chunk.FrameCount) * REPLAY_NUM_INPUTS * REPLAY_INPUT_BYTES
@@ -416,6 +425,17 @@ func (b *NakamaReplayBuffer) ApplyChunk(chunk ReplayStreamChunk) error {
 	defer b.mu.Unlock()
 	if !b.sameStreamLocked(chunk.Stream) || b.resetReason != "" {
 		return nil
+	}
+	end := int64(chunk.StartFrame) + int64(chunk.FrameCount)
+	if end > int64(replayStreamMaxFrames) {
+		// Longer than any stream is kept: the stream stops here.
+		b.frames = make(map[int32]ReplayInputFrame)
+		b.resetReason = "too_long"
+		b.notifyLocked()
+		return fmt.Errorf("replay chunk past frame %d", replayStreamMaxFrames)
+	}
+	if end > int64(b.nextFrame)+replayStreamMaxAhead {
+		return fmt.Errorf("replay chunk frames %d to %d are too far past frame %d", chunk.StartFrame, end, b.nextFrame)
 	}
 	for frame := 0; frame < int(chunk.FrameCount); frame++ {
 		var decoded ReplayInputFrame

@@ -75,6 +75,9 @@ func (u *UdpConnectStatus) ToBytes() []byte {
 	return buf
 }
 func (u *UdpConnectStatus) FromBytes(buffer []byte) {
+	if len(buffer) < 5 {
+		return
+	}
 	if buffer[0] == 1 {
 		u.Disconnected = true
 	} else {
@@ -105,6 +108,9 @@ func (u UDPHeader) ToBytes() []byte {
 }
 
 func (u *UDPHeader) FromBytes(buffer []byte) {
+	if len(buffer) < 5 {
+		return
+	}
 	u.Magic = binary.BigEndian.Uint16(buffer[:2])
 	u.SequenceNumber = binary.BigEndian.Uint16(buffer[2:4])
 	u.HeaderType = buffer[4]
@@ -344,17 +350,30 @@ func (i *InputPacket) ToBytes() []byte {
 	return buf
 }
 
+// FromBytes decodes an input packet a peer sent: every count and size in it
+// is checked against the bytes received, so a malformed packet is refused
+// instead of indexing out of range.
 func (i *InputPacket) FromBytes(buffer []byte) error {
-	if len(buffer) < i.PacketSize() {
+	if len(buffer) < i.PacketSize() || len(buffer) < 6 {
 		return errors.New("invalid packet")
 	}
 
 	i.MessageHeader.FromBytes(buffer)
-	totalConnectionStatus := buffer[5]
-	i.PeerConnectStatus = make([]UdpConnectStatus, totalConnectionStatus)
-	pcsSize := i.PeerConnectStatus[0].Size()
+	totalConnectionStatus := int(buffer[5])
+	if totalConnectionStatus < 1 || totalConnectionStatus > UDPMsgMaxPlayers {
+		return errors.New("invalid packet: connect status count")
+	}
+	var status UdpConnectStatus
+	pcsSize := status.Size()
 	offset := 6
-	for p := 0; p < int(totalConnectionStatus); p++ {
+	// The connect statuses, then StartFrame (4), DisconectRequested (1),
+	// AckFrame (4), Checksum (4), NumBits (2), InputSize (1) and the bits'
+	// length (1).
+	if len(buffer) < offset+totalConnectionStatus*pcsSize+17 {
+		return errors.New("invalid packet: truncated")
+	}
+	i.PeerConnectStatus = make([]UdpConnectStatus, totalConnectionStatus)
+	for p := 0; p < totalConnectionStatus; p++ {
 		i.PeerConnectStatus[p].FromBytes(buffer[offset : offset+pcsSize])
 		offset += pcsSize
 	}
@@ -374,19 +393,18 @@ func (i *InputPacket) FromBytes(buffer []byte) error {
 	offset += 2
 	i.InputSize = buffer[offset]
 	offset++
-	totalBits := buffer[offset]
+	totalBits := int(buffer[offset])
 	offset++
+	if offset+totalBits > len(buffer) {
+		return errors.New("invalid packet: truncated input")
+	}
+	// Inputs are whole: InputSize bytes each (no input: no bits).
+	if totalBits > 0 && (i.InputSize == 0 || totalBits%int(i.InputSize) != 0) {
+		return errors.New("invalid packet: input size")
+	}
 	i.Bits = make([]byte, totalBits)
-	copy(i.Bits, buffer[offset:offset+int(totalBits)])
-	offset += int(totalBits)
-	/*
-		i.Bits = make([][]byte, totalBitsSlices)
-		for b, _ := range i.Bits {
-			curBitsSize := int(buffer[offset])
-			offset++
-			i.Bits[b] = buffer[offset : offset+curBitsSize]
-			offset += curBitsSize
-		}*/
+	copy(i.Bits, buffer[offset:offset+totalBits])
+	offset += totalBits
 
 	return nil
 }
@@ -510,7 +528,18 @@ func DecodeMessage(buffer []byte) (UDPMessage, error) {
 	return msg, nil
 }
 
-func DecodeMessageBinary(buffer []byte) (UDPMessage, error) {
+// DecodeMessageBinary decodes a packet a peer sent. A packet that cannot be
+// decoded gives an error, never a panic: peer data must not stop the game.
+func DecodeMessageBinary(buffer []byte) (msg UDPMessage, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			msg, err = nil, fmt.Errorf("invalid packet: %v", r)
+		}
+	}()
+	return decodeMessageBinary(buffer)
+}
+
+func decodeMessageBinary(buffer []byte) (UDPMessage, error) {
 	msgType, err := GetPacketTypeFromBuffer(buffer)
 	if err != nil {
 		return nil, err

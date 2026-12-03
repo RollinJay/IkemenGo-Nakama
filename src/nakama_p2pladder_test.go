@@ -943,8 +943,9 @@ func TestNakamaRelayedMatchDataReachesOnlyTheRelay(t *testing.T) {
 	if _, _, ok := n.LobbyState(); ok {
 		t.Fatal("a relayed match set the lobby state")
 	}
-	// The client's own match still gets through.
-	n.handleJSON(data("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.nakama1", "opponent", nakamaRematchDecisionOp, decision))
+	// The client's own match still gets through (the match handler's
+	// broadcast: no sender).
+	n.handleJSON(data("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.nakama1", "", nakamaRematchDecisionOp, decision))
 	if _, ok := rec.waitFor(t, time.Second, func(ev NakamaEvent) bool { return ev.Type == "rematch_decision" }); !ok {
 		t.Fatal("the client's own match data was dropped")
 	}

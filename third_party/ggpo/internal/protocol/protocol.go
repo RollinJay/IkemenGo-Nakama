@@ -27,6 +27,9 @@ const (
 	NetworkStatsInterval   = 1000
 	UDPShutdownTimer       = 5000
 	MaxSeqDistance         = 1 << 15
+	// MaxFirstInputFrame is the latest frame a peer's first inputs may
+	// start at (they start at its frame delay; OnInput).
+	MaxFirstInputFrame = input.InputQueueLength / 2
 )
 
 type UdpProtocol struct {
@@ -454,11 +457,10 @@ func (u *UdpProtocol) GetEvent() (*UdpProtocolEvent, error) {
 func (u *UdpProtocol) QueueEvent(evt *UdpProtocolEvent) {
 	util.Log.Printf("Queueing event %s", *evt)
 	err := u.eventQueue.Push(*evt)
-	// if there's no more room left in the queue, make room.
+	// No room left (OnInput refuses packets with more inputs than fit):
+	// the event is dropped rather than stopping the game.
 	if err != nil {
-		//u.eventQueue.Pop()
-		//u.eventQueue.Push(*evt)
-		panic(err)
+		util.Log.Printf("dropping event %s: %s", *evt, err)
 	}
 }
 
@@ -516,12 +518,44 @@ func (u *UdpProtocol) OnInput(msg messages.UDPMessage, length int) (bool, error)
 		// update the peer connection status if this peer is still considered to be part
 		// of the network
 		remoteStatus := inputMessage.PeerConnectStatus
+		if len(remoteStatus) != len(u.peerConnectStatus) {
+			return false, errors.New("ggpo UdpProtocol OnInput: connect status count differs")
+		}
 		for i := 0; i < len(u.peerConnectStatus); i++ {
 			if remoteStatus[i].LastFrame < u.peerConnectStatus[i].LastFrame {
 				return false, errors.New("ggpo UdpProtocol OnInput: remoteStatus[i].LastFrame < u.peerConnectStatus[i].LastFrame")
 			}
 			u.peerConnectStatus[i].Disconnected = u.peerConnectStatus[i].Disconnected || remoteStatus[i].Disconnected
 			u.peerConnectStatus[i].LastFrame = util.Max(u.peerConnectStatus[i].LastFrame, remoteStatus[i].LastFrame)
+		}
+	}
+
+	// Whole inputs only (the decoder checks this too): an input size of 0
+	// with bits would never advance through them.
+	if len(inputMessage.Bits) > 0 && (inputMessage.InputSize == 0 || len(inputMessage.Bits)%int(inputMessage.InputSize) != 0) {
+		return false, errors.New("ggpo UdpProtocol OnInput: invalid input size")
+	}
+
+	// Each new input is one event: a packet with more new inputs than the
+	// event queue takes is refused (the peer sends its unacknowledged
+	// inputs again) instead of overflowing the queue.
+	// The peer's first inputs start at its frame delay. The input queue pads
+	// every frame before the first one it gets, and more padding than the
+	// queue holds stops the game, so a later first frame is refused.
+	if u.lastRecievedInput.Frame < 0 && len(inputMessage.Bits) > 0 && inputMessage.StartFrame > MaxFirstInputFrame {
+		return false, errors.New("ggpo UdpProtocol OnInput: first input frame too far")
+	}
+
+	if inputMessage.InputSize > 0 {
+		count := len(inputMessage.Bits) / int(inputMessage.InputSize)
+		next := int64(u.lastRecievedInput.Frame) + 1
+		first := int64(inputMessage.StartFrame)
+		if u.lastRecievedInput.Frame < 0 {
+			next = first
+		}
+		fresh := first + int64(count) - next
+		if fresh > int64(u.eventQueue.Free())-1 {
+			return false, errors.New("ggpo UdpProtocol OnInput: too many inputs for the event queue")
 		}
 	}
 
@@ -841,7 +875,10 @@ func (u *UdpProtocol) OnMsg(msg messages.UDPMessage, length int) {
 		handled, err = table[int(msg.Header().HeaderType)](msg, length)
 	}
 	if err != nil {
-		panic(err)
+		// A packet the protocol refuses is dropped: peer data must not stop
+		// the game.
+		util.Log.Printf("dropping packet: %s", err)
+		return
 	}
 
 	if handled {

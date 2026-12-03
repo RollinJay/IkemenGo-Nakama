@@ -236,6 +236,11 @@ type Config struct {
 		RollbackNetcode bool               `ini:"RollbackNetcode" sync:"strict"`
 		IP              map[string]string  `ini:"IP" insensitivekeys:"false"`
 		Rollback        RollbackProperties `ini:"Rollback"`
+		// DirectWatch: lobby matches are sent to watchers peer to peer (a
+		// watch link, nakama_watch_p2p.go) when both the host and the
+		// watcher turned it on. Off by default: each side of a link learns
+		// the other's IP addresses, so matches go through the lobby server.
+		DirectWatch bool `ini:"DirectWatch"`
 		// No longer used: ranked sets are played by the server's rules
 		// (IKEMEN_RANKED_RULES, netplay_rules.go). The keys stay, with their
 		// sync tags, because games compare the list of host settings at the
