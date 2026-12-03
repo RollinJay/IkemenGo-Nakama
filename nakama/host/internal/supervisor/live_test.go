@@ -112,7 +112,12 @@ func TestLiveServer(t *testing.T) {
 		t.Skip("set IKEMEN_HOST_TEST=1 and IKEMEN_HOST_LIVE=1 to run real PostgreSQL, Nakama and Caddy")
 	}
 	var ports livePorts
-	for _, p := range liveInstances {
+	instances := liveInstances
+	// IKEMEN_HOST_LIVE_INSTANCE=<n> uses only test instance n (0 or 1), for parallel test runs.
+	if n, err := strconv.Atoi(os.Getenv("IKEMEN_HOST_LIVE_INSTANCE")); err == nil && n >= 0 && n < len(liveInstances) {
+		instances = liveInstances[n : n+1]
+	}
+	for _, p := range instances {
 		if p.free() {
 			ports = p
 			break
@@ -228,6 +233,20 @@ func TestLiveServer(t *testing.T) {
 		t.Fatalf("%s: the server is not running after 5 minutes", what)
 	}
 	waitRunning("start")
+
+	// PostgreSQL listens on its private Unix socket only (host-machine-4), and Nakama's
+	// database role is no superuser (creator-vs-host-2).
+	if runtime.GOOS != "windows" {
+		if !tcpFree(ports.pg) {
+			t.Errorf("PostgreSQL listens on TCP port %d", ports.pg)
+		}
+		if _, err := os.Stat(st.Path("run", "pg", ".s.PGSQL."+strconv.Itoa(ports.pg))); err != nil {
+			t.Errorf("no PostgreSQL socket in run/pg: %v", err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(st.Path("servers", id), "database.yml")); err != nil || !strings.Contains(string(b), `"nakama:`) || strings.Contains(string(b), "ikemen_admin") {
+		t.Errorf("database.yml does not use the nakama role: %v", err)
+	}
 
 	// Nakama's healthcheck on 127.0.0.1.
 	api := "http://127.0.0.1:" + strconv.Itoa(ports.api)

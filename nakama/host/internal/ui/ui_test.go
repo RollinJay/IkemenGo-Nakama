@@ -185,6 +185,7 @@ func TestNoHTMLFromStrings(t *testing.T) {
 		regexp.MustCompile(`createContextualFragment`), regexp.MustCompile(`DOMParser`), regexp.MustCompile(`setTimeout\(\s*['"\x60]`),
 		regexp.MustCompile(`setAttribute\(\s*['"]style`), regexp.MustCompile(`\.cssText\b`), regexp.MustCompile(`localStorage|sessionStorage`),
 	}
+	storage := jsBad[len(jsBad)-1]
 	htmlBad := []*regexp.Regexp{
 		regexp.MustCompile(`(?i)<script(?:\s+type="module")?\s*>`), // inline script
 		regexp.MustCompile(`(?i)\son[a-z]+\s*=`), regexp.MustCompile(`(?i)\sstyle\s*=`), regexp.MustCompile(`(?i)<style`),
@@ -200,6 +201,12 @@ func TestNoHTMLFromStrings(t *testing.T) {
 		}
 		for i, line := range strings.Split(body, "\n") {
 			for _, re := range bad {
+				// The one exception: api.js keeps the session's secret in sessionStorage
+				// (per origin, so per UI port), under its own key.
+				if re == storage && name == "js/api.js" && !strings.Contains(line, "localStorage") &&
+					(strings.Contains(line, "sessionStorage.setItem(SESSION_KEY,") || strings.Contains(line, "sessionStorage.getItem(SESSION_KEY)") || strings.HasPrefix(strings.TrimSpace(line), "//")) {
+					continue
+				}
 				if re.MatchString(line) {
 					t.Errorf("%s:%d: %s: %s", name, i+1, re, strings.TrimSpace(line))
 				}
@@ -211,8 +218,15 @@ func TestNoHTMLFromStrings(t *testing.T) {
 		}
 	}
 	api := webFiles(t)["js/api.js"]
-	if n := strings.Count(api, "fetch("); n != 2 || strings.Count(api, "...BASE_HEADERS") != 2 || !strings.Contains(api, `'X-Ikemen-Host': '1'`) {
-		t.Errorf("api.js: every fetch must send BASE_HEADERS with X-Ikemen-Host (fetch calls %d)", n)
+	if n := strings.Count(api, "fetch("); n != 2 || strings.Count(api, "baseHeaders()") != 3 || !strings.Contains(api, `'X-Ikemen-Host': '1'`) ||
+		!strings.Contains(api, `'X-Ikemen-Session': sessionSecret`) {
+		t.Errorf("api.js: every fetch must send baseHeaders() with X-Ikemen-Host and X-Ikemen-Session (fetch calls %d)", n)
+	}
+	// The session secret lives in sessionStorage (this origin, this port), never in a cookie
+	// or localStorage, and leaves the address bar at once.
+	if !strings.Contains(api, "sessionStorage.setItem(SESSION_KEY") || strings.Contains(api, "localStorage") ||
+		!strings.Contains(api, "history.replaceState(") {
+		t.Error("api.js: the session secret must move from #s= into sessionStorage and leave the address")
 	}
 	if strings.Count(api, "credentials: 'same-origin'") != 2 {
 		t.Error("api.js: every fetch must send same-origin credentials")

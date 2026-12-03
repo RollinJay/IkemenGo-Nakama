@@ -847,7 +847,7 @@ func cmdApplyPending(a *app, args []string) int {
 	if err := c.Do(a.ctx, http.MethodGet, "/api/settings/pending?server="+url.QueryEscape(pos[0]), nil, &rev); err != nil {
 		return a.fail(err)
 	}
-	if *review || a.json {
+	if a.json {
 		a.printJSON(rev)
 		if *review {
 			return 0
@@ -859,7 +859,11 @@ func cmdApplyPending(a *app, args []string) int {
 	}
 	p := *rev.Review
 	if !a.json {
+		// The review in full: custom code whole or as diffs (--json gives the same as JSON).
 		printPendingReview(a.out, p)
+	}
+	if *review {
+		return 0
 	}
 	if p.Review != nil && !*accept {
 		fmt.Fprintf(a.errw, "This update brings custom server code that runs on this computer. Read the review above, then run again with --accept-custom-modules to apply it:\n  ikemen-host apply-pending %s --accept-custom-modules\n", pos[0])
@@ -891,10 +895,23 @@ func printPendingReview(w io.Writer, p regional.PendingInfo) {
 			return r
 		}, s)
 	}
+	// cleanCode keeps the code's tabs and line ends, nothing else that is a control character.
+	cleanCode := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) && r != '\n' && r != '\t' {
+				return '?'
+			}
+			return r
+		}, s)
+	}
 	fmt.Fprintf(w, "The creator's update changes: %s\n", clean(strings.Join(p.Changed, ", ")))
 	switch {
 	case p.Review != nil:
-		fmt.Fprintln(w, "The new server code is custom (not an official fork release). It runs as code on this computer.")
+		fmt.Fprintln(w, "The new server code is custom (not an official fork release). It runs as code on this computer,")
+		fmt.Fprintln(w, "with access to your network and your server's whole database (every player's data).")
+		if p.Review.Note != "" {
+			fmt.Fprintf(w, "Why it is reviewed: %s.\n", clean(p.Review.Note))
+		}
 		for _, f := range p.Review.Added {
 			fmt.Fprintf(w, "  added:   %s\n", clean(f))
 		}
@@ -908,6 +925,17 @@ func printPendingReview(w io.Writer, p regional.PendingInfo) {
 			fmt.Fprintln(w, "  Lines worth a look:")
 			for _, f := range p.Review.Flags {
 				fmt.Fprintf(w, "    %s:%d (%s) %s\n", clean(f.File), f.Line, clean(f.Pattern), clean(f.Text))
+			}
+		}
+		fmt.Fprintln(w, "Automatic checks cannot prove this code is safe: they only point at some lines. Read the code:")
+		for _, f := range p.Review.Files {
+			if f.Status == "added" {
+				fmt.Fprintf(w, "\n===== %s (new file, whole code) =====\n%s", clean(f.Name), cleanCode(f.Text))
+			} else {
+				fmt.Fprintf(w, "\n===== %s (changed: differences from this app's own file) =====\n%s", clean(f.Name), cleanCode(f.Diff))
+			}
+			if s := f.Text + f.Diff; s != "" && !strings.HasSuffix(s, "\n") {
+				fmt.Fprintln(w)
 			}
 		}
 	case slices.Contains(p.Changed, "modules"):

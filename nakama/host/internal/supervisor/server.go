@@ -11,12 +11,14 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/nakamarun"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/pg"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/privfile"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/wakelock"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
@@ -178,8 +180,9 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 	s.logf(id, "starting")
 
 	// 1-4: PostgreSQL and the nakama database.
-	sv.inst = pg.Instance{Root: pgRoot, DataDir: s.st.Path("servers", id, "pg"), Port: pgPort,
-		Password: secrets.DBPassword, TempDir: s.st.Path("run")}
+	if sv.inst, err = s.pgInstance(id, pgRoot, pgPort, secrets); err != nil {
+		return err
+	}
 	pgOut := s.sinkFor(id, Postgres)
 	if !sv.inst.Initialized() {
 		s.logf(id, "creating the PostgreSQL data folder (initdb)")
@@ -192,6 +195,9 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 		return err
 	}
 	if err := sv.inst.WaitReady(ctx, pgReadyTimeout, sv.pgExit); err != nil {
+		return err
+	}
+	if err := s.migrateRoles(ctx, sv); err != nil {
 		return err
 	}
 	if err := sv.inst.EnsureDatabase(ctx, pg.Database); err != nil {
@@ -207,7 +213,7 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 	}
 	s.logf(id, "modules deployed (%s)", digest)
 	params := nakamarun.Params{ServerID: id, DataDir: s.st.Path("servers", id, "nakama-data"), ModulesDir: modDir,
-		APIPort: api, ConsolePort: console, PGPort: pgPort, ServerKey: c.ServerKey, Secrets: secrets, Settings: settings}
+		APIPort: api, ConsolePort: console, PGPort: pgPort, PGSocketDir: sv.inst.SocketDir, ServerKey: c.ServerKey, Secrets: secrets, Settings: settings}
 	if host.Relay.Enabled && c.PublicHost != "" {
 		secret, err := s.st.RelaySecret()
 		if err != nil {
@@ -242,10 +248,17 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 	if err := nakamarun.WaitHealthy(ctx, api, healthTimeout, p.done); err != nil {
 		return err
 	}
+	if err := checkListenerOwner(api, p.pid()); err != nil {
+		return fmt.Errorf("Nakama's API port: %w", err)
+	}
 	sv.inputs = inputs
 	s.setState(sv, Nakama, Running)
 	go s.watch(sv, Nakama, p.done)
-	s.logf(id, "running: Nakama on 127.0.0.1:%d, PostgreSQL on 127.0.0.1:%d", api, pgPort)
+	if sv.inst.UsesSocket() {
+		s.logf(id, "running: Nakama on 127.0.0.1:%d, PostgreSQL on a private socket (port %d)", api, pgPort)
+	} else {
+		s.logf(id, "running: Nakama on 127.0.0.1:%d, PostgreSQL on 127.0.0.1:%d", api, pgPort)
+	}
 
 	// 11: Caddy, when this server's site is new.
 	if c.PublicHost != "" && !s.caddyHasSite(c.PublicHost) {
@@ -260,12 +273,50 @@ func (s *Supervisor) startLocked(ctx context.Context, sv *server) error {
 	return nil
 }
 
+// pgInstance is server id's PostgreSQL. On Linux and macOS it listens only on a Unix socket in
+// the private run/pg folder (no TCP port another local user could take first or reach); when
+// that path is too long for a socket, or on Windows, it listens on 127.0.0.1.
+func (s *Supervisor) pgInstance(id, pgRoot string, port int, secrets store.ServerSecrets) (pg.Instance, error) {
+	in := pg.Instance{Root: pgRoot, DataDir: s.st.Path("servers", id, "pg"), Port: port,
+		Password: secrets.DBPassword, AdminPassword: secrets.DBAdminPassword, TempDir: s.st.Path("run")}
+	if runtime.GOOS == "windows" {
+		return in, nil // the port's owner is checked after pg_ctl start, before any login
+	}
+	dir := s.st.Path("run", "pg")
+	if !pg.SocketFits(dir, port) {
+		s.logf(id, "PostgreSQL: the data folder's path is too long for a Unix socket; using 127.0.0.1:%d", port)
+		// On TCP, the readiness pings carry the admin password: never to another user's program.
+		in.CheckListener = func() error { return checkListenerOwner(port, 0) }
+		return in, nil
+	}
+	if err := privfile.MkdirPrivate(dir); err != nil {
+		return in, err
+	}
+	in.SocketDir = dir
+	return in, nil
+}
+
+// migrateRoles sets up the database roles (pg.MigrateRoles): Nakama's role is no superuser.
+func (s *Supervisor) migrateRoles(ctx context.Context, sv *server) error {
+	migrated, err := sv.inst.MigrateRoles(ctx)
+	if err != nil {
+		return fmt.Errorf("database roles: %w", err)
+	}
+	if migrated {
+		s.logf(sv.id, "PostgreSQL: Nakama's database user is no longer a superuser; ikemen-host has its own admin user now")
+	}
+	return nil
+}
+
 // startPostgres starts the PostgreSQL server: a direct child on Linux and macOS, through
-// `pg_ctl start -w` on Windows (then the server's pid from postmaster.pid is watched).
+// `pg_ctl start -w` on Windows (then the server's pid from postmaster.pid is watched, and the
+// TCP port must belong to it).
 func (s *Supervisor) startPostgres(ctx context.Context, sv *server) error {
 	in := sv.inst
-	if err := checkFree(in.Port); err != nil {
-		return err
+	if !in.UsesSocket() {
+		if err := checkFree(in.Port); err != nil {
+			return err
+		}
 	}
 	if !in.UsesPGCtlStart() {
 		p, err := s.spawn(sv.id, Postgres, in.Command(context.Background(), "postgres", in.ServerArgs()...), true)
@@ -299,6 +350,9 @@ func (s *Supervisor) startPostgres(ctx context.Context, sv *server) error {
 		return fmt.Errorf("cannot watch PostgreSQL (pid %d): %w", pid, err)
 	}
 	sv.pgExit = done
+	if err := checkListenerOwner(in.Port, pid); err != nil {
+		return fmt.Errorf("PostgreSQL's port: %w", err)
+	}
 	if f := s.writePidFile(sv.id, Postgres, pid, in.Bin("postgres")); f != "" {
 		go func() { <-done; os.Remove(f) }()
 	}
@@ -585,8 +639,9 @@ func (s *Supervisor) withPostgresOnly(ctx context.Context, id string, f func(in 
 			return err
 		}
 		sv.stopping = false
-		sv.inst = pg.Instance{Root: host.Programs["postgresql"].Path, DataDir: s.st.Path("servers", id, "pg"),
-			Port: c.Ports.Postgres, Password: secrets.DBPassword, TempDir: s.st.Path("run")}
+		if sv.inst, err = s.pgInstance(id, host.Programs["postgresql"].Path, c.Ports.Postgres, secrets); err != nil {
+			return err
+		}
 		if !sv.inst.Initialized() {
 			return errors.New("the server has no database yet")
 		}
@@ -598,6 +653,9 @@ func (s *Supervisor) withPostgresOnly(ctx context.Context, id string, f func(in 
 			return err
 		}
 		if err := sv.inst.WaitReady(ctx, pgReadyTimeout, sv.pgExit); err != nil {
+			return err
+		}
+		if err := s.migrateRoles(ctx, sv); err != nil {
 			return err
 		}
 		return f(sv.inst)

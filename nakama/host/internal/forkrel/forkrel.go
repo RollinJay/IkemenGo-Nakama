@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -290,48 +291,128 @@ func TagFromURL(u string) string {
 // maxOfficialTries bounds the releases Official looks at.
 const maxOfficialTries = 12
 
+var stableTagRE = regexp.MustCompile(`^v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})$`)
+
+// StableTag reports whether tag names a stable release (vX.Y.Z): not nightly, ci-test,
+// branch-* or a pre-release such as v1.2.0-rc.1. The tag is part of the signed sums, so a
+// release cannot claim another one's tag.
+func StableTag(tag string) bool { return stableTagRE.MatchString(tag) }
+
+func tagVersion(tag string) ([3]int, bool) {
+	m := stableTagRE.FindStringSubmatch(tag)
+	if m == nil {
+		return [3]int{}, false
+	}
+	var v [3]int
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
+	}
+	return v, true
+}
+
+// olderTag reports whether stable tag a is older than stable tag b.
+func olderTag(a, b string) bool {
+	va, oka := tagVersion(a)
+	vb, okb := tagVersion(b)
+	if !oka || !okb {
+		return false
+	}
+	for i := range va {
+		if va[i] != vb[i] {
+			return va[i] < vb[i]
+		}
+	}
+	return false
+}
+
+var appVersionRE = regexp.MustCompile(`^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:-[0-9A-Za-z.-]+)?$`)
+
+// MinRelease is the oldest fork release whose modules count as official for an app of
+// version appVersion (publicinfo.AppVersion): the release the app is built from ("1.4.0" and
+// "1.4.0-rc.2" give "v1.4.0"), so a creator cannot roll a volunteer back to older modules
+// with known bugs. A development or nightly build ("dev", "nightly+1a2b3c4d") has no floor.
+func MinRelease(appVersion string) string {
+	m := appVersionRE.FindStringSubmatch(appVersion)
+	if m == nil {
+		return ""
+	}
+	return "v" + m[1] + "." + m[2] + "." + m[3]
+}
+
+// Match is what Official found for a modules digest.
+type Match struct {
+	// OK: the digest is official: the app's embedded modules (Tag ""), or the modules of the
+	// signed stable release Tag, no older than the minimum.
+	OK  bool
+	Tag string
+	// Refused, when OK is false, says why a signed fork release that holds the digest (Tag)
+	// does not count: a pre-release or test build, or older than the minimum. Such modules
+	// are reviewed like custom ones.
+	Refused string
+}
+
 // Official reports whether modulesDigest is an official fork modules set: the digest of the
-// modules built into this app (embedded; tag "" then), or the modules digest in the signed sums
-// of a fork release. tagHints (the bundle's release hint, TagFromURL of its URL) are tried
-// first, then the latest tagged releases. Nightly and other pre-releases count only when named
-// in tagHints. Network or signature failures give ok false.
-func Official(ctx context.Context, c *http.Client, modulesDigest string, embedded string, tagHints ...string) (tag string, ok bool) {
+// modules built into this app (embedded), or the modules digest in the signed sums of a stable
+// fork release (StableTag) that is not older than minTag (MinRelease; "" means no minimum).
+// tagHints (the bundle's release hint, TagFromURL of its URL) are tried first, then the latest
+// stable releases. A nightly, ci-test, branch or other pre-release build, or an older release,
+// is never official, even when a hint names it: its Match says so in Refused. Network or
+// signature failures give OK false.
+func Official(ctx context.Context, c *http.Client, modulesDigest, embedded, minTag string, tagHints ...string) Match {
 	if !digestRE.MatchString(modulesDigest) {
-		return "", false
+		return Match{}
 	}
 	if modulesDigest == embedded {
-		return "", true
+		return Match{OK: true}
 	}
 	if len(ReleaseKeys) == 0 {
-		return "", false
+		return Match{}
 	}
 	if c == nil {
 		c = &http.Client{Timeout: 60 * time.Second}
 	}
+	var refused Match
 	seen := map[string]bool{}
-	try := func(t string) bool {
+	try := func(t string) (Match, bool) {
 		if t == "" || seen[t] || !tagRE.MatchString(t) || len(seen) >= maxOfficialTries {
-			return false
+			return Match{}, false
 		}
 		seen[t] = true
 		s, err := Fetch(ctx, c, DefaultRepo, t)
-		return err == nil && s.ModulesDigest == modulesDigest
+		if err != nil || s.ModulesDigest != modulesDigest {
+			return Match{}, false
+		}
+		switch {
+		case !StableTag(t):
+			return Match{Tag: t, Refused: "the fork's signed build " + t + " is a pre-release or test build, not a stable release"}, false
+		case minTag != "" && olderTag(t, minTag):
+			return Match{Tag: t, Refused: "the fork's signed release " + t + " is older than this app's own modules (" + minTag + ")"}, false
+		}
+		return Match{OK: true, Tag: t}, true
 	}
 	for _, t := range tagHints {
-		if try(t) {
-			return t, true
+		m, ok := try(t)
+		if ok {
+			return m
+		}
+		if refused.Tag == "" {
+			refused = m
 		}
 	}
 	tags, err := latestTags(ctx, c, DefaultRepo)
 	if err != nil {
-		return "", false
+		return refused
 	}
 	for _, t := range tags {
-		if try(t) {
-			return t, true
+		m, ok := try(t)
+		if ok {
+			return m
+		}
+		if refused.Tag == "" {
+			refused = m
 		}
 	}
-	return "", false
+	return refused
 }
 
 // latestTags lists the newest published, non-pre-release tags of repo.
@@ -350,7 +431,7 @@ func latestTags(ctx context.Context, c *http.Client, repo string) ([]string, err
 	}
 	var tags []string
 	for _, r := range rels {
-		if !r.Draft && !r.Prerelease && tagRE.MatchString(r.TagName) {
+		if !r.Draft && !r.Prerelease && StableTag(r.TagName) {
 			tags = append(tags, r.TagName)
 		}
 	}

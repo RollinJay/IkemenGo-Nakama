@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -36,16 +37,46 @@ type GameSettings struct {
 
 // ModulesRef names the server modules bundle of a game (§3.2).
 type ModulesRef struct {
-	Digest  string `json:"digest"`            // ModulesDigest of the files
-	URL     string `json:"url"`               // the deterministic tar.gz
-	SHA256  string `json:"sha256"`            // hex sha256 of the tar.gz
-	Release string `json:"release,omitempty"` // a hint only, never makes the bundle official
+	Digest string `json:"digest"` // ModulesDigest of the files
+	URL    string `json:"url"`    // the deterministic tar.gz
+	SHA256 string `json:"sha256"` // hex sha256 of the tar.gz
+	// Release names the fork release the bundle comes from. It only tells ikemen-host which
+	// release's signed sums to check first; the bundle is official only when its digest is in
+	// the signed sums of a stable release (vX.Y.Z) no older than the app's own.
+	Release string `json:"release,omitempty"`
 }
 
 // RankedEnvKeys are the only keys GameSettings.RankedEnv may hold; the
 // values are digits. Anything else (a relay secret, say) never rides in
 // settings.
 var RankedEnvKeys = []string{"IKEMEN_RANKED_CLAIM_MINUTES", "IKEMEN_RANKED_REPLAY_DAYS", "IKEMEN_RANKED_REPLAY_MAX_BYTES"}
+
+// RankedEnvMax are the largest values GameSettings.RankedEnv may set. ranked_env follows
+// the creator onto volunteers' servers, so it may not make them keep players' replays for
+// years or fill their disks: a day for claims, a year for replays, 64 MiB per player and set.
+var RankedEnvMax = map[string]uint64{
+	"IKEMEN_RANKED_CLAIM_MINUTES":    24 * 60,
+	"IKEMEN_RANKED_REPLAY_DAYS":      365,
+	"IKEMEN_RANKED_REPLAY_MAX_BYTES": 64 << 20,
+}
+
+// RankedEnvDefaults are the modules' values when RankedEnv leaves a key out.
+var RankedEnvDefaults = map[string]uint64{
+	"IKEMEN_RANKED_CLAIM_MINUTES":    15,
+	"IKEMEN_RANKED_REPLAY_DAYS":      30,
+	"IKEMEN_RANKED_REPLAY_MAX_BYTES": 16 << 20,
+}
+
+// RankedEnvValue is the value of ranked_env key k in effect: the setting, or the modules'
+// default when it is absent or not a number.
+func (s GameSettings) RankedEnvValue(k string) uint64 {
+	if v, ok := s.RankedEnv[k]; ok {
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			return n
+		}
+	}
+	return RankedEnvDefaults[k]
+}
 
 // Limits of GameSettings.
 const (
@@ -110,6 +141,9 @@ func (s GameSettings) Validate() error {
 		}
 		if !envDigitsRe.MatchString(v) {
 			return fmt.Errorf("settings: ranked_env: %s must be digits only", k)
+		}
+		if n, err := strconv.ParseUint(v, 10, 64); err != nil || n > RankedEnvMax[k] {
+			return fmt.Errorf("settings: ranked_env: %s may be at most %d", k, RankedEnvMax[k])
 		}
 	}
 	if len(s.StunServers) > MaxStunServers {
