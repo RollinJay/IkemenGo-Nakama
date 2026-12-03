@@ -282,7 +282,7 @@ func TestLiveServer(t *testing.T) {
 	}
 
 	// The storage guard: a player's own writes and deletes in ikemen_ collections are refused;
-	// other collections and the modules' own writes work.
+	// the modules' own writes work.
 	sessionToken := authenticate(t, api, c.ServerKey)
 	bearer := map[string]string{"Authorization": "Bearer " + sessionToken}
 	code, body = httpDo(t, http.DefaultClient, "PUT", api+"/v2/storage",
@@ -297,9 +297,15 @@ func TestLiveServer(t *testing.T) {
 	if code != 403 {
 		t.Errorf("player delete in ikemen_rating: %d %s, want 403", code, body)
 	}
+	// Writes to any other collection are refused too (a player could fill the server's disk);
+	// so are groups, which the game does not use.
 	if code, body = httpDo(t, http.DefaultClient, "PUT", api+"/v2/storage",
-		`{"objects":[{"collection":"notes","key":"a","value":"{\"x\":1}"}]}`, bearer); code != 200 {
-		t.Errorf("player write to their own collection: %d %s", code, body)
+		`{"objects":[{"collection":"notes","key":"a","value":"{\"x\":1}"}]}`, bearer); code != 403 ||
+		!strings.Contains(string(body), "Players cannot store objects") {
+		t.Errorf("player write to a collection of their own: %d %s, want 403", code, body)
+	}
+	if code, body = httpDo(t, http.DefaultClient, "POST", api+"/v2/group", `{"name":"griefers"}`, bearer); code != 403 {
+		t.Errorf("player group create: %d %s, want 403", code, body)
 	}
 	lobby := rpc(t, api, bearer, "ikemen_lobby_create", `{"game":"mygame","build":"MyGameOnline1","settings":{"name":"test"}}`)
 	found := rpc(t, api, bearer, "ikemen_lobby_find", fmt.Sprintf(`{"code":%q}`, lobby["code"]))
