@@ -33,6 +33,7 @@ import (
 	ikemenmodules "github.com/ikemen-engine/Ikemen-GO/nakama/modules"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/caddy"
+	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/pg"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/programs"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/store"
 	"github.com/ikemen-engine/Ikemen-GO/nakama/host/internal/wakelock"
@@ -107,6 +108,19 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// shortTempDir is a temporary folder with a short path. t.TempDir's folder (the test's name
+// and a random number, under macOS's long $TMPDIR) can make run/pg/.s.PGSQL.<port> one byte
+// longer than a Unix socket path may be on macOS (103), and PostgreSQL then falls back to TCP.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ihl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func TestLiveServer(t *testing.T) {
 	if os.Getenv("IKEMEN_HOST_TEST") != "1" || os.Getenv("IKEMEN_HOST_LIVE") != "1" {
 		t.Skip("set IKEMEN_HOST_TEST=1 and IKEMEN_HOST_LIVE=1 to run real PostgreSQL, Nakama and Caddy")
@@ -129,7 +143,7 @@ func TestLiveServer(t *testing.T) {
 	t.Logf("test ports: %+v", ports)
 	minBackoff = time.Second // the crash restarts below
 	defer func() { minBackoff = MinBackoff }()
-	root := filepath.Join(t.TempDir(), "data")
+	root := filepath.Join(shortTempDir(t), "data")
 	st, err := store.Open(root)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +250,11 @@ func TestLiveServer(t *testing.T) {
 
 	// PostgreSQL listens on its private Unix socket only (host-machine-4), and Nakama's
 	// database role is no superuser (creator-vs-host-2).
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && !pg.SocketFits(st.Path("run", "pg"), ports.pg) {
+		// Only when even the short temporary folder's path is too long ($TMPDIR is very long):
+		// the TCP fallback is what the server should do then.
+		t.Logf("the temporary folder's path is too long for a Unix socket; PostgreSQL uses TCP port %d", ports.pg)
+	} else if runtime.GOOS != "windows" {
 		if !tcpFree(ports.pg) {
 			t.Errorf("PostgreSQL listens on TCP port %d", ports.pg)
 		}
