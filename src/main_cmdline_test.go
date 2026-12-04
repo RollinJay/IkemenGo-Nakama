@@ -34,8 +34,8 @@ func TestProcessCommandLineOptionalValues(t *testing.T) {
 		{[]string{"-loadmotif"}, map[string]string{"-loadmotif": "true"}},
 		{[]string{"-p1", "kfm", "-p2", "-1"}, map[string]string{"-p1": "kfm", "-p2": "-1"}},
 	}
-	saved := os.Args
-	defer func() { os.Args = saved }()
+	saved, savedFlags := os.Args, sys.cmdFlags
+	defer func() { os.Args, sys.cmdFlags = saved, savedFlags }()
 	for _, c := range cases {
 		os.Args = append([]string{"Ikemen_GO"}, c.args...)
 		processCommandLine()

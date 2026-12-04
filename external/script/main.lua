@@ -1254,7 +1254,7 @@ function main.f_commandLine()
 		--do nothing
 	end
 	local winner = game()
-	if flags['-ip'] ~= nil then
+	if flags['-ip'] ~= nil or flags['-nakama-match'] ~= nil then
 		-- Why the session ended early (rollback startup, a lost connection).
 		local warning = getSessionWarning()
 		if warning ~= '' then

@@ -83,8 +83,49 @@ func TestRollbackPortBusyOnHost(t *testing.T) {
 	if herr == nil || !strings.Contains(herr.Error(), "another program uses it") {
 		t.Errorf("remote guest: host error %v, want the busy port named", herr)
 	}
-	if gerr == nil {
-		t.Error("remote guest: the guest's sync succeeded after the host refused")
+	// The guest is told why, rather than that the connection closed.
+	if gerr == nil || !strings.Contains(gerr.Error(), "another program on the host's PC") {
+		t.Errorf("remote guest: guest error %v, want the host's busy port named", gerr)
+	}
+
+	// A port out of range is reported as invalid, not as busy (nor moved
+	// for a guest on this PC).
+	for _, ip := range []string{"192.0.2.1", "127.0.0.1"} {
+		host = rulesTestSystem(2, 99, 100, false)
+		guest = rulesTestSystem(2, 99, 100, false)
+		host.cfg.Netplay.Rollback.Port = 70000
+		guest.cfg.Netplay.Rollback.Port = 7550
+		_, _, herr, _ = rollbackPortPair(t, host, guest, ip, ip)
+		if herr == nil || !strings.Contains(herr.Error(), "invalid local rollback UDP port 70000") {
+			t.Errorf("guest at %s, port 70000: host error %v, want it called invalid", ip, herr)
+		}
+		endSessions(t, host, guest)
+	}
+}
+
+// This game's Nakama P2P socket on the rollback port is used for the match
+// (preMatchSetup) while the game is in a Nakama match; one left open after
+// the match, or on another port, does not make the port free.
+func TestRollbackPortBusyNakamaP2P(t *testing.T) {
+	p2p, err := NewNakamaP2P("m", 0, func(P2PSignal) error { return nil })
+	if err != nil {
+		t.Skipf("cannot bind a UDP port: %v", err)
+	}
+	t.Cleanup(p2p.Close)
+	port := p2p.LocalPort()
+	other := holdUDPPort(t)
+
+	s := &System{nakama: &NakamaClient{p2p: p2p}}
+	nc := &NetConnection{}
+	if !s.rollbackPortBusy(nc, port) {
+		t.Errorf("P2P socket left open after the match: port %d not busy", port)
+	}
+	s.nakama.matchID = "m"
+	if s.rollbackPortBusy(nc, port) {
+		t.Errorf("P2P socket of the current match: port %d busy", port)
+	}
+	if !s.rollbackPortBusy(nc, other) {
+		t.Errorf("P2P socket on port %d: port %d held by another program not busy", port, other)
 	}
 }
 

@@ -2318,11 +2318,17 @@ func pickLoopbackRollbackPort(hostPort int) (int, error) {
 // rollback UDP port now. The ports are agreed here but bound when the match
 // starts, so a port that another program (or another game on this PC) holds
 // would fail only then, after the other game was told to use it. This
-// game's own Nakama P2P socket binds the port itself (preMatchSetup uses or
-// releases it), so the port is not probed then.
+// game's own Nakama P2P socket on the port is not another program while it
+// is in a match (preMatchSetup uses or releases it then); one left open
+// after the match is.
 func (s *System) rollbackPortBusy(nc *NetConnection, port int) bool {
-	if nc.online || (s.nakama != nil && s.nakama.P2P() != nil) {
+	if nc.online {
 		return false
+	}
+	if s.nakama != nil && s.nakama.CurrentMatchID() != "" {
+		if p2p := s.nakama.P2P(); p2p != nil && p2p.LocalPort() == port {
+			return false
+		}
 	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: port})
 	if err != nil {
@@ -2331,6 +2337,12 @@ func (s *System) rollbackPortBusy(nc *NetConnection, port int) bool {
 	conn.Close()
 	return false
 }
+
+// busyHostRollbackPort is the rollback port a host advertises when another
+// program holds its port and the guest is remote: the guest then says why,
+// rather than that the connection closed. (A host whose Rollback.Port is 0
+// sends it too.)
+const busyHostRollbackPort = 0
 
 func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, error) {
 	// The rules for this session (netplay_rules.go); a script's are used
@@ -2370,12 +2382,29 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		log.Printf("Netplay sync config: the %s rules apply: %s", rulesSource, rules)
 	}
 
-	if nc.host && nc.rollback && s.rollbackPortBusy(nc, localRollbackPort) {
+	// An invalid port is reported below, after the guest's reply.
+	if nc.host && nc.rollback && localRollbackPort >= 1 && localRollbackPort <= 65535 &&
+		s.rollbackPortBusy(nc, localRollbackPort) {
 		// A guest on this PC gets another free port, as the guest does
 		// below; a remote guest's forwarding setup expects this one.
 		remoteIP := addrIP(nc.conn.RemoteAddr())
 		if remoteIP.To4() == nil || !remoteIP.IsLoopback() {
-			return nil, fmt.Errorf("Cannot use UDP port %d for rollback: another program uses it.\nClose that program, or change Rollback.Port.", localRollbackPort)
+			busyErr := fmt.Errorf("Cannot use UDP port %d for rollback: another program uses it.\nClose that program, or change Rollback.Port.", localRollbackPort)
+			// Port 0 tells the guest why (busyHostRollbackPort); its
+			// reply is read so that it is not cut off.
+			if err := nc.writeJSON(SyncHandshake{
+				SyncVersion:        localVersion,
+				Strict:             localStrict,
+				Host:               localHost,
+				RollbackPort:       busyHostRollbackPort,
+				ContentFingerprint: localFingerprint,
+				TestAI:             localTestAI,
+				TestAIKnown:        true,
+			}); err == nil {
+				var guestPayload SyncHandshake
+				_ = nc.readJSON(&guestPayload)
+			}
+			return nil, busyErr
 		}
 		busyPort := localRollbackPort
 		if localRollbackPort, err = pickLoopbackRollbackPort(busyPort); err != nil {
@@ -2544,10 +2573,14 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 			if werr := sendGuestPayload(); werr != nil {
 				return nil, werr
 			}
+			if hostPayload.RollbackPort == busyHostRollbackPort {
+				return nil, Error("The host cannot use its rollback UDP port: another program on the host's PC uses it,\nor the host's Rollback.Port is not valid.")
+			}
 			return nil, fmt.Errorf("host advertised invalid rollback UDP port %d", hostPayload.RollbackPort)
 		}
-		// Only the localhost guest uses an automatic port: the host retains
-		// its configured port, and remote peers retain their forwarding setup.
+		// Only a localhost host or guest uses an automatic port, when its
+		// port is busy (or, for the guest, equal to the host's): remote peers
+		// keep their forwarding setup.
 		// The fork's online sessions run over the Nakama P2P link, whose
 		// address is a *net.UDPAddr: a direct connection's is a *net.TCPAddr.
 		remoteIP := addrIP(nc.conn.RemoteAddr())
