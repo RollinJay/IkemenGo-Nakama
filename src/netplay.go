@@ -2314,6 +2314,24 @@ func pickLoopbackRollbackPort(hostPort int) (int, error) {
 	return 0, fmt.Errorf("could not allocate a distinct UDP port")
 }
 
+// rollbackPortBusy reports whether another program holds this game's
+// rollback UDP port now. The ports are agreed here but bound when the match
+// starts, so a port that another program (or another game on this PC) holds
+// would fail only then, after the other game was told to use it. This
+// game's own Nakama P2P socket binds the port itself (preMatchSetup uses or
+// releases it), so the port is not probed then.
+func (s *System) rollbackPortBusy(nc *NetConnection, port int) bool {
+	if nc.online || (s.nakama != nil && s.nakama.P2P() != nil) {
+		return false
+	}
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: port})
+	if err != nil {
+		return true
+	}
+	conn.Close()
+	return false
+}
+
 func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, error) {
 	// The rules for this session (netplay_rules.go); a script's are used
 	// once.
@@ -2350,6 +2368,20 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 			return nil, err
 		}
 		log.Printf("Netplay sync config: the %s rules apply: %s", rulesSource, rules)
+	}
+
+	if nc.host && nc.rollback && s.rollbackPortBusy(nc, localRollbackPort) {
+		// A guest on this PC gets another free port, as the guest does
+		// below; a remote guest's forwarding setup expects this one.
+		remoteIP := addrIP(nc.conn.RemoteAddr())
+		if remoteIP.To4() == nil || !remoteIP.IsLoopback() {
+			return nil, fmt.Errorf("Cannot use UDP port %d for rollback: another program uses it.\nClose that program, or change Rollback.Port.", localRollbackPort)
+		}
+		busyPort := localRollbackPort
+		if localRollbackPort, err = pickLoopbackRollbackPort(busyPort); err != nil {
+			return nil, err
+		}
+		log.Printf("Localhost rollback: UDP port %d is in use, using %d", busyPort, localRollbackPort)
 	}
 
 	if nc.host {
@@ -2519,13 +2551,14 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		// The fork's online sessions run over the Nakama P2P link, whose
 		// address is a *net.UDPAddr: a direct connection's is a *net.TCPAddr.
 		remoteIP := addrIP(nc.conn.RemoteAddr())
-		if remoteIP.To4() != nil && remoteIP.IsLoopback() && localRollbackPort == hostPayload.RollbackPort {
+		if remoteIP.To4() != nil && remoteIP.IsLoopback() && (localRollbackPort == hostPayload.RollbackPort || s.rollbackPortBusy(nc, localRollbackPort)) {
+			configuredPort := localRollbackPort
 			localRollbackPort, err = pickLoopbackRollbackPort(hostPayload.RollbackPort)
 			if err != nil {
 				return nil, err
 			}
 			guestPayload.RollbackPort = localRollbackPort
-			log.Printf("Localhost rollback: using UDP port %d instead of %d", localRollbackPort, hostPayload.RollbackPort)
+			log.Printf("Localhost rollback: using UDP port %d instead of %d", localRollbackPort, configuredPort)
 		}
 	}
 	if err := s.beginSessionOverride("netplay", hostPayload.Strict, hostPayload.Host, hostPayload.ContentFingerprint); err != nil {

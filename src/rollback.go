@@ -62,6 +62,7 @@ func (rs *RollbackSystem) hijackRunMatch() bool {
 
 	// Initialize rollback network session and synchronize state
 	if err := rs.preMatchSetup(); err != nil {
+		log.Printf("Rollback startup failed: %v", err)
 		rs.session.Close()
 		sys.netConnection.fail(err)
 		return false
@@ -80,7 +81,16 @@ func (rs *RollbackSystem) hijackRunMatch() bool {
 			panic(err)
 		}
 		// GGPO's disconnect timeout only runs after initial synchronization.
+		// Before it, a closed session (the other game could not start
+		// rollback, or quit) ends the wait.
+		if rs.netConnection != nil && !rs.session.synchronized &&
+			(rs.netConnection.st == NS_Error || rs.netConnection.st == NS_Stopped) {
+			log.Printf("Rollback startup: the other player left before the match started")
+			rs.netConnection.fail(Error("The other player could not start the match"))
+			break
+		}
 		if rs.netConnection != nil && !rs.session.synchronized && time.Now().After(syncDeadline) {
+			log.Printf("Rollback startup: timed out waiting for %s", net.JoinHostPort(rs.session.remoteIp, fmt.Sprint(rs.session.remotePort)))
 			rs.netConnection.fail(fmt.Errorf("Timed out establishing rollback connection to %s (local UDP port %d).\nCheck UDP forwarding and firewall settings on both peers.",
 				net.JoinHostPort(rs.session.remoteIp, fmt.Sprint(rs.session.remotePort)), rs.netConnection.rollbackLocalPort))
 			break

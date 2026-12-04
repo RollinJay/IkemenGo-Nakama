@@ -1254,6 +1254,13 @@ function main.f_commandLine()
 		--do nothing
 	end
 	local winner = game()
+	if flags['-ip'] ~= nil then
+		-- Why the session ended early (rollback startup, a lost connection).
+		local warning = getSessionWarning()
+		if warning ~= '' then
+			print(warning)
+		end
+	end
 	if flags['-log'] ~= nil then
 		main.f_printTable(getGameStats().Matches[matchNo()], flags['-log'])
 	end
