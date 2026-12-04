@@ -819,11 +819,38 @@ local function leaveLobby()
 	L.kicked = false
 end
 
+-- Test AI (a game launched with -netplay-ai, src/netplay_testai.go): asks
+-- the server whether this account may use it before creating or joining a
+-- lobby (online.f_checkTestAI). Returns nil when it may (or the game has no
+-- flag), or the refusal's text ('' when the player cancelled).
+function lobby.f_checkTestAI()
+	if online.f_testAI == nil or online.f_testAI() == nil then
+		return nil
+	end
+	local reason = online.f_checkTestAI('lobby', true, function(key)
+		drawBackground()
+		drawStatus(online.f_statusText(key))
+		drawForeground()
+		refresh()
+	end)
+	if reason == nil then
+		return nil
+	end
+	if reason == 'cancel' then
+		return ''
+	end
+	return online.f_reasonText(reason)
+end
+
 -- Joins a lobby and waits for its first state. code is the room ID
 -- (private lobbies need it). Returns true, or false and an error text.
 function lobby.f_join(matchId, code)
 	leaveLobby()
 	nakama.clearError()
+	local denied = lobby.f_checkTestAI()
+	if denied ~= nil then
+		return false, denied ~= '' and denied or nil
+	end
 	local metadata = {}
 	if code ~= nil and code ~= '' then
 		metadata.code = code
@@ -941,6 +968,10 @@ end
 function lobby.f_create(settings)
 	settings.rules = lobby.f_hostRules()
 	nakama.clearError()
+	local denied = lobby.f_checkTestAI()
+	if denied ~= nil then
+		return false, denied ~= '' and denied or nil
+	end
 	L.createReply = nil
 	nakama.createLobby({settings = settings, name = settings.name, format = settings.format, max_games = settings.max_games})
 	local r = waitFor('creating', nil, lobby.requestFrames, function()
@@ -1452,6 +1483,18 @@ function lobby.f_matchSettings(mode)
 	return lobby.f_cleanRules(rules)
 end
 
+-- What lobby.f_matchSettings(mode) returns when the player confirms the
+-- screen as it opens: the last choices (save/lobby.json). For a -menu start,
+-- which skips the screen.
+function lobby.f_savedMatchSettings(mode)
+	if not lobby.f_matchSettingsShown(mode) then
+		return lobby.f_matchSettings(mode)
+	elseif mode == 'ranked' then
+		return {matching = lobby.f_lastRankedMatching()}
+	end
+	return lobby.f_lastMatchRules(mode)
+end
+
 -- ---------------------------------------------------------------------------
 -- Online name
 
@@ -1586,9 +1629,14 @@ local function parseLobbies(payload, filter)
 		if type(d) == 'table' and d.kind == 'ikemen-lobby' and d.visibility ~= 'private' and
 			((d.game or '') == '' or d.game == (st.game or '')) and
 			((d.build or '') == '' or d.build == (st.build or '')) then
+			local name = d.name or ''
+			-- Lobbies with testers (src/netplay_testai.go) say so.
+			if (tonumber(d.test_ai) or 0) > 0 then
+				name = name .. ' [TEST AI]'
+			end
 			local entry = {
 				match_id = m.match_id,
-				name = d.name or '',
+				name = name,
 				comment = d.comment or '',
 				code = d.code or '',
 				host = d.host or '',
@@ -1953,6 +2001,28 @@ local function drawPing(p, x, y, ping, direct)
 	end
 end
 
+-- The tag in front of a lobby member's name for test AI (the level the
+-- server wrote: member.test_ai; src/netplay_testai.go): 'TEST AI ' for the
+-- CPU, 'TESTER ' for a person testing against it, '' for other members.
+lobby.text_test_ai = 'TEST AI '
+lobby.text_tester = 'TESTER '
+function lobby.f_testAILabel(level)
+	level = tonumber(level)
+	if level == nil then
+		return ''
+	elseif level > 0 then
+		return lobby.text_test_ai
+	end
+	return lobby.text_tester
+end
+
+-- The name of player n (1 or 2) of a pairing of the lobby state (current or
+-- next), with the test AI tag of the level the server kept for it.
+function lobby.f_pairName(pair, n)
+	local id = pair['player' .. n]
+	return lobby.f_testAILabel(pair['player' .. n .. '_test_ai']) .. (pair['player' .. n .. '_name'] or nameOf(id))
+end
+
 local function drawSlots(cursorIndex, sl)
 	sl = sl or info().room.slot
 	local s = L.state
@@ -1982,7 +2052,7 @@ local function drawSlots(cursorIndex, sl)
 				drawText(sl.closed, sl.closed.text, x, y)
 			end
 		else
-			drawText(sl.name, fmt(sl.name.text, memberName(m), tagOf(m.user_id)), x, y)
+			drawText(sl.name, fmt(sl.name.text, lobby.f_testAILabel(m.test_ai) .. memberName(m), tagOf(m.user_id)), x, y)
 			drawText(sl.tag, fmt(sl.tag.text, tagOf(m.user_id)), x, y)
 			if m.host then
 				drawElement(sl.host, x, y)
@@ -2177,9 +2247,9 @@ local function drawPhase(watching)
 		local x, y = mt.pos[1], mt.pos[2]
 		drawElement(mt.bg, x, y)
 		drawText(mt.title, mt.title.text, x, y)
-		drawText(mt.p1, fmt(mt.p1.text, s.current.player1_name or nameOf(s.current.player1)), x, y)
+		drawText(mt.p1, fmt(mt.p1.text, lobby.f_pairName(s.current, 1)), x, y)
 		drawText(mt.vs, mt.vs.text, x, y)
-		drawText(mt.p2, fmt(mt.p2.text, s.current.player2_name or nameOf(s.current.player2)), x, y)
+		drawText(mt.p2, fmt(mt.p2.text, lobby.f_pairName(s.current, 2)), x, y)
 		local elapsed = matchElapsed()
 		drawText(mt.time, fmt(mt.time.text, math.floor(elapsed / 60), elapsed % 60), x, y)
 		if s.streak ~= nil and (s.streak.count or 0) > 0 then
@@ -2226,7 +2296,7 @@ local function drawPhase(watching)
 			end
 			drawText(rs.timer, fmt(rs.timer.text, phaseRemaining()), x, y)
 			if s.next ~= nil then
-				drawText(rs.next, fmt(rs.next.text, s.next.player1_name or '', s.next.player2_name or ''), x, y)
+				drawText(rs.next, fmt(rs.next.text, lobby.f_pairName(s.next, 1), lobby.f_pairName(s.next, 2)), x, y)
 			end
 		end
 		if s.next ~= nil then
@@ -2379,7 +2449,10 @@ function lobby.f_playMatch()
 	local peerName = (host and cur.player2_name or cur.player1_name) or nameOf(peer)
 	local settings = copy(s.settings)
 	eventSnd('match')
-	pcall(nakama.setPairing, peer, host)
+	-- The test AI levels the lobby kept for this pairing, from the same
+	-- state as the players (src/netplay_testai.go), so that both games
+	-- check the same values.
+	pcall(nakama.setPairing, peer, host, {player1 = cur.player1_test_ai, player2 = cur.player2_test_ai})
 	-- The fight screen shows each player's online name in place of the name
 	-- of the character they play as; the stream carries the names to the
 	-- members who watch (f_publishSelection).
@@ -3466,8 +3539,8 @@ local function drawWatchWindow(watching, focus)
 	local cur = L.state and L.state.current
 	local p1, p2 = '', ''
 	if cur ~= nil then
-		p1 = cur.player1_name or nameOf(cur.player1)
-		p2 = cur.player2_name or nameOf(cur.player2)
+		p1 = lobby.f_pairName(cur, 1)
+		p2 = lobby.f_pairName(cur, 2)
 	end
 	local texts = w.text and w.text.text or {}
 	drawText(w.text, fmt(texts[watching and 'loading' or 'waiting'], p1, p2), x, y)

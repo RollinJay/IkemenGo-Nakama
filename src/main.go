@@ -263,6 +263,18 @@ func realMain() {
 		os.Exit(2)
 	}
 
+	// Test AI for online tests (netplay_testai.go): a launch flag only.
+	if value, ok := sys.cmdFlags["-netplay-ai"]; ok {
+		flag, err := parseTestAIFlag(value)
+		if err != nil {
+			log.Printf("%v", err)
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		sys.testAIFlag = flag
+		logTestAIFlag(flag)
+	}
+
 	if sys.cfg.Debug.DumpLuaTables {
 		os.MkdirAll(filepath.Join(sys.baseDir, "debug"), permission)
 	}
@@ -326,6 +338,16 @@ func processCommandLine() {
 			"-server":         true,
 			"-server-wizard":  true,
 		}
+		// Options whose value may be left out: without one they are blank
+		// (eg. -ip alone hosts), never "true", and a following -flag is not
+		// taken as their value.
+		optionalValueFlags := map[string]bool{
+			"-ip":                      true,
+			"-server-check-ranking":    true,
+			"-server-describe-ranking": true,
+			"-speedtest":               true,
+			"-framerate":               true,
+		}
 		key := ""
 		player := 1
 		flagsEncountered := false // New variable to track if any flags have been encountered
@@ -344,6 +366,7 @@ func processCommandLine() {
 				key = ""              // Value consumed, clear key.
 			} else if r2.MatchString(a) { // 'a' is a flag (starts with '-')
 				flagsEncountered = true // A flag has been encountered
+				key = ""                // A new flag ends the previous one's wait for a value.
 
 				// If getting help about command line options
 				if r1.MatchString(a) {
@@ -422,7 +445,12 @@ Debug Options:
                         congested bad outage. Sections apply to a path and/or
                         direction: udp: ws: watch: tcp: in: out: udp.out: ...
                         (the more specific wins; watch:off exempts watching)
-                        eg. -netsim "4g;watch:jitter=60;udp.out:loss=5"`
+                        eg. -netsim "4g;watch:jitter=60;udp.out:loss=5"
+-netplay-ai <level>     Online tests: in netplay sessions that allow it, the CPU
+                        AI plays this game's characters at <level> (1-8); 0
+                        joins as a tester played by a person. Host Game / Join
+                        Game: both games need the flag. Nakama: the server must
+                        allow the account. Never in ranked matches.`
 					//ShowInfoDialog(text, "I.K.E.M.E.N Command line options")
 					fmt.Printf("I.K.E.M.E.N Command line options\n\n" + text + "\nPress ENTER to exit")
 					var s string
@@ -446,8 +474,9 @@ Debug Options:
 			// If key is empty and player > 2, and it's not a flag, then it's an unhandled positional argument.
 			// We just ignore it in this case to prevent the 8/8.def error.
 		}
-		// After the loop, if a key is still waiting for a value, set it to "true".
-		if key != "" {
+		// After the loop, if a key is still waiting for a value, set it to "true"
+		// (options whose value may be left out stay blank).
+		if key != "" && !optionalValueFlags[key] {
 			sys.cmdFlags[key] = "true"
 		}
 	}

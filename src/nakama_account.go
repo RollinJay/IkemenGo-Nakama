@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,6 +69,33 @@ func newNakamaRPCError(id string, status int, body []byte) *NakamaRPCError {
 		}
 	}
 	return e
+}
+
+// NakamaServerError is an error the server sent on the realtime socket
+// (a refused match join, for one). Error() is the server's message, which
+// the scripts show to players; the code is logged where it arrives.
+type NakamaServerError struct {
+	Code    int
+	Message string
+}
+
+func (e *NakamaServerError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("nakama error %d", e.Code)
+}
+
+// nakamaHTTPError is the error of a failed request (what: "authentication")
+// with the HTTP status and body: the server's message when the body has
+// one, which players see, with the status and body in the log.
+func nakamaHTTPError(what string, status int, body []byte) error {
+	text := strings.TrimSpace(string(body))
+	if e := newNakamaRPCError(what, status, body); e.Code != 0 && e.Message != "" {
+		log.Printf("Nakama %s failed: HTTP %d: %.300s", what, status, text)
+		return errors.New(e.Message)
+	}
+	return fmt.Errorf("nakama %s failed: HTTP %d: %s", what, status, text)
 }
 
 // nakamaRPCErrorCode returns the Nakama error code of an RPC error, or 0.

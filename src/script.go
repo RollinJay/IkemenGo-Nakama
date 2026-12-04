@@ -3135,6 +3135,9 @@ func systemScriptInit(l *lua.LState) {
 		}()
 		// A recorded local match is saved when the game ends.
 		defer localReplay.finish()
+		// The players test AI drove are the scripts' again afterwards
+		// (netplay_testai.go).
+		defer sys.restoreTestAI()
 		sys.keyString = ""
 		sys.keyInput = KeyUnknown
 		sys.luaDiscardDrawQueue()
@@ -3216,6 +3219,9 @@ func systemScriptInit(l *lua.LState) {
 				if sys.loader.state == LS_Cancel || sys.watchStopRequested() {
 					return -1, nil
 				}
+				// Test AI drives the players it was agreed for, on both
+				// games before the first frame (netplay_testai.go).
+				sys.applyTestAI()
 
 				// Build Turns teammate portraits after loading, when Lua order selection is complete.
 				if sys.roundNo == 1 {
@@ -6429,6 +6435,18 @@ func systemScriptInit(l *lua.LState) {
 		}
 		sys.aiLevel[pn-1] = Clamp(float32(numArg(l, 2)), 0, 8)
 		return 0
+	})
+	luaRegister(l, "netplayTestAI", func(l *lua.LState) int {
+		/*The -netplay-ai launch flag (online tests, netplay_testai.go).
+		@function netplayTestAI
+		@treturn int|nil level `1`-`8` (CPU level) or `0` (a person as a
+		  tester); `nil` when the game was launched without the flag.*/
+		if !sys.testAIFlag.on {
+			l.Push(lua.LNil)
+		} else {
+			l.Push(lua.LNumber(sys.testAIFlag.level))
+		}
+		return 1
 	})
 	luaRegister(l, "setConsecutiveWins", func(l *lua.LState) int {
 		/*Set the number of consecutive wins for a team.

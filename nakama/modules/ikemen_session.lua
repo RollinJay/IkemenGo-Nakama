@@ -131,6 +131,11 @@ end
 -- next one is recorded. The finished set's last streams can still arrive:
 -- they belong to it, as do all streams that started before this.
 local function start_next_set(state)
+    -- A session with test AI is never ranked (ikemen_test_ai.lua): no set
+    -- is ever recorded for it, so no result can be written.
+    if state.test_ai then
+        return
+    end
     set_decided(state)
     note_set_end(state)
     state.set_no = state.set_no + 1
@@ -233,6 +238,24 @@ local function cut(state, user_id, buf, s)
     end
 end
 
+-- Whether a replay stream header gives any player a test AI level
+-- (test_ai_players, src/netplay_testai.go), or carries anything else there.
+local function has_test_ai_players(header)
+    local levels = header.test_ai_players
+    if levels == nil then
+        return false
+    end
+    if type(levels) ~= "table" then
+        return true
+    end
+    for _, v in pairs(levels) do
+        if v ~= 0 then
+            return true
+        end
+    end
+    return false
+end
+
 -- Keeps a replay stream message of one of the two players (ranked sessions).
 local function keep_stream(state, message)
     local sender = message.sender and message.sender.user_id or ""
@@ -248,6 +271,13 @@ local function keep_stream(state, message)
         end
         local ok, header = pcall(nk.json_decode, data)
         if not ok or type(header) ~= "table" or type(header.stream) ~= "string" or header.stream == "" then
+            return
+        end
+        -- A ranked session never has test AI (ikemen_test_ai.lua): a header
+        -- that says a player was CPU would make the kept replay run that
+        -- player as CPU. It is not kept.
+        if has_test_ai_players(header) then
+            nk.logger_warn(string.format("ikemen session: dropped a ranked replay header from %s with test AI players", sender))
             return
         end
         note_played(state)
@@ -375,8 +405,15 @@ end
 
 local function match_init(context, params)
     params = params or {}
+    -- A pair with test AI (ikemen_test_ai.lua) is never ranked.
+    local with_test_ai = params.test_ai == true
+    local mode = params.mode or "unranked"
+    if with_test_ai then
+        mode = "unranked"
+    end
     local state = {
-        mode = params.mode or "unranked",
+        mode = mode,
+        test_ai = with_test_ai,
         game = params.game or "",
         build = params.build or "",
         ranked_best_of = params.ranked_best_of or "3",
@@ -395,7 +432,7 @@ local function match_init(context, params)
         -- Ranked sessions (see the top of this file).
         match_id = context.match_id,
         env = context.env,
-        ranked = (params.mode or "unranked") == "ranked",
+        ranked = mode == "ranked",
         set_no = 1,
         decided = {},
         played = {},
@@ -432,6 +469,7 @@ local function match_init(context, params)
         ranked_switch_sides = state.ranked_switch_sides,
         ranked_winner_keeps_selection = state.ranked_winner_keeps_selection,
         ranked_rules = state.ranked_rules,
+        test_ai = state.test_ai or nil,
         max_players = MAX_PLAYERS,
     })
 end

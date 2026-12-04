@@ -5933,9 +5933,10 @@ func (c *Char) isHost() bool {
 	// Find first human player like in GetHostGuestRemap()
 	// This doesn't seem ideal somehow, but it's better than not having it
 	// When you think about it, it's almost the same as just returning true for player 1
+	// A player test AI drives counts as human (netplay_testai.go).
 	var host int
-	for i, v := range sys.aiLevel {
-		if v == 0 {
+	for i := range sys.aiLevel {
+		if testAIHuman(i) {
 			host = i
 			break
 		}

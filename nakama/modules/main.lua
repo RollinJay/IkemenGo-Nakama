@@ -30,6 +30,9 @@ local nk = require("nakama")
 -- (rate limits and message budgets) registers nothing; the guard, the lobby,
 -- session, relay and rating modules use it.
 require("ikemen_storage_guard")
+-- ikemen_test_ai (which accounts may use test AI in online tests, and its
+-- RPC) is used by the matchmaker and the lobby module.
+require("ikemen_test_ai")
 require("ikemen_matchmaker")
 require("ikemen_rating")
 require("ikemen_moderation")

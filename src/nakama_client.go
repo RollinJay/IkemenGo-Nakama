@@ -191,6 +191,38 @@ type NakamaPairing struct {
 	// ticket has none (an unranked search, a lobby pairing, an older
 	// server).
 	PeerRank map[string]any
+	// TestAI: the test AI levels the server wrote for the host and the
+	// guest (-1: not a tester; netplay_testai.go), from the matched tickets
+	// or the lobby's pairing. nil when neither is a tester (or the server
+	// predates test AI).
+	TestAI *[2]int
+}
+
+// testAILevels returns the pairing's test AI levels (host, guest; -1: not a
+// tester).
+func (p *NakamaPairing) testAILevels() [2]int {
+	if p == nil || p.TestAI == nil {
+		return [2]int{-1, -1}
+	}
+	return *p.TestAI
+}
+
+// selfTestAI and peerTestAI: the level the server wrote for this player and
+// for the other one (-1: not a tester).
+func (p *NakamaPairing) selfTestAI() int {
+	v := p.testAILevels()
+	if p != nil && p.Host {
+		return v[0]
+	}
+	return v[1]
+}
+
+func (p *NakamaPairing) peerTestAI() int {
+	v := p.testAILevels()
+	if p != nil && p.Host {
+		return v[1]
+	}
+	return v[0]
 }
 
 type NakamaMatchData struct {
@@ -502,7 +534,7 @@ func (n *NakamaClient) Authenticate(ctx context.Context) error {
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("nakama authentication failed: HTTP %d: %s", status, strings.TrimSpace(string(respBody)))
+		return nakamaHTTPError("authentication", status, respBody)
 	}
 	var session NakamaSession
 	if err := json.Unmarshal(respBody, &session); err != nil {
@@ -846,10 +878,84 @@ func (n *NakamaClient) P2PGameplayConn() (net.PacketConn, *net.UDPAddr, error) {
 
 // SetPairing records the peer and host role for a pairing made outside the
 // matchmaker, such as a lobby pairing. matchID "" applies to the current match.
+// The test AI levels of the pairing are the lobby's (its current pairing's
+// player1_test_ai and player2_test_ai; player 1 hosts), from the newest
+// lobby state of that match (SetPairingTestAI gives them from the state the
+// scripts paired from).
 func (n *NakamaClient) SetPairing(matchID, peerUserID string, host bool) {
 	n.mu.Lock()
 	n.pairing = &NakamaPairing{MatchID: matchID, PeerUserID: peerUserID, Host: host}
+	if n.lobbyState != nil && n.lobbyStateMatch == matchID {
+		n.pairing.TestAI = lobbyPairTestAI(n.lobbyState, peerUserID, host)
+	}
 	n.mu.Unlock()
+}
+
+// SetPairingTestAI sets the test AI levels of the current pairing (host,
+// guest; -1: not a tester) to those of the lobby state the scripts made the
+// pairing from, so that both games read the same values: the levels the
+// lobby kept when the match started.
+func (n *NakamaClient) SetPairingTestAI(levels [2]int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.pairing == nil {
+		return
+	}
+	if levels[0] < 0 && levels[1] < 0 {
+		n.pairing.TestAI = nil
+		return
+	}
+	n.pairing.TestAI = &levels
+}
+
+// lobbyPairTestAI reads the test AI levels of a lobby state's current
+// pairing (player 1 hosts) when the pairing is this one (the peer is the
+// other player), nil when neither is a tester.
+func lobbyPairTestAI(state map[string]any, peerUserID string, host bool) *[2]int {
+	current, ok := state["current"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	peerKey := "player1"
+	if host {
+		peerKey = "player2"
+	}
+	if peer, _ := current[peerKey].(string); peer == "" || peer != peerUserID {
+		return nil
+	}
+	levels := [2]int{testAILevelOf(current["player1_test_ai"]), testAILevelOf(current["player2_test_ai"])}
+	if levels[0] < 0 && levels[1] < 0 {
+		return nil
+	}
+	return &levels
+}
+
+// testAILevelOf reads a test AI level the server wrote (a number, or a
+// string in a ticket): 0 to 8, or -1.
+func testAILevelOf(v any) int {
+	switch x := v.(type) {
+	case float64:
+		if x == float64(int(x)) && x >= 0 && x <= testAIMaxLevel {
+			return int(x)
+		}
+	case string:
+		if n, err := strconv.Atoi(x); err == nil && n >= 0 && n <= testAIMaxLevel {
+			return n
+		}
+	}
+	return -1
+}
+
+// ticketTestAI is the test_ai level the server wrote into a matched user's
+// ticket, or -1.
+func ticketTestAI(u NakamaMatchUser) int {
+	if v, ok := u.StringProperties["test_ai"]; ok {
+		return testAILevelOf(v)
+	}
+	if u.Properties != nil {
+		return testAILevelOf(u.Properties["test_ai"])
+	}
+	return -1
 }
 
 // Pairing returns the pairing for the current match, if one is known.
@@ -948,6 +1054,18 @@ func matchmakerPairing(m *NakamaMatchmakerMatched) *NakamaPairing {
 			pairing.PeerUserID = u.Presence.UserID
 			pairing.PeerRank = rankProperties(u)
 		}
+	}
+	// Test AI (netplay_testai.go): the first user hosts. Only the server's
+	// matched hook, which makes the session match, checks the tickets'
+	// test_ai values (nakama/modules/ikemen_matchmaker.lua); a match with
+	// only a token was made without it (a ticket the hook refused, or one
+	// that went around it), so its values are not read. A game that asked
+	// for test AI then finds its claim is not the server's and refuses.
+	if m.MatchID == "" {
+		return pairing
+	}
+	if levels := [2]int{ticketTestAI(m.Users[0]), ticketTestAI(m.Users[1])}; levels[0] >= 0 || levels[1] >= 0 {
+		pairing.TestAI = &levels
 	}
 	return pairing
 }
@@ -1191,6 +1309,11 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 	if req.Mode == "" {
 		req.Mode = "unranked"
 	}
+	// Test AI (netplay_testai.go) is never used in ranked play.
+	testAI := testAITicketRequest()
+	if testAI != "" && req.Mode == "ranked" {
+		return errTestAIRanked
+	}
 	bestOf := normalizeRankedBestOf(req.RankedBestOf)
 	stringsProps := map[string]string{
 		"game":                          req.Game,
@@ -1236,6 +1359,12 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 			stringsProps["qm_rules"] = quickMatchClientVersion
 		}
 		queryParts = append(queryParts, query...)
+	}
+	if testAI != "" {
+		// Asks the server for test AI; the server writes test_ai and
+		// test_pool for an account it allows and refuses the ticket
+		// otherwise (nakama/modules/ikemen_test_ai.lua). Not in the query.
+		stringsProps["test_ai_req"] = testAI
 	}
 	if err := n.sendEnvelope("matchmaker_add", map[string]any{
 		"query":              strings.Join(queryParts, " "),
@@ -1293,6 +1422,12 @@ func (n *NakamaClient) JoinMatchWithMetadata(matchID, token string, metadata map
 		metadataCopy["build"] = n.cfg.GameBuild
 	}
 	n.mu.Unlock()
+	// Test AI (netplay_testai.go): the lobby checks the account.
+	if testAI := testAITicketRequest(); testAI != "" {
+		metadataCopy["test_ai"] = testAI
+	} else {
+		delete(metadataCopy, "test_ai")
+	}
 	payload := map[string]any{}
 	if token != "" {
 		payload["token"] = token
@@ -1612,6 +1747,13 @@ func (n *NakamaClient) GetRankingInfo(ctx context.Context, game string) ([]byte,
 	return n.CallRPC(ctx, "ikemen_ranking_info", map[string]string{"game": game})
 }
 
+// CheckTestAI asks the server whether this account may use test AI
+// (ikemen_test_ai): {enabled, allowed, user_id, max_level}. A server whose
+// modules predate test AI answers with an error.
+func (n *NakamaClient) CheckTestAI(ctx context.Context) ([]byte, error) {
+	return n.CallRPC(ctx, "ikemen_test_ai", map[string]any{})
+}
+
 func (n *NakamaClient) ListMatches(ctx context.Context, authoritative bool, query, label string, minSize, maxSize, limit int) ([]map[string]any, error) {
 	session, err := n.freshSession(ctx)
 	if err != nil {
@@ -1656,7 +1798,7 @@ func (n *NakamaClient) ListMatches(ctx context.Context, authoritative bool, quer
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("nakama match listing failed: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, nakamaHTTPError("match listing", resp.StatusCode, body)
 	}
 	var out struct {
 		Matches []map[string]any `json:"matches"`
@@ -1937,7 +2079,9 @@ func (n *NakamaClient) handleJSON(data []byte) {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(v, &p)
-		n.emit(NakamaEvent{Type: "error", Error: fmt.Errorf("nakama error %d: %s", p.Code, p.Message), Raw: raw})
+		// Players see the server's message; the code goes to the log.
+		log.Printf("Nakama: the server answered with error %d: %s", p.Code, p.Message)
+		n.emit(NakamaEvent{Type: "error", Error: &NakamaServerError{Code: p.Code, Message: p.Message}, Raw: raw})
 		return
 	}
 	if v, ok := raw["channel_message_ack"]; ok {

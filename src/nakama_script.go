@@ -426,6 +426,15 @@ func nakamaScriptInit(l *lua.LState) {
 			if st.Pairing.PeerRank != nil {
 				t.RawSetString("peer_rank", toLValue(l, st.Pairing.PeerRank))
 			}
+			// test_ai and peer_test_ai: the test AI level the server wrote
+			// for this player and for the other one (0: a person as a
+			// tester; absent: not a tester). netplay_testai.go.
+			if v := st.Pairing.selfTestAI(); v >= 0 {
+				t.RawSetString("test_ai", lua.LNumber(v))
+			}
+			if v := st.Pairing.peerTestAI(); v >= 0 {
+				t.RawSetString("peer_test_ai", lua.LNumber(v))
+			}
 		}
 		if st.LastError != "" {
 			t.RawSetString("error", lua.LString(st.LastError))
@@ -494,13 +503,19 @@ func nakamaScriptInit(l *lua.LState) {
 		return 0
 	}))
 
-	// setPairing(peerUserId, host) records a pairing made outside the
-	// matchmaker (a lobby pairing), before startP2P and enterNetPlay.
+	// setPairing(peerUserId, host[, testAI]) records a pairing made outside
+	// the matchmaker (a lobby pairing), before startP2P and enterNetPlay.
+	// testAI is {player1 = level, player2 = level} from the lobby state the
+	// pairing was made from (its current pairing's player1_test_ai and
+	// player2_test_ai; absent: not a tester; netplay_testai.go).
 	api.RawSetString("setPairing", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.RaiseError("nakama is not connected")
 		}
 		sys.nakama.SetPairing(sys.nakama.CurrentMatchID(), strArg(l, 1), boolArg(l, 2))
+		if t, ok := l.Get(3).(*lua.LTable); ok {
+			sys.nakama.SetPairingTestAI(scriptPairTestAI(t))
+		}
 		return 0
 	}))
 
@@ -516,12 +531,19 @@ func nakamaScriptInit(l *lua.LState) {
 			l.RaiseError("\nConnection already established.\n")
 		}
 		var host bool
+		pairing, paired := sys.nakama.Pairing()
 		if l.GetTop() >= 1 && l.Get(1) != lua.LNil {
 			host = boolArg(l, 1)
-		} else if pairing, ok := sys.nakama.Pairing(); ok {
+		} else if paired {
 			host = pairing.Host
 		} else {
 			l.RaiseError("nakama.enterNetPlay: the host role is unknown; pass true or false")
+		}
+		// The test AI levels the server wrote for the pairing's host and
+		// guest (netplay_testai.go); none without a pairing.
+		serverTestAI := [2]int{-1, -1}
+		if paired {
+			serverTestAI = pairing.testAILevels()
 		}
 		stream, err := sys.nakama.OpenP2PStream()
 		if err != nil {
@@ -536,6 +558,7 @@ func nakamaScriptInit(l *lua.LState) {
 		sys.netConnection = NewNetConnection()
 		sys.netConnection.online = true
 		sys.netConnection.rollback = true
+		sys.netConnection.serverTestAI = &serverTestAI
 		rs := NewRollbackSession(sys.cfg.Netplay.Rollback)
 		sys.rollback.session = &rs
 		if !host {
@@ -893,6 +916,12 @@ func nakamaScriptInit(l *lua.LState) {
 			l.Push(lua.LFalse)
 			return 1
 		}
+		// Never a ranked result with test AI (netplay_testai.go).
+		if sys.testAIInSession() {
+			log.Printf("Nakama ranked set: no claim, test AI is on")
+			l.Push(lua.LFalse)
+			return 1
+		}
 		winner, ok := sys.rankedSet.Claim()
 		if !ok {
 			l.Push(lua.LFalse)
@@ -953,7 +982,7 @@ func nakamaScriptInit(l *lua.LState) {
 	}))
 
 	api.RawSetString("rankedSetRecordMatch", l.NewFunction(func(l *lua.LState) int {
-		if !sys.rankedSet.Active() {
+		if !sys.rankedSet.Active() || sys.testAIInSession() {
 			l.Push(lua.LBool(false))
 			return 1
 		}
@@ -1375,6 +1404,22 @@ func nakamaScriptInit(l *lua.LState) {
 		SafeGo(func() {
 			body, err := n.GetRankingInfo(context.Background(), game)
 			n.emit(NakamaEvent{Type: "ranking_info", Payload: rpcAnswer(body), Error: err})
+		})
+		return 0
+	}))
+
+	// checkTestAI() asks the server whether this account may use test AI
+	// (ikemen_test_ai, netplay_testai.go); the "test_ai" event brings the
+	// answer: payload {enabled, allowed, user_id, max_level}, or error (a
+	// server whose modules predate test AI has no such RPC).
+	api.RawSetString("checkTestAI", l.NewFunction(func(l *lua.LState) int {
+		if sys.nakama == nil {
+			l.RaiseError("nakama is not connected")
+		}
+		n := sys.nakama
+		SafeGo(func() {
+			body, err := n.CheckTestAI(context.Background())
+			n.emit(NakamaEvent{Type: "test_ai", Payload: rpcAnswer(body), Error: err})
 		})
 		return 0
 	}))

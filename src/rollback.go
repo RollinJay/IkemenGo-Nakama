@@ -20,6 +20,9 @@ type RollbackSystem struct {
 	netConnection    *NetConnection
 	ggpoInputs       []InputBits
 	ggpoAnalogInputs [][6]int8
+	// syncTestInput reads the players' controllers in the offline sync
+	// test, which has no netConnection.
+	syncTestInput [2]InputReader
 }
 
 type RollbackProperties struct {
@@ -59,6 +62,7 @@ func (rs *RollbackSystem) hijackRunMatch() bool {
 
 	// Initialize rollback network session and synchronize state
 	if err := rs.preMatchSetup(); err != nil {
+		log.Printf("Rollback startup failed: %v", err)
 		rs.session.Close()
 		sys.netConnection.fail(err)
 		return false
@@ -77,7 +81,16 @@ func (rs *RollbackSystem) hijackRunMatch() bool {
 			panic(err)
 		}
 		// GGPO's disconnect timeout only runs after initial synchronization.
+		// Before it, a closed session (the other game could not start
+		// rollback, or quit) ends the wait.
+		if rs.netConnection != nil && !rs.session.synchronized &&
+			(rs.netConnection.st == NS_Error || rs.netConnection.st == NS_Stopped) {
+			log.Printf("Rollback startup: the other player left before the match started")
+			rs.netConnection.fail(Error("The other player could not start the match"))
+			break
+		}
 		if rs.netConnection != nil && !rs.session.synchronized && time.Now().After(syncDeadline) {
+			log.Printf("Rollback startup: timed out waiting for %s", net.JoinHostPort(rs.session.remoteIp, fmt.Sprint(rs.session.remotePort)))
 			rs.netConnection.fail(fmt.Errorf("Timed out establishing rollback connection to %s (local UDP port %d).\nCheck UDP forwarding and firewall settings on both peers.",
 				net.JoinHostPort(rs.session.remoteIp, fmt.Sprint(rs.session.remotePort)), rs.netConnection.rollbackLocalPort))
 			break
@@ -255,19 +268,20 @@ func (rs *RollbackSystem) preMatchSetup() error {
 				rs.session.replayStream.SetDelay(delay)
 				rs.session.replayStream.SetSink(&nakamaReplaySink{client: sys.nakama})
 				rs.session.replayStream.Begin(ReplayStreamStart{
-					Header:       sys.netConnection.replayHeader,
-					Seed:         sys.netConnection.syncSeed,
-					PreMatchTime: sys.netConnection.preMatchTime,
-					MatchTime:    sys.matchTime,
-					Stage:        stage,
-					Info:         publish.Info,
-					Segment:      sys.nakama.nextReplaySegment(sys.roundNo),
-					Rules:        currentMatchRules(),
-					InputRemap:   currentInputRemap(),
-					AILevels:     currentAILevels(),
-					Context:      currentMatchContext(),
-					StartState:   startState,
-					Params:       currentMatchParams(),
+					Header:        sys.netConnection.replayHeader,
+					Seed:          sys.netConnection.syncSeed,
+					PreMatchTime:  sys.netConnection.preMatchTime,
+					MatchTime:     sys.matchTime,
+					Stage:         stage,
+					Info:          publish.Info,
+					Segment:       sys.nakama.nextReplaySegment(sys.roundNo),
+					Rules:         currentMatchRules(),
+					InputRemap:    currentInputRemap(),
+					AILevels:      currentAILevels(),
+					TestAIPlayers: currentTestAIPlayers(), // netplay_testai.go
+					Context:       currentMatchContext(),
+					StartState:    startState,
+					Params:        currentMatchParams(),
 				})
 				if ranked {
 					spec := matchContentFor(matchInfoCharDefs(publish.Info), stage)
@@ -286,17 +300,18 @@ func (rs *RollbackSystem) preMatchSetup() error {
 				stage = sys.stage.def
 			}
 			matchReplay.beginSession(ReplayStreamStart{
-				Header:       sys.netConnection.replayHeader,
-				Seed:         sys.netConnection.syncSeed,
-				PreMatchTime: sys.netConnection.preMatchTime,
-				MatchTime:    sys.matchTime,
-				Stage:        stage,
-				Rules:        currentMatchRules(),
-				InputRemap:   currentInputRemap(),
-				AILevels:     currentAILevels(),
-				Context:      currentMatchContext(),
-				StartState:   matchStartState,
-				Params:       currentMatchParams(),
+				Header:        sys.netConnection.replayHeader,
+				Seed:          sys.netConnection.syncSeed,
+				PreMatchTime:  sys.netConnection.preMatchTime,
+				MatchTime:     sys.matchTime,
+				Stage:         stage,
+				Rules:         currentMatchRules(),
+				InputRemap:    currentInputRemap(),
+				AILevels:      currentAILevels(),
+				TestAIPlayers: currentTestAIPlayers(), // netplay_testai.go
+				Context:       currentMatchContext(),
+				StartState:    matchStartState,
+				Params:        currentMatchParams(),
 			}, sys.roundNo)
 		}
 
@@ -309,6 +324,7 @@ func (rs *RollbackSystem) preMatchSetup() error {
 		session := NewRollbackSession(sys.cfg.Netplay.Rollback)
 		rs.session = &session
 		rs.session.InitSyncTest(2)
+		rs.syncTestInput = [2]InputReader{}
 	}
 
 	// Reset rollback session timer
@@ -416,54 +432,39 @@ func (rs *RollbackSystem) runFrame() bool {
 func (rs *RollbackSystem) simulateFrame() bool {
 	sys.frameStepFlag = false
 
-	// If next round
-	if !sys.runNextRound() {
-		return false
-	}
-
-	// Update game state
-	sys.action()
-
-	// Update motif state
-	sys.uiAction()
-
-	// if rs.handleFlags() {
-	//	return true
-	// }
-
-	if !rs.updateEvents() {
-		return false
-	}
-
-	// Break if finished
-	if sys.fightLoopEnd && !sys.postMatchFlg {
-		return false
-	}
-
-	// Update system; break if update returns false (game ended)
-	//if !sys.update() {
-	//	return false
-	//}
-
-	// If end match selected from menu/end of attract mode match/etc
-	if sys.endMatch {
-		sys.esc = true
-		return false
-	} else if sys.esc {
-		sys.endMatch = sys.netConnection != nil
-		return false
-	}
-	return true
-}
-
-func (rs *RollbackSystem) updateEvents() bool {
-	if !sys.addFrameTime(sys.turbo) {
-		if !sys.eventUpdate() {
+	// Above 60 FPS game speed, one input can need more than one game tick.
+	for {
+		// If next round
+		if !sys.runNextRound() {
 			return false
 		}
-		return false
+
+		// Update game state
+		sys.action()
+
+		// Update motif state
+		sys.uiAction()
+
+		frameDone := sys.addFrameTime(sys.turbo)
+
+		// Break if finished
+		if sys.fightLoopEnd && !sys.postMatchFlg {
+			return false
+		}
+
+		// If end match selected from menu/end of attract mode match/etc
+		if sys.endMatch {
+			sys.esc = true
+			return false
+		} else if sys.esc {
+			sys.endMatch = sys.netConnection != nil
+			return false
+		}
+
+		if frameDone {
+			return true
+		}
 	}
-	return true
 }
 
 func getAIInputs(player int) []byte {
@@ -542,13 +543,20 @@ func writeI32(i32 int32) []byte {
 }
 
 func (rs *RollbackSystem) getInputs(player int) []byte {
+	// Online, the local player plays on the first controller. The offline
+	// sync test has no netConnection: each player plays on their own.
+	ir, in := &rs.syncTestInput[player], player
+	if rs.netConnection != nil {
+		ir, in = rs.netConnection.buf[player].InputReader, 0
+	}
+
 	// Digital inputs
 	var ib InputBits
-	ib.KeysToBits(rs.netConnection.buf[player].InputReader.LocalInput(0))
+	ib.KeysToBits(ir.LocalInput(in))
 	bytes := writeI16(int16(ib))
 
 	// Analog inputs
-	sbyteAxes := rs.netConnection.buf[player].InputReader.LocalAnalogInput(0)
+	sbyteAxes := ir.LocalAnalogInput(in)
 	for i := 0; i < len(sbyteAxes); i++ {
 		bytes = append(bytes, byte(sbyteAxes[i]))
 	}

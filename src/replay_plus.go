@@ -1276,6 +1276,10 @@ func replayPatchTakeoverFrame() {
 			continue
 		}
 		sys.aiLevel[i] = 0
+		// A player test AI drove (netplay_testai.go) is the viewer's now.
+		if i < len(sys.testAIApplied) {
+			sys.testAIApplied[i] = false
+		}
 		for _, ch := range sys.chars[i] {
 			if ch != nil {
 				ch.controller = i

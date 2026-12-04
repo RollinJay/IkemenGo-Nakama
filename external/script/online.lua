@@ -91,6 +91,16 @@ online.text = {
 	ranked_expired = 'The result could not be reported.',
 	-- A result that came later, on the next screen ({result}: its text).
 	ranked_last = 'Last ranked set: {result}',
+	-- Test AI for online tests (a game launched with -netplay-ai; the
+	-- server runner allows accounts, nakama/README.md): under found, the
+	-- other player's test AI level, or that they test as a person; the
+	-- refusals ({user_id}: this account's ID, for the server runner).
+	test_ai_checking = 'Checking test AI permission...',
+	found_test_ai = 'Opponent: TEST AI (level {level})',
+	found_tester = 'Opponent: tester',
+	test_ai_denied = 'This account may not use test AI on this server.\nAccount ID: {user_id}',
+	test_ai_server = 'This server does not offer test AI.',
+	test_ai_ranked = 'Test AI is never used in ranked matches.',
 }
 
 -- The shortest win streak the screen after a ranked set mentions.
@@ -153,6 +163,12 @@ function online.f_statusText(key)
 		if retry and online.text.found_other ~= nil then
 			key = 'found_other'
 		end
+		local text = online.text[key] or tostring(key)
+		local line = online.f_testAIFoundLine(status().peer_test_ai)
+		if line ~= nil then
+			text = text .. '\n' .. line
+		end
+		return text
 	end
 	local text = online.text[key] or tostring(key)
 	if key == 'searching' and searchMode == 'ranked' then
@@ -214,6 +230,35 @@ function online.f_foundText(rank, retry)
 		text = text .. '\n' .. online.text.found_retry
 	end
 	return text
+end
+
+-- Test AI (-netplay-ai, src/netplay_testai.go). The level this game was
+-- launched with, or nil.
+function online.f_testAI()
+	if netplayTestAI == nil then
+		return nil
+	end
+	return netplayTestAI()
+end
+
+-- The found screen's line about the other player's test AI (the level the
+-- server wrote: status().peer_test_ai), or nil.
+function online.f_testAIFoundLine(level)
+	level = tonumber(level)
+	if level == nil then
+		return nil
+	end
+	if level > 0 then
+		return online.f_fill(online.text.found_test_ai, {level = level})
+	end
+	return online.text.found_tester
+end
+
+-- The reason keys of the test AI refusals.
+local testAIReasons = {test_ai_denied = true, test_ai_server = true, test_ai_ranked = true}
+
+function online.f_isTestAIReason(reason)
+	return testAIReasons[reason] == true
 end
 
 -- Asks the server for the player's rating and level, for the ranked search
@@ -299,6 +344,58 @@ local function wait(key, frames, interactive, step, draw)
 		n = n + 1
 	end
 	return 'timeout'
+end
+
+-- This account's ID as the server's test AI answer named it.
+online.testAIUser = nil
+
+-- Before a game with -netplay-ai searches or joins a lobby: asks the server
+-- whether this account may use test AI (ikemen_test_ai). Returns nil when
+-- it may, or a reason key: test_ai_ranked (mode 'ranked'), test_ai_server
+-- (the server does not offer it, or its modules predate it), test_ai_denied
+-- (this account is not on the server's list), or 'cancel'. draw: as wait's.
+function online.f_checkTestAI(mode, interactive, draw)
+	local level = online.f_testAI()
+	if level == nil then
+		return nil
+	end
+	if mode == 'ranked' then
+		return 'test_ai_ranked'
+	end
+	if nakama == nil or nakama.checkTestAI == nil then
+		return 'test_ai_server'
+	end
+	local answer = nil
+	nakama.on('test_ai', function(_, ev)
+		answer = ev
+	end, 'online_test_ai')
+	if not pcall(nakama.checkTestAI) then
+		return 'test_ai_server'
+	end
+	local r = wait('test_ai_checking', online.connectFrames, interactive, function()
+		if answer ~= nil then
+			return true
+		end
+		if not status().connected then
+			return false
+		end
+	end, draw)
+	if r == 'cancel' then
+		return 'cancel'
+	end
+	if r ~= true or answer.error ~= nil or type(answer.payload) ~= 'table' or answer.payload.enabled ~= true then
+		print('Test AI: the server does not offer it' .. (answer ~= nil and answer.error ~= nil and (' (' .. tostring(answer.error) .. ')') or ''))
+		return 'test_ai_server'
+	end
+	online.testAIUser = answer.payload.user_id
+	if answer.payload.allowed ~= true then
+		-- The account ID is on the refusal screen only: logs get pasted
+		-- into public bug reports.
+		print('Test AI: this account is not on this server\'s list (its ID is on the refusal screen)')
+		return 'test_ai_denied'
+	end
+	print('Test AI: allowed for this account, level ' .. tostring(level))
+	return nil
 end
 
 -- The notices about the server choice already shown this run: the
@@ -415,6 +512,11 @@ end
 function online.f_findMatch(mode, interactive, rules)
 	online.f_leave()
 	nakama.clearError()
+	-- Test AI: the server must allow this account, never in ranked play.
+	local denied = online.f_checkTestAI(mode or 'unranked', interactive)
+	if denied ~= nil then
+		return false, denied
+	end
 	searchMode = mode or 'unranked'
 	if searchMode == 'ranked' then
 		requestRating()
@@ -442,6 +544,14 @@ function online.f_findMatch(mode, interactive, rules)
 	end)
 	if r ~= true then
 		pcall(nakama.cancelMatchmaking)
+	end
+	-- The server wrote the level it allowed into the ticket; a server whose
+	-- modules predate test AI passes the request through and writes none.
+	local level = online.f_testAI()
+	if r == true and level ~= nil and status().test_ai ~= level then
+		print('Test AI: the server did not write this game\'s level into the ticket')
+		online.f_leave()
+		return false, 'test_ai_server'
 	end
 	return r == true, r
 end
@@ -523,7 +633,10 @@ function online.f_connect(mode, interactive, rules)
 	end
 	local found, r = online.f_findMatch(mode, interactive, rules)
 	if not found then
-		return false, r == 'cancel' and 'cancel' or 'match'
+		if r == 'cancel' or online.f_isTestAIReason(r) then
+			return false, r
+		end
+		return false, 'match'
 	end
 	local ok, reason = online.f_openSession(interactive)
 	if not ok then
@@ -534,6 +647,9 @@ end
 
 function online.f_reasonText(reason)
 	local text = online.text[reason] or tostring(reason)
+	if reason == 'test_ai_denied' then
+		text = online.f_fill(text, {user_id = online.testAIUser or '?'})
+	end
 	local st = status()
 	if reason == 'service' and st.error ~= nil then
 		text = text .. '\n' .. st.error
@@ -1084,18 +1200,31 @@ end
 -- A quick match ('unranked') first shows the match settings
 -- (lobby.f_matchSettings): the rules the player searches with; going back
 -- from them returns to the menu. A ranked match plays by the server's rules;
--- its screen has only the matching scope (near my level or open).
+-- its screen has only the matching scope (near my level or open). A -menu
+-- start skips the screen and searches with its last choices.
 function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 	main.f_waitForPreloads(true)
 	local doneSnd = motif[main.group].cursor.done.snd[t[item].itemname] or motif[main.group].cursor.done.snd.default
 	sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 	hook.run("main.t_itemname", t, item)
+	-- Test AI (-netplay-ai) is never used in ranked play: nothing is sent.
+	if mode == 'ranked' and online.f_testAI() ~= nil then
+		main.f_warning(online.f_reasonText('test_ai_ranked'), motif[main.group], motif[main.background])
+		esc(false)
+		return nil
+	end
 	local rules = nil
-	if lobby ~= nil and lobby.f_matchSettings ~= nil and not main.f_menuPathSelected(t[item].itemname) then
-		rules = lobby.f_matchSettings(mode == 'ranked' and 'ranked' or 'quickmatch')
-		if rules == nil then
-			esc(false)
-			return nil
+	if lobby ~= nil and lobby.f_matchSettings ~= nil then
+		local settings = mode == 'ranked' and 'ranked' or 'quickmatch'
+		if main.f_menuPathSelected(t[item].itemname) then
+			-- -menu starts at once, with the screen's last choices.
+			rules = lobby.f_savedMatchSettings(settings)
+		else
+			rules = lobby.f_matchSettings(settings)
+			if rules == nil then
+				esc(false)
+				return nil
+			end
 		end
 	end
 	local ok, reason = online.f_connect(mode, true, rules)
