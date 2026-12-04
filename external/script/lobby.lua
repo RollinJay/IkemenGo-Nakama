@@ -2004,6 +2004,13 @@ function lobby.f_testAILabel(level)
 	return lobby.text_tester
 end
 
+-- The name of player n (1 or 2) of a pairing of the lobby state (current or
+-- next), with the test AI tag of the level the server kept for it.
+function lobby.f_pairName(pair, n)
+	local id = pair['player' .. n]
+	return lobby.f_testAILabel(pair['player' .. n .. '_test_ai']) .. (pair['player' .. n .. '_name'] or nameOf(id))
+end
+
 local function drawSlots(cursorIndex, sl)
 	sl = sl or info().room.slot
 	local s = L.state
@@ -2228,9 +2235,9 @@ local function drawPhase(watching)
 		local x, y = mt.pos[1], mt.pos[2]
 		drawElement(mt.bg, x, y)
 		drawText(mt.title, mt.title.text, x, y)
-		drawText(mt.p1, fmt(mt.p1.text, s.current.player1_name or nameOf(s.current.player1)), x, y)
+		drawText(mt.p1, fmt(mt.p1.text, lobby.f_pairName(s.current, 1)), x, y)
 		drawText(mt.vs, mt.vs.text, x, y)
-		drawText(mt.p2, fmt(mt.p2.text, s.current.player2_name or nameOf(s.current.player2)), x, y)
+		drawText(mt.p2, fmt(mt.p2.text, lobby.f_pairName(s.current, 2)), x, y)
 		local elapsed = matchElapsed()
 		drawText(mt.time, fmt(mt.time.text, math.floor(elapsed / 60), elapsed % 60), x, y)
 		if s.streak ~= nil and (s.streak.count or 0) > 0 then
@@ -2277,7 +2284,7 @@ local function drawPhase(watching)
 			end
 			drawText(rs.timer, fmt(rs.timer.text, phaseRemaining()), x, y)
 			if s.next ~= nil then
-				drawText(rs.next, fmt(rs.next.text, s.next.player1_name or '', s.next.player2_name or ''), x, y)
+				drawText(rs.next, fmt(rs.next.text, lobby.f_pairName(s.next, 1), lobby.f_pairName(s.next, 2)), x, y)
 			end
 		end
 		if s.next ~= nil then
@@ -2430,7 +2437,10 @@ function lobby.f_playMatch()
 	local peerName = (host and cur.player2_name or cur.player1_name) or nameOf(peer)
 	local settings = copy(s.settings)
 	eventSnd('match')
-	pcall(nakama.setPairing, peer, host)
+	-- The test AI levels the lobby kept for this pairing, from the same
+	-- state as the players (src/netplay_testai.go), so that both games
+	-- check the same values.
+	pcall(nakama.setPairing, peer, host, {player1 = cur.player1_test_ai, player2 = cur.player2_test_ai})
 	-- The fight screen shows each player's online name in place of the name
 	-- of the character they play as; the stream carries the names to the
 	-- members who watch (f_publishSelection).
@@ -3517,8 +3527,8 @@ local function drawWatchWindow(watching, focus)
 	local cur = L.state and L.state.current
 	local p1, p2 = '', ''
 	if cur ~= nil then
-		p1 = cur.player1_name or nameOf(cur.player1)
-		p2 = cur.player2_name or nameOf(cur.player2)
+		p1 = lobby.f_pairName(cur, 1)
+		p2 = lobby.f_pairName(cur, 2)
 	end
 	local texts = w.text and w.text.text or {}
 	drawText(w.text, fmt(texts[watching and 'loading' or 'waiting'], p1, p2), x, y)

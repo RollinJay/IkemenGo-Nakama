@@ -286,10 +286,30 @@ func TestNakamaLive_TestAILobby(t *testing.T) {
 	if !host {
 		peer = p1
 	}
-	b.SetPairing("", peer, host)
+	b.SetPairing(b.CurrentMatchID(), peer, host)
 	pairing, ok := b.Pairing()
 	if !ok || pairing.TestAI == nil || pairing.selfTestAI() != 0 || pairing.peerTestAI() != 8 {
 		t.Fatalf("B's pairing: %+v", pairing)
 	}
 	t.Logf("lobby pairing levels host/guest %v", *pairing.TestAI)
+
+	// A player who is not a tester cannot join a lobby with a test AI.
+	p, recP := liveClient(t)
+	if ev := joinWith(p, recP, -1); ev.Type != "error" || !strings.Contains(ev.Error.Error(), "only testers") {
+		t.Fatalf("a player's join: %+v", ev)
+	}
+}
+
+// Parties are refused: a party's matchmaker ticket would go around the
+// MatchmakerAdd hook (and so around every test AI check).
+func TestNakamaLive_TestAINoParties(t *testing.T) {
+	devA, _, _ := testAILiveDevices(t)
+	a, recA := liveDeviceClient(t, devA)
+	if err := a.sendEnvelope("party_create", map[string]any{"open": true, "max_size": 1}); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := recA.waitFor(t, 5*time.Second, func(ev NakamaEvent) bool { return ev.Type == "error" || ev.Raw["party"] != nil })
+	if !ok || ev.Type != "error" || !strings.Contains(ev.Error.Error(), "Parties are not used") {
+		t.Fatalf("party_create: %+v", ev)
+	}
 }

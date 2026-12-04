@@ -414,6 +414,8 @@ type System struct {
 	// players test AI drives in the current fight (netplay_testai.go).
 	testAIFlag    testAIFlag
 	testAIApplied [MaxPlayerNo]bool
+	// testAIDesyncLogged: the rollback sync test logged its test AI line.
+	testAIDesyncLogged bool
 }
 
 type drawAspectState struct {
@@ -1021,6 +1023,8 @@ func (s *System) renderFrame() {
 				s.motif.drawAspectBars()
 			}
 			s.drawDebugText(logicState)
+		} else {
+			s.drawTestAINotice()
 		}
 		return
 	}
@@ -1082,6 +1086,8 @@ func (s *System) renderFrame() {
 
 	if s.debugDisplay {
 		s.drawDebugText(logicState)
+	} else {
+		s.drawTestAINotice()
 	}
 }
 

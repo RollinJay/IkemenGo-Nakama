@@ -238,6 +238,24 @@ local function cut(state, user_id, buf, s)
     end
 end
 
+-- Whether a replay stream header gives any player a test AI level
+-- (test_ai_players, src/netplay_testai.go), or carries anything else there.
+local function has_test_ai_players(header)
+    local levels = header.test_ai_players
+    if levels == nil then
+        return false
+    end
+    if type(levels) ~= "table" then
+        return true
+    end
+    for _, v in pairs(levels) do
+        if v ~= 0 then
+            return true
+        end
+    end
+    return false
+end
+
 -- Keeps a replay stream message of one of the two players (ranked sessions).
 local function keep_stream(state, message)
     local sender = message.sender and message.sender.user_id or ""
@@ -253,6 +271,13 @@ local function keep_stream(state, message)
         end
         local ok, header = pcall(nk.json_decode, data)
         if not ok or type(header) ~= "table" or type(header.stream) ~= "string" or header.stream == "" then
+            return
+        end
+        -- A ranked session never has test AI (ikemen_test_ai.lua): a header
+        -- that says a player was CPU would make the kept replay run that
+        -- player as CPU. It is not kept.
+        if has_test_ai_players(header) then
+            nk.logger_warn(string.format("ikemen session: dropped a ranked replay header from %s with test AI players", sender))
             return
         end
         note_played(state)

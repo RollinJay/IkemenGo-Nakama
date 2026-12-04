@@ -740,7 +740,7 @@ The fields:
 
 ### Test AI for online tests
 
-A game launched with `-netplay-ai <level>` lets the CPU AI play its characters in online tests. On a server, only the accounts you allow may use it, and never in ranked play. Nakama reads two `runtime.env` values: `IKEMEN_TEST_AI_USERS` (comma-separated Nakama user IDs) and `IKEMEN_TEST_AI` (`on` by default, `off`, or `all` for a private test server). With neither set, nobody may use it and your server works as before. The game's refusal screen shows a tester's account ID for them to send you. The details are in [README.md, Test AI (online tests)](README.md#test-ai-online-tests).
+A game launched with `-netplay-ai <level>` lets the CPU AI play its characters in online tests. On a server, only the accounts you allow may use it, and never in ranked play. Nakama reads two `runtime.env` values: `IKEMEN_TEST_AI_USERS` (comma-separated Nakama user IDs) and `IKEMEN_TEST_AI` (`on` by default, `off`, or `all` for a private test server; any other value turns it off, with a warning in Nakama's log). With neither set, nobody may use it and your server works as before. A test AI shares a lobby only with testers, and meets only testers in Quick Match. The game's refusal screen shows a tester's account ID for them to send you. The details are in [README.md, Test AI (online tests)](README.md#test-ai-online-tests).
 
 IKEMEN Server Host has no setting for these values yet. Run the tests on a scratch Nakama started with `--runtime.env "IKEMEN_TEST_AI_USERS=<id>,<id>"`. Or use `Ikemen_GO -server`, whose profile's own Nakama settings file (`nakama_config`) can hold `runtime.env` lines, or the server kit's Nakama configuration. Nakama needs a restart to read them.
 

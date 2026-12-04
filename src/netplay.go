@@ -80,9 +80,11 @@ type SyncHandshake struct {
 	Host               []SyncSetting `json:"host,omitempty"`
 	RollbackPort       int           `json:"rollback_port,omitempty"`
 	ContentFingerprint string        `json:"content_fingerprint,omitempty"`
-	// TestAI: this game was launched with -netplay-ai (netplay_testai.go);
-	// sent only with syncTestAIVersion.
-	TestAI *NetplayTestAI `json:"test_ai,omitempty"`
+	// TestAI: this game was launched with -netplay-ai (netplay_testai.go):
+	// any level with syncTestAIVersion, level 0 with syncConfigVersion.
+	// TestAIKnown: this game knows about test AI (older games ignore it).
+	TestAI      *NetplayTestAI `json:"test_ai,omitempty"`
+	TestAIKnown bool           `json:"test_ai_known,omitempty"`
 }
 
 type ReplayHeader struct {
@@ -1305,7 +1307,7 @@ func writeReplayHeader(w io.Writer, header *ReplayHeader) error {
 		return err
 	}
 	version := replayFormatVersion
-	if header.TestAI != nil {
+	if header.TestAI.any() {
 		version = replayFormatTestAIVersion
 	}
 	if err := binary.Write(w, binary.LittleEndian, version); err != nil {
@@ -1444,6 +1446,9 @@ func NewLiveReplayFile(buffer *NakamaReplayBuffer) (*ReplayFile, error) {
 	}
 	if header.InputCount != REPLAY_NUM_INPUTS || header.InputBytes != REPLAY_INPUT_BYTES {
 		return nil, fmt.Errorf("unsupported live replay input format: count=%d bytes=%d", header.InputCount, header.InputBytes)
+	}
+	if header.Version > replayStreamTestAIVersion {
+		return nil, fmt.Errorf("the stream was published by a newer version of the game (stream version %d)", header.Version)
 	}
 	rf := &ReplayFile{
 		liveBuffer:         buffer,
@@ -2266,9 +2271,13 @@ func (s *System) currentReplayHeader() *ReplayHeader {
 	if !s.netplayOverride.Active {
 		return nil
 	}
+	// Only a session in which a CPU drives a player is format 3: one with a
+	// person testing (level 0) plays on older engines too.
 	format := replayFormatVersion
-	if s.netplayOverride.TestAI != nil {
+	var testAI *NetplayTestAIAgreement
+	if s.netplayOverride.TestAI.any() {
 		format = replayFormatTestAIVersion
+		testAI = s.netplayOverride.TestAI.clone()
 	}
 	return &ReplayHeader{
 		FormatVersion:      format,
@@ -2276,7 +2285,7 @@ func (s *System) currentReplayHeader() *ReplayHeader {
 		Strict:             cloneSyncSettings(s.netplayOverride.Strict),
 		Host:               cloneSyncSettings(s.netplayOverride.AppliedHost),
 		ContentFingerprint: s.netplayOverride.ContentFingerprint,
-		TestAI:             s.netplayOverride.TestAI.clone(),
+		TestAI:             testAI,
 	}
 }
 
@@ -2351,6 +2360,7 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 			RollbackPort:       localRollbackPort,
 			ContentFingerprint: localFingerprint,
 			TestAI:             localTestAI,
+			TestAIKnown:        true,
 		}
 		log.Printf("Netplay sync config host->peer: sending strict=%d host=%d fingerprint=%q",
 			len(localStrict), len(localHost), localFingerprint)
@@ -2438,6 +2448,7 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		RollbackPort:       localRollbackPort,
 		ContentFingerprint: localFingerprint,
 		TestAI:             localTestAI,
+		TestAIKnown:        true,
 	}
 	sendGuestPayload := func() error {
 		log.Printf("Netplay sync config peer->host ack: sending strict=%d host=%d fingerprint=%q",

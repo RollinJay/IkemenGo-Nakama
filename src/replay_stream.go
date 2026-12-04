@@ -749,7 +749,7 @@ func (r *RollbackReplayStream) Begin(start ReplayStreamStart) {
 	r.invalid = false
 	r.content = nil
 	r.header = ReplayStreamHeader{
-		Version:      replayStreamVersion,
+		Version:      testAIStreamVersion(start.TestAIPlayers),
 		FrameRate:    replayStreamFPS,
 		InputCount:   REPLAY_NUM_INPUTS,
 		InputBytes:   REPLAY_INPUT_BYTES,

@@ -7,6 +7,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 // Test AI for online tests.
@@ -38,16 +40,25 @@ import (
 //   - Never in ranked play.
 
 const (
-	// syncTestAIVersion is the handshake version of a game that knows about
-	// test AI and has a reason to say so (its own flag, or a server pairing
-	// with a tester). A game without either sends syncConfigVersion, as
-	// before, so normal sessions with older games are unchanged. An older
-	// game refuses version 2 ("Sync config version mismatch") before any
-	// frame runs.
+	// syncTestAIVersion is the handshake version of a session in which a
+	// CPU drives a player: this game's flag has a CPU level, or the server
+	// paired it with a test AI. Other games send syncConfigVersion, as
+	// before (with test_ai_known, which older games ignore, and a level 0
+	// claim), so normal sessions with older games are unchanged, and so is a
+	// session of a person testing (level 0) with an older game, in which no
+	// CPU runs. An older game refuses version 2 ("Sync config version
+	// mismatch") before any frame runs.
 	syncTestAIVersion uint16 = 2
 	// replayFormatTestAIVersion is the format of a session replay file
-	// (IKRPLCFG) of a session with test AI; older engines refuse it.
+	// (IKRPLCFG) of a session in which test AI drove a player; older engines
+	// refuse it.
 	replayFormatTestAIVersion uint16 = 3
+	// replayStreamTestAIVersion is the version of a stream header with
+	// test_ai_players. Older spectators do not check the version (they
+	// would run those players from their inputs), which is why a lobby with
+	// a test AI admits only testers (nakama/modules/ikemen_lobby.lua); newer
+	// ones refuse a version above the one they know.
+	replayStreamTestAIVersion uint16 = 2
 	// testAIMaxLevel is the highest AI level.
 	testAIMaxLevel = 8
 )
@@ -149,21 +160,35 @@ func serverTestAIFor(nc *NetConnection) *[2]int {
 	return &[2]int{-1, -1}
 }
 
-// handshakeVersion is the sync version this game sends: version 2 when it
-// has the flag or the server paired it with a tester, else version 1.
+// testAICPU reports whether a claim or the server's values give a player a
+// CPU level (1-8).
+func testAICPU(claim *NetplayTestAI, server *[2]int) bool {
+	return (claim != nil && claim.Level > 0) || (server != nil && (server[0] > 0 || server[1] > 0))
+}
+
+// handshakeVersion is the sync version this game sends: version 2 when a
+// CPU drives a player (this game's flag, or the server's pairing), else
+// version 1.
 func handshakeVersion(claim *NetplayTestAI, server *[2]int) uint16 {
-	if claim != nil || (server != nil && (server[0] >= 0 || server[1] >= 0)) {
+	if testAICPU(claim, server) {
 		return syncTestAIVersion
 	}
 	return syncConfigVersion
 }
 
 // peerTestAIClaim reads the other game's handshake: its claim (nil when it
-// has no flag) and whether it knows about test AI (version 2).
+// has no flag) and whether it knows about test AI (version 2, or version 1
+// with test_ai_known). A version 1 handshake may claim level 0 only.
 func peerTestAIClaim(p SyncHandshake) (claim *NetplayTestAI, knows bool, err error) {
 	switch p.SyncVersion {
 	case syncConfigVersion:
-		return nil, false, nil
+		if p.TestAI != nil {
+			if p.TestAI.Level != 0 {
+				return nil, p.TestAIKnown, errTestAIBadClaim
+			}
+			return p.TestAI, p.TestAIKnown, nil
+		}
+		return nil, p.TestAIKnown, nil
 	case syncTestAIVersion:
 		if p.TestAI != nil && (p.TestAI.Level < 0 || p.TestAI.Level > testAIMaxLevel) {
 			return nil, true, errTestAIBadClaim
@@ -214,16 +239,22 @@ func agreeTestAI(server *[2]int, hostClaim, guestClaim *NetplayTestAI) (*Netplay
 // sessionTestAI decides the session's test AI once both handshakes are
 // known: the agreement, or why the session does not start.
 func (s *System) sessionTestAI(nc *NetConnection, hostClaim, guestClaim *NetplayTestAI, peerKnows bool) (*NetplayTestAIAgreement, error) {
-	agreement, err := agreeTestAI(serverTestAIFor(nc), hostClaim, guestClaim)
+	server := serverTestAIFor(nc)
+	// An older game would run a CPU player from its (empty) inputs, and
+	// cannot take part in Host Game / Join Game test AI at all. (A person
+	// testing, level 0, with an older game online runs no CPU: no harm.)
+	if !peerKnows {
+		if (server == nil && (hostClaim != nil || guestClaim != nil)) ||
+			testAICPU(hostClaim, server) || testAICPU(guestClaim, nil) {
+			return nil, errTestAIOldPeer
+		}
+	}
+	agreement, err := agreeTestAI(server, hostClaim, guestClaim)
 	if err != nil {
 		return nil, err
 	}
 	if agreement == nil {
 		return nil, nil
-	}
-	// An older game would run that player from its (empty) inputs.
-	if !peerKnows {
-		return nil, errTestAIOldPeer
 	}
 	// Ranked: the set the matchmaker began (both games read it from the same
 	// matched tickets), or the session the matchmaker made as ranked.
@@ -316,6 +347,20 @@ func (s *System) testAILevelsNow() []float32 {
 			return testAIPlayers([2]int{a.Host, a.Guest}, [2]int{0, 1}, s.aiLevel[:], s.inputRemap[:], applied)
 		}
 		return nil
+	}
+	// The rollback sync test of offline play (Netplay.Rollback
+	// DesyncTestFrames, its session is made when the match starts): the
+	// flag's CPU level drives both input slots, so that GGPO's checksums
+	// check that the CPU AI re-simulates the same. No other game is
+	// involved.
+	if s.netConnection == nil && (s.rollback.session == nil || s.rollback.session.syncTest) &&
+		s.cfg.Netplay.Rollback.DesyncTestFrames > 0 &&
+		s.testAIFlag.on && s.testAIFlag.level > 0 {
+		if !s.testAIDesyncLogged {
+			s.testAIDesyncLogged = true
+			log.Printf("Rollback sync test: test AI level %d drives both input slots", s.testAIFlag.level)
+		}
+		return testAIPlayers([2]int{s.testAIFlag.level, s.testAIFlag.level}, [2]int{0, 1}, s.aiLevel[:], s.inputRemap[:], applied)
 	}
 	a := s.netplayTestAI()
 	if !a.any() {
@@ -410,16 +455,74 @@ func testAIHuman(pn int) bool {
 // player test AI drives.
 const testAINameLabel = "TEST AI "
 
+// testAINameShortLabel is the label for fonts that cannot draw
+// testAINameLabel.
+const testAINameShortLabel = "CPU "
+
+// testAIDriving reports whether test AI drives player pn now: it set the
+// player's level, and the level was not turned off since (ModifyPlayer
+// ailevel = 0, a Replay++ takeover). Both read the rollback state's aiLevel.
+func testAIDriving(pn int) bool {
+	return pn >= 0 && pn < len(sys.testAIApplied) && sys.testAIApplied[pn] && pn < len(sys.aiLevel) && sys.aiLevel[pn] > 0
+}
+
 // testAIName returns name with the test AI label for player charpn when test
-// AI drives it and font f draws the label; name otherwise.
+// AI drives it and font f draws the label (or the short one); name
+// otherwise. The test AI notice (drawTestAINotice) shows it in any case.
 func testAIName(name string, charpn int, f *Fnt, bank int32) string {
-	if charpn < 0 || charpn >= len(sys.testAIApplied) || !sys.testAIApplied[charpn] {
+	if !testAIDriving(charpn) {
 		return name
 	}
-	if !fontDrawsAll(f, bank, testAINameLabel) {
-		return name
+	for _, label := range []string{testAINameLabel, testAINameShortLabel} {
+		if fontDrawsAll(f, bank, label) {
+			return label + name
+		}
 	}
-	return testAINameLabel + name
+	return name
+}
+
+// testAINotice is the line the fight screen shows while test AI drives a
+// player of a netplay session (or of its replay), whatever the lifebar and
+// its fonts show: "TEST AI: P1 level 8", or "".
+func (s *System) testAINotice() string {
+	if !onlineMatchSession() {
+		return ""
+	}
+	var parts []string
+	for pn := range s.testAIApplied {
+		if testAIDriving(pn) && pn < len(s.chars) && len(s.chars[pn]) > 0 {
+			parts = append(parts, fmt.Sprintf("P%d level %d", pn+1, int(s.aiLevel[pn])))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "TEST AI: " + strings.Join(parts, ", ")
+}
+
+// drawTestAINotice draws testAINotice at the bottom left of the screen with
+// the engine's own debug font, which draws ASCII whatever the screenpack's
+// fonts are. Display only: nothing of it is game state.
+func (s *System) drawTestAINotice() {
+	text := s.testAINotice()
+	if text == "" || s.debugFont == nil || s.debugFont.fnt == nil {
+		return
+	}
+	sceneState := s.captureAspectState()
+	defer s.restoreAspectState(sceneState)
+	panelState := sceneState
+	if !s.cfg.Video.KeepAspect || s.canUseFullResolutionAspect() {
+		panelState = aspectStateForSize(s.scrrect[2], s.scrrect[3])
+	}
+	sx, sy := s.debugTextScale(panelState)
+	x := (320-panelState.gameWidth)/2 + 1
+	y := panelState.gameHeight - 1*panelState.heightScale
+	s.debugFont.SetColor(255, 255, 127, 255)
+	s.withAspectState(panelState, func() {
+		s.debugFont.fnt.Print(text, x, y, s.debugFont.xscl/sx, s.debugFont.yscl/sy, 0, Rotation{0, 0, 0},
+			0, 0, 0, 1, &s.scrrect, s.debugFont.palfx, s.debugFont.frgba)
+	})
+	s.debugFont.SetColor(255, 255, 255, 255)
 }
 
 // logTestAIFlag writes the startup line for the flag (once).
@@ -445,4 +548,28 @@ func testAITicketRequest() string {
 		return ""
 	}
 	return strconv.Itoa(sys.testAIFlag.level)
+}
+
+// scriptPairTestAI reads the test AI levels a script gives setPairing:
+// {player1 = level, player2 = level} (host, guest), each 0 to 8 or absent.
+func scriptPairTestAI(t *lua.LTable) [2]int {
+	level := func(key string) int {
+		if n, ok := t.RawGetString(key).(lua.LNumber); ok {
+			return testAILevelOf(float64(n))
+		}
+		return -1
+	}
+	return [2]int{level("player1"), level("player2")}
+}
+
+// testAIStreamVersion is the version of a stream header with these
+// test_ai_players: replayStreamTestAIVersion when test AI drove a player,
+// else replayStreamVersion.
+func testAIStreamVersion(levels []float32) uint16 {
+	for _, lv := range levels {
+		if lv != 0 {
+			return replayStreamTestAIVersion
+		}
+	}
+	return replayStreamVersion
 }

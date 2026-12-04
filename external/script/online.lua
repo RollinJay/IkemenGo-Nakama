@@ -389,7 +389,9 @@ function online.f_checkTestAI(mode, interactive, draw)
 	end
 	online.testAIUser = answer.payload.user_id
 	if answer.payload.allowed ~= true then
-		print('Test AI: account ' .. tostring(answer.payload.user_id) .. ' is not on this server\'s list')
+		-- The account ID is on the refusal screen only: logs get pasted
+		-- into public bug reports.
+		print('Test AI: this account is not on this server\'s list (its ID is on the refusal screen)')
 		return 'test_ai_denied'
 	end
 	print('Test AI: allowed for this account, level ' .. tostring(level))

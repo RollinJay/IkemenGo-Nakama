@@ -8,7 +8,8 @@
 -- server, the server runner decides who may, in runtime.env (Nakama needs a
 -- restart to read it):
 --
---   IKEMEN_TEST_AI        off | on | all     (default: on)
+--   IKEMEN_TEST_AI        off | on | all     (default: on; any other value
+--                                              is off, with a warning)
 --   IKEMEN_TEST_AI_USERS  comma-separated Nakama user IDs (spaces ignored)
 --
 -- Test AI is allowed for a user when IKEMEN_TEST_AI is "all" (private test
@@ -42,6 +43,8 @@ M.MAX_LEVEL = 8
 M.DENIED = "Test AI is not allowed for this account on this server"
 M.RANKED = "Test AI is never used in ranked matches"
 M.INVALID = "Invalid test AI level"
+M.LOBBY_PLAYERS = "Test AI cannot join a lobby with players who are not testers"
+M.LOBBY_TEST_AI = "This lobby has a test AI: only testers may join"
 M.RPC_PER_MINUTE = 20
 
 -- gRPC codes (Nakama's runtime errors).
@@ -67,14 +70,41 @@ local function users(context)
     return set, count
 end
 
+-- The values of IKEMEN_TEST_AI: anything else turns test AI off (with a
+-- warning in the server's log), so that a typo never leaves it on.
+local MODES = {
+    [""] = "on", on = "on", ["true"] = "on", ["1"] = "on", yes = "on",
+    off = "off", ["false"] = "off", ["0"] = "off", no = "off",
+    all = "all",
+}
+
+-- The values already warned about (one log line per value).
+local warned = {}
+
+local function warn_once(key, text)
+    if warned[key] then
+        return
+    end
+    warned[key] = true
+    nk.logger_warn(text)
+end
+
 -- mode: "off" (nobody), "list" (the users of IKEMEN_TEST_AI_USERS) or "all".
 -- A list without users is "off".
 function M.mode(context)
-    local v = string.lower(tostring(env_of(context).IKEMEN_TEST_AI or "on"):gsub("%s+", ""))
-    if v == "off" then
+    local raw = env_of(context).IKEMEN_TEST_AI
+    local v = string.lower((tostring(raw or "on"):gsub("%s+", "")))
+    local mode = MODES[v]
+    if mode == nil then
+        warn_once("bad:" .. v, string.format(
+            "ikemen test AI: IKEMEN_TEST_AI=%q is not off, on or all: test AI is off", string.sub(v, 1, 32)))
         return "off"
     end
-    if v == "all" then
+    if mode == "off" then
+        return "off"
+    end
+    if mode == "all" then
+        warn_once("all", "ikemen test AI: IKEMEN_TEST_AI=all lets every account use test AI (private test servers only)")
         return "all"
     end
     local _, count = users(context)

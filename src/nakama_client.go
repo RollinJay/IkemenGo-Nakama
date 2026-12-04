@@ -879,14 +879,33 @@ func (n *NakamaClient) P2PGameplayConn() (net.PacketConn, *net.UDPAddr, error) {
 // SetPairing records the peer and host role for a pairing made outside the
 // matchmaker, such as a lobby pairing. matchID "" applies to the current match.
 // The test AI levels of the pairing are the lobby's (its current pairing's
-// player1_test_ai and player2_test_ai; player 1 hosts).
+// player1_test_ai and player2_test_ai; player 1 hosts), from the newest
+// lobby state of that match (SetPairingTestAI gives them from the state the
+// scripts paired from).
 func (n *NakamaClient) SetPairing(matchID, peerUserID string, host bool) {
 	n.mu.Lock()
 	n.pairing = &NakamaPairing{MatchID: matchID, PeerUserID: peerUserID, Host: host}
-	if n.lobbyState != nil {
+	if n.lobbyState != nil && n.lobbyStateMatch == matchID {
 		n.pairing.TestAI = lobbyPairTestAI(n.lobbyState, peerUserID, host)
 	}
 	n.mu.Unlock()
+}
+
+// SetPairingTestAI sets the test AI levels of the current pairing (host,
+// guest; -1: not a tester) to those of the lobby state the scripts made the
+// pairing from, so that both games read the same values: the levels the
+// lobby kept when the match started.
+func (n *NakamaClient) SetPairingTestAI(levels [2]int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.pairing == nil {
+		return
+	}
+	if levels[0] < 0 && levels[1] < 0 {
+		n.pairing.TestAI = nil
+		return
+	}
+	n.pairing.TestAI = &levels
 }
 
 // lobbyPairTestAI reads the test AI levels of a lobby state's current
@@ -1036,7 +1055,15 @@ func matchmakerPairing(m *NakamaMatchmakerMatched) *NakamaPairing {
 			pairing.PeerRank = rankProperties(u)
 		}
 	}
-	// Test AI (netplay_testai.go): the first user hosts.
+	// Test AI (netplay_testai.go): the first user hosts. Only the server's
+	// matched hook, which makes the session match, checks the tickets'
+	// test_ai values (nakama/modules/ikemen_matchmaker.lua); a match with
+	// only a token was made without it (a ticket the hook refused, or one
+	// that went around it), so its values are not read. A game that asked
+	// for test AI then finds its claim is not the server's and refuses.
+	if m.MatchID == "" {
+		return pairing
+	}
 	if levels := [2]int{ticketTestAI(m.Users[0]), ticketTestAI(m.Users[1])}; levels[0] >= 0 || levels[1] >= 0 {
 		pairing.TestAI = &levels
 	}

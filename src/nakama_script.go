@@ -503,13 +503,19 @@ func nakamaScriptInit(l *lua.LState) {
 		return 0
 	}))
 
-	// setPairing(peerUserId, host) records a pairing made outside the
-	// matchmaker (a lobby pairing), before startP2P and enterNetPlay.
+	// setPairing(peerUserId, host[, testAI]) records a pairing made outside
+	// the matchmaker (a lobby pairing), before startP2P and enterNetPlay.
+	// testAI is {player1 = level, player2 = level} from the lobby state the
+	// pairing was made from (its current pairing's player1_test_ai and
+	// player2_test_ai; absent: not a tester; netplay_testai.go).
 	api.RawSetString("setPairing", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.RaiseError("nakama is not connected")
 		}
 		sys.nakama.SetPairing(sys.nakama.CurrentMatchID(), strArg(l, 1), boolArg(l, 2))
+		if t, ok := l.Get(3).(*lua.LTable); ok {
+			sys.nakama.SetPairingTestAI(scriptPairTestAI(t))
+		}
 		return 0
 	}))
 

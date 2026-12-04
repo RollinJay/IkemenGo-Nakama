@@ -37,10 +37,14 @@ local test_ai = require("ikemen_test_ai")
 -- the metadata test_ai (its level). The join is refused for an account the
 -- server runner has not allowed; an allowed member's level is the server's
 -- (members[].test_ai, current.player1_test_ai / player2_test_ai, and the
--- pairing's), which both games of a pairing check in their handshake. A join
--- without it makes the member a normal one again. Other members may be in
--- the same lobby: the lobby list (the label's test_ai, the testers' count)
--- and the member list show the testers.
+-- pairing's; kept in current_match when a match starts), which both games
+-- of a pairing check in their handshake. A join without it makes the member
+-- a normal one again. A test AI (level 1-8) shares a lobby only with testers
+-- (level 0 is a person testing against it), so a player who is not a tester
+-- is never paired with a CPU, nor watches one with an older game. The lobby
+-- list (the label's test_ai, the testers' count) and the member list show
+-- the testers. A stream header's test_ai_players must be the current
+-- pairing's levels (relay_stream).
 --
 -- Watching: the pairing's player 1 (the netplay host) publishes the match's
 -- replay stream (the rollback-resolved inputs, see src/replay_stream.go) when
@@ -117,6 +121,9 @@ local LOBBIES_MAX = 300
 local FIND_PER_MINUTE = 10
 -- Wrong room IDs a player may try to join a private lobby with.
 local CODE_MISSES_MAX = 5
+-- How long a join attempt the lobby accepted counts as a member for the
+-- test AI rule (match_join_attempt) before the member arrives.
+local PENDING_JOIN_TICKS = 5 * TICK_RATE
 -- Results: both players of a pairing report its winner, and the lobby
 -- takes it when the reports agree (IKEMEN_LOBBY_RESULTS=single takes the
 -- first report, as older servers did). Reports that disagree make it a no
@@ -699,12 +706,29 @@ local function compute_next(state)
     return { player1 = due.player1, player2 = due.player2 }
 end
 
+-- The test AI level of a member, or nil when not a tester.
+local function test_ai_of(state, user_id)
+    local p = user_id and state.players[user_id]
+    if p == nil then
+        return nil
+    end
+    return p.test_ai
+end
+
 local function start_match(state, pair, tick)
     if is_queue_format(state.settings.format) then
         queue_remove(state, pair.player1)
         queue_remove(state, pair.player2)
     end
-    state.current_match = { player1 = pair.player1, player2 = pair.player2 }
+    -- The players' test AI levels are kept as they are now: both games of
+    -- the pairing check the same values in their handshake, even if a
+    -- player joins again with another level meanwhile.
+    state.current_match = {
+        player1 = pair.player1,
+        player2 = pair.player2,
+        player1_test_ai = test_ai_of(state, pair.player1),
+        player2_test_ai = test_ai_of(state, pair.player2),
+    }
     state.match_seq = (state.match_seq or 0) + 1
     state.next_match = nil
     -- The previous match's stream and watchers are done with.
@@ -974,15 +998,6 @@ local function member_state(state, user_id, next_set)
     return "standby"
 end
 
--- The test AI level of a member, or nil when not a tester.
-local function test_ai_of(state, user_id)
-    local p = user_id and state.players[user_id]
-    if p == nil then
-        return nil
-    end
-    return p.test_ai
-end
-
 local function member_list(state)
     local members = {}
     local next_set = upcoming(state)
@@ -1028,8 +1043,8 @@ local function current_pair_payload(state)
         max_games = state.settings.max_games,
         winner_streak = state.tournament.winner_streak,
         settings = state.settings,
-        player1_test_ai = test_ai_of(state, state.current_match.player1),
-        player2_test_ai = test_ai_of(state, state.current_match.player2),
+        player1_test_ai = state.current_match.player1_test_ai,
+        player2_test_ai = state.current_match.player2_test_ai,
     }
 end
 
@@ -1063,9 +1078,10 @@ local function state_payload(state, tick)
             link_route = link_route(state, p1, p2),
             link_kind = telemetry.kind(link_route(state, p1, p2)),
             watch = state.stream ~= nil and state.stream.seq == state.match_seq,
-            -- The test AI levels of the players (absent: not testers).
-            player1_test_ai = test_ai_of(state, p1),
-            player2_test_ai = test_ai_of(state, p2),
+            -- The test AI levels of the players when the match started
+            -- (absent: not testers).
+            player1_test_ai = state.current_match.player1_test_ai,
+            player2_test_ai = state.current_match.player2_test_ai,
         }
     end
     local next_pair = nil
@@ -1075,6 +1091,8 @@ local function state_payload(state, tick)
             player2 = state.next_match.player2,
             player1_name = name_of(state, state.next_match.player1),
             player2_name = name_of(state, state.next_match.player2),
+            player1_test_ai = test_ai_of(state, state.next_match.player1),
+            player2_test_ai = test_ai_of(state, state.next_match.player2),
         }
     end
     local t = state.tournament
@@ -1616,6 +1634,39 @@ local function match_join_attempt(context, dispatcher, tick, state, presence, me
         end
     end
     local level = metadata.test_ai ~= nil and test_ai.level(metadata.test_ai) or nil
+    -- A test AI (level 1-8) plays only with testers: it never joins a lobby
+    -- with members who are not testers, and they never join a lobby with a
+    -- test AI in it (as in Quick Match, ikemen_matchmaker.lua). So a player
+    -- is never paired with a CPU without choosing to be a tester, and every
+    -- member watching a test AI's match runs a game that knows test AI.
+    local others_cpu, others_plain = false, false
+    local function note(user_id, member_level)
+        if user_id == presence.user_id then
+            return
+        end
+        if type(member_level) == "number" and member_level > 0 then
+            others_cpu = true
+        elseif type(member_level) ~= "number" then
+            others_plain = true
+        end
+    end
+    for user_id, p in pairs(state.players) do
+        note(user_id, p.test_ai)
+    end
+    -- Joins accepted a moment ago that have not arrived yet count too.
+    state.pending_tick = state.pending_tick or {}
+    for user_id, pending in pairs(state.pending_test_ai) do
+        if state.players[user_id] == nil and tick - (state.pending_tick[user_id] or tick) <= PENDING_JOIN_TICKS then
+            note(user_id, pending)
+        end
+    end
+    if level ~= nil and level > 0 and others_plain then
+        return state, false, test_ai.LOBBY_PLAYERS
+    end
+    if level == nil and others_cpu then
+        return state, false, test_ai.LOBBY_TEST_AI
+    end
+    state.pending_tick[presence.user_id] = tick
     if level ~= nil then
         state.pending_test_ai[presence.user_id] = level
         nk.logger_info(string.format("ikemen test AI: lobby join from %s level %d", tostring(presence.user_id), level))
@@ -1642,6 +1693,9 @@ local function match_join(context, dispatcher, tick, state, presences)
         local pending = state.pending_test_ai and state.pending_test_ai[user_id]
         if state.pending_test_ai then
             state.pending_test_ai[user_id] = nil
+        end
+        if state.pending_tick then
+            state.pending_tick[user_id] = nil
         end
         local level = nil
         if type(pending) == "number" then
@@ -1911,6 +1965,42 @@ local function valid_stream_header(data)
     return true
 end
 
+-- Whether a replay header's test_ai_players (src/netplay_testai.go; its
+-- shape is checked by valid_stream_header) are the current pairing's test AI
+-- levels: a player the header makes CPU must read (input_remap, which the
+-- games that publish test_ai_players always send) the input slot of a
+-- pairing player whose level it is (slot 0 is player 1, the host; slot 1
+-- player 2), and a pairing with a test AI must say so. A
+-- publisher could otherwise make the watchers run a person as CPU (their
+-- view would not be the match, and would show "TEST AI" by a person), or
+-- leave a test AI out.
+local function stream_test_ai_ok(state, data)
+    local ok, header = pcall(nk.json_decode, data or "")
+    if not ok or type(header) ~= "table" then
+        return false
+    end
+    local current = state.current_match or {}
+    local levels = { current.player1_test_ai or -1, current.player2_test_ai or -1 }
+    local remap = header.input_remap
+    if type(remap) ~= "table" then
+        remap = nil
+    end
+    local carried = false
+    for k, v in pairs(header.test_ai_players or {}) do
+        if v ~= 0 then
+            local slot = remap and remap[k]
+            if (slot ~= 0 and slot ~= 1) or levels[slot + 1] ~= v then
+                return false
+            end
+            carried = true
+        end
+    end
+    if not carried and (levels[1] > 0 or levels[2] > 0) then
+        return false
+    end
+    return true
+end
+
 local function is_stream_op(op)
     return op == OP_REPLAY_HEADER or op == OP_REPLAY_CHUNK or op == OP_REPLAY_END or op == OP_REPLAY_RESET
 end
@@ -1935,6 +2025,11 @@ local function relay_stream(dispatcher, state, message, sender_id)
     end
     if op == OP_REPLAY_HEADER and not valid_stream_header(message.data) then
         nk.logger_warn(string.format("ikemen lobby: dropped a replay header from %s that names its match oddly",
+            tostring(sender_id)))
+        return
+    end
+    if op == OP_REPLAY_HEADER and not stream_test_ai_ok(state, message.data) then
+        nk.logger_warn(string.format("ikemen lobby: dropped a replay header from %s whose test AI players are not the pairing's",
             tostring(sender_id)))
         return
     end

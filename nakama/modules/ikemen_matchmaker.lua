@@ -306,11 +306,25 @@ local function matchmaker_matched(context, matched_users)
     end
     local props = matched_users[1].properties or {}
     local mode = props.mode or "unranked"
-    -- Test AI is never ranked (the hook refuses such tickets; this is the
-    -- backstop).
+    -- Every ticket went through before_matchmaker_add: parties are off (see
+    -- the end of this file), and test AI only on the tickets of allowed
+    -- accounts. This is the backstop: a pair that breaks either gets no
+    -- session (the error makes Nakama send a token-only match, whose
+    -- test_ai values the games never read, src/nakama_client.go).
     local with_test_ai = false
     for _, user in ipairs(matched_users) do
-        if (user.properties or {}).test_ai ~= nil then
+        local presence = user.presence or {}
+        local user_id = presence.user_id or ""
+        if user.party_id ~= nil and user.party_id ~= "" then
+            nk.logger_warn(string.format("ikemen matchmaker: refused a party ticket from %s", user_id))
+            error({ "Parties are not used by this game", test_ai.FAILED_PRECONDITION })
+        end
+        local value = (user.properties or {}).test_ai
+        if value ~= nil then
+            if test_ai.level(value) == nil or not test_ai.allowed(context, user_id) then
+                nk.logger_warn(string.format("ikemen matchmaker: refused a pair with a test AI ticket from %s that the server did not allow", user_id))
+                error({ test_ai.DENIED, test_ai.PERMISSION_DENIED })
+            end
             with_test_ai = true
         end
     end
@@ -376,4 +390,17 @@ local function matchmaker_matched(context, matched_users)
 end
 
 nk.register_rt_before(before_matchmaker_add, "MatchmakerAdd")
+
+-- The game never uses parties. A party's matchmaker ticket does not go
+-- through before_matchmaker_add (Nakama has a hook of its own for it), so it
+-- would skip every check above: the server's test AI and rank properties,
+-- the Elo window and the ranked rules. Parties are refused.
+local function no_parties(context, envelope)
+    local user_id = context and context.user_id or ""
+    nk.logger_warn(string.format("ikemen matchmaker: refused a party request from %s", tostring(user_id)))
+    error({ "Parties are not used by this game", test_ai.FAILED_PRECONDITION })
+end
+for _, id in ipairs({ "PartyCreate", "PartyJoin", "PartyMatchmakerAdd" }) do
+    nk.register_rt_before(no_parties, id)
+end
 nk.register_matchmaker_matched(matchmaker_matched)

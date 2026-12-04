@@ -57,9 +57,14 @@ import (
 // which it writes as plain JSON lines, without gzip. Both forms are read.
 
 const (
-	matchReplayFormat      = "ikemen-match-replay"
-	matchReplayVersion     = 2 // 2: map values hold a number or a string
-	matchReplayChunkFrames = 600
+	matchReplayFormat  = "ikemen-match-replay"
+	matchReplayVersion = 2 // 2: map values hold a number or a string
+	// matchReplayTestAIVersion is the version of a file whose match test AI
+	// played (its sessions' headers have test_ai_players,
+	// netplay_testai.go): older engines refuse it rather than run those
+	// players from their inputs.
+	matchReplayTestAIVersion = 3
+	matchReplayChunkFrames   = 600
 	// The longest line read back: a frames record of 600 frames is about
 	// 52 KB, a match record a few KB.
 	matchReplayMaxLine = 8 << 20
@@ -249,7 +254,7 @@ func (r *matchReplayRecorder) beginSession(start ReplayStreamStart, roundNo int3
 		r.segment++
 	}
 	header := ReplayStreamHeader{
-		Version:      replayStreamVersion,
+		Version:      testAIStreamVersion(start.TestAIPlayers),
 		FrameRate:    replayStreamFPS,
 		InputCount:   REPLAY_NUM_INPUTS,
 		InputBytes:   REPLAY_INPUT_BYTES,
@@ -303,10 +308,14 @@ func (r *matchReplayRecorder) endSession(rs *RollbackSession, frameCount int) {
 	var match *matchReplayMatch
 	if r.path == "" {
 		info := withMatchNames(r.info)
+		version := matchReplayVersion
+		if header != nil && testAIStreamVersion(header.TestAIPlayers) == replayStreamTestAIVersion {
+			version = matchReplayTestAIVersion
+		}
 		match = &matchReplayMatch{
 			Type:    "match",
 			Format:  matchReplayFormat,
-			Version: matchReplayVersion,
+			Version: version,
 			Engine:  Version,
 			Date:    r.date.Format(time.RFC3339),
 			Info:    info,
@@ -1064,7 +1073,7 @@ func readMatchReplayFile(path string) ([]*matchReplayData, error) {
 			if data.Match.Format != matchReplayFormat {
 				return nil, fmt.Errorf("not a match replay (format %q)", data.Match.Format)
 			}
-			if data.Match.Version > matchReplayVersion {
+			if data.Match.Version > matchReplayTestAIVersion {
 				return nil, fmt.Errorf("the replay was saved by a newer version of the game (format %d)", data.Match.Version)
 			}
 			matches = append(matches, data)

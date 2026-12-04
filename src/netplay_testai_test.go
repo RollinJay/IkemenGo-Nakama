@@ -12,9 +12,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 func TestParseTestAIFlag(t *testing.T) {
@@ -193,7 +196,9 @@ func TestHandshakeTestAIP2P(t *testing.T) {
 	if p, _ := ht.firstFrame(t); p.SyncVersion != syncTestAIVersion || p.TestAI == nil || p.TestAI.Level != 8 {
 		t.Errorf("host sent %+v", p)
 	}
-	if p, _ := gt.firstFrame(t); p.SyncVersion != syncTestAIVersion || p.TestAI == nil || p.TestAI.Level != 0 {
+	// A person testing (level 0) runs no CPU: version 1, with the claim and
+	// test_ai_known, which older games ignore.
+	if p, _ := gt.firstFrame(t); p.SyncVersion != syncConfigVersion || p.TestAI == nil || p.TestAI.Level != 0 || !p.TestAIKnown {
 		t.Errorf("guest sent %+v", p)
 	}
 	endSessions(t, host, guest)
@@ -375,7 +380,8 @@ func TestHandshakeTestAIOldPeer(t *testing.T) {
 		t.Errorf("the guest's reply: %+v %v", got, ok)
 	}
 	// Over Host Game / Join Game the same old host fails the flagged guest
-	// with the both-flags message.
+	// with the older-version message (a new game without the flag says
+	// test_ai_known: the both-flags message, TestHandshakeTestAIP2P).
 	a3, b3 := net.Pipe()
 	defer a3.Close()
 	defer b3.Close()
@@ -385,16 +391,83 @@ func TestHandshakeTestAIOldPeer(t *testing.T) {
 		var got SyncHandshake
 		_ = peer.readJSON(&got)
 	}()
-	if _, err := testAISystem(8).synchronizeNetplayConfig(&NetConnection{conn: b3}); !errors.Is(err, errTestAIBothFlags) {
+	if _, err := testAISystem(8).synchronizeNetplayConfig(&NetConnection{conn: b3}); !errors.Is(err, errTestAIOldPeer) {
 		t.Errorf("p2p old host: %v", err)
+	}
+	// So does a person testing (level 0) over Host Game / Join Game.
+	a4, b4 := net.Pipe()
+	defer a4.Close()
+	defer b4.Close()
+	go func() {
+		peer := &NetConnection{conn: a4}
+		_ = peer.writeJSON(oldGamePayload(t, old))
+		var got SyncHandshake
+		_ = peer.readJSON(&got)
+	}()
+	if _, err := testAISystem(0).synchronizeNetplayConfig(&NetConnection{conn: b4}); !errors.Is(err, errTestAIOldPeer) {
+		t.Errorf("p2p old host, level 0: %v", err)
 	}
 }
 
+// Online, a person testing (level 0) and an older game play: no CPU runs,
+// the tester's game sends version 1 (which the older game takes), and the
+// session's replay file stays format 2.
+func TestHandshakeTestAILevelZeroOldPeer(t *testing.T) {
+	savedWarning := sys.sessionWarning
+	defer func() { sys.sessionWarning = savedWarning }()
+	host := testAISystem(0)
+	old := testAISystem(-1)
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	oldErr := make(chan error, 1)
+	go func() {
+		peer := &NetConnection{conn: b}
+		var got SyncHandshake
+		if err := peer.readJSON(&got); err != nil {
+			oldErr <- err
+			return
+		}
+		if got.SyncVersion != 1 { // the old game's check
+			oldErr <- Error("Sync config version mismatch")
+			return
+		}
+		reply := oldGamePayload(t, old)
+		reply.Strict = withSyncValue(reply.Strict, "Netplay.RollbackNetcode", "1") // online
+		oldErr <- peer.writeJSON(reply)
+	}()
+	_, herr := host.synchronizeNetplayConfig(&NetConnection{conn: a, host: true, online: true, serverTestAI: &[2]int{0, -1}})
+	if herr != nil {
+		t.Fatalf("tester host: %v", herr)
+	}
+	if err := <-oldErr; err != nil {
+		t.Fatalf("old guest: %v", err)
+	}
+	if a := host.netplayTestAI(); a == nil || *a != (NetplayTestAIAgreement{0, -1, "server"}) {
+		t.Errorf("agreement %+v", a)
+	}
+	if h := host.currentReplayHeader(); h == nil || h.FormatVersion != replayFormatVersion || h.TestAI != nil {
+		t.Errorf("replay header: %+v", h)
+	}
+	endSessions(t, host)
+}
+
 // A version 2 handshake with an invalid level is refused; other versions
-// keep the old message.
+// keep the old message. Version 1 may claim level 0 only.
 func TestPeerTestAIClaim(t *testing.T) {
 	if c, knows, err := peerTestAIClaim(SyncHandshake{SyncVersion: 1}); c != nil || knows || err != nil {
 		t.Errorf("v1: %v %v %v", c, knows, err)
+	}
+	if c, knows, err := peerTestAIClaim(SyncHandshake{SyncVersion: 1, TestAIKnown: true}); c != nil || !knows || err != nil {
+		t.Errorf("v1 known: %v %v %v", c, knows, err)
+	}
+	if c, knows, err := peerTestAIClaim(SyncHandshake{SyncVersion: 1, TestAIKnown: true, TestAI: testAIClaimOf(0)}); c == nil || c.Level != 0 || !knows || err != nil {
+		t.Errorf("v1 level 0: %v %v %v", c, knows, err)
+	}
+	for _, lv := range []int{1, 8, -1} {
+		if _, _, err := peerTestAIClaim(SyncHandshake{SyncVersion: 1, TestAIKnown: true, TestAI: testAIClaimOf(lv)}); !errors.Is(err, errTestAIBadClaim) {
+			t.Errorf("v1 level %d: %v", lv, err)
+		}
 	}
 	if c, knows, err := peerTestAIClaim(SyncHandshake{SyncVersion: 2}); c != nil || !knows || err != nil {
 		t.Errorf("v2 without a claim: %v %v %v", c, knows, err)
@@ -838,6 +911,7 @@ func TestFightScreenTestAILabel(t *testing.T) {
 		t.Errorf("no test AI: %q", got)
 	}
 	sys.testAIApplied[0], sys.testAIApplied[1] = true, true
+	sys.aiLevel[0], sys.aiLevel[1] = 8, 8
 	if got := fightScreenNameFor(0, 0, 0, font, 0); got != "TEST AI KAI" {
 		t.Errorf("online name: %q", got)
 	}
@@ -847,14 +921,36 @@ func TestFightScreenTestAILabel(t *testing.T) {
 	if got := fightScreenNameFor(0, 1, 0, font, 0); got != "Ryu" {
 		t.Errorf("another slot: %q", got)
 	}
-	// A font without the label's letters draws the name alone.
+	// A font without the label's letters draws the short one, or the name
+	// alone.
+	if got := fightScreenNameFor(0, 0, 0, bitmapFont("KAICPU"), 0); got != "CPU KAI" {
+		t.Errorf("font with the short label only: %q", got)
+	}
 	if got := fightScreenNameFor(0, 0, 0, bitmapFont("KAI"), 0); got != "KAI" {
 		t.Errorf("font without the label: %q", got)
+	}
+	// The notice shows whatever the fonts draw.
+	sys.chars[0] = []*Char{{playerNo: 0}}
+	sys.chars[1] = []*Char{{playerNo: 1}}
+	if got := sys.testAINotice(); got != "TEST AI: P1 level 8, P2 level 8" {
+		t.Errorf("notice: %q", got)
+	}
+	// A level turned off since (ModifyPlayer ailevel = 0, a Replay++
+	// takeover): no label, no notice for that player.
+	sys.aiLevel[1] = 0
+	if got := fightScreenNameFor(1, 0, 1, font, 0); got != "Ken" {
+		t.Errorf("level turned off: %q", got)
+	}
+	if got := sys.testAINotice(); got != "TEST AI: P1 level 8" {
+		t.Errorf("notice after the level was turned off: %q", got)
 	}
 	// Offline: never.
 	sys.netConnection = nil
 	if got := fightScreenNameFor(0, 0, 0, font, 0); got != "Ryu" {
 		t.Errorf("offline: %q", got)
+	}
+	if got := sys.testAINotice(); got != "" {
+		t.Errorf("offline notice: %q", got)
 	}
 }
 
@@ -891,5 +987,181 @@ func TestTestAIInSession(t *testing.T) {
 	}
 	if a := (&NetplayTestAIAgreement{Host: 8, Guest: -1, Source: "server"}).String(); !strings.Contains(a, "CPU level 8") || !strings.Contains(a, "allowed by the server") {
 		t.Errorf("log line %q", a)
+	}
+}
+
+// Who is an older game: one that sends version 1 without test_ai_known.
+// Host Game / Join Game test AI needs a game that knows it on both sides;
+// online, a person testing (level 0) with an older game runs no CPU.
+func TestSessionTestAIPeerKnows(t *testing.T) {
+	s := &System{}
+	p2p := &NetConnection{}
+	if _, err := s.sessionTestAI(p2p, testAIClaimOf(8), nil, false); !errors.Is(err, errTestAIOldPeer) {
+		t.Errorf("p2p CPU, old peer: %v", err)
+	}
+	if _, err := s.sessionTestAI(p2p, nil, testAIClaimOf(0), false); !errors.Is(err, errTestAIOldPeer) {
+		t.Errorf("p2p level 0, old peer: %v", err)
+	}
+	if _, err := s.sessionTestAI(p2p, testAIClaimOf(8), nil, true); !errors.Is(err, errTestAIBothFlags) {
+		t.Errorf("p2p CPU, new peer without the flag: %v", err)
+	}
+	online := &NetConnection{online: true, serverTestAI: &[2]int{0, -1}}
+	if a, err := s.sessionTestAI(online, testAIClaimOf(0), nil, false); err != nil || a == nil || a.any() {
+		t.Errorf("online level 0, old peer: %+v %v", a, err)
+	}
+	online.serverTestAI = &[2]int{-1, 5}
+	if _, err := s.sessionTestAI(online, nil, testAIClaimOf(5), false); !errors.Is(err, errTestAIOldPeer) {
+		t.Errorf("online CPU, old peer: %v", err)
+	}
+	if v := handshakeVersion(testAIClaimOf(0), &[2]int{0, -1}); v != syncConfigVersion {
+		t.Errorf("level 0 version %d", v)
+	}
+	if v := handshakeVersion(nil, &[2]int{0, 3}); v != syncTestAIVersion {
+		t.Errorf("paired with a CPU: version %d", v)
+	}
+}
+
+// A stream with test_ai_players is version 2, and so is a match replay
+// file's version 3; newer spectators refuse a version above the ones they
+// know.
+func TestTestAIStreamVersions(t *testing.T) {
+	if v := testAIStreamVersion(nil); v != replayStreamVersion {
+		t.Errorf("no levels: %d", v)
+	}
+	if v := testAIStreamVersion([]float32{0, 0}); v != replayStreamVersion {
+		t.Errorf("zero levels: %d", v)
+	}
+	if v := testAIStreamVersion([]float32{0, 8}); v != replayStreamTestAIVersion {
+		t.Errorf("a level: %d", v)
+	}
+	stream := &RollbackReplayStream{}
+	stream.Begin(ReplayStreamStart{TestAIPlayers: []float32{8, 0}})
+	if stream.header.Version != replayStreamTestAIVersion {
+		t.Errorf("published version %d", stream.header.Version)
+	}
+	stream.Begin(ReplayStreamStart{})
+	if stream.header.Version != replayStreamVersion {
+		t.Errorf("published version without test AI %d", stream.header.Version)
+	}
+	for v, ok := range map[uint16]bool{replayStreamVersion: true, replayStreamTestAIVersion: true, replayStreamTestAIVersion + 1: false} {
+		buf := NewNakamaReplayBuffer()
+		buf.ApplyHeader(ReplayStreamHeader{Version: v, InputCount: REPLAY_NUM_INPUTS, InputBytes: REPLAY_INPUT_BYTES, Stream: "s"})
+		if _, err := NewLiveReplayFile(buf); (err == nil) != ok {
+			t.Errorf("stream version %d: %v", v, err)
+		}
+	}
+
+	// Match replay files: version 3 is read, 4 is not.
+	dir := t.TempDir()
+	write := func(version int) string {
+		header, _ := json.Marshal(ReplayStreamHeader{Version: replayStreamTestAIVersion, InputCount: REPLAY_NUM_INPUTS,
+			InputBytes: REPLAY_INPUT_BYTES, Stream: "s", TestAIPlayers: []float32{8}})
+		payload := make([]byte, REPLAY_NUM_INPUTS*REPLAY_INPUT_BYTES)
+		frames, _ := json.Marshal(matchReplayFrames{Type: "frames", ReplayStreamChunk: ReplayStreamChunk{FrameCount: 1, Payload: payload, Stream: "s"}})
+		lines := []string{
+			`{"type":"match","format":"` + matchReplayFormat + `","version":` + strconv.Itoa(version) + `}`,
+			`{"type":"session","header":` + string(header) + `}`,
+			string(frames),
+			`{"type":"end","final_frame":1}`,
+		}
+		path := filepath.Join(dir, strconv.Itoa(version)+".replay")
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if _, err := readMatchReplayFile(write(matchReplayTestAIVersion)); err != nil {
+		t.Errorf("version 3: %v", err)
+	}
+	if _, err := readMatchReplayFile(write(matchReplayTestAIVersion + 1)); err == nil || !strings.Contains(err.Error(), "newer version") {
+		t.Errorf("version 4: %v", err)
+	}
+}
+
+// A token-only matchmaker match (the server's matched hook did not make the
+// session) carries no test AI; a lobby pairing reads the lobby state of its
+// own match, or the levels the scripts give.
+func TestPairingTestAISources(t *testing.T) {
+	user := func(session, user string, props map[string]string) NakamaMatchUser {
+		var u NakamaMatchUser
+		u.Presence.SessionID, u.Presence.UserID = session, user
+		u.StringProperties = props
+		u.mergeProperties()
+		return u
+	}
+	m := &NakamaMatchmakerMatched{Token: "t", Users: []NakamaMatchUser{
+		user("s1", "u1", map[string]string{"test_ai": "8"}),
+		user("s2", "u2", nil),
+	}}
+	m.Self = m.Users[1]
+	if p := matchmakerPairing(m); p == nil || p.TestAI != nil {
+		t.Errorf("token-only match: %+v", p)
+	}
+
+	n := &NakamaClient{}
+	n.lobbyState = map[string]any{"current": map[string]any{"player1": "u1", "player2": "u2", "player1_test_ai": float64(8)}}
+	n.lobbyStateMatch = "lobby-a"
+	n.SetPairing("lobby-b", "u2", true)
+	if n.pairing.TestAI != nil {
+		t.Errorf("another match's lobby state: %+v", n.pairing.TestAI)
+	}
+	n.SetPairing("lobby-a", "u2", true)
+	if n.pairing.TestAI == nil || *n.pairing.TestAI != [2]int{8, -1} {
+		t.Errorf("the match's lobby state: %+v", n.pairing.TestAI)
+	}
+	// The scripts' levels win over the newest state.
+	n.SetPairingTestAI([2]int{3, 0})
+	if n.pairing.TestAI == nil || *n.pairing.TestAI != [2]int{3, 0} {
+		t.Errorf("the scripts' levels: %+v", n.pairing.TestAI)
+	}
+	n.SetPairingTestAI([2]int{-1, -1})
+	if n.pairing.TestAI != nil {
+		t.Errorf("no testers: %+v", n.pairing.TestAI)
+	}
+
+	l := lua.NewState()
+	defer l.Close()
+	tbl := l.NewTable()
+	tbl.RawSetString("player1", lua.LNumber(8))
+	tbl.RawSetString("player2", lua.LNumber(9))
+	if got := scriptPairTestAI(tbl); got != [2]int{8, -1} {
+		t.Errorf("script levels %v", got)
+	}
+	tbl = l.NewTable()
+	tbl.RawSetString("player2", lua.LNumber(0))
+	tbl.RawSetString("player1", lua.LString("8"))
+	if got := scriptPairTestAI(tbl); got != [2]int{-1, 0} {
+		t.Errorf("script levels %v", got)
+	}
+}
+
+// The offline rollback sync test runs the flag's CPU level on both input
+// slots (so GGPO's checksums check the CPU path); a person's level, or no
+// sync test, gives none.
+func TestTestAIDesyncTest(t *testing.T) {
+	saveTestAIState(t)
+	savedFrames, savedLogged := sys.cfg.Netplay.Rollback.DesyncTestFrames, sys.testAIDesyncLogged
+	defer func() { sys.cfg.Netplay.Rollback.DesyncTestFrames, sys.testAIDesyncLogged = savedFrames, savedLogged }()
+	sys.chars[0] = []*Char{{playerNo: 0}}
+	sys.chars[1] = []*Char{{playerNo: 1}}
+
+	sys.cfg.Netplay.Rollback.DesyncTestFrames = 0
+	sys.testAIFlag = testAIFlag{on: true, level: 6}
+	if got := sys.testAILevelsNow(); got != nil {
+		t.Errorf("without the sync test: %v", got)
+	}
+	sys.cfg.Netplay.Rollback.DesyncTestFrames = 4
+	sys.applyTestAI()
+	if sys.aiLevel[0] != 6 || sys.aiLevel[1] != 6 || sys.chars[1][0].controller != ^1 {
+		t.Errorf("sync test: %v", sys.aiLevel[:2])
+	}
+	sys.restoreTestAI()
+	sys.testAIFlag = testAIFlag{on: true, level: 0}
+	if got := sys.testAILevelsNow(); got != nil {
+		t.Errorf("level 0: %v", got)
+	}
+	sys.testAIFlag = testAIFlag{}
+	if got := sys.testAILevelsNow(); got != nil {
+		t.Errorf("no flag: %v", got)
 	}
 }
