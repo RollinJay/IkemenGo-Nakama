@@ -262,10 +262,12 @@ func (r *matchReplayRecorder) beginSession(start ReplayStreamStart, roundNo int3
 		Rules:        start.Rules,
 		InputRemap:   start.InputRemap,
 		AILevels:     start.AILevels,
-		Context:      start.Context,
-		StartState:   start.StartState,
-		Params:       start.Params,
-		Local:        start.Local,
+		// TestAIPlayers: netplay_testai.go.
+		TestAIPlayers: start.TestAIPlayers,
+		Context:       start.Context,
+		StartState:    start.StartState,
+		Params:        start.Params,
+		Local:         start.Local,
 	}
 	if start.Header != nil {
 		copyHeader := *start.Header

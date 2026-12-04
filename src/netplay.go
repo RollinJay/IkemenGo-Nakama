@@ -80,6 +80,9 @@ type SyncHandshake struct {
 	Host               []SyncSetting `json:"host,omitempty"`
 	RollbackPort       int           `json:"rollback_port,omitempty"`
 	ContentFingerprint string        `json:"content_fingerprint,omitempty"`
+	// TestAI: this game was launched with -netplay-ai (netplay_testai.go);
+	// sent only with syncTestAIVersion.
+	TestAI *NetplayTestAI `json:"test_ai,omitempty"`
 }
 
 type ReplayHeader struct {
@@ -88,6 +91,9 @@ type ReplayHeader struct {
 	Strict             []SyncSetting `json:"strict,omitempty"`
 	Host               []SyncSetting `json:"host,omitempty"`
 	ContentFingerprint string        `json:"content_fingerprint,omitempty"`
+	// TestAI is the session's test AI (netplay_testai.go); a session replay
+	// file with it has format replayFormatTestAIVersion.
+	TestAI *NetplayTestAIAgreement `json:"test_ai,omitempty"`
 }
 
 type SessionConfigOverride struct {
@@ -98,6 +104,9 @@ type SessionConfigOverride struct {
 	AppliedHost        []SyncSetting
 	SyncVersion        uint16
 	ContentFingerprint string
+	// TestAI is what both games agreed about test AI for the session
+	// (netplay_testai.go), nil without it.
+	TestAI *NetplayTestAIAgreement
 }
 
 // -----------------------------------------------------------------------------
@@ -228,6 +237,10 @@ type NetConnection struct {
 	// says: that option is not compared between the two players for it.
 	rollback bool
 	online   bool
+	// serverTestAI: the test AI levels the server wrote for the host and the
+	// guest of an online session (-1: not a tester), from the pairing
+	// (nakama.enterNetPlay); see netplay_testai.go.
+	serverTestAI *[2]int
 	// stopLogged: Running logged that the session stopped running.
 	stopLogged bool
 	// matchEnded: the scripts ended the rollback match that just ran
@@ -376,8 +389,9 @@ func (nc *NetConnection) Stop() (err error) {
 
 func (nc *NetConnection) GetHostGuestRemap() (host, guest int) {
 	host, guest = -1, -1
-	for i, c := range sys.aiLevel {
-		if c == 0 {
+	for i := range sys.aiLevel {
+		// A player test AI drives is a human's player (netplay_testai.go).
+		if testAIHuman(i) {
 			if host < 0 {
 				host = i
 			} else if guest < 0 {
@@ -1290,7 +1304,11 @@ func writeReplayHeader(w io.Writer, header *ReplayHeader) error {
 	if _, err := w.Write([]byte(replayMagic)); err != nil {
 		return err
 	}
-	if err := binary.Write(w, binary.LittleEndian, uint16(replayFormatVersion)); err != nil {
+	version := replayFormatVersion
+	if header.TestAI != nil {
+		version = replayFormatTestAIVersion
+	}
+	if err := binary.Write(w, binary.LittleEndian, version); err != nil {
 		return err
 	}
 	if err := binary.Write(w, binary.LittleEndian, uint32(len(body))); err != nil {
@@ -1323,7 +1341,7 @@ func readReplayHeader(f *os.File) (*ReplayHeader, error) {
 	if err := binary.Read(f, binary.LittleEndian, &version); err != nil {
 		return nil, err
 	}
-	if version != replayFormatVersion {
+	if version != replayFormatVersion && version != replayFormatTestAIVersion {
 		return nil, fmt.Errorf("unsupported replay format version: %d", version)
 	}
 	var size uint32
@@ -1344,6 +1362,13 @@ func readReplayHeader(f *os.File) (*ReplayHeader, error) {
 		return nil, err
 	}
 	header.FormatVersion = version
+	switch {
+	case version == replayFormatTestAIVersion && !header.TestAI.valid():
+		return nil, fmt.Errorf("replay format version %d without a valid test AI agreement", version)
+	case version != replayFormatTestAIVersion:
+		// Only a file of the test AI format applies it.
+		header.TestAI = nil
+	}
 	return &header, nil
 }
 
@@ -1374,6 +1399,8 @@ type ReplayFile struct {
 	strictSettings     []SyncSetting
 	hostSettings       []SyncSetting
 	contentFingerprint string
+	// testAI: a session replay file's test AI agreement (format 3).
+	testAI *NetplayTestAIAgreement
 
 	// A match replay file (replay_match.go) plays like a live stream whose
 	// sessions have all arrived: fromFile, with the sessions after the
@@ -1454,6 +1481,10 @@ func OpenReplayFile(filename string) *ReplayFile {
 	out.strictSettings = cloneSyncSettings(header.Strict)
 	out.hostSettings = cloneSyncSettings(header.Host)
 	out.contentFingerprint = header.ContentFingerprint
+	out.testAI = header.TestAI.clone()
+	if out.testAI != nil {
+		log.Printf("Replay test AI: %s", out.testAI)
+	}
 
 	log.Printf("Replay file opened: %s", filename)
 	return out
@@ -2235,12 +2266,17 @@ func (s *System) currentReplayHeader() *ReplayHeader {
 	if !s.netplayOverride.Active {
 		return nil
 	}
+	format := replayFormatVersion
+	if s.netplayOverride.TestAI != nil {
+		format = replayFormatTestAIVersion
+	}
 	return &ReplayHeader{
-		FormatVersion:      replayFormatVersion,
+		FormatVersion:      format,
 		SyncVersion:        s.netplayOverride.SyncVersion,
 		Strict:             cloneSyncSettings(s.netplayOverride.Strict),
 		Host:               cloneSyncSettings(s.netplayOverride.AppliedHost),
 		ContentFingerprint: s.netplayOverride.ContentFingerprint,
+		TestAI:             s.netplayOverride.TestAI.clone(),
 	}
 }
 
@@ -2293,6 +2329,10 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	}
 	localFingerprint := s.currentContentFingerprint()
 	localRollbackPort := s.cfg.Netplay.Rollback.Port
+	// Test AI (netplay_testai.go): this game's claim, and the version that
+	// says whether this game knows about test AI.
+	localTestAI := s.testAIClaim()
+	localVersion := handshakeVersion(localTestAI, serverTestAIFor(nc))
 
 	if nc.host && !rules.Empty() {
 		// The host sends the session's rules in place of its own options;
@@ -2305,11 +2345,12 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 
 	if nc.host {
 		hostPayload := SyncHandshake{
-			SyncVersion:        syncConfigVersion,
+			SyncVersion:        localVersion,
 			Strict:             localStrict,
 			Host:               localHost,
 			RollbackPort:       localRollbackPort,
 			ContentFingerprint: localFingerprint,
+			TestAI:             localTestAI,
 		}
 		log.Printf("Netplay sync config host->peer: sending strict=%d host=%d fingerprint=%q",
 			len(localStrict), len(localHost), localFingerprint)
@@ -2323,8 +2364,13 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		}
 		log.Printf("Netplay sync config peer->host ack: strict=%d host=%d fingerprint=%q",
 			len(guestPayload.Strict), len(guestPayload.Host), guestPayload.ContentFingerprint)
-		if guestPayload.SyncVersion != syncConfigVersion {
-			return nil, Error("Sync config version mismatch")
+		guestTestAI, guestKnows, err := peerTestAIClaim(guestPayload)
+		if err != nil {
+			return nil, s.noteTestAIFailure(err)
+		}
+		testAI, err := s.sessionTestAI(nc, localTestAI, guestTestAI, guestKnows)
+		if err != nil {
+			return nil, s.noteTestAIFailure(err)
 		}
 		if err := validateHostSignature(localHost, guestPayload.Host); err != nil {
 			return nil, err
@@ -2351,6 +2397,7 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		if err := s.beginSessionOverride("netplay", localStrict, localHost, localFingerprint); err != nil {
 			return nil, err
 		}
+		s.beginSessionTestAI(testAI)
 		if nc.rollback {
 			nc.rollbackLocalPort = localRollbackPort
 			nc.rollbackRemotePort = guestPayload.RollbackPort
@@ -2385,11 +2432,12 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	}
 
 	guestPayload := SyncHandshake{
-		SyncVersion:        syncConfigVersion,
+		SyncVersion:        localVersion,
 		Strict:             localStrict,
 		Host:               localHost,
 		RollbackPort:       localRollbackPort,
 		ContentFingerprint: localFingerprint,
+		TestAI:             localTestAI,
 	}
 	sendGuestPayload := func() error {
 		log.Printf("Netplay sync config peer->host ack: sending strict=%d host=%d fingerprint=%q",
@@ -2397,11 +2445,20 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		return nc.writeJSON(guestPayload)
 	}
 
-	if hostPayload.SyncVersion != syncConfigVersion {
+	hostTestAI, hostKnows, verr := peerTestAIClaim(hostPayload)
+	if verr != nil {
 		if err := sendGuestPayload(); err != nil {
 			return nil, err
 		}
-		return nil, Error("Sync config version mismatch")
+		return nil, s.noteTestAIFailure(verr)
+	}
+	// The host decides the same from the same values (after this reply).
+	testAI, terr := s.sessionTestAI(nc, hostTestAI, localTestAI, hostKnows)
+	if terr != nil {
+		if err := sendGuestPayload(); err != nil {
+			return nil, err
+		}
+		return nil, s.noteTestAIFailure(terr)
 	}
 	if rankedRulesErr != nil {
 		if err := sendGuestPayload(); err != nil {
@@ -2463,6 +2520,7 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	if err := s.beginSessionOverride("netplay", hostPayload.Strict, hostPayload.Host, hostPayload.ContentFingerprint); err != nil {
 		return nil, err
 	}
+	s.beginSessionTestAI(testAI)
 
 	if err := sendGuestPayload(); err != nil {
 		return nil, err

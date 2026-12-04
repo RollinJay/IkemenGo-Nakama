@@ -410,6 +410,10 @@ type System struct {
 	pendingMatchRules       *NetplayMatchRules
 	pendingMatchRulesSource string
 	sessionWarning          string
+	// testAIFlag is the -netplay-ai launch flag, and testAIApplied the
+	// players test AI drives in the current fight (netplay_testai.go).
+	testAIFlag    testAIFlag
+	testAIApplied [MaxPlayerNo]bool
 }
 
 type drawAspectState struct {

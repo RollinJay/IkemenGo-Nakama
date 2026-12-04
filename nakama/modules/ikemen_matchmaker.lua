@@ -67,6 +67,18 @@ local ranking = require("ikemen_ranking")
 -- rank_level, rank_label, rank_title, rank_tier and rank_step
 -- (ikemen_rating.lua, ticket_rank). They are not in the query, so they
 -- change no pairing.
+--
+-- Test AI (ikemen_test_ai.lua). A game launched with -netplay-ai asks for it
+-- with the string property test_ai_req (its level). The hook first deletes
+-- test_ai, test_pool and test_ai_req from every ticket: only the server
+-- writes them. A ticket that asks is refused in ranked play and for an
+-- account the server runner has not allowed; an allowed one gets test_ai
+-- (the level) and test_pool ("1") and the clause +properties.test_pool:1, so
+-- that it meets only other testers. While the server allows anyone, every
+-- other unranked ticket gets -properties.test_pool:1, so that players never
+-- meet a tester (whichever ticket's query Nakama checks). With test AI off
+-- (the default without IKEMEN_TEST_AI_USERS), no ticket changes. A matched
+-- pair with a tester is never a ranked session.
 
 -- The Elo windows of ranked tickets are the ranking settings' (matching:
 -- near_range 200 by default, wide enough that a small server's players
@@ -87,6 +99,7 @@ ranking.use_matching_game_config(GAME_CONFIG)
 local ranked = require("ikemen_ranked")
 local rating = require("ikemen_rating")
 local match_rules = require("ikemen_match_rules")
+local test_ai = require("ikemen_test_ai")
 
 -- The window of an open search: every Elo a player can have (ratings are
 -- clamped to at least 0 for matching).
@@ -156,6 +169,55 @@ local function set_rule_properties(context, add)
     add.query = (add.query == "" and "" or add.query .. " ") .. "+properties.ranked_gen:" .. props.ranked_gen
 end
 
+-- The query without its test AI clauses (properties.test_*, with or
+-- without + or -).
+local function without_test_ai_clauses(query)
+    query = tostring(query or "")
+    query = query:gsub("[%+%-]?properties%.test_[%w_]+:%S*", "")
+    query = query:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    return query
+end
+
+-- Test AI: only the server writes test_ai and test_pool (see the top of this
+-- file). Raises the hook's error for a ticket that may not have it.
+local function set_test_ai(context, add)
+    local request = add.string_properties.test_ai_req
+    for _, props in ipairs({ add.string_properties, add.numeric_properties }) do
+        props.test_ai = nil
+        props.test_pool = nil
+        props.test_ai_req = nil
+    end
+    local mode = test_ai.mode(context)
+    if request == nil then
+        if mode ~= "off" then
+            add.query = without_test_ai_clauses(add.query)
+            if add.string_properties.mode ~= "ranked" then
+                add.query = (add.query == "" and "" or add.query .. " ") .. "-properties.test_pool:1"
+            end
+        end
+        return
+    end
+    local user_id = context and context.user_id or ""
+    if add.string_properties.mode == "ranked" then
+        nk.logger_warn(string.format("ikemen test AI: refused a ranked ticket from %s that asks for test AI", user_id))
+        error({ test_ai.RANKED, test_ai.FAILED_PRECONDITION })
+    end
+    local level = test_ai.level(request)
+    if level == nil then
+        nk.logger_warn(string.format("ikemen test AI: refused a ticket from %s with an invalid level", user_id))
+        error({ test_ai.INVALID, test_ai.INVALID_ARGUMENT })
+    end
+    if not test_ai.allowed(context, user_id) then
+        nk.logger_warn(string.format("ikemen test AI: refused a ticket from %s (not allowed)", user_id))
+        error({ test_ai.DENIED, test_ai.PERMISSION_DENIED })
+    end
+    add.string_properties.test_ai = tostring(level)
+    add.string_properties.test_pool = "1"
+    add.query = without_test_ai_clauses(add.query)
+    add.query = (add.query == "" and "" or add.query .. " ") .. "+properties.test_pool:1"
+    nk.logger_info(string.format("ikemen test AI: ticket from %s level %d", user_id, level))
+end
+
 local function before_matchmaker_add(context, envelope)
     local add = envelope.matchmaker_add
     if type(add) ~= "table" then
@@ -163,6 +225,7 @@ local function before_matchmaker_add(context, envelope)
     end
     add.string_properties = add.string_properties or {}
     add.numeric_properties = add.numeric_properties or {}
+    set_test_ai(context, add)
     set_rule_properties(context, add)
     -- rank_* properties are the server's (below), never a game's.
     for _, props in ipairs({ add.string_properties, add.numeric_properties }) do
@@ -243,6 +306,18 @@ local function matchmaker_matched(context, matched_users)
     end
     local props = matched_users[1].properties or {}
     local mode = props.mode or "unranked"
+    -- Test AI is never ranked (the hook refuses such tickets; this is the
+    -- backstop).
+    local with_test_ai = false
+    for _, user in ipairs(matched_users) do
+        if (user.properties or {}).test_ai ~= nil then
+            with_test_ai = true
+        end
+    end
+    if with_test_ai and mode == "ranked" then
+        nk.logger_warn("ikemen matchmaker: a ranked pair with test AI: the session is unranked")
+        mode = "unranked"
+    end
     if mode == "ranked" then
         -- A ranked session needs two ranked tickets for the same game, build,
         -- set length and generation (each ticket's query asks for that; a
@@ -280,6 +355,7 @@ local function matchmaker_matched(context, matched_users)
         ranked_switch_sides = props.ranked_switch_sides or "false",
         ranked_winner_keeps_selection = props.ranked_winner_keeps_selection or "false",
         ranked_rules = rules,
+        test_ai = with_test_ai or nil,
         expected_users = matched_users,
     })
     if mode == "ranked" then

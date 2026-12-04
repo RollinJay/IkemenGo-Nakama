@@ -255,19 +255,20 @@ func (rs *RollbackSystem) preMatchSetup() error {
 				rs.session.replayStream.SetDelay(delay)
 				rs.session.replayStream.SetSink(&nakamaReplaySink{client: sys.nakama})
 				rs.session.replayStream.Begin(ReplayStreamStart{
-					Header:       sys.netConnection.replayHeader,
-					Seed:         sys.netConnection.syncSeed,
-					PreMatchTime: sys.netConnection.preMatchTime,
-					MatchTime:    sys.matchTime,
-					Stage:        stage,
-					Info:         publish.Info,
-					Segment:      sys.nakama.nextReplaySegment(sys.roundNo),
-					Rules:        currentMatchRules(),
-					InputRemap:   currentInputRemap(),
-					AILevels:     currentAILevels(),
-					Context:      currentMatchContext(),
-					StartState:   startState,
-					Params:       currentMatchParams(),
+					Header:        sys.netConnection.replayHeader,
+					Seed:          sys.netConnection.syncSeed,
+					PreMatchTime:  sys.netConnection.preMatchTime,
+					MatchTime:     sys.matchTime,
+					Stage:         stage,
+					Info:          publish.Info,
+					Segment:       sys.nakama.nextReplaySegment(sys.roundNo),
+					Rules:         currentMatchRules(),
+					InputRemap:    currentInputRemap(),
+					AILevels:      currentAILevels(),
+					TestAIPlayers: currentTestAIPlayers(), // netplay_testai.go
+					Context:       currentMatchContext(),
+					StartState:    startState,
+					Params:        currentMatchParams(),
 				})
 				if ranked {
 					spec := matchContentFor(matchInfoCharDefs(publish.Info), stage)
@@ -286,17 +287,18 @@ func (rs *RollbackSystem) preMatchSetup() error {
 				stage = sys.stage.def
 			}
 			matchReplay.beginSession(ReplayStreamStart{
-				Header:       sys.netConnection.replayHeader,
-				Seed:         sys.netConnection.syncSeed,
-				PreMatchTime: sys.netConnection.preMatchTime,
-				MatchTime:    sys.matchTime,
-				Stage:        stage,
-				Rules:        currentMatchRules(),
-				InputRemap:   currentInputRemap(),
-				AILevels:     currentAILevels(),
-				Context:      currentMatchContext(),
-				StartState:   matchStartState,
-				Params:       currentMatchParams(),
+				Header:        sys.netConnection.replayHeader,
+				Seed:          sys.netConnection.syncSeed,
+				PreMatchTime:  sys.netConnection.preMatchTime,
+				MatchTime:     sys.matchTime,
+				Stage:         stage,
+				Rules:         currentMatchRules(),
+				InputRemap:    currentInputRemap(),
+				AILevels:      currentAILevels(),
+				TestAIPlayers: currentTestAIPlayers(), // netplay_testai.go
+				Context:       currentMatchContext(),
+				StartState:    matchStartState,
+				Params:        currentMatchParams(),
 			}, sys.roundNo)
 		}
 

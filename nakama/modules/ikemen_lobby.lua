@@ -3,6 +3,7 @@ local p2p_relay = require("ikemen_relay")
 local telemetry = require("ikemen_telemetry")
 local match_rules = require("ikemen_match_rules")
 local limits = require("ikemen_limits")
+local test_ai = require("ikemen_test_ai")
 
 -- IKEMEN GO authoritative lobby.
 --
@@ -31,6 +32,15 @@ local limits = require("ikemen_limits")
 -- the host starts it (start = "host") or when every member is ready
 -- (start = "auto"); its entrants are the members who are ready at that
 -- moment, and each of its matches waits until both entrants are ready.
+--
+-- Test AI (ikemen_test_ai.lua): a game launched with -netplay-ai joins with
+-- the metadata test_ai (its level). The join is refused for an account the
+-- server runner has not allowed; an allowed member's level is the server's
+-- (members[].test_ai, current.player1_test_ai / player2_test_ai, and the
+-- pairing's), which both games of a pairing check in their handshake. A join
+-- without it makes the member a normal one again. Other members may be in
+-- the same lobby: the lobby list (the label's test_ai, the testers' count)
+-- and the member list show the testers.
 --
 -- Watching: the pairing's player 1 (the netplay host) publishes the match's
 -- replay stream (the rollback-resolved inputs, see src/replay_stream.go) when
@@ -964,6 +974,15 @@ local function member_state(state, user_id, next_set)
     return "standby"
 end
 
+-- The test AI level of a member, or nil when not a tester.
+local function test_ai_of(state, user_id)
+    local p = user_id and state.players[user_id]
+    if p == nil then
+        return nil
+    end
+    return p.test_ai
+end
+
 local function member_list(state)
     local members = {}
     local next_set = upcoming(state)
@@ -987,6 +1006,7 @@ local function member_list(state)
             losses = r.losses,
             host = user_id == state.host,
             state = member_state(state, user_id, next_set),
+            test_ai = p.test_ai,
         }
     end
     return members
@@ -1008,6 +1028,8 @@ local function current_pair_payload(state)
         max_games = state.settings.max_games,
         winner_streak = state.tournament.winner_streak,
         settings = state.settings,
+        player1_test_ai = test_ai_of(state, state.current_match.player1),
+        player2_test_ai = test_ai_of(state, state.current_match.player2),
     }
 end
 
@@ -1041,6 +1063,9 @@ local function state_payload(state, tick)
             link_route = link_route(state, p1, p2),
             link_kind = telemetry.kind(link_route(state, p1, p2)),
             watch = state.stream ~= nil and state.stream.seq == state.match_seq,
+            -- The test AI levels of the players (absent: not testers).
+            player1_test_ai = test_ai_of(state, p1),
+            player2_test_ai = test_ai_of(state, p2),
         }
     end
     local next_pair = nil
@@ -1146,6 +1171,16 @@ local function build_label(state)
         max_games = state.settings.max_games,
         format = state.settings.format,
     }
+    -- The number of testers (ikemen_test_ai.lua), shown in the lobby list.
+    local testers = 0
+    for _, p in pairs(state.players) do
+        if p.test_ai ~= nil then
+            testers = testers + 1
+        end
+    end
+    if testers > 0 then
+        label.test_ai = testers
+    end
     if not state.settings.private then
         local names, tags = {}, {}
         for _, user_id in ipairs(ordered_players(state)) do
@@ -1556,6 +1591,19 @@ local function match_join_attempt(context, dispatcher, tick, state, presence, me
     if state.build ~= "" and tostring(metadata.build or "") ~= state.build then
         return state, false, "Lobby build identity does not match"
     end
+    -- Test AI: only for an allowed account; a join without it is a normal
+    -- member's.
+    state.pending_test_ai = state.pending_test_ai or {}
+    if metadata.test_ai ~= nil then
+        local level = test_ai.level(metadata.test_ai)
+        if level == nil then
+            return state, false, test_ai.INVALID
+        end
+        if not test_ai.allowed(context, presence.user_id) then
+            nk.logger_warn(string.format("ikemen test AI: refused a lobby join from %s (not allowed)", tostring(presence.user_id)))
+            return state, false, test_ai.DENIED
+        end
+    end
     if state.settings.private and existing == nil then
         local misses = state.code_misses or {}
         state.code_misses = misses
@@ -1566,6 +1614,13 @@ local function match_join_attempt(context, dispatcher, tick, state, presence, me
             misses[presence.user_id] = (misses[presence.user_id] or 0) + 1
             return state, false, "This lobby needs its room ID"
         end
+    end
+    local level = metadata.test_ai ~= nil and test_ai.level(metadata.test_ai) or nil
+    if level ~= nil then
+        state.pending_test_ai[presence.user_id] = level
+        nk.logger_info(string.format("ikemen test AI: lobby join from %s level %d", tostring(presence.user_id), level))
+    else
+        state.pending_test_ai[presence.user_id] = false
     end
     return state, true
 end
@@ -1583,7 +1638,17 @@ local function match_join(context, dispatcher, tick, state, presences)
             name = clean_text(presence.username, 16) or ""
         end
         state.usernames[user_id] = presence.username
+        -- The test AI level checked in match_join_attempt (false: none).
+        local pending = state.pending_test_ai and state.pending_test_ai[user_id]
+        if state.pending_test_ai then
+            state.pending_test_ai[user_id] = nil
+        end
+        local level = nil
+        if type(pending) == "number" then
+            level = pending
+        end
         if existing ~= nil then
+            existing.test_ai = level
             -- The same account joined again (a new session replaces the old one).
             existing.session_id = presence.session_id
             existing.presence = presence
@@ -1604,6 +1669,7 @@ local function match_join(context, dispatcher, tick, state, presences)
                 region = "",
                 connection = "",
                 watching = false,
+                test_ai = level,
             }
             state.names[user_id] = name
             record_for(state, user_id)
@@ -1781,6 +1847,23 @@ local function valid_stream_header(data)
     end
     if header.stage ~= nil and header.stage ~= "" and not plain_path(header.stage) then
         return false
+    end
+    -- test_ai_players (src/netplay_testai.go): at most 12 levels from 0 to 8.
+    local levels = header.test_ai_players
+    if levels ~= nil then
+        if type(levels) ~= "table" then
+            return false
+        end
+        local n = 0
+        for k, v in pairs(levels) do
+            n = n + 1
+            if type(k) ~= "number" or k < 1 or k > 12 or k ~= math.floor(k) or not whole(v, 0, test_ai.MAX_LEVEL) then
+                return false
+            end
+        end
+        if n > 12 then
+            return false
+        end
     end
     local info = header.match_info
     if info == nil then

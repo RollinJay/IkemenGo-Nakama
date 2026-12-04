@@ -70,6 +70,10 @@ type ReplayStreamHeader struct {
 	// that predate them.
 	InputRemap []int     `json:"input_remap,omitempty"`
 	AILevels   []float32 `json:"ai_levels,omitempty"`
+	// TestAIPlayers is the level test AI gave each player (0: none) in a
+	// netplay session with test AI (netplay_testai.go): a spectator runs
+	// those players as CPU too. Empty without test AI.
+	TestAIPlayers []float32 `json:"test_ai_players,omitempty"`
 	// Context is what the screens set around the match that its characters
 	// can read: the match number, the home side, consecutive wins and the
 	// score before the match. Empty from publishers that predate it.
@@ -104,10 +108,12 @@ type ReplayStreamStart struct {
 	Rules      *ReplayMatchRules
 	InputRemap []int
 	AILevels   []float32
-	Context    *ReplayMatchContext
-	StartState []ReplayPlayerState
-	Params     *ReplayMatchParams
-	Local      bool
+	// TestAIPlayers: see ReplayStreamHeader.
+	TestAIPlayers []float32
+	Context       *ReplayMatchContext
+	StartState    []ReplayPlayerState
+	Params        *ReplayMatchParams
+	Local         bool
 }
 
 // ReplayMatchParams are the game parameters the screens load a fight with
@@ -762,6 +768,8 @@ func (r *RollbackReplayStream) Begin(start ReplayStreamStart) {
 		StartState:   start.StartState,
 		Params:       start.Params,
 		Engine:       Version,
+		// TestAIPlayers: netplay_testai.go.
+		TestAIPlayers: start.TestAIPlayers,
 	}
 	if header := start.Header; header != nil {
 		copyHeader := *header

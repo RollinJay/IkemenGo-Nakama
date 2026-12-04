@@ -738,6 +738,12 @@ The fields:
 | `ranked_env`, `stun_servers`, `relay_recommended` | rarely needed: extra ranked settings for Nakama (`IKEMEN_RANKED_CLAIM_MINUTES` up to 1440, `IKEMEN_RANKED_REPLAY_DAYS` up to 365, `IKEMEN_RANKED_REPLAY_MAX_BYTES` up to 67108864), the STUN servers the game is told about, and whether the game recommends the relay |
 | `ports` | fixed local ports, only for a second server on one computer or for tests: `caddy_https`, `caddy_http`, `nakama_api`, `postgres`, `relay`, `ui` (missing or 0 picks free ones) |
 
+### Test AI for online tests
+
+A game launched with `-netplay-ai <level>` lets the CPU AI play its characters in online tests. On a server, only the accounts you allow may use it, and never in ranked play. Nakama reads two `runtime.env` values: `IKEMEN_TEST_AI_USERS` (comma-separated Nakama user IDs) and `IKEMEN_TEST_AI` (`on` by default, `off`, or `all` for a private test server). With neither set, nobody may use it and your server works as before. The game's refusal screen shows a tester's account ID for them to send you. The details are in [README.md, Test AI (online tests)](README.md#test-ai-online-tests).
+
+IKEMEN Server Host has no setting for these values yet. Run the tests on a scratch Nakama started with `--runtime.env "IKEMEN_TEST_AI_USERS=<id>,<id>"`. Or use `Ikemen_GO -server`, whose profile's own Nakama settings file (`nakama_config`) can hold `runtime.env` lines, or the server kit's Nakama configuration. Nakama needs a restart to read them.
+
 ## The Linux alternative: the server kit
 
 [server-kit/](server-kit/README.md) is the older way to run a server, for Linux only: shell scripts, systemd services, a Caddyfile, a DuckDNS updater, a packager for the zip and a GTK window, around [Nakama Matchmaker](https://github.com/RollinJay/Nakama-Matchmaker)'s `nakama-matchmaker-server`. It stays for those who already run it or prefer its tools; it has no regional servers and no signed list, but a kit server can use them through [list-only mode](#8-already-run-a-server-list-only-mode). Moving a kit server's data into IKEMEN Server Host is not offered yet.

@@ -819,11 +819,38 @@ local function leaveLobby()
 	L.kicked = false
 end
 
+-- Test AI (a game launched with -netplay-ai, src/netplay_testai.go): asks
+-- the server whether this account may use it before creating or joining a
+-- lobby (online.f_checkTestAI). Returns nil when it may (or the game has no
+-- flag), or the refusal's text ('' when the player cancelled).
+function lobby.f_checkTestAI()
+	if online.f_testAI == nil or online.f_testAI() == nil then
+		return nil
+	end
+	local reason = online.f_checkTestAI('lobby', true, function(key)
+		drawBackground()
+		drawStatus(online.f_statusText(key))
+		drawForeground()
+		refresh()
+	end)
+	if reason == nil then
+		return nil
+	end
+	if reason == 'cancel' then
+		return ''
+	end
+	return online.f_reasonText(reason)
+end
+
 -- Joins a lobby and waits for its first state. code is the room ID
 -- (private lobbies need it). Returns true, or false and an error text.
 function lobby.f_join(matchId, code)
 	leaveLobby()
 	nakama.clearError()
+	local denied = lobby.f_checkTestAI()
+	if denied ~= nil then
+		return false, denied ~= '' and denied or nil
+	end
 	local metadata = {}
 	if code ~= nil and code ~= '' then
 		metadata.code = code
@@ -941,6 +968,10 @@ end
 function lobby.f_create(settings)
 	settings.rules = lobby.f_hostRules()
 	nakama.clearError()
+	local denied = lobby.f_checkTestAI()
+	if denied ~= nil then
+		return false, denied ~= '' and denied or nil
+	end
 	L.createReply = nil
 	nakama.createLobby({settings = settings, name = settings.name, format = settings.format, max_games = settings.max_games})
 	local r = waitFor('creating', nil, lobby.requestFrames, function()
@@ -1586,9 +1617,14 @@ local function parseLobbies(payload, filter)
 		if type(d) == 'table' and d.kind == 'ikemen-lobby' and d.visibility ~= 'private' and
 			((d.game or '') == '' or d.game == (st.game or '')) and
 			((d.build or '') == '' or d.build == (st.build or '')) then
+			local name = d.name or ''
+			-- Lobbies with testers (src/netplay_testai.go) say so.
+			if (tonumber(d.test_ai) or 0) > 0 then
+				name = name .. ' [TEST AI]'
+			end
 			local entry = {
 				match_id = m.match_id,
-				name = d.name or '',
+				name = name,
 				comment = d.comment or '',
 				code = d.code or '',
 				host = d.host or '',
@@ -1953,6 +1989,21 @@ local function drawPing(p, x, y, ping, direct)
 	end
 end
 
+-- The tag in front of a lobby member's name for test AI (the level the
+-- server wrote: member.test_ai; src/netplay_testai.go): 'TEST AI ' for the
+-- CPU, 'TESTER ' for a person testing against it, '' for other members.
+lobby.text_test_ai = 'TEST AI '
+lobby.text_tester = 'TESTER '
+function lobby.f_testAILabel(level)
+	level = tonumber(level)
+	if level == nil then
+		return ''
+	elseif level > 0 then
+		return lobby.text_test_ai
+	end
+	return lobby.text_tester
+end
+
 local function drawSlots(cursorIndex, sl)
 	sl = sl or info().room.slot
 	local s = L.state
@@ -1982,7 +2033,7 @@ local function drawSlots(cursorIndex, sl)
 				drawText(sl.closed, sl.closed.text, x, y)
 			end
 		else
-			drawText(sl.name, fmt(sl.name.text, memberName(m), tagOf(m.user_id)), x, y)
+			drawText(sl.name, fmt(sl.name.text, lobby.f_testAILabel(m.test_ai) .. memberName(m), tagOf(m.user_id)), x, y)
 			drawText(sl.tag, fmt(sl.tag.text, tagOf(m.user_id)), x, y)
 			if m.host then
 				drawElement(sl.host, x, y)

@@ -478,6 +478,50 @@ Online play through Nakama (quick match, ranked match and lobby matches) always 
 
 The fork's AI that learns from earlier fights by case-based reasoning and takes over CPU opponents with moves it has proved better than their own AI (the CBR AI, see [About this fork](../README.md#about-this-fork)) never runs in a netplay session: it is inactive in every online match, ranked or not, and in Host Game and Join Game. It learns from online matches only through their replays, outside the session: a replay played from WATCH MODE > REPLAY, or a lobby match watched as a spectator (see [Watching a lobby match](#watching-a-lobby-match)), when the Learn From Replays option is on (as it is by default).
 
+### Test AI (online tests)
+
+For online tests without anyone at the keyboard, a game launched with `-netplay-ai <level>` lets the engine's CPU AI play its characters in a netplay session: Quick Match, a lobby match, or Host Game and Join Game. Level `1` to `8` is the CPU level; `0` means a person plays and joins as a tester, to face a test AI. It is a launch flag only: there is no menu item and no `config.ini` key. Any other value makes the game exit with code 2. The AI is the engine's CPU AI and the character's own AI (`AILevel`); the CBR AI stays off in netplay, as above.
+
+The AI runs inside the simulation, so both games run that player as CPU at the same level. They agree on it in the session handshake (`src/netplay_testai.go`), before the first frame, and the level is part of the rollback state from then on. Rollback, match replays and the match-end sync stay deterministic. Each game logs one line per session, for example `Netplay test AI: on (host: CPU level 8, guest: a person; allowed by the server)`. The players the AI drives have `TEST AI` in front of their name on the fight screen, on both games and for spectators. The Quick Match "found" screen says `Opponent: TEST AI (level N)` or `Opponent: tester`, and lobby member lists and the lobby list show `TEST AI` and `TESTER` tags.
+
+Who may use it:
+
+- **Host Game / Join Game (no server):** only when both games were launched with `-netplay-ai`. With one flag only, both games stop at synchronize with "Test AI needs both games started with -netplay-ai".
+- **Nakama:** only accounts the server runner allows (below). The game asks the server first (the `ikemen_test_ai` RPC) and searches or joins only when the server says yes. The server writes each tester's level into the matchmaker ticket (`test_ai`) or the lobby member list, over anything a game sent, and both games check in their handshake that each side's level is exactly what the server wrote. So a game cannot turn test AI on by itself, and the other player's game always knows.
+- **Ranked: never.** The Ranked menu and `-nakama-match ranked` refuse with the flag, the matchmaker refuses a ranked ticket that asks for it, a matched pair with a tester is always unranked, the session never records a ranked set for it, and the game never claims a ranked result in a session with test AI.
+
+**For server runners.** Two `runtime.env` values decide it (Nakama reads them when it starts, so a change needs a restart):
+
+| Value | Meaning |
+|---|---|
+| `IKEMEN_TEST_AI_USERS` | Comma-separated Nakama user IDs of the accounts that may use test AI (spaces are ignored). |
+| `IKEMEN_TEST_AI` | `on` (the default): the accounts in the list may. `off`: nobody may, whatever the list says. `all`: every account may. Use `all` only on a private test server. |
+
+With neither set, nobody may use test AI and the matchmaker changes no ticket, so a server without testers works exactly as before. A tester finds their account ID on the game's refusal screen ("This account may not use test AI on this server. Account ID: …"), which also goes to the game's log. You can also find it in the Nakama console. For example, on a scratch Nakama:
+
+```
+nakama ... --runtime.env "IKEMEN_TEST_AI_USERS=<user id 1>,<user id 2>"
+```
+
+In Quick Match, testers meet only other testers: the matchmaker gives testers' tickets `+properties.test_pool:1` and, while test AI is allowed for anyone, other unranked tickets `-properties.test_pool:1`, so they never meet whichever ticket's query Nakama checks. Lobbies are rooms people choose, so normal players may sit in a lobby with a tester. They see the tags, and their games apply the same AI when they are paired with a tester or watch one. A lobby join with test AI from an account that is not allowed is refused.
+
+**For developers.** Two games with the flag play each other by themselves:
+
+- **Quick Match:** allow both accounts on the server, then launch both games with `-netplay-ai 8` (or one with `0` to play against it) and pick Quick Match. Or use the command line: `-nakama-match unranked -p1 kfm -p2 kfm -netplay-ai 8`.
+- **Lobby:** create and join with the flag. A third game without the flag can watch.
+- **Host Game / Join Game:** `-ip` with `-netplay-ai` on both games. No server permission is needed.
+- Add `-netsim 4g` (or another profile) to one game to force rollbacks. A good run has no `Rollback desync detected`, `Synchronization error` or `Netplay synchronization failed` in either log, and the match replays of both games play back to the same results.
+
+Compatibility:
+
+| Case | What happens |
+|---|---|
+| A game with the flag and an older game | Both stop at synchronize: the older game says "Sync config version mismatch", the new one that the other game is too old. No frame runs. |
+| A game without the flag and an older game | Unchanged: a game without the flag sends the same handshake as before. |
+| A game with the flag on a server whose modules predate test AI | The game says "This server does not offer test AI." and does not search or join. |
+| A spectator with an older game | It ignores the stream header's `test_ai_players` and sees a wrong fight on its own screen only. |
+| A session replay file of a session with test AI | Format version 3. Older engines refuse it. |
+
 ### The screen after a ranked set
 
 In a ranked search, the searching screen also shows the player's level (`Power level 9,001`, see [Levels](#levels)), which the game asks the server for when the player queues, then their tier (`Gold II`) or how far their placement sets are (`Placement 1/5`) on a server whose ranking has them (see [Tiers](#tiers) and [Placement](#placement)), then the title they hold (`God of Destruction`, see [Titles](#titles)), if any. The screen has at most 6 lines (`online.searchLines`), a late result's lines included (below): the title, then the tier, give way to it. Once a pair is found, a ranked search shows the opponent, from what the server wrote into their ticket (see [Ranked matching scope](#ranked-matching-scope)): `Opponent found: KAI`, then `Power level 10,840 Super Saiyan` (their level and tier). With an older server it shows "Opponent found. Opening a connection..." as before.
@@ -1687,7 +1731,7 @@ Commands (`nakama.lobbySend(kind, fields)`):
 
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (fifteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (sixteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings), appends the mutual Elo window of the player's matching scope to the query, and writes the player's `rank_*` properties for the opponent's found screen over any a game sent (see [Ranked matching scope](#ranked-matching-scope)). It creates an `ikemen_session` match for each pair, and records a ranked session's first set (see [Ranked sets](#ranked-sets)).
@@ -1703,6 +1747,7 @@ Commands (`nakama.lobbySend(kind, fields)`):
 - `ikemen_telemetry.lua` — the route of each pairing's P2P session as the games report it, for the lobby and session modules, which log it (see [Connection telemetry](#connection-telemetry)); it registers nothing itself.
 - `ikemen_account.lua` — the `ikemen_account_name` RPC (`{name}` → `{display_name}`), which sets the player's online name, a before-hook that applies the same rules to Nakama's account update, and before-hooks that keep a username Nakama would refuse from failing a sign-in (see [Online names](#online-names)).
 - `ikemen_storage_guard.lua` — refuses players' own storage writes and deletes: in every `ikemen_*` collection (ratings, ranked sets, replays, lobby codes), so nobody can write themselves a rating, and by default in every other collection too, since the game stores nothing itself and a player who may store what they like can fill the server's disk (`IKEMEN_STORAGE_GUARD=server` refuses only the `ikemen_*` ones). It also refuses the group and friend requests (`IKEMEN_SOCIAL=on` allows them), joins chat channels without persistence (`IKEMEN_CHAT_PERSIST=on` keeps a game's choice) and limits each player's chat messages (2 KB, 20 every 10 seconds). The modules' own writes are not affected. `main.lua` loads it first. The runtime env value `IKEMEN_STORAGE_GUARD=off` turns the storage part off, only for a scratch test server whose tests seed ratings through players' writes; never on a real server.
+- `ikemen_test_ai.lua` — which accounts may use test AI in online tests (`IKEMEN_TEST_AI`, `IKEMEN_TEST_AI_USERS`), for the matchmaker and the lobby module, and the `ikemen_test_ai` RPC (`{}` → `{enabled, allowed, user_id, max_level}`) the game asks before it searches or joins a lobby with test AI (see [Test AI (online tests)](#test-ai-online-tests)).
 - `ikemen_limits.lua` — the limits on what one player can make the server do, for the other modules; it registers nothing itself. Per-player rate limits of RPCs, in Nakama's local cache: `IKEMEN_LOBBY_CREATE_PER_MINUTE` (4), `IKEMEN_LOBBY_PER_USER` (lobbies a player made that run at once, 2), `IKEMEN_LOBBY_MAX` (lobbies on the server, 300), `IKEMEN_LOBBY_FIND_PER_MINUTE` (room ID lookups, 10), `IKEMEN_RELAY_PER_MINUTE` (`ikemen_relay` calls, 20); 0 turns one off. Each sender's message budget in a lobby or session (32 messages and 128 KB at once, 6 and 12 KB more each tick); what goes over is dropped. A lobby or session passes on only the IKEMEN op codes a player may send (never the server's own, such as the rematch decision) and, unless `IKEMEN_MATCH_CUSTOM_OPS=off`, mods' own op codes. A lobby counts a pairing's result when both players report the same winner (`IKEMEN_LOBBY_RESULTS=single` takes the first report, as older modules did), and a ranked win over a player with fewer than `IKEMEN_RANKED_NEW_OPPONENT_SETS` ranked sets gains part of what it would (off by default).
 
 The individual Lua modules explicitly import Nakama's `nakama` runtime module; they do not rely on an implicit global.

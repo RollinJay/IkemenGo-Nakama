@@ -131,6 +131,8 @@ IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1 IKEMEN_HOST_PROGRAMS_CACHE=$HOME/.cache/ik
 
 The live tests share the first test port set, so run them one package at a time (`go test -p 1 ...`); run in parallel, all but one fail with "port in use" or skip.
 
+Test AI for online tests (`IKEMEN_TEST_AI`, `IKEMEN_TEST_AI_USERS`, see [../README.md](../README.md#test-ai-online-tests)) has no setting in the app: Nakama's `runtime.env` comes only from `nakamarun.Env`, built from the server's fixed settings. Adding one would need `hostproto` settings, the page and `nakamarun`.
+
 The server modules' storage guard refuses players' writes to `ikemen_*` collections. Engine live tests in `src/` that seed ratings through a player's writes need a scratch Nakama started with `--runtime.env IKEMEN_STORAGE_GUARD=off`; they skip otherwise.
 
 The integration test, `TestLive` in `internal/itest` (Linux only, `IKEMEN_HOST_TEST=1 IKEMEN_HOST_LIVE=1`), runs the real program as a creator, a volunteer and a list-only creator together, on the test ports above with `*.ikemen.test` names, and checks before and after that nothing listens on or changed the production ports:

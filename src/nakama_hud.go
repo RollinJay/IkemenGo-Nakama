@@ -103,12 +103,15 @@ func onlineMatchSession() bool {
 // with font f and bank: the online name of the player on side for the first
 // slot, when one is set and f can draw all of it, and otherwise the
 // character's lifebar name. The player chose the name with their own
-// lifebar, which can differ from this one.
+// lifebar, which can differ from this one. A player test AI drives
+// (netplay_testai.go) has "TEST AI " in front of the first slot's name, when
+// f draws it.
 func fightScreenNameFor(side, slot, charpn int, f *Fnt, bank int32) string {
 	if slot == 0 && onlineMatchSession() {
 		if name := onlineNameForSide(side); name != "" && fontDrawsAll(f, bank, name) {
-			return name
+			return testAIName(name, charpn, f, bank)
 		}
+		return testAIName(sys.cgi[charpn].lifebarname, charpn, f, bank)
 	}
 	return sys.cgi[charpn].lifebarname
 }
