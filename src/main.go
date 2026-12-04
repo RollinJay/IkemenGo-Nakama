@@ -338,6 +338,16 @@ func processCommandLine() {
 			"-server":         true,
 			"-server-wizard":  true,
 		}
+		// Options whose value may be left out: without one they are blank
+		// (eg. -ip alone hosts), never "true", and a following -flag is not
+		// taken as their value.
+		optionalValueFlags := map[string]bool{
+			"-ip":                      true,
+			"-server-check-ranking":    true,
+			"-server-describe-ranking": true,
+			"-speedtest":               true,
+			"-framerate":               true,
+		}
 		key := ""
 		player := 1
 		flagsEncountered := false // New variable to track if any flags have been encountered
@@ -356,6 +366,7 @@ func processCommandLine() {
 				key = ""              // Value consumed, clear key.
 			} else if r2.MatchString(a) { // 'a' is a flag (starts with '-')
 				flagsEncountered = true // A flag has been encountered
+				key = ""                // A new flag ends the previous one's wait for a value.
 
 				// If getting help about command line options
 				if r1.MatchString(a) {
@@ -463,8 +474,9 @@ Debug Options:
 			// If key is empty and player > 2, and it's not a flag, then it's an unhandled positional argument.
 			// We just ignore it in this case to prevent the 8/8.def error.
 		}
-		// After the loop, if a key is still waiting for a value, set it to "true".
-		if key != "" {
+		// After the loop, if a key is still waiting for a value, set it to "true"
+		// (options whose value may be left out stay blank).
+		if key != "" && !optionalValueFlags[key] {
 			sys.cmdFlags[key] = "true"
 		}
 	}
