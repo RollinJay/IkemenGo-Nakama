@@ -2722,8 +2722,11 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverhost or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
-		local rules = {}
-		if not main.f_menuPathSelected(t[item].itemname) then
+		local rules
+		if main.f_menuPathSelected(t[item].itemname) then
+			-- -menu starts at once, with the screen's last choices.
+			rules = lobby.f_savedMatchSettings('host')
+		else
 			rules = lobby.f_matchSettings('host')
 			if rules == nil then
 				esc(false)
@@ -3213,7 +3216,8 @@ end
 
 -- -menu: true when the path's last item selected the item itemname. An item
 -- that would ask the player something first (the match settings of
--- serverhost and onlinematch) starts at once instead. Answers once.
+-- serverhost and onlinematch) starts at once instead, with that screen's last
+-- choices (lobby.f_savedMatchSettings, save/lobby.json). Answers once.
 function main.f_menuPathSelected(itemname)
 	local last = main.menuPathLast
 	main.menuPathLast = nil

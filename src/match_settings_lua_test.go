@@ -110,12 +110,24 @@ local back = lobby.f_lastMatchRules('host')
 check(back.rounds == 3 and back.auto_guard == true, 'host choices back')
 check(next(lobby.f_lastMatchRules('quickmatch')) == nil, 'quick match choices empty')
 
--- A screenpack without the confirm item has no screen: no rules at once.
+-- A -menu start skips the screen: its last choices apply.
 motif.lobby_info.settings = {menu = {}}
+motif.lobby_info.matchsettings = {menu = {itemname = {rounds = 'ROUNDS', matching = 'MATCHING', confirm = 'START'}}}
+lobby.f_saveMatchRules('quickmatch', {rounds = 1, time = 30, life = 50, game_speed = 3})
+lobby.f_saveRankedMatching('open')
+local qm = lobby.f_savedMatchSettings('quickmatch')
+check(qm.rounds == 1 and qm.time == 30 and qm.life == 50 and qm.game_speed == 3, 'saved quick match rules')
+check(lobby.f_savedMatchSettings('host').rounds == 3, 'saved host rules')
+check(lobby.f_savedMatchSettings('ranked').matching == 'open', 'saved ranked matching')
+
+-- A screenpack without the confirm item has no screen: no rules at once.
 motif.lobby_info.matchsettings = {menu = {itemname = {rounds = 'ROUNDS'}}}
 check(not lobby.f_matchSettingsShown(), 'shown without confirm')
 local none = lobby.f_matchSettings('host')
 check(type(none) == 'table' and next(none) == nil, 'screen off: rules')
+none = lobby.f_savedMatchSettings('quickmatch')
+check(type(none) == 'table' and next(none) == nil, 'screen off: saved rules')
+check(lobby.f_savedMatchSettings('ranked').matching == 'near', 'screen off: ranked matching')
 motif.lobby_info.matchsettings.menu.itemname.confirm = 'START'
 check(lobby.f_matchSettingsShown(), 'not shown with confirm')
 `)

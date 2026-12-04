@@ -534,7 +534,7 @@ func (n *NakamaClient) Authenticate(ctx context.Context) error {
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("nakama authentication failed: HTTP %d: %s", status, strings.TrimSpace(string(respBody)))
+		return nakamaHTTPError("authentication", status, respBody)
 	}
 	var session NakamaSession
 	if err := json.Unmarshal(respBody, &session); err != nil {
@@ -1798,7 +1798,7 @@ func (n *NakamaClient) ListMatches(ctx context.Context, authoritative bool, quer
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("nakama match listing failed: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, nakamaHTTPError("match listing", resp.StatusCode, body)
 	}
 	var out struct {
 		Matches []map[string]any `json:"matches"`
@@ -2079,7 +2079,9 @@ func (n *NakamaClient) handleJSON(data []byte) {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(v, &p)
-		n.emit(NakamaEvent{Type: "error", Error: fmt.Errorf("nakama error %d: %s", p.Code, p.Message), Raw: raw})
+		// Players see the server's message; the code goes to the log.
+		log.Printf("Nakama: the server answered with error %d: %s", p.Code, p.Message)
+		n.emit(NakamaEvent{Type: "error", Error: &NakamaServerError{Code: p.Code, Message: p.Message}, Raw: raw})
 		return
 	}
 	if v, ok := raw["channel_message_ack"]; ok {

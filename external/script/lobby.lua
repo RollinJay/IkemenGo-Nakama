@@ -1483,6 +1483,18 @@ function lobby.f_matchSettings(mode)
 	return lobby.f_cleanRules(rules)
 end
 
+-- What lobby.f_matchSettings(mode) returns when the player confirms the
+-- screen as it opens: the last choices (save/lobby.json). For a -menu start,
+-- which skips the screen.
+function lobby.f_savedMatchSettings(mode)
+	if not lobby.f_matchSettingsShown(mode) then
+		return lobby.f_matchSettings(mode)
+	elseif mode == 'ranked' then
+		return {matching = lobby.f_lastRankedMatching()}
+	end
+	return lobby.f_lastMatchRules(mode)
+end
+
 -- ---------------------------------------------------------------------------
 -- Online name
 

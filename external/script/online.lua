@@ -1200,7 +1200,8 @@ end
 -- A quick match ('unranked') first shows the match settings
 -- (lobby.f_matchSettings): the rules the player searches with; going back
 -- from them returns to the menu. A ranked match plays by the server's rules;
--- its screen has only the matching scope (near my level or open).
+-- its screen has only the matching scope (near my level or open). A -menu
+-- start skips the screen and searches with its last choices.
 function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 	main.f_waitForPreloads(true)
 	local doneSnd = motif[main.group].cursor.done.snd[t[item].itemname] or motif[main.group].cursor.done.snd.default
@@ -1213,11 +1214,17 @@ function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 		return nil
 	end
 	local rules = nil
-	if lobby ~= nil and lobby.f_matchSettings ~= nil and not main.f_menuPathSelected(t[item].itemname) then
-		rules = lobby.f_matchSettings(mode == 'ranked' and 'ranked' or 'quickmatch')
-		if rules == nil then
-			esc(false)
-			return nil
+	if lobby ~= nil and lobby.f_matchSettings ~= nil then
+		local settings = mode == 'ranked' and 'ranked' or 'quickmatch'
+		if main.f_menuPathSelected(t[item].itemname) then
+			-- -menu starts at once, with the screen's last choices.
+			rules = lobby.f_savedMatchSettings(settings)
+		else
+			rules = lobby.f_matchSettings(settings)
+			if rules == nil then
+				esc(false)
+				return nil
+			end
 		end
 	end
 	local ok, reason = online.f_connect(mode, true, rules)
