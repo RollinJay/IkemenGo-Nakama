@@ -1463,3 +1463,29 @@ back = play(back)
 check(back.state == "finished", "old record finishes")
 `)
 }
+
+// A record that code from before generations changed after newer code
+// ran (a downgrade, then an upgrade) has next_gen and ready sets without
+// one: ensure gives them theirs, in the order of t.sets, the same on every
+// read, so that they can be called and claimed again.
+func TestTournamentGenlessReadySets(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("single", 8)
+must(core.start(t))
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+t = stored(t)
+local next_gen = t.next_gen
+-- Old code: W2-1 became ready without a gen, W1-3 lost its gen.
+local w21, w13 = core.find_set(t, "W2-1"), core.find_set(t, "W1-3")
+w21.gen, w13.gen = nil, nil
+local text = nk.json_encode(t)
+local a = core.ensure(nk.json_decode(text))
+local b = core.ensure(nk.json_decode(text))
+check(core.find_set(a, "W1-3").gen == next_gen and core.find_set(a, "W2-1").gen == next_gen + 1
+    and a.next_gen == next_gen + 2, "gens %s %s", tostring(core.find_set(a, "W1-3").gen), tostring(core.find_set(a, "W2-1").gen))
+check(nk.json_encode(a) == nk.json_encode(b), "two reads disagree")
+must(core.claim(a, "W2-1", core.find_set(a, "W2-1").a, { winner = "a" }))
+`)
+}

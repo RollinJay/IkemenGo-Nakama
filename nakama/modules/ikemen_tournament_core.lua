@@ -375,15 +375,14 @@ local function ensure(t)
     t.options.separation = type(t.options.separation) == "table" and t.options.separation or {}
     t.rules = type(t.rules) == "table" and t.rules or {}
     t.requests = type(t.requests) == "table" and t.requests or {}
-    if t.next_gen == nil then
-        -- A record from before set generations: its ready sets get theirs
-        -- in the order of t.sets, so that a read and a later write agree.
-        t.next_gen = 1
-        for _, s in ipairs(t.sets) do
-            if s.status == "ready" and s.gen == nil then
-                s.gen = t.next_gen
-                t.next_gen = t.next_gen + 1
-            end
+    -- A record from before set generations (or one such code changed
+    -- since): its ready sets without one get theirs in the order of
+    -- t.sets, so that a read and a later write agree.
+    t.next_gen = tonumber(t.next_gen) or 1
+    for _, s in ipairs(t.sets) do
+        if s.status == "ready" and s.gen == nil then
+            s.gen = t.next_gen
+            t.next_gen = t.next_gen + 1
         end
     end
     reindex(t)
