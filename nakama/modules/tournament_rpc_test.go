@@ -517,3 +517,28 @@ u = ok("zed", "get", { id = a, since = v.since })
 check(u.unchanged == nil and u.name == "Alice's Cup" and u.since ~= v.since, "changed")
 `)
 }
+
+// Answers turn the empty lists Nakama encodes as {} into [] in one pass
+// over the text, not one pass per list name (a big view is long), and
+// leave empty objects that are not lists alone.
+func TestTournamentRPCEncode(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local id = ok("alice", "create", { name = "Cup", format = "single" }).id
+local passes = 0
+local gsub = string.gsub
+string.gsub = function(text, pattern, ...)
+    if type(pattern) == "string" and pattern:find(":{}", 1, true) then passes = passes + 1 end
+    return gsub(text, pattern, ...)
+end
+local fn = rpcs.ikemen_tournament_get
+local text = fn({ user_id = "alice", env = ENV }, nk.json_encode({ id = id }))
+string.gsub = gsub
+check(passes == 1, "%d passes over the answer", passes)
+check(text:find('"entrants":[]', 1, true) and text:find('"sets":[]', 1, true) and text:find('"admins":[]', 1, true),
+    "empty lists: %s", text)
+check(not text:find('"entrants":{}', 1, true), "an empty list left as {}")
+-- An empty object that is not a list stays one.
+check(text:find('"rules":{}', 1, true), "rules: %s", text)
+`)
+}

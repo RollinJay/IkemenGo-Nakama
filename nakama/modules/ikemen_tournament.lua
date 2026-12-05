@@ -216,11 +216,20 @@ local LISTS = { "entrants", "sets", "standings", "tournaments", "admins", "keep_
     "pools", "seeds", "order", "slots", "notes", "redrawn", "requests", "setups", "calls", "queue", "attention",
     "on_setups", "up_next", "recent", "live" }
 
+local LIST_SET = {}
+for _, name in ipairs(LISTS) do
+    LIST_SET[name] = true
+end
+
+-- encode: out as JSON, its empty lists as [], in one pass over the text (a
+-- pass per name costs much on a big view).
 local function encode(out)
-    local text = nk.json_encode(out)
-    for _, name in ipairs(LISTS) do
-        text = string.gsub(text, '"' .. name .. '":{}', '"' .. name .. '":[]')
-    end
+    local text = string.gsub(nk.json_encode(out), '"([%w_]+)":{}', function(name)
+        if LIST_SET[name] then
+            return '"' .. name .. '":[]'
+        end
+        return nil
+    end)
     return text
 end
 
