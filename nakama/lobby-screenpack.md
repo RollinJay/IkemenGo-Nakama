@@ -502,7 +502,7 @@ Names shared by the screens:
 | `tournament.detail` | | `tournament.detail.pos` and `tournament.detail.box` (behind the panel; a visible box clips its texts). |
 | `tournament.detail.name`, `tournament.detail.format` | text | Name (%s); format and phase (%s). |
 | `tournament.detail.you` | text map | `organiser`, `entrant`. |
-| `tournament.detail.rules`, `tournament.detail.bestof` | text | The match rules, and the best-of per stage, one per line (%s). |
+| `tournament.detail.rules`, `tournament.detail.bestof` | text | The match rules, and the best-of per stage, one per line (%s), once the row has stayed highlighted `tournament.detailDelayFrames`. |
 
 **Event.** A header, the event menu, the player's next set and a status line. The screen asks the server again every 10 seconds, and at once when a tournament notification arrives; when the player's set is called, a message says where (`tournament.event.status.text.called`).
 
@@ -729,6 +729,7 @@ room.slot.ping.level.4.spr = 720, 4
 | `tournament.pollSeconds` | `{setup = 5, board = 5, organiser = 3, event = 10}` | Seconds between the tournament screens' polls of the server (which allows 90 a minute per account); a tournament notification polls at once. |
 | `tournament.prefsPath` | `save/tournament.json` | Where this machine keeps its tournament choices: the last event, and the event it is a setup of (`setup = {server, id}`), which a `-menu` path ending on `onlinetournaments` opens straight away. |
 | `tournament.pendingPath` | `save/tournament_pending.json` | A setup's reports the server has not answered yet, per server: one at a time; sent again after 5 s, 15 s, then every 60 s (a report with no answer after `T.requestFrames` counts as a failure; after a reconnection it is sent again at once), dropped after 24 hours or when the server refuses them. |
+| `tournament.detailDelayFrames` | 20 | Frames a row of the tournament list stays highlighted before the list asks the server for its rules and best-of (once per tournament each time the list loads), so that scrolling does not use up the server's read limit. |
 
 The hook list `lobby.f_setupMatch` runs after the lobby has set up a match's rules, with the lobby's settings table as its argument:
 

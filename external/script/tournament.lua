@@ -48,6 +48,9 @@ T.inputGuardFrames = 12
 -- How long the result screen waits for the server's answer to a report,
 -- in seconds, before it says the report will be sent later.
 T.reportWaitSeconds = 6
+-- How long a row of the tournament list stays highlighted before the list
+-- asks for its details, in frames (a fast scroll asks for none).
+T.detailDelayFrames = 20
 
 local RPC_PREFIX = 'ikemen_tournament_'
 
@@ -928,6 +931,9 @@ function T.f_list()
 	local newRow = T.f_create ~= nil
 	local detail = nil
 	local detailFor = nil
+	local detailWait = 0
+	-- Details by tournament id, read once per load of the list.
+	local details = {}
 	local function load()
 		local payload = {state = 'all', limit = 100}
 		if filter == 'mine' then
@@ -943,6 +949,8 @@ function T.f_list()
 			return false
 		end
 		rows = T.listRows(answer)
+		details = {}
+		detailFor = nil
 		return true
 	end
 	if not load() then
@@ -961,14 +969,27 @@ function T.f_list()
 			warn(online.f_reasonText('service'))
 			return
 		end
-		-- The highlighted tournament's rules and best-of (a get, once).
+		-- The highlighted tournament's rules and best-of: a get, once per
+		-- tournament, after the row stayed highlighted T.detailDelayFrames.
 		local r = rows[sel - (newRow and 1 or 0)]
-		if r ~= nil and detailFor ~= r.id then
-			detailFor = r.id
-			T.request('detail', 'get', {id = r.id})
+		local rid = r and r.id or nil
+		if rid ~= detailFor then
+			detailFor = rid
+			detailWait = T.detailDelayFrames
+		end
+		if rid ~= nil and details[rid] ~= nil then
+			detail = details[rid]
+		elseif rid ~= nil then
+			if detailWait > 0 then
+				detailWait = detailWait - 1
+			elseif detailWait == 0 then
+				detailWait = -1
+				T.request('detail', 'get', {id = rid})
+			end
 		end
 		local answer = T.response('detail')
-		if answer ~= nil then
+		if answer ~= nil and answer.id ~= nil then
+			details[answer.id] = answer
 			detail = answer
 		end
 		if guard > 0 then
@@ -1010,7 +1031,6 @@ function T.f_list()
 			if not status().connected or not load() then
 				return
 			end
-			detailFor = nil
 			guard = T.inputGuardFrames
 		end
 		if sel > total then

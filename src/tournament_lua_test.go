@@ -382,3 +382,52 @@ func TestTournamentMenuNeedsRPC(t *testing.T) {
 		check(a == nil and code == -1 and err ~= nil, 'call without nakama.rpc')
 	`)
 }
+
+// Scrolling the list asks for a tournament's details only once the row
+// stays highlighted (T.detailDelayFrames), and once per tournament, so
+// that a fast scroll does not use up the server's read limit.
+func TestTournamentListDetailWaits(t *testing.T) {
+	runTournamentLua(t, `
+		local tr = motif.lobby_info.tournament
+		tr.list = auto()
+		tr.list.visibleitems = 6
+		tr.list.pos = {0, 0}
+		tr.list.spacing = {0, 10}
+		tr.detail = auto()
+		tr.detail.pos = {0, 0}
+		tr.title, tr.count, tr.filter, tr.panel = auto(), auto(), auto(), auto()
+		for _, el in ipairs({tr.list.row, tr.list.active}) do
+			el.offset = {0, 0}
+			rawset(el, 'box', {visible = false, coords = {0, 0, 0, 0}})
+		end
+		rawset(tr.detail, 'box', {visible = false, coords = {0, 0, 0, 0}})
+		online.f_ensureConnected = function() return true end
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_list' then
+				return {tournaments = {{id = 't1', updated = 4}, {id = 't2', updated = 3}, {id = 't3', updated = 2}, {id = 't4', updated = 1}}}
+			elseif id == 'ikemen_tournament_get' then
+				return {id = p.id, rules = {}, options = {}}
+			end
+			return {}
+		end
+		-- Down past NEW TOURNAMENT, t1 and t2 to t3 (one press every 6
+		-- frames), wait, up to t2, wait, down to t3 again, then leave.
+		frameNo = 0
+		onFrame = {
+			[13] = function() inputs['-1:D'] = true end,
+			[19] = function() inputs['-1:D'] = true end,
+			[25] = function() inputs['-1:D'] = true end,
+			[100] = function() inputs['-1:U'] = true end,
+			[160] = function() inputs['-1:D'] = true end,
+			[220] = function() inputs['-1:m'] = true end,
+		}
+		T.f_list()
+		local gets = {}
+		for _, r in ipairs(rpcs) do
+			if r.id == 'ikemen_tournament_get' then
+				table.insert(gets, r.payload.id)
+			end
+		end
+		check(table.concat(gets, ' ') == 't3 t2', 'gets: ' .. table.concat(gets, ' '))
+	`)
+}
