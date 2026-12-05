@@ -91,7 +91,9 @@ func (errTestNoAnswer) Error() string { return "timeout" }
 // nakama.rpc calls tournament RPCs only, with a table, and says why it did
 // not call.
 func TestNakamaRPCRefusesOtherIDs(t *testing.T) {
-	for _, id := range []string{"ikemen_submit_result", "ikemen_tournament_", "ikemen_lobby_find", ""} {
+	for _, id := range []string{"ikemen_submit_result", "ikemen_tournament_", "ikemen_lobby_find", "",
+		"ikemen_tournament_/../ikemen_submit_result", "ikemen_tournament_floor/x", "ikemen_tournament_floor?x",
+		"ikemen_tournament_floor%2F", "ikemen_tournament_Floor", "ikemen_tournament_floor "} {
 		if nakamaRPCAllowed(id) {
 			t.Errorf("%q allowed", id)
 		}
@@ -113,6 +115,14 @@ func TestNakamaRPCRefusesOtherIDs(t *testing.T) {
 		assert(ok == false and msg:find('table') ~= nil, 'string payload: ' .. tostring(msg))
 		ok, msg = nakama.rpc('ikemen_tournament_floor', {id = 't'})
 		assert(ok == false and msg:find('not connected') ~= nil, 'offline: ' .. tostring(msg))
+	`); err != nil {
+		t.Fatal(err)
+	}
+	// A client that is not connected (reconnecting) refuses too.
+	sys.nakama = &NakamaClient{}
+	if err := l.DoString(`
+		local ok, msg = nakama.rpc('ikemen_tournament_floor', {id = 't'})
+		assert(ok == false and msg:find('not connected') ~= nil, 'disconnected client: ' .. tostring(msg))
 	`); err != nil {
 		t.Fatal(err)
 	}

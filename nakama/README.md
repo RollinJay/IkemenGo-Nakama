@@ -234,9 +234,10 @@ nakama.listLobbies()
 nakama.findLobby("K7M2QX")
 nakama.joinMatch(lobby_id, nil, {code = "K7M2QX"})
 
--- Tournament RPCs (ikemen_tournament_* only; see Tournaments). payload is a
--- table (lists stay lists, {} is the empty object); tag comes back with the
--- answer. Returns true when sent, or false and why not. The answer arrives
+-- Tournament RPCs (ikemen_tournament_* only, lowercase letters, digits and
+-- underscores; see Tournaments). payload is a table (lists stay lists, {} is
+-- the empty object); tag comes back with the answer. Returns true when sent,
+-- or false and why not (another id, or not connected). The answer arrives
 -- as an "rpc" event: data.payload = {id, tag, code (the server's error code,
 -- 0 on success), answer (the decoded answer, on success)}, data.error on a
 -- failure.

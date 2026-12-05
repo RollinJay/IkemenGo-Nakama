@@ -1430,7 +1430,7 @@ func nakamaScriptInit(l *lua.LState) {
 	// [2, 1]); the "rpc" event brings the answer: payload {id, tag, answer,
 	// code} (code: the server's error code, 0 on success), and error when
 	// the call failed. Returns true, or false and why the call was not made:
-	// only tournament RPCs can be called this way.
+	// only tournament RPCs can be called this way, and only while connected.
 	api.RawSetString("rpc", l.NewFunction(func(l *lua.LState) int {
 		id := strArg(l, 1)
 		if !nakamaRPCAllowed(id) {
@@ -1444,7 +1444,7 @@ func nakamaScriptInit(l *lua.LState) {
 			l.Push(lua.LString(err.Error()))
 			return 2
 		}
-		if sys.nakama == nil {
+		if sys.nakama == nil || !sys.nakama.IsConnected() {
 			l.Push(lua.LFalse)
 			l.Push(lua.LString("nakama is not connected"))
 			return 2
@@ -1655,9 +1655,19 @@ func rpcAnswer(body []byte) any {
 // nakama.rpc: the tournament RPCs.
 const nakamaRPCPrefix = "ikemen_tournament_"
 
-// nakamaRPCAllowed reports whether a script may call RPC id.
+// nakamaRPCAllowed reports whether a script may call RPC id: a tournament
+// RPC, named with lowercase letters, digits and underscores only, so that
+// the id cannot reach another path of the server's API.
 func nakamaRPCAllowed(id string) bool {
-	return strings.HasPrefix(id, nakamaRPCPrefix) && len(id) > len(nakamaRPCPrefix)
+	if !strings.HasPrefix(id, nakamaRPCPrefix) || len(id) == len(nakamaRPCPrefix) {
+		return false
+	}
+	for _, r := range id {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // nakamaRPCPayload is a script's RPC payload as JSON values: a table, with
