@@ -150,15 +150,18 @@ end
 local add = qmTicket("unranked")
 check(add.numeric_properties.qm_rounds == 2 and add.numeric_properties.qm_time == -1 and add.string_properties.qm_client == "1",
 	"unranked properties lost")
-check(add.query == "+properties.game:g +properties.mode:unranked +properties.qm_client:1 -properties.qm_rounds:<2 -properties.qm_rounds:>2 -properties.qm_time:<-1 -properties.qm_time:>-1",
+-- The region terms (ikemen_regions.lua) are ANDed with the rules.
+local function without_regions(q) return (q:gsub(" [%+%-]?properties%.region[%w_]*:%S*", "")) end
+check(without_regions(add.query) == "+properties.game:g +properties.mode:unranked +properties.qm_client:1 -properties.qm_rounds:<2 -properties.qm_rounds:>2 -properties.qm_time:<-1 -properties.qm_time:>-1",
 	"unranked query: %s", add.query)
+check(add.query:find("-properties.region_no_custom:1", 1, true), "unranked query without region terms: %s", add.query)
 check(add.string_properties.ranked_best_of == "3", "casual ranked_* defaults: %s", tostring(add.string_properties.ranked_best_of))
 
 -- An older game's ticket (no qm_client): kept away from tickets with rules.
 local envelope = { matchmaker_add = { query = "+properties.game:g +properties.mode:unranked",
 	string_properties = { mode = "unranked", game = "g" }, numeric_properties = { elo_range = 100 } } }
 local old = hooks.MatchmakerAdd({ user_id = "u", env = {} }, envelope).matchmaker_add
-check(old.query == "+properties.game:g +properties.mode:unranked -properties.qm_rules:1", "older game's query: %s", old.query)
+check(without_regions(old.query) == "+properties.game:g +properties.mode:unranked -properties.qm_rules:1", "older game's query: %s", old.query)
 
 add = qmTicket("ranked")
 check(add.numeric_properties.qm_rounds == nil and add.numeric_properties.qm_time == nil and add.string_properties.qm_client == nil and add.string_properties.qm_rules == nil,
