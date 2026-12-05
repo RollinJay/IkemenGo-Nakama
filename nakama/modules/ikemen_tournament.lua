@@ -59,7 +59,10 @@
 --   IKEMEN_TOURNAMENT_READS_PER_MINUTE  reads per player and minute (60)
 --   IKEMEN_TOURNAMENT_REQUESTS     sign-up requests a tournament keeps (64;
 --                                  0 to 1024)
---   IKEMEN_TOURNAMENT_SETUPS       setups a tournament takes (64; 1 to 256)
+--   IKEMEN_TOURNAMENT_SETUPS       approved setups a tournament takes (64;
+--                                  1 to 256)
+--   IKEMEN_TOURNAMENT_PENDING_SETUPS  setups waiting for approval a
+--                                  tournament keeps besides (8; 1 to 64)
 --   IKEMEN_TOURNAMENT_POLLS_PER_MINUTE  floor polls per player and minute
 --                                  (90; 0: no limit)
 --   IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS  a setup is online while it polled
@@ -191,6 +194,7 @@ function M.settings(context)
         reads_per_minute = number_setting(context, "IKEMEN_TOURNAMENT_READS_PER_MINUTE", 60, 0, 100000),
         requests = number_setting(context, "IKEMEN_TOURNAMENT_REQUESTS", 64, 0, 1024),
         setups = number_setting(context, "IKEMEN_TOURNAMENT_SETUPS", 64, 1, 256),
+        pending_setups = number_setting(context, "IKEMEN_TOURNAMENT_PENDING_SETUPS", 8, 1, 64),
         polls_per_minute = number_setting(context, "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE", 90, 0, 100000),
         seen_seconds = number_setting(context, "IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS", 30, 10, 600),
     }
@@ -1383,6 +1387,10 @@ function M.setup(context, data, s, user_id)
                 raw = ""
             end
         end
+        -- The organisers hear of an account's joins once an hour (one
+        -- account joining and leaving again and again is no flood).
+        local told_key = "ikemen_tsetupjoin:" .. tostring(data.id) .. ":" .. user_id
+        local tell = limits.cache_get(told_key) == nil
         local t, created, v = M.update_both(data.id, function(t, v, ctl)
             if t.state == "finished" then
                 fail("The tournament is over", FAILED_PRECONDITION)
@@ -1392,11 +1400,17 @@ function M.setup(context, data, s, user_id)
             if venue.setup_of(v, user_id) then
                 return false, false, false, v_new
             end
-            local setup = must(venue.add_setup(v, user_id, raw, s.setups, v.settings.setup_mode == "open", now()))
-            ctl.events[#ctl.events + 1] = { kind = "setup", setup = setup.id, check = venue.check_code(t.id, user_id) }
+            local setup = must(venue.add_setup(v, user_id, raw, s.setups, v.settings.setup_mode == "open", now(),
+                s.pending_setups))
+            if tell then
+                ctl.events[#ctl.events + 1] = { kind = "setup", setup = setup.id, check = venue.check_code(t.id, user_id) }
+            end
             return true, false, true, v_new
         end)
         local setup = venue.setup_of(v, user_id)
+        if created and tell then
+            limits.cache_put(told_key, now(), 3600)
+        end
         seen(t.id, setup.id, s.seen_seconds)
         if created then
             nk.logger_info(string.format("ikemen tournament: %s: setup %s joined (%s, %s)", t.id, setup.id, user_id,
@@ -1421,9 +1435,11 @@ function M.setup(context, data, s, user_id)
             local uid = valid_id(data.user_id, "user_id")
             local v_new
             v, v_new = venue_of(t, v)
-            local setup = must(venue.add_setup(v, uid, data.name or "", s.setups, false, now()))
+            -- Pending for a moment only: approved in this write, or nothing
+            -- is written.
+            local setup = must(venue.add_setup(v, uid, data.name or "", s.setups, false, now(), math.huge))
             if setup.state == "pending" then
-                must(venue.approve(v, setup.id, data.number, data.name))
+                must(venue.approve(v, setup.id, data.number, data.name, s.setups))
             end
             return nil, false, true, v_new
         end
@@ -1434,7 +1450,7 @@ function M.setup(context, data, s, user_id)
             fail("No such setup", NOT_FOUND)
         end
         if action == "approve" then
-            must(venue.approve(v, data.setup, data.number, data.name))
+            must(venue.approve(v, data.setup, data.number, data.name, s.setups))
         elseif action == "edit" then
             local fields = {}
             for _, k in ipairs({ "number", "name", "stream", "paused" }) do

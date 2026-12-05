@@ -187,9 +187,12 @@ check(#venue_record(id).calls == n, "auto_call off still called")
 ok("alice", "call", { id = id, action = "run" })
 check(#venue_record(id).calls > n, "run called nothing")
 
--- The cap of setups per tournament.
+-- The cap of approved setups per tournament: a join waits, its approval
+-- is refused (and the cap of setups waiting has its own test).
 ENV.IKEMEN_TOURNAMENT_SETUPS = "3" -- s1, s2 and s4 are left
-denied(8, "the most it takes", "m9", "setup", { id = id, action = "join" })
+local m9 = ok("m9", "setup", { id = id, action = "join" }).setup.id
+denied(8, "the most it takes", "alice", "setup", { id = id, action = "approve", setup = m9 })
+ok("alice", "setup", { id = id, action = "remove", setup = m9 })
 ENV.IKEMEN_TOURNAMENT_SETUPS = nil
 -- A setup leaves; add (LAN scripts, the http_key) makes a ready setup.
 check(ok("m2", "setup", { id = id, action = "leave" }).left == true, "leave")
@@ -350,5 +353,45 @@ cost("setup poll", "m1", "floor", { id = id })
 cost("write", "alice", "update", { id = id, rules_text = "Bring pads" })
 cost("get", "zed", "get", { id = id })
 for name, f in pairs(real) do core[name] = f end
+`)
+}
+
+// Strangers cannot crowd out setups or flood the organisers: pending
+// setups have their own cap, the organiser can still add and approve up to
+// IKEMEN_TOURNAMENT_SETUPS, and an account's joins send 4114 once an hour.
+func TestTournamentFloorSetupSpam(t *testing.T) {
+	h := tournamentFloorHarness(t)
+	h.run(t, `
+ENV.IKEMEN_TOURNAMENT_SETUPS = "2"
+ENV.IKEMEN_TOURNAMENT_PENDING_SETUPS = "2"
+local id = event(4)
+local x1 = ok("x1", "setup", { id = id, action = "join" }).setup.id
+ok("x2", "setup", { id = id, action = "join" })
+denied(8, "2 setups waiting for approval", "x3", "setup", { id = id, action = "join" })
+ok("alice", "setup", { id = id, action = "add", user_id = "m1" })
+ok("alice", "setup", { id = id, action = "approve", setup = x1 })
+denied(8, "2 setups, the most it takes", "alice", "setup", { id = id, action = "add", user_id = "m2" })
+ENV.IKEMEN_TOURNAMENT_SETUPS = nil
+ENV.IKEMEN_TOURNAMENT_PENDING_SETUPS = nil
+
+-- One account joining and leaving again and again: one 4114.
+local mark = #sent_notes
+for _ = 1, 5 do
+    ok("spam", "setup", { id = id, action = "join" })
+    ok("spam", "setup", { id = id, action = "leave" })
+end
+local function told(code)
+    local n = 0
+    for i = mark + 1, #sent_notes do
+        if sent_notes[i].user == "alice" and sent_notes[i].code == code then n = n + 1 end
+    end
+    return n
+end
+check(told(4114) == 1, "4114 sent %d times", told(4114))
+ok("other", "setup", { id = id, action = "join" })
+check(told(4114) == 2, "another account's join was not told")
+now_ms = now_ms + 3601000
+ok("spam", "setup", { id = id, action = "join" })
+check(told(4114) == 3, "an hour later the join was not told")
 `)
 }

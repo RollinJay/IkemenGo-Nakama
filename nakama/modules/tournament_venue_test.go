@@ -475,3 +475,26 @@ V.assign(t, v, 2, all_online(v))
 check(calls(v) == "s1=W1-2,s2=W1-3", "assign %s", calls(v))
 `)
 }
+
+// Pending setups have a cap of their own, so strangers joining cannot
+// leave approved setups without room; the cap of ready setups holds for
+// open joins, the organiser's adds and approvals.
+func TestTournamentVenuePendingCap(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, `
+local v = V.new("t1")
+must(V.add_setup(v, "x1", "", 3, false, 0, 2))
+must(V.add_setup(v, "x2", "", 3, false, 0, 2))
+local _, msg, kind = V.add_setup(v, "x3", "", 3, false, 0, 2)
+check(kind == "full" and tostring(msg):find("2 setups waiting for approval", 1, true), "pending cap: %s", tostring(msg))
+-- Ready setups still have room.
+must(V.add_setup(v, "r1", "", 3, true, 0, 2))
+must(V.add_setup(v, "r2", "", 3, true, 0, 2))
+must(V.approve(v, "s1", nil, nil, 3))
+_, msg, kind = V.add_setup(v, "r3", "", 3, true, 0, 2)
+check(kind == "full" and tostring(msg):find("3 setups, the most it takes", 1, true), "ready cap: %s", tostring(msg))
+check(#v.setups == 4 and v.setups[4].user_id == "r2", "a refused join stayed")
+_, msg, kind = V.approve(v, "s2", nil, nil, 3)
+check(kind == "full" and v.setups[2].state == "pending", "approve past the cap: %s", tostring(msg))
+`)
+}

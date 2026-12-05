@@ -233,16 +233,35 @@ local function clean_number(v, number, except)
     return n
 end
 
+-- count_state: how many of v's setups are in state.
+local function count_state(v, state)
+    local n = 0
+    for _, s in ipairs(v.setups) do
+        if s.state == state then
+            n = n + 1
+        end
+    end
+    return n
+end
+
 -- add_setup registers user_id's machine (name: what it calls itself) and
 -- returns its setup: the one it has already, if any. approved makes it
--- ready at once, with the next free number.
-function V.add_setup(v, user_id, name, cap, approved, now)
+-- ready at once, with the next free number. cap is the most ready setups
+-- (64 by default) and pending_cap the most pending ones (cap by default):
+-- a cap of their own, so that accounts joining and never approved cannot
+-- leave the approved setups without room.
+function V.add_setup(v, user_id, name, cap, approved, now, pending_cap)
     local have = V.setup_of(v, user_id)
     if have then
         return have
     end
-    if #v.setups >= (cap or 64) then
-        return nil, string.format("this tournament has %d setups, the most it takes", #v.setups), "full"
+    cap = cap or 64
+    if not approved then
+        local pending = count_state(v, "pending")
+        if pending >= (pending_cap or cap) then
+            return nil, string.format("this tournament has %d setups waiting for approval: an organiser approves or removes them",
+                pending), "full"
+        end
     end
     local clean, err, kind = clean_name(name)
     if clean == nil then
@@ -255,7 +274,7 @@ function V.add_setup(v, user_id, name, cap, approved, now)
     v.next_setup = v.next_setup + 1
     v.setups[#v.setups + 1] = s
     if approved then
-        local ok, msg, k = V.approve(v, s.id, nil, clean ~= "" and clean or nil)
+        local ok, msg, k = V.approve(v, s.id, nil, clean ~= "" and clean or nil, cap)
         if not ok then
             table.remove(v.setups)
             return nil, msg, k
@@ -265,14 +284,19 @@ function V.add_setup(v, user_id, name, cap, approved, now)
 end
 
 -- approve makes a pending setup ready, with number (the next free one by
--- default) and name ("SETUP <number>" by default).
-function V.approve(v, sid, number, name)
+-- default) and name ("SETUP <number>" by default), while fewer than cap
+-- (64 by default) setups are ready.
+function V.approve(v, sid, number, name, cap)
     local s = V.find_setup(v, sid)
     if not s then
         return missing("no setup " .. tostring(sid))
     end
     if s.state == "ready" then
         return state_err(string.format("%s is approved already", s.name))
+    end
+    local ready = count_state(v, "ready")
+    if ready >= (cap or 64) then
+        return nil, string.format("this tournament has %d setups, the most it takes", ready), "full"
     end
     local n, err, kind
     if number == nil then

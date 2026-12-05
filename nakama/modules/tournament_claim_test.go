@@ -298,8 +298,8 @@ func TestTournamentPhase2Documented(t *testing.T) {
 	names := []string{
 		"ikemen_tournament_floor", "ikemen_tournament_setup", "ikemen_tournament_call", "ikemen_tournament_ready",
 		"ikemen_tournament_claim", "ikemen_tournament_join", "ikemen_tournament_leave",
-		"IKEMEN_TOURNAMENT_SETUPS", "IKEMEN_TOURNAMENT_REQUESTS", "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE",
-		"IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS",
+		"IKEMEN_TOURNAMENT_SETUPS", "IKEMEN_TOURNAMENT_PENDING_SETUPS", "IKEMEN_TOURNAMENT_REQUESTS",
+		"IKEMEN_TOURNAMENT_POLLS_PER_MINUTE", "IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS",
 		"ikemen_tournament_called", "ikemen_tournament_ended", "ikemen_tournament_disputed",
 		"4110", "4111", "4112", "4113", "4114", "ikemen_tournament_venue", "one Nakama node", "closed LANs only",
 		"pools_best_of", "top_size", "top_best_of", "signup", "round_info",
@@ -309,8 +309,8 @@ func TestTournamentPhase2Documented(t *testing.T) {
 			t.Errorf("README.md's phase 2 section does not name %s", n)
 		}
 	}
-	for _, n := range []string{"IKEMEN_TOURNAMENT_SETUPS", "IKEMEN_TOURNAMENT_REQUESTS", "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE",
-		"IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS"} {
+	for _, n := range []string{"IKEMEN_TOURNAMENT_SETUPS", "IKEMEN_TOURNAMENT_PENDING_SETUPS", "IKEMEN_TOURNAMENT_REQUESTS",
+		"IKEMEN_TOURNAMENT_POLLS_PER_MINUTE", "IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS"} {
 		if !strings.Contains(readme[:i], "| `"+n+"` |") {
 			t.Errorf("README.md's tournament settings table leaves out %s", n)
 		}
