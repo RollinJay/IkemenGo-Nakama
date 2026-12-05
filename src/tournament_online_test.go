@@ -144,6 +144,84 @@ func TestTournamentOnlineFailedOpen(t *testing.T) {
 	`)
 }
 
+// The other player's game leaves an undecided set after a game (the
+// session broke: lost in a fight, or the next game could not synchronize):
+// this game forfeits them, claims and shows the screen after the set, and
+// sends no failed. Nothing new when this player left (Esc: no warning;
+// leaving select: the session still runs), before any game, after the set
+// was decided, or for another set.
+func TestTournamentOnlineOpponentLeft(t *testing.T) {
+	runTournamentOnlineLua(t, `
+		-- The set as the engine keeps it: a is me, b them; one game played.
+		local function newSet()
+			return {active = true, kind = 'tournament', ['local'] = false, tournament = {id = 't1', set = 'W1-1', gen = 3},
+				p1_id = 'me', p2_id = 'them', matches = 1, p1_wins = 1, p2_wins = 0, winner = 0}
+		end
+		rs = newSet()
+		nakama.rankedSet = function() return rs end
+		forfeits = {}
+		nakama.rankedSetForfeit = function(p) table.insert(forfeits, p) rs.winner = 3 - p return true end
+		running = false
+		warning = 'Netplay synchronization failed: Cannot connect to the other player'
+		nakama.sessionFrame = function() return -1, running end
+		getSessionWarning = function() local w = warning warning = '' return w end
+		online.f_submitRankedSet = function() table.insert(steps, 'claim') return true end
+		online.f_rankedSetOver = function() table.insert(steps, 'setOver') return true end
+		-- b's game is gone mid-set.
+		check(T.f_playOnline('t1', call, {name = 'ANNA'}) == 'played', 'result')
+		check(table.concat(steps, ' ') == 'joinMatch setPairing beginSet openSession synchronize selectMode claim setOver exitNetPlay endSession leave',
+			'steps: ' .. table.concat(steps, ' '))
+		check(#forfeits == 1 and forfeits[1] == 2, 'forfeit of player 2: ' .. table.concat(forfeits, ' '))
+		check(#readyRPCs() == 0, 'failed sent after a forfeit claim')
+		-- As b (player 2), a's game is gone: player 1 forfeits.
+		rs = newSet()
+		rs.p1_id, rs.p2_id = 'them', 'me'
+		forfeits, steps = {}, {}
+		warning = 'Player 1 disconnected'
+		local cb = {online = true, set = 'W1-1', gen = 3, side = 'b', host = false, peer = 'them', session = 'sess1',
+			best_of = 3, rules = {}, sides = {}, test_ai = {}, opponent = {name = 'ANNA'}}
+		check(T.f_playOnline('t1', cb, {name = 'BEN'}) == 'played' and forfeits[1] == 1, 'b: forfeit of player 1')
+		-- This player left with Esc: the session ended with no warning.
+		local function noClaim(what)
+			forfeits, steps = {}, {}
+			T.f_playOnline('t1', call, {name = 'ANNA'})
+			check(#forfeits == 0 and not table.concat(steps, ' '):find('claim'), what .. ': ' .. table.concat(steps, ' '))
+		end
+		rs = newSet()
+		warning = ''
+		noClaim('Esc')
+		-- Both games left the select screen: the session still runs (the
+		-- warning, if any, is left alone).
+		running = true
+		warning = 'stale'
+		noClaim('select left')
+		check(warning == 'stale', 'the warning was taken while the session runs')
+		running = false
+		-- No game finished yet: the session just ended.
+		rs.matches, rs.p1_wins = 0, 0
+		noClaim('no game')
+		check(warning == 'stale', 'the warning was taken before any game')
+		-- Decided already (the ranked flow claimed it).
+		rs = newSet()
+		rs.winner = 1
+		noClaim('decided')
+		-- Another set, a local set, a ranked set.
+		rs = newSet()
+		rs.tournament.gen = 2
+		noClaim('another gen')
+		rs = newSet()
+		rs['local'] = true
+		noClaim('local set')
+		rs = {active = true, kind = 'ranked', p1_id = 'me', p2_id = 'them', matches = 1, winner = 0}
+		noClaim('ranked set')
+		-- A set this game is not in.
+		rs = newSet()
+		rs.p1_id, rs.p2_id = 'x', 'y'
+		warning = 'Player 2 disconnected'
+		noClaim('not in the set')
+	`)
+}
+
 // The screen after an online set waits for the answer to this game's
 // claim, then shows it; alone it ends once the answer came.
 func TestTournamentOnlineSetOver(t *testing.T) {

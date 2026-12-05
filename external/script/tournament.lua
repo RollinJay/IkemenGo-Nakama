@@ -3219,6 +3219,80 @@ function T.f_setupOnlineSet(call)
 	hook.run('tournament.f_setupOnlineSet', call)
 end
 
+-- Whether the netplay session with the other game broke, rather than
+-- ended by this player's choice: its menus no longer run in step
+-- (nakama.sessionFrame) and the engine says why (getSessionWarning: the
+-- other player was lost in a fight, or the next game could not
+-- synchronize with them). Leaving by this player (Esc) ends the session
+-- with no warning; leaving the select screen ends it in both games at
+-- once, still running. Returns true and the warning. The warning is
+-- taken (the engine's getSessionWarning clears it).
+function T.f_onlineSessionBroke()
+	if nakama == nil or nakama.sessionFrame == nil or getSessionWarning == nil then
+		return false
+	end
+	local okFrame, _, running = pcall(nakama.sessionFrame)
+	if not okFrame or running then
+		return false
+	end
+	local okWarn, warning = pcall(getSessionWarning)
+	if not okWarn or type(warning) ~= 'string' or warning == '' then
+		return false
+	end
+	return true, warning
+end
+
+-- After the online set's select loop (start.f_selectMode) returned: when
+-- the set of call is still undecided after at least one game and the
+-- session with the other game broke (T.f_onlineSessionBroke: their game
+-- quit, crashed or lost its connection), the other player forfeits the
+-- set. This game claims it (no scores: the forfeit decides it, not the
+-- games) and shows the screen after the set (WAITING FOR YOUR OPPONENT,
+-- RECORDED once the other claim or confirm_seconds count it). Before any
+-- game the session just ended (nothing played, the call is called
+-- again), and a set already decided was claimed by the ranked flow.
+-- Returns whether it claimed.
+function T.f_onlineOpponentLeft(call)
+	if nakama == nil or nakama.rankedSet == nil or nakama.rankedSetForfeit == nil then
+		return false
+	end
+	local ok, rs = pcall(nakama.rankedSet)
+	if not ok or type(rs) ~= 'table' or not rs.active or rs.kind ~= 'tournament' or rs['local'] then
+		return false
+	end
+	local ts = type(rs.tournament) == 'table' and rs.tournament or {}
+	if ts.set ~= call.set or tonumber(ts.gen) ~= tonumber(call.gen) or (tonumber(rs.winner) or 0) ~= 0 then
+		return false
+	end
+	local games = tonumber(rs.matches) or ((tonumber(rs.p1_wins) or 0) + (tonumber(rs.p2_wins) or 0))
+	if games < 1 then
+		return false
+	end
+	local broke, why = T.f_onlineSessionBroke()
+	if not broke then
+		return false
+	end
+	local me = nakama.userId()
+	local other = 0
+	if rs.p1_id == me then
+		other = 2
+	elseif rs.p2_id == me then
+		other = 1
+	end
+	if other == 0 or not nakama.rankedSetForfeit(other) then
+		print('Tournament set ' .. tostring(call.set) .. ': the other player left, but this game is not in the set')
+		return false
+	end
+	print('Tournament set ' .. tostring(call.set) .. ': the other player left the session (' .. why .. '); claiming the set by forfeit')
+	online.f_submitRankedSet()
+	if online.f_rankedSetOver ~= nil then
+		online.f_rankedSetOver()
+	else
+		T.f_onlineSetOver()
+	end
+	return true
+end
+
 -- Plays online call (the floor's call, with its session) of tournament
 -- id: joins the session, pairs with the other player, begins the set,
 -- opens the P2P session and plays the set. you is the floor's you (this
@@ -3226,7 +3300,9 @@ end
 -- Returns 'played', or the reason it did not start (sent to the server
 -- as ready {failed, session}: the call goes back to called once both
 -- games said so, or the session is gone), or 'service'. The session's id
--- goes with it, so a late report cannot end a later attempt.
+-- goes with it, so a late report cannot end a later attempt. When the
+-- other player's game leaves an undecided set after a game, this game
+-- claims it by their forfeit (T.f_onlineOpponentLeft).
 function T.f_playOnline(id, call, you, drawBehind)
 	drawBehind = drawBehind or function() end
 	local function draw()
@@ -3324,6 +3400,13 @@ function T.f_playOnline(id, call, you, drawBehind)
 		end
 		okPlay, err = pcall(start.f_selectMode)
 		start.f_game = game
+		-- The other player's game left mid-set: a forfeit, claimed here.
+		if okPlay then
+			local okLeft, why = pcall(T.f_onlineOpponentLeft, call)
+			if not okLeft then
+				print('Tournament set ' .. tostring(call.set) .. ': ' .. tostring(why))
+			end
+		end
 	end
 	-- 7. Back to the event screen.
 	T.onlineSet = nil
