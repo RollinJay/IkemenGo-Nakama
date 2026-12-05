@@ -1671,6 +1671,9 @@ func serverListLuaTable(l *lua.LState, v serverListView) *lua.LTable {
 	if v.FlagServer != "" {
 		t.RawSetString("flag_server", lua.LString(v.FlagServer))
 	}
+	// groups: how many distinct servers the rows are (the region rows of
+	// one server are one).
+	t.RawSetString("groups", lua.LNumber(v.Groups))
 	servers := l.NewTable()
 	for _, s := range v.Servers {
 		e := l.NewTable()
@@ -1683,6 +1686,8 @@ func serverListLuaTable(l *lua.LState, v serverListView) *lua.LTable {
 		e.RawSetString("source", lua.LString(s.Source))
 		e.RawSetString("selected", lua.LBool(s.Selected))
 		e.RawSetString("official", lua.LBool(s.Official))
+		// same_account: another region row of the selected server.
+		e.RawSetString("same_account", lua.LBool(s.SameAccount))
 		if s.Host != "" {
 			e.RawSetString("host", lua.LString(s.Host))
 			e.RawSetString("port", lua.LNumber(s.Port))

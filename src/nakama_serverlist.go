@@ -611,7 +611,7 @@ func (d *serverDirectory) officialCandidatesLocked() []serverCandidate {
 	}
 	for _, p := range d.profiles.Servers {
 		if p.ID == def.ID || (p.Game == def.Game && p.Build == def.Build) {
-			add(serverCandidate{Profile: p, Source: serverSourceShipped})
+			add(serverCandidate{Profile: p, RegionLabel: p.RegionLabel, Source: serverSourceShipped})
 		}
 	}
 	gs, ok := d.listUsableLocked()
@@ -625,7 +625,7 @@ func (d *serverDirectory) officialCandidatesLocked() []serverCandidate {
 		add(serverCandidate{
 			Profile: NakamaServerProfile{
 				ID: s.ID, Name: s.Name, Host: s.Host, Port: s.Port, ServerKey: s.ServerKey, SSL: s.SSL,
-				Status: true, Game: gs.Game, Build: gs.Build, Region: s.Region,
+				Status: true, Game: gs.Game, Build: gs.Build, Region: s.Region, RegionLabel: s.RegionLabel,
 				STUNServers:   slices.Clone(gs.StunServers),
 				DeviceIDScope: d.entryScope(s.Host, s.Port),
 			},
@@ -653,16 +653,56 @@ func findCandidateIndex(cands []serverCandidate, id string) int {
 	return -1
 }
 
+// Siblings are official candidates at one host and port: one server with
+// a row per region (shipped profiles; a signed list refuses a host:port
+// listed twice). They share the account and the ranking, and ping the
+// same, so they count as one server for pings, the automatic pick, the
+// closer-server check and its notices.
+
+// serverGroup is a candidate's group: its host and port (a profile
+// without a host is a group of its own).
+func serverGroup(c serverCandidate) string {
+	if c.Profile.Host == "" {
+		return "id " + c.Profile.ID
+	}
+	return hostPortKey(c.Profile.Host, c.Profile.Port)
+}
+
+// siblings tells whether a and b are two official candidates of one server.
+func siblings(cands []serverCandidate, a, b string) bool {
+	if a == b {
+		return false
+	}
+	ca, okA := findCandidate(cands, a)
+	cb, okB := findCandidate(cands, b)
+	return okA && okB && ca.Source != serverSourceAdded && cb.Source != serverSourceAdded && serverGroup(ca) == serverGroup(cb)
+}
+
+// preferRegionLocked is the region row of c's server to use for an
+// automatic choice: c itself for now. d.mu is held.
+func (d *serverDirectory) preferRegionLocked(cands []serverCandidate, c serverCandidate) serverCandidate {
+	return c
+}
+
+// serverGroups counts the distinct servers (host and port) of cands.
+func serverGroups(cands []serverCandidate) int {
+	seen := map[string]bool{}
+	for _, c := range cands {
+		seen[serverGroup(c)] = true
+	}
+	return len(seen)
+}
+
 // flagServer is the -nakama-server flag's profile id, or "".
 func flagServer() string {
 	return strings.TrimSpace(sys.cmdFlags["-nakama-server"])
 }
 
 // autoAvailableLocked tells whether an automatic pick can run: a usable
-// directory, two official servers or more (added ones do not count), and
-// no -nakama-server.
+// directory, two official servers or more (added ones do not count, and
+// the region rows of one server are one), and no -nakama-server.
 func (d *serverDirectory) autoAvailableLocked(cands []serverCandidate) bool {
-	return d.dir != nil && !d.disabledLocked() && len(officialCandidates(cands)) >= 2 && flagServer() == ""
+	return d.dir != nil && !d.disabledLocked() && serverGroups(officialCandidates(cands)) >= 2 && flagServer() == ""
 }
 
 func (d *serverDirectory) autoAllowedLocked() bool {
@@ -994,6 +1034,18 @@ func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) 
 		id string
 		ms int
 	}
+	// One ping per server: region rows of one host and port get its result.
+	byGroup := map[string][]string{}
+	var unique []serverCandidate
+	for _, c := range cands {
+		g := serverGroup(c)
+		if len(byGroup[g]) == 0 {
+			unique = append(unique, c)
+		}
+		byGroup[g] = append(byGroup[g], c.Profile.ID)
+	}
+	all := cands
+	cands = unique
 	results := make(chan result, len(cands))
 	sem := make(chan struct{}, serverPingParallel)
 	for _, c := range cands {
@@ -1008,14 +1060,20 @@ func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) 
 			results <- result{c.Profile.ID, d.pingOne(ctx, c.Profile)}
 		}()
 	}
-	out := make(map[string]int, len(cands))
-	for _, c := range cands {
+	out := make(map[string]int, len(all))
+	for _, c := range all {
 		out[c.Profile.ID] = -1
+	}
+	groupOf := map[string]string{}
+	for _, c := range cands {
+		groupOf[c.Profile.ID] = serverGroup(c)
 	}
 	for range cands {
 		select {
 		case r := <-results:
-			out[r.id] = r.ms
+			for _, id := range byGroup[groupOf[r.id]] {
+				out[id] = r.ms
+			}
 		case <-ctx.Done():
 			return out
 		}
@@ -1051,7 +1109,19 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	if !answered || defTied {
 		best = def
 	}
+	// Inside the winning server, a region row: the one in use when it is
+	// one of them (the player's region stays), else preferRegionLocked's.
+	sibling := siblings(cands, prev.ServerID, best)
+	if sibling {
+		best = prev.ServerID
+	} else if c, ok := findCandidate(cands, best); ok {
+		best = d.preferRegionLocked(cands, c).Profile.ID
+	}
 	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings}
+	if sibling || prev.ServerID == best {
+		// The same server: the account is the same.
+		c.LoggedIn = prev.LoggedIn
+	}
 	if answered {
 		c.PickedAt = d.now().UTC()
 		d.noAnswer = time.Time{}
@@ -1063,7 +1133,7 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	}
 	// A server the player added and then removed is not "no longer
 	// listed": it never was.
-	if prev.ServerID != "" && prev.ServerID != best && prev.LoggedIn && !isAddedServerID(prev.ServerID) {
+	if prev.ServerID != "" && prev.ServerID != best && prev.LoggedIn && !isAddedServerID(prev.ServerID) && !siblings(cands, prev.ServerID, best) {
 		name := d.names[best]
 		if cand, ok := findCandidate(cands, best); ok {
 			name = cand.Profile.Name
@@ -1090,13 +1160,14 @@ func (d *serverDirectory) nameOf(id string) string {
 
 // closerServer is the "closer server" rule: the fastest other official
 // candidate that answered, when it is at least serverBetterMs faster than
-// current or current did not answer.
+// current or current did not answer. Another region row of current's
+// server is never closer: it is the same server.
 func closerServer(cands []serverCandidate, current string, pings map[string]int) (string, bool) {
 	cur, ok := pings[current]
 	best, bestMs := "", -1
 	for _, c := range cands {
 		ms, ok := pings[c.Profile.ID]
-		if c.Profile.ID == current || !ok || ms < 0 || c.Source == serverSourceAdded {
+		if c.Profile.ID == current || !ok || ms < 0 || c.Source == serverSourceAdded || siblings(cands, current, c.Profile.ID) {
 			continue
 		}
 		if bestMs < 0 || ms < bestMs {
@@ -1379,7 +1450,8 @@ func (d *serverDirectory) selectServer(id string) error {
 		d.mu.Unlock()
 		return fmt.Errorf("server %q is not offered", id)
 	}
-	loggedIn := d.choice.ServerID == id && d.choice.LoggedIn
+	// Another region row of the same server keeps the account.
+	loggedIn := (d.choice.ServerID == id || siblings(cands, d.choice.ServerID, id)) && d.choice.LoggedIn
 	d.choice.Mode = serverModeManual
 	d.choice.ServerID = id
 	d.choice.PickedAt = d.now().UTC()
@@ -1467,6 +1539,9 @@ type serverView struct {
 	// Host and Port: an added server's address (empty for official ones).
 	Host string
 	Port int
+	// SameAccount: another region row of the selected server (the same
+	// account and ranking).
+	SameAccount bool
 }
 
 type serverListView struct {
@@ -1489,6 +1564,7 @@ type serverListView struct {
 	Notice        string
 	NoticeID      int
 	FlagServer    string // -nakama-server's id, "" without it
+	Groups        int    // distinct servers (host and port) of Servers
 	Servers       []serverView
 }
 
@@ -1531,23 +1607,44 @@ func (d *serverDirectory) view() serverListView {
 		v.Updated = d.list.IssuedAt.UTC().Format("2006-01-02")
 		v.Title = d.list.Title
 	}
-	for _, c := range cands {
+	v.Groups = serverGroups(cands)
+	// A server's group ping is its first row's, and its rows keep their
+	// shipped order (the first row's index sorts the server).
+	type rowKey struct{ ping, first, index int }
+	keys := map[string]rowKey{}
+	groupPing, groupFirst := map[string]int{}, map[string]int{}
+	for i, c := range cands {
+		g := serverGroup(c)
+		if _, ok := groupFirst[g]; !ok {
+			ms, ok := d.pings[c.Profile.ID]
+			if !ok {
+				ms = -1
+			}
+			groupFirst[g], groupPing[g] = i, ms
+		}
+	}
+	for i, c := range cands {
 		ms, ok := d.pings[c.Profile.ID]
 		if !ok {
 			ms = -1
 		}
+		g := serverGroup(c)
+		keys[c.Profile.ID] = rowKey{groupPing[g], groupFirst[g], i}
 		sv := serverView{
-			ID: c.Profile.ID, Name: c.Profile.Name, Region: c.Profile.Region, RegionLabel: c.RegionLabel,
-			Operator: c.Operator, PingMs: ms, Source: c.Source, Selected: c.Profile.ID == sel.Profile.ID,
-			Official: c.Source != serverSourceAdded,
+			ID: c.Profile.ID, Name: c.Profile.Name, Region: c.Profile.Region,
+			RegionLabel: regionLabelOf(c.Profile.Region, c.RegionLabel),
+			Operator:    c.Operator, PingMs: ms, Source: c.Source, Selected: c.Profile.ID == sel.Profile.ID,
+			Official:    c.Source != serverSourceAdded,
+			SameAccount: siblings(cands, sel.Profile.ID, c.Profile.ID),
 		}
 		if !sv.Official {
 			sv.Host, sv.Port = c.Profile.Host, c.Profile.Port
 		}
 		v.Servers = append(v.Servers, sv)
 	}
-	// The official servers first, by ping (unknown last); then the added
-	// ones by name.
+	// The official servers first, by their server's ping (unknown last),
+	// a server's region rows together in their shipped order; then the
+	// added ones by name.
 	sort.SliceStable(v.Servers, func(i, j int) bool {
 		x, y := v.Servers[i], v.Servers[j]
 		if x.Official != y.Official {
@@ -1556,11 +1653,18 @@ func (d *serverDirectory) view() serverListView {
 		if !x.Official {
 			return strings.ToLower(x.Name) < strings.ToLower(y.Name)
 		}
-		a, b := x.PingMs, y.PingMs
+		kx, ky := keys[x.ID], keys[y.ID]
+		a, b := kx.ping, ky.ping
 		if (a < 0) != (b < 0) {
 			return a >= 0
 		}
-		return a >= 0 && a < b
+		if a >= 0 && a != b {
+			return a < b
+		}
+		if kx.first != ky.first {
+			return kx.first < ky.first
+		}
+		return kx.index < ky.index
 	})
 	return v
 }

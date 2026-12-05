@@ -1971,3 +1971,218 @@ func TestServerListNoAnswerReadyOnce(t *testing.T) {
 		t.Fatalf("after the retry: %s", p.ID)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Region rows: shipped profiles of one server (host and port) per region
+
+// slHomeEU is a second region row of the shipped default's server.
+func slHomeEU() NakamaServerProfile {
+	p := slHome()
+	p.ID, p.Region, p.RegionLabel = "home-eu", "eu", "Europe Central"
+	return p
+}
+
+// newRegionPickGame is newPickGame with the region row home-eu shipped
+// next to home (the list still has home, a and b, or entries).
+func newRegionPickGame(t *testing.T, delays map[string]time.Duration, entries ...hostproto.ServerEntry) *slPickGame {
+	t.Helper()
+	n := newSLNet(t)
+	if entries == nil {
+		entries = []hostproto.ServerEntry{slEntry("home", "home.ikemen.test", "active"), slEntry("a", "a.ikemen.test", "active"), slEntry("b", "b.ikemen.test", "active")}
+	}
+	p := &slPickGame{n: n, pings: map[string]*slPingServer{}}
+	for _, e := range entries {
+		p.pings[e.ID] = newPingServer(t, n, e.Host, delays[e.ID])
+	}
+	snap := slList(t, slListOpts{servers: entries})
+	p.slGame = newSLGame(t, slProfilesJSON(t, slDirectory(&snap, 0), slHome(), slHomeEU()), n.network())
+	return p
+}
+
+func viewIDs(v serverListView) []string {
+	var ids []string
+	for _, s := range v.Servers {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+func viewRow(v serverListView, id string) serverView {
+	for _, s := range v.Servers {
+		if s.ID == id {
+			return s
+		}
+	}
+	return serverView{}
+}
+
+// One server's region rows are pinged once and share the result; the
+// pick stays inside the winning server; the rows are one group in the view
+// with their labels, and same_account marks the selected server's others.
+func TestServerListRegionRowsPing(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newRegionPickGame(t, map[string]time.Duration{"home": 0, "a": 80 * time.Millisecond, "b": 160 * time.Millisecond})
+	d := g.open(t)
+	d.setAutoAllowed(true)
+	slWaitReady(t, d)
+	for id, ps := range g.pings {
+		if ps.hits.Load() != 1+serverPingTimed {
+			t.Errorf("%s: %d requests (region rows pinged apart?)", id, ps.hits.Load())
+		}
+	}
+	d.mu.Lock()
+	home, eu := d.pings["home"], d.pings["home-eu"]
+	d.mu.Unlock()
+	if home < 0 || home != eu {
+		t.Fatalf("pings home %d home-eu %d", home, eu)
+	}
+	if p, _ := d.chosen(); p.ID != "home" {
+		t.Fatalf("picked %s", p.ID)
+	}
+	v := d.view()
+	if got := strings.Join(viewIDs(v), ","); got != "home,home-eu,a,b" {
+		t.Fatalf("order %s", got)
+	}
+	if v.Groups != 3 || !v.AutoAvailable {
+		t.Fatalf("groups %d auto %v", v.Groups, v.AutoAvailable)
+	}
+	if r := viewRow(v, "home"); r.RegionLabel != "Region HOME" || r.SameAccount || !r.Selected {
+		t.Fatalf("home row %+v", r)
+	}
+	if r := viewRow(v, "home-eu"); r.RegionLabel != "Europe Central" || !r.SameAccount {
+		t.Fatalf("home-eu row %+v", r)
+	}
+	if r := viewRow(v, "a"); r.SameAccount {
+		t.Fatalf("a row %+v", r)
+	}
+
+	// Another region of the signed-in server keeps the account; another
+	// server does not.
+	d.mu.Lock()
+	d.choice.LoggedIn = true
+	d.mu.Unlock()
+	if err := d.selectServer("home-eu"); err != nil {
+		t.Fatal(err)
+	}
+	if c := g.savedChoice(t); c.ServerID != "home-eu" || !c.LoggedIn || c.Mode != serverModeManual {
+		t.Fatalf("after the region switch: %+v", c)
+	}
+	if r := viewRow(d.view(), "home"); !r.SameAccount {
+		t.Fatalf("home is not the same account after the switch: %+v", r)
+	}
+	if err := d.selectServer("a"); err != nil {
+		t.Fatal(err)
+	}
+	if c := g.savedChoice(t); c.LoggedIn {
+		t.Fatalf("another server kept LoggedIn: %+v", c)
+	}
+}
+
+// A new pick whose winner is the server already in use keeps its region
+// row and the sign-in, with no "no longer listed" notice; the closer check
+// never names a region row of the current server, even when noise makes
+// it faster.
+func TestServerListRegionRowsPickAndCloser(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newRegionPickGame(t, nil)
+	d := g.open(t)
+	d.mu.Lock()
+	cands := d.candidatesLocked()
+	yes := true
+	d.choice = serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: &yes, ServerID: "home-eu", LoggedIn: true}
+	d.pickLocked(cands, map[string]int{"home": 20, "home-eu": 20, "a": 90, "b": 90})
+	c, notice := d.choice, d.notice
+	d.mu.Unlock()
+	if c.ServerID != "home-eu" || !c.LoggedIn || notice != "" {
+		t.Fatalf("pick %+v notice %q", c, notice)
+	}
+	// A real move to another server still says the account is new.
+	d.mu.Lock()
+	d.pickLocked(cands, map[string]int{"home": 90, "home-eu": 90, "a": 20, "b": 90})
+	c, notice = d.choice, d.notice
+	d.mu.Unlock()
+	if c.ServerID != "a" || c.LoggedIn || !strings.Contains(notice, "Your account there is new") {
+		t.Fatalf("move %+v notice %q", c, notice)
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if id, ok := closerServer(cands, "home", map[string]int{"home": 150, "home-eu": 50, "a": 160, "b": 170}); ok {
+		t.Fatalf("a region row of the same server is closer: %s", id)
+	}
+	if id, ok := closerServer(cands, "home-eu", map[string]int{"home": 10, "home-eu": 150, "a": 160, "b": -1}); ok {
+		t.Fatalf("closer: %s", id)
+	}
+	if id, ok := closerServer(cands, "home", map[string]int{"home": 150, "home-eu": 150, "a": 20, "b": 170}); !ok || id != "a" {
+		t.Fatalf("another server is not closer: %s %v", id, ok)
+	}
+}
+
+// Rows sort by their server's ping (the first row's), a server's rows
+// together in shipped order, whatever their own pings say.
+func TestServerListRegionRowsStableOrder(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newRegionPickGame(t, nil)
+	d := g.open(t)
+	for _, c := range []struct {
+		pings map[string]int
+		want  string
+	}{
+		{map[string]int{"home": 50, "home-eu": 10, "a": 30, "b": 70}, "a,home,home-eu,b"},
+		{map[string]int{"home": 30, "home-eu": 90, "a": 31, "b": 32}, "home,home-eu,a,b"},
+		{map[string]int{"home": 30, "home-eu": 30, "a": 30, "b": 30}, "home,home-eu,a,b"},
+		{map[string]int{"home": -1, "home-eu": 5, "a": -1, "b": 40}, "b,home,home-eu,a"},
+		{map[string]int{}, "home,home-eu,a,b"},
+	} {
+		d.mu.Lock()
+		d.pings = c.pings
+		d.mu.Unlock()
+		if got := strings.Join(viewIDs(d.view()), ","); got != c.want {
+			t.Errorf("pings %v: order %s, want %s", c.pings, got, c.want)
+		}
+	}
+}
+
+// One host with region rows is one server: no automatic pick, no
+// first-run question, and the view has one group.
+func TestServerListRegionRowsOneHost(t *testing.T) {
+	slWithSys(t, t.TempDir(), map[string]string{})
+	g := newRegionPickGame(t, nil, slEntry("home", "home.ikemen.test", "active"))
+	d := g.open(t)
+	v := d.view()
+	if v.AutoAvailable || v.Groups != 1 || len(v.Servers) != 2 {
+		t.Fatalf("view: auto %v groups %d rows %d", v.AutoAvailable, v.Groups, len(v.Servers))
+	}
+}
+
+// servers.lua: the switch question for another region of the same server,
+// and the footer about separate servers only with two or more.
+func TestServersLuaRegionRows(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	if err := l.DoFile(filepath.Join("..", "external", "script", "servers.lua")); err != nil {
+		t.Fatal(err)
+	}
+	l.SetGlobal("servers", l.Get(-1))
+	if err := l.DoString(`
+		local q = servers.f_switchQuestion({name = 'Demo', region = 'eu', region_label = 'Europe Central', same_account = true})
+		assert(q == 'Play from Europe Central first?\nSame account and ranking.', q)
+		q = servers.f_switchQuestion({name = 'Demo', region = 'mars', region_label = '', same_account = true})
+		assert(q == 'Play from mars first?\nSame account and ranking.', q)
+		q = servers.f_switchQuestion({name = 'Demo B', region = 'r-b', region_label = 'Region B', same_account = false})
+		assert(q == 'Switch to Demo B?\nYour account there is separate from this one.', q)
+		q = servers.f_switchQuestion({name = 'Old', region = 'us-west'})
+		assert(q == 'Switch to Old?\nYour account there is separate from this one.', q)
+		local function has(notes, s)
+			for _, n in ipairs(notes) do
+				if n == s then return true end
+			end
+			return false
+		end
+		assert(not has(servers.f_notes({groups = 1, servers = {}}), servers.text.footer))
+		assert(has(servers.f_notes({groups = 2, servers = {}}), servers.text.footer))
+		assert(has(servers.f_notes({servers = {}}), servers.text.footer))
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
