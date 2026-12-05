@@ -1,0 +1,705 @@
+-- SPDX-License-Identifier: MIT
+-- Tournaments (phase 2): the venue of a tournament, its setups and the
+-- calls of sets to them, for the tournament server (ikemen_tournament.lua).
+--
+-- This file is plain Lua with no Nakama calls (it requires only the core),
+-- so that it can be tested offline. The server stores one venue record per
+-- tournament (ikemen_tournament_venue/<tournament id>):
+--
+--   settings    auto_call (true), noshow_seconds (600; 0: no timer),
+--               setup_mode ("approve" | "open": joins are approved at once,
+--               for closed LANs only), stream_takes ("any" | "marked")
+--   setups      the machines sets are played on: {id ("s1"), user_id, name,
+--               number (0 while pending), state ("pending" | "ready"),
+--               stream, paused, joined}
+--   calls       at most one per setup and one per set: {set, gen, a, b,
+--               setup, at, state ("called" | "playing"), a_here, b_here,
+--               started, by ("auto" | "organiser")}
+--   holds       set -> gen: kept out of the queue while that gen lasts
+--   marks       set -> true: sets for the stream setup
+--   ended       setup -> {set, gen, reason, at}: why its last call went
+--   recent      the last results of called sets (at most V.RECENT)
+--
+-- Every call is bound to a set's generation (s.gen, from the core): when
+-- the set leaves ready, gets a result or a new gen, reconcile ends the
+-- call, so a late report of the setup can never land on a new pairing.
+-- Presence (whether a setup is online) is never stored: the server keeps
+-- it in its local cache and passes it in.
+
+local core = require("ikemen_tournament_core")
+
+local V = {}
+
+V.VERSION = 1
+V.RECENT = 16
+V.NAME_CHARS = 24
+V.NUMBER_MAX = 999
+
+V.DEFAULT_SETTINGS = { auto_call = true, noshow_seconds = 600, setup_mode = "approve", stream_takes = "any" }
+
+-- The reasons a call ended.
+V.REASONS = { recorded = true, organiser = true, disputed = true, uncalled = true, removed = true, changed = true }
+
+local function invalid(msg)
+    return nil, msg, "invalid"
+end
+
+local function state_err(msg)
+    return nil, msg, "state"
+end
+
+local function missing(msg)
+    return nil, msg, "missing"
+end
+
+local function is_list(x)
+    return type(x) == "table"
+end
+
+-- ---------------------------------------------------------------------------
+-- The record
+
+function V.new(tid)
+    return V.ensure({ v = V.VERSION, tid = tid })
+end
+
+-- ensure fills in every table and setting a stored record lacks (storage
+-- drops empty tables).
+function V.ensure(v)
+    v.v = v.v or V.VERSION
+    v.settings = is_list(v.settings) and v.settings or {}
+    for k, d in pairs(V.DEFAULT_SETTINGS) do
+        if v.settings[k] == nil then
+            v.settings[k] = d
+        end
+    end
+    v.next_setup = tonumber(v.next_setup) or 1
+    v.setups = is_list(v.setups) and v.setups or {}
+    v.calls = is_list(v.calls) and v.calls or {}
+    v.holds = is_list(v.holds) and v.holds or {}
+    v.marks = is_list(v.marks) and v.marks or {}
+    v.ended = is_list(v.ended) and v.ended or {}
+    v.recent = is_list(v.recent) and v.recent or {}
+    for _, s in ipairs(v.setups) do
+        s.number = tonumber(s.number) or 0
+        s.state = s.state or "pending"
+        s.stream = s.stream == true
+        s.paused = s.paused == true
+    end
+    for _, c in ipairs(v.calls) do
+        c.a_here = c.a_here == true
+        c.b_here = c.b_here == true
+        c.state = c.state or "called"
+    end
+    return v
+end
+
+-- check_code: the four digits a setup shows, which the organiser matches
+-- to the setup list (never stored).
+function V.check_code(tid, user_id)
+    return string.format("%04d", core.hash(tostring(user_id) .. ":" .. tostring(tid)) % 10000)
+end
+
+-- ---------------------------------------------------------------------------
+-- Lookups
+
+function V.setup_of(v, user_id)
+    if user_id == nil or user_id == "" then
+        return nil
+    end
+    for i, s in ipairs(v.setups) do
+        if s.user_id == user_id then
+            return s, i
+        end
+    end
+    return nil
+end
+
+function V.find_setup(v, id)
+    for i, s in ipairs(v.setups) do
+        if s.id == id then
+            return s, i
+        end
+    end
+    return nil
+end
+
+function V.call_for_set(v, set)
+    for i, c in ipairs(v.calls) do
+        if c.set == set then
+            return c, i
+        end
+    end
+    return nil
+end
+
+function V.call_for_setup(v, sid)
+    for i, c in ipairs(v.calls) do
+        if c.setup == sid then
+            return c, i
+        end
+    end
+    return nil
+end
+
+-- busy: the set of entrant ids in a call.
+function V.busy(v)
+    local out = {}
+    for _, c in ipairs(v.calls) do
+        if c.a then
+            out[c.a] = true
+        end
+        if c.b then
+            out[c.b] = true
+        end
+    end
+    return out
+end
+
+-- ---------------------------------------------------------------------------
+-- Setups
+
+local function clean_name(name)
+    local n, err = core.text_field(name, "name", V.NAME_CHARS)
+    if n == nil then
+        return invalid(err)
+    end
+    return n
+end
+
+local function number_taken(v, number, except)
+    for _, s in ipairs(v.setups) do
+        if s.id ~= except and s.state == "ready" and s.number == number then
+            return s
+        end
+    end
+    return nil
+end
+
+-- next_number: the smallest setup number no ready setup has.
+function V.next_number(v)
+    for n = 1, V.NUMBER_MAX do
+        if not number_taken(v, n) then
+            return n
+        end
+    end
+    return nil
+end
+
+local function clean_number(v, number, except)
+    local n, err = core.whole(number, "number", 1, V.NUMBER_MAX)
+    if n == nil then
+        return invalid(err or "number is missing")
+    end
+    if number_taken(v, n, except) then
+        return state_err(string.format("SETUP %d is taken", n))
+    end
+    return n
+end
+
+-- add_setup registers user_id's machine (name: what it calls itself) and
+-- returns its setup: the one it has already, if any. approved makes it
+-- ready at once, with the next free number.
+function V.add_setup(v, user_id, name, cap, approved, now)
+    local have = V.setup_of(v, user_id)
+    if have then
+        return have
+    end
+    if #v.setups >= (cap or 64) then
+        return nil, string.format("this tournament has %d setups, the most it takes", #v.setups), "full"
+    end
+    local clean, err, kind = clean_name(name)
+    if clean == nil then
+        return nil, err, kind
+    end
+    local s = {
+        id = "s" .. tostring(v.next_setup), user_id = user_id, name = clean, number = 0, state = "pending",
+        stream = false, paused = false, joined = now,
+    }
+    v.next_setup = v.next_setup + 1
+    v.setups[#v.setups + 1] = s
+    if approved then
+        local ok, msg, k = V.approve(v, s.id, nil, clean ~= "" and clean or nil)
+        if not ok then
+            table.remove(v.setups)
+            return nil, msg, k
+        end
+    end
+    return s
+end
+
+-- approve makes a pending setup ready, with number (the next free one by
+-- default) and name ("SETUP <number>" by default).
+function V.approve(v, sid, number, name)
+    local s = V.find_setup(v, sid)
+    if not s then
+        return missing("no setup " .. tostring(sid))
+    end
+    if s.state == "ready" then
+        return state_err(string.format("%s is approved already", s.name))
+    end
+    local n, err, kind
+    if number == nil then
+        n = V.next_number(v)
+        if not n then
+            return state_err("every setup number is taken")
+        end
+    else
+        n, err, kind = clean_number(v, number, s.id)
+        if not n then
+            return nil, err, kind
+        end
+    end
+    local clean = ""
+    if name ~= nil then
+        clean, err, kind = clean_name(name)
+        if clean == nil then
+            return nil, err, kind
+        end
+    end
+    s.state = "ready"
+    s.number = n
+    s.name = clean ~= "" and clean or ("SETUP " .. n)
+    return s
+end
+
+local EDIT_KEYS = { number = true, name = true, stream = true, paused = true }
+
+-- edit changes a setup's number, name, stream flag (one stream setup:
+-- setting it moves the flag) and paused flag.
+function V.edit(v, sid, fields)
+    local s = V.find_setup(v, sid)
+    if not s then
+        return missing("no setup " .. tostring(sid))
+    end
+    if type(fields) ~= "table" then
+        return invalid("the changes must be an object")
+    end
+    for k in pairs(fields) do
+        if not EDIT_KEYS[k] then
+            return invalid("unknown setup field " .. tostring(k))
+        end
+    end
+    local number, name
+    local err, kind
+    if fields.number ~= nil then
+        if s.state ~= "ready" then
+            return state_err("approve the setup first: it gets its number then")
+        end
+        number, err, kind = clean_number(v, fields.number, s.id)
+        if not number then
+            return nil, err, kind
+        end
+    end
+    if fields.name ~= nil then
+        name, err, kind = clean_name(fields.name)
+        if name == nil then
+            return nil, err, kind
+        end
+        if name == "" then
+            return invalid("name is empty")
+        end
+    end
+    for _, f in ipairs({ "stream", "paused" }) do
+        if fields[f] ~= nil and type(fields[f]) ~= "boolean" then
+            return invalid(f .. " must be true or false")
+        end
+    end
+    s.number = number or s.number
+    s.name = name or s.name
+    if fields.stream ~= nil then
+        if fields.stream then
+            for _, o in ipairs(v.setups) do
+                o.stream = false
+            end
+        end
+        s.stream = fields.stream
+    end
+    if fields.paused ~= nil then
+        s.paused = fields.paused
+    end
+    return s
+end
+
+-- remove takes a setup away; reconcile ends its call ("removed").
+function V.remove(v, sid)
+    local s, i = V.find_setup(v, sid)
+    if not s then
+        return missing("no setup " .. tostring(sid))
+    end
+    table.remove(v.setups, i)
+    if V.call_for_setup(v, sid) then
+        -- Who to tell, once reconcile ends the call.
+        v.removed = is_list(v.removed) and v.removed or {}
+        v.removed[sid] = s.user_id
+    end
+    return s
+end
+
+-- ---------------------------------------------------------------------------
+-- The queue
+
+local function other_slot(slot)
+    return slot == "a" and "b" or "a"
+end
+
+-- The sets waiting on s's result: next or loser sets still pending (not in
+-- a redraw group still to draw) with a player already in their other slot.
+local function holding(t, s)
+    local n = 0
+    for _, p in ipairs({ { s.next, s.next_slot }, { s.loser_next, s.loser_slot } }) do
+        local target = p[1] and core.find_set(t, p[1])
+        if target and target.status == "pending" and not (target.group and not t.drawn[target.group])
+            and target[other_slot(p[2])] ~= nil then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+-- The wave of each set: in a bracket, one more than the latest of the sets
+-- that feed it (bracket order); in pools and Swiss, its round.
+local function waves(t)
+    local feeders = core.feeders(t)
+    local memo = {}
+    local function wave(s, depth)
+        if memo[s.id] then
+            return memo[s.id]
+        end
+        local w = 1
+        if s.phase ~= "bracket" then
+            w = tonumber(s.round) or 1
+        elseif depth < 512 then
+            for _, f in ipairs(feeders[s.id] or {}) do
+                if f.phase == s.phase then
+                    w = math.max(w, wave(f, depth + 1) + 1)
+                end
+            end
+        end
+        memo[s.id] = w
+        return w
+    end
+    return function(s)
+        return wave(s, 0)
+    end
+end
+
+local function has_claims(s)
+    return type(s.claims) == "table" and next(s.claims) ~= nil
+end
+
+-- queue: the sets that can be called, in the order they are: wave, then
+-- the sets holding up the bracket, then the oldest ready (gen), then the
+-- order of t.sets. Each item is {set, gen, a, b, wave, holding, marked,
+-- held}. include_held lists the sets on hold too (held = true), for the
+-- organiser's desk; the calls never take them.
+function V.queue(t, v, include_held)
+    core.ensure(t)
+    local busy = V.busy(v)
+    local called = {}
+    for _, c in ipairs(v.calls) do
+        called[c.set] = true
+    end
+    local wave = waves(t)
+    local items = {}
+    for i, s in ipairs(t.sets) do
+        if s.status == "ready" and s.gen ~= nil and s.a and s.b and not called[s.id] and not s.disputed
+            and not has_claims(s) and not busy[s.a] and not busy[s.b] then
+            local held = v.holds[s.id] ~= nil and v.holds[s.id] == s.gen
+            if include_held or not held then
+                items[#items + 1] = {
+                    set = s.id, gen = s.gen, a = s.a, b = s.b, wave = wave(s), holding = holding(t, s),
+                    marked = v.marks[s.id] == true, held = held or nil, index = i,
+                }
+            end
+        end
+    end
+    table.sort(items, function(x, y)
+        if x.wave ~= y.wave then
+            return x.wave < y.wave
+        end
+        if x.holding ~= y.holding then
+            return x.holding > y.holding
+        end
+        if x.gen ~= y.gen then
+            return x.gen < y.gen
+        end
+        return x.index < y.index
+    end)
+    return items
+end
+
+-- ---------------------------------------------------------------------------
+-- Calls
+
+-- add_call calls queue item c (a set ready at gen) to setup.
+local function add_call(v, c, setup, now, by)
+    local call = {
+        set = c.set, gen = c.gen, a = c.a, b = c.b, setup = setup.id, at = now, state = "called",
+        a_here = false, b_here = false, by = by or "auto",
+    }
+    v.calls[#v.calls + 1] = call
+    v.ended[setup.id] = nil
+    return call
+end
+
+local function call_event(call, setup)
+    return {
+        kind = "call", setup = setup.id, user_id = setup.user_id, set = call.set, gen = call.gen, a = call.a, b = call.b,
+        number = setup.number, name = setup.name,
+    }
+end
+
+-- assign calls the queue's sets to the free setups (ready, not paused,
+-- online, without a call), and returns the events: {kind = "call", ...}.
+-- online[setup id] tells whether a setup is online; owner_of(entrant id)
+-- gives the user an entrant is linked to: a player's own setup never gets
+-- their set. Marked sets wait for the stream setup when there is one; it
+-- takes other sets when none marked waits (stream_takes = "any").
+function V.assign(t, v, now, online, owner_of)
+    local events = {}
+    if t.state ~= "running" then
+        return events
+    end
+    online = online or {}
+    owner_of = owner_of or function() return nil end
+    local free, stream_setup, stream = {}, nil, nil
+    local has_call = {}
+    for _, c in ipairs(v.calls) do
+        has_call[c.setup] = true
+    end
+    for _, s in ipairs(v.setups) do
+        if s.state == "ready" and s.stream then
+            stream_setup = s
+        end
+        if s.state == "ready" and not s.paused and online[s.id] and not has_call[s.id] then
+            if s.stream then
+                stream = s
+            else
+                free[#free + 1] = s
+            end
+        end
+    end
+    table.sort(free, function(x, y)
+        if x.number ~= y.number then
+            return x.number < y.number
+        end
+        return x.id < y.id
+    end)
+    if #free == 0 and not stream then
+        return events
+    end
+    local busy = V.busy(v)
+    local cands = V.queue(t, v)
+    local function owned(setup, c)
+        local u = setup.user_id
+        if u == nil or u == "" then
+            return false
+        end
+        return owner_of(c.a) == u or owner_of(c.b) == u
+    end
+    local function call(c, setup)
+        local made = add_call(v, c, setup, now, "auto")
+        busy[c.a], busy[c.b] = true, true
+        events[#events + 1] = call_event(made, setup)
+    end
+    local waiting_marked = false
+    local rest = {}
+    for _, c in ipairs(cands) do
+        if c.marked and stream_setup then
+            if stream and not busy[c.a] and not busy[c.b] and not owned(stream, c) then
+                call(c, stream)
+                stream = nil
+            elseif not owned(stream_setup, c) then
+                waiting_marked = true
+            end
+        else
+            rest[#rest + 1] = c
+        end
+    end
+    for _, c in ipairs(rest) do
+        if #free == 0 and not stream then
+            break
+        end
+        if not busy[c.a] and not busy[c.b] then
+            local target, at
+            for i, s in ipairs(free) do
+                if not owned(s, c) then
+                    target, at = s, i
+                    break
+                end
+            end
+            if target then
+                table.remove(free, at)
+            elseif v.settings.stream_takes == "any" and stream and not waiting_marked and not owned(stream, c) then
+                target = stream
+                stream = nil
+            end
+            if target then
+                call(c, target)
+            end
+        end
+    end
+    return events
+end
+
+-- name_of: an entrant's name, for messages.
+local function name_of(t, id)
+    local e = id and core.find_entrant(t, id)
+    return e and e.name or tostring(id)
+end
+
+local function setup_label(s)
+    return s.name ~= "" and s.name or ("SETUP " .. tostring(s.number))
+end
+
+-- manual_call calls set_id to setup sid (the organiser's): the set must be
+-- one the queue could take (holds and the order do not matter), and the
+-- setup ready without a call (offline or paused is fine). Returns the call
+-- and its events.
+function V.manual_call(t, v, set_id, sid, now)
+    core.ensure(t)
+    local s = core.find_set(t, set_id)
+    if not s then
+        return missing("no set " .. tostring(set_id))
+    end
+    if s.status ~= "ready" or s.gen == nil or not s.a or not s.b then
+        return state_err(string.format("set %s is not ready", s.id))
+    end
+    if s.disputed or has_claims(s) then
+        return state_err(string.format("set %s has claims or a dispute: report it", s.id))
+    end
+    local setup = V.find_setup(v, sid)
+    if not setup then
+        return missing("no setup " .. tostring(sid))
+    end
+    if setup.state ~= "ready" then
+        return state_err(string.format("%s is not approved", setup_label(setup)))
+    end
+    if V.call_for_setup(v, sid) then
+        return state_err(string.format("%s has a set", setup_label(setup)))
+    end
+    local on = V.call_for_set(v, s.id)
+    if on then
+        local where = V.find_setup(v, on.setup)
+        return state_err(string.format("set %s is called to %s", s.id, where and setup_label(where) or on.setup))
+    end
+    for _, c in ipairs(v.calls) do
+        for _, p in ipairs({ s.a, s.b }) do
+            if c.a == p or c.b == p then
+                local where = V.find_setup(v, c.setup)
+                return state_err(string.format("%s is playing on %s", name_of(t, p), where and setup_label(where) or c.setup))
+            end
+        end
+    end
+    local call = add_call(v, { set = s.id, gen = s.gen, a = s.a, b = s.b }, setup, now, "organiser")
+    return call, { call_event(call, setup) }
+end
+
+-- uncall takes a call back ("uncalled"); hold (true by default) keeps the
+-- set out of the queue for this gen. Returns the events.
+function V.uncall(t, v, set_id, now, hold)
+    local c, i = V.call_for_set(v, set_id)
+    if not c then
+        return state_err(string.format("set %s is not called", tostring(set_id)))
+    end
+    table.remove(v.calls, i)
+    local setup = V.find_setup(v, c.setup)
+    v.ended[c.setup] = { set = c.set, gen = c.gen, reason = "uncalled", at = now }
+    if hold ~= false then
+        v.holds[c.set] = c.gen
+    end
+    return { { kind = "ended", setup = c.setup, user_id = setup and setup.user_id, set = c.set, gen = c.gen,
+        reason = "uncalled" } }
+end
+
+-- late: how many seconds a called set is past the no-show time, or nil.
+function V.late(v, call, now, settings)
+    settings = settings or v.settings
+    local limit = tonumber(settings.noshow_seconds) or 0
+    if call.state ~= "called" or limit <= 0 then
+        return nil
+    end
+    local waited = now - (tonumber(call.at) or now)
+    if waited >= limit then
+        return waited - limit
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Reconcile
+
+local function result_of(t, s, call, now)
+    return {
+        set = s.id, round = core.round_info(t, s), a = s.a, b = s.b, winner = (s.winner == s.a) and "a" or "b",
+        scores = s.scores and { s.scores[1], s.scores[2] } or nil, setup = call.setup, at = now,
+    }
+end
+
+-- reconcile ends the calls whose set or setup changed, drops stale holds
+-- and marks, and returns the events: {kind = "ended", setup, user_id, set,
+-- gen, reason}, {kind = "result", set, ...} and {kind = "disputed", set}.
+function V.reconcile(t, v, now)
+    core.ensure(t)
+    local events = {}
+    local removed = is_list(v.removed) and v.removed or {}
+    local kept = {}
+    for _, call in ipairs(v.calls) do
+        local s = core.find_set(t, call.set)
+        local setup = V.find_setup(v, call.setup)
+        local drop = s == nil or s.gen ~= call.gen or s.status ~= "ready" or s.disputed or setup == nil
+            or setup.state ~= "ready"
+        if drop then
+            local reason = "changed"
+            local done = s ~= nil and s.status == "done" and s.done_gen == call.gen
+            if done then
+                reason = s.by == "setup" and "recorded" or "organiser"
+            elseif s ~= nil and type(s.dispute) == "table" and s.dispute.gen == call.gen then
+                reason = "disputed"
+            elseif setup == nil then
+                reason = "removed"
+            end
+            v.ended[call.setup] = { set = call.set, gen = call.gen, reason = reason, at = now }
+            events[#events + 1] = {
+                kind = "ended", setup = call.setup, user_id = setup and setup.user_id or removed[call.setup], set = call.set,
+                gen = call.gen, reason = reason,
+            }
+            if done then
+                local r = result_of(t, s, call, now)
+                v.recent[#v.recent + 1] = r
+                while #v.recent > V.RECENT do
+                    table.remove(v.recent, 1)
+                end
+                events[#events + 1] = { kind = "result", set = s.id, winner = r.winner, scores = r.scores }
+            elseif reason == "disputed" then
+                events[#events + 1] = { kind = "disputed", set = call.set }
+            end
+        else
+            kept[#kept + 1] = call
+        end
+    end
+    v.calls = kept
+    v.removed = nil
+    for set, gen in pairs(v.holds) do
+        local s = core.find_set(t, set)
+        if not s or s.gen ~= gen then
+            v.holds[set] = nil
+        end
+    end
+    for set in pairs(v.marks) do
+        local s = core.find_set(t, set)
+        if not s or s.status == "done" or s.status == "dead" then
+            v.marks[set] = nil
+        end
+    end
+    -- What a setup that is gone can no longer read.
+    for sid in pairs(v.ended) do
+        if not V.find_setup(v, sid) then
+            v.ended[sid] = nil
+        end
+    end
+    return events
+end
+
+return V
