@@ -3513,7 +3513,11 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 						elseif main.t_itemname[f] ~= nil then
 							local call_t = call_t_override or t
 							local call_item = call_item_override or item
+							-- The menu as it is drawn, for a popup over it
+							-- (servers.f_popup) while the item runs.
+							main.menuBehind = {t = t, item = item, cursorPosY = cursorPosY, moveTxt = moveTxt}
 							main.menu.f = main.t_itemname[f](call_t, call_item)
+							main.menuBehind = nil
 						end
 						call_t_override = nil
 						call_item_override = nil

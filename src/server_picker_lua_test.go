@@ -1,0 +1,278 @@
+package main
+
+import (
+	"testing"
+)
+
+// The server picker popup (external/script/servers.lua, servers.f_popup),
+// its wiring before the online modes (online.f_pickServer), the ranked
+// notice of an unofficial server (online.f_rankedNotice) and the RANKINGS
+// screen's unofficial line, run with lobby.lua's stand-ins.
+
+// serverPickerLua sets up the popup's screenpack keys, the engine's input
+// and drawing as frames (frameKeys[n]: the button pressed on frame n;
+// refresh() ends a frame), a server list with an official and an added
+// server, and loads servers.lua and online.lua (as realOnline; the
+// lobby's online stand-in gets its server functions).
+const serverPickerLua = `
+frame = 1
+frameKeys = {}
+consumed = {}
+getInput = function(pn, keys)
+	local k = frameKeys[frame]
+	if k == nil or consumed[frame] then
+		return false
+	end
+	for _, v in ipairs(keys or {}) do
+		if v == k then
+			consumed[frame] = true
+			return true
+		end
+	end
+	return false
+end
+refresh = function()
+	frame = frame + 1
+	if frame > 400 then
+		error('the popup never closed')
+	end
+end
+drawn = {}
+textImgReset = function() end
+textImgAddPos = function() end
+textImgSetWindow = function() end
+textImgDraw = function() end
+textImgSetText = function(ts, text) table.insert(drawn, text) end
+rectDraw = function() end
+rectSetWindow = function() end
+rectUpdate = function() end
+clearColor = function() end
+bgDraw = function() end
+sndPlay = function() end
+hook.run = function() end
+warnings = {}
+warnAnswer = true
+main.f_warning = function(text) table.insert(warnings, text) return warnAnswer end
+main.f_menuSnap = function() end
+main.f_menuCommonCalc = function(t, item, cursorPosY, moveTxt, sec)
+	if getInput(-1, sec.menu.next.key) and item < #t then
+		item = item + 1
+		cursorPosY = math.min(item, sec.menu.window.visibleitems)
+	elseif getInput(-1, sec.menu.previous.key) and item > 1 then
+		item = item - 1
+		cursorPosY = math.max(1, math.min(cursorPosY, item))
+	end
+	return cursorPosY, moveTxt, item
+end
+menuDrawn = nil
+main.f_menuCommonDraw = function(t, item) menuDrawn = {t = t, item = item} end
+local function text(s) return {text = s, TextSpriteData = {}} end
+motif.lobby_info.serverpicker = {
+	popup = false,
+	panel = {},
+	title = text('CHOOSE A SERVER'),
+	menu = {pos = {46, 82}, item = {spacing = {0, 13}}, window = {visibleitems = 8},
+		next = {key = {'D'}}, previous = {key = {'U'}}, done = {key = {'a'}}, cancel = {key = {'m'}},
+		itemname = {add = 'ADD SERVER', back = 'BACK'}, valuename = {ping = '%d MS', noping = '-- MS'}},
+	official = text('OFFICIAL'),
+	unofficial = text('UNOFFICIAL'),
+	info = {text = {official = 'OFFICIAL INFO', unofficial = 'UNOFFICIAL INFO', add = 'ADD INFO'}, TextSpriteData = {}},
+	remove = {key = {'s'}},
+	cursor = {move = {snd = {-1, 0}}, done = {snd = {-1, 0}}},
+	cancel = {snd = {-1, 0}},
+	ranked = {unofficial = {text = 'UNOFFICIAL SERVER\\nOwn ranking only.'}},
+}
+motif.lobby_info.browser = {menu = {done = {key = {'a'}}, cancel = {key = {'m'}}}}
+motif.lobby_info.rankings = {unofficial = text("UNOFFICIAL: %s's own ranking")}
+selected = 'home'
+added = {
+	{id = 'added-0123456789', name = 'Zeta Cup', region = '', region_label = '', operator = '', ping_ms = -1,
+		source = 'added', official = false, host = 'zeta.example.org', port = 7350},
+}
+flag = nil
+function serverList()
+	local sl = {servers = {
+		{id = 'home', name = 'Home', region = 'us-west', region_label = 'US West', operator = '', ping_ms = 31, source = 'shipped', official = true},
+	}, flag_server = flag}
+	for _, s in ipairs(added) do
+		table.insert(sl.servers, s)
+	end
+	for _, s in ipairs(sl.servers) do
+		s.selected = s.id == selected
+	end
+	return sl
+end
+nakama.serverList = serverList
+nakama.refreshServers = function() end
+nakama.selectServer = function(id)
+	table.insert(calls, {name = 'selectServer', args = {id}})
+	selected = id
+	return true
+end
+nakama.addServer = function(t) table.insert(calls, {name = 'addServer', args = {t}}) return 'added-new' end
+nakama.removeServer = function(id)
+	table.insert(calls, {name = 'removeServer', args = {id}})
+	added = {}
+	return true
+end
+servers = dofile('../external/script/servers.lua')
+realOnline = dofile('../external/script/online.lua')
+online.f_pickServer = realOnline.f_pickServer
+online.f_unofficialServer = realOnline.f_unofficialServer
+function popupCount()
+	return count('popup')
+end
+local popup = servers.f_popup
+servers.f_popup = function(...)
+	table.insert(calls, {name = 'popup', args = {}})
+	return popup(...)
+end
+function press(keys)
+	frame = 1
+	frameKeys = keys
+	consumed = {}
+	calls = {}
+end
+function seen(s)
+	for _, d in ipairs(drawn) do
+		if d == s then
+			return true
+		end
+	end
+	return false
+end
+`
+
+func runServerPickerLua(t *testing.T, body string) {
+	t.Helper()
+	runLobbyLua(t, serverPickerLua+body)
+}
+
+// The rows: each server with its region and ping as the item value and
+// its tag, then ADD SERVER and BACK; drawn with the tags and the info line.
+func TestServerPickerRowsAndTags(t *testing.T) {
+	runServerPickerLua(t, `
+local rows = servers.f_popupRows(serverList())
+check(#rows == 4, 'rows: ' .. #rows)
+check(rows[1].kind == 'server' and rows[1].item == 'server:home' and rows[1].name == 'Home', 'row 1')
+check(rows[1].value == 'US West  31 MS' and rows[1].tag == 'OFFICIAL' and rows[1].official and rows[1].selected, 'row 1: ' .. rows[1].value)
+check(rows[2].value == '-- MS' and rows[2].tag == 'UNOFFICIAL' and not rows[2].official, 'row 2: ' .. rows[2].value .. ' ' .. rows[2].tag)
+check(rows[3].kind == 'add' and rows[3].name == 'ADD SERVER' and rows[4].kind == 'back', 'add and back')
+-- A hidden item (an empty name is nil in the motif table) is left out.
+motif.lobby_info.serverpicker.menu.itemname.add = nil
+check(#servers.f_popupRows(serverList()) == 3, 'hidden ADD SERVER')
+motif.lobby_info.serverpicker.menu.itemname.add = 'ADD SERVER'
+-- The full server screen tags its rows too, and ends with ADD SERVER.
+local srows = servers.f_rows(serverList(), true)
+check(srows[1].tag == 'OFFICIAL' and srows[2].tag == 'UNOFFICIAL' and srows[3].kind == 'add', 'screen rows')
+check(srows[2].comment == 'added by you: zeta.example.org:7350', srows[2].comment)
+check(servers.f_address({host = '2001:db8::7', port = 8000}) == '[2001:db8::7]:8000', 'IPv6 address')
+-- Drawn: the menu's items, the tags and the line about the row.
+press({[13] = 'm'})
+drawn = {}
+check(servers.f_popup() == false, 'cancel')
+check(menuDrawn ~= nil and #menuDrawn.t == 4 and menuDrawn.t[1].displayname == 'Home' and menuDrawn.t[1].vardisplay == 'US West  31 MS', 'menu items')
+check(seen('CHOOSE A SERVER') and seen('OFFICIAL') and seen('UNOFFICIAL') and seen('OFFICIAL INFO'), 'drawn texts')
+`)
+}
+
+// Off by default: the modes start as before; -nakama-server and a -menu
+// path skip it too.
+func TestServerPickerOffByDefault(t *testing.T) {
+	runServerPickerLua(t, `
+press({[13] = 'm'})
+check(online.f_pickServer('unranked', 'onlinematch') == true and popupCount() == 0, 'popup shown while off')
+motif.lobby_info.serverpicker.popup = true
+check(online.f_pickServer('unranked', 'onlinematch') == false and popupCount() == 1, 'popup not shown while on')
+flag = 'home'
+press({[13] = 'm'})
+check(online.f_pickServer('ranked', 'onlineranked') == true and popupCount() == 0, 'popup with -nakama-server')
+flag = nil
+main.menuPathLast = 'onlinelobby'
+press({[13] = 'm'})
+check(online.f_pickServer('lobby', 'onlinelobby') == true and popupCount() == 0, 'popup at the end of a -menu path')
+check(main.menuPathLast == 'onlinelobby', 'the -menu answer was used up')
+main.menuPathLast = nil
+-- The lobby and RANKINGS items: back stays in the menu, confirm goes on.
+local t = {{itemname = 'onlinelobby'}}
+press({[13] = 'm'})
+check(lobby.f_menu(t, 1) == nil, 'lobby started after back')
+press({[13] = 'a'})
+check(type(lobby.f_menu(t, 1)) == 'function', 'lobby not started after confirm')
+nakama.getLeaderboard = function() end
+press({[13] = 'm'})
+check(lobby.f_rankingsMenu(t, 1) == nil, 'rankings started after back')
+`)
+}
+
+// Cancel and BACK return false with nothing chosen; confirm on another
+// server chooses it; confirm on the current one keeps the choice as it is.
+func TestServerPickerCancelAndConfirm(t *testing.T) {
+	runServerPickerLua(t, `
+press({[2] = 'a', [13] = 'm'})
+check(servers.f_popup() == false and count('selectServer') == 0, 'cancel chose a server')
+check(frame == 13, 'input read during the guard: frame ' .. frame)
+-- The cursor starts on the current server: down once is the added one.
+press({[13] = 'D', [14] = 'a'})
+check(servers.f_popup() == true, 'confirm')
+check(count('selectServer') == 1 and calls[lastIndex('selectServer')].args[1] == 'added-0123456789', 'selected')
+-- Now on the added server: confirming it again does not select it again
+-- (an automatic choice would become a manual one).
+press({[13] = 'a'})
+check(servers.f_popup() == true and count('selectServer') == 0, 'the current server selected again')
+-- BACK.
+selected = 'home'
+press({[13] = 'D', [14] = 'D', [15] = 'D', [16] = 'a'})
+check(servers.f_popup() == false and count('selectServer') == 0, 'BACK')
+-- ADD SERVER asks address, key and name, then the popup stays open.
+lobby.f_input = function(key) table.insert(calls, {name = 'input', args = {key}}) return ({serveraddress = 'new.example.org', serverkey = 'k', servername = ''})[key] end
+press({[13] = 'D', [14] = 'D', [15] = 'a', [40] = 'm'})
+check(servers.f_popup() == false, 'add then back')
+check(count('input') == 3 and count('addServer') == 1, 'add: inputs ' .. count('input'))
+local a = calls[lastIndex('addServer')].args[1]
+check(a.address == 'new.example.org' and a.server_key == 'k' and a.name == '', 'add arguments')
+-- The remove key on an added row asks, then removes; on an official row
+-- it does nothing.
+warnings = {}
+press({[13] = 's', [14] = 'D', [15] = 's', [40] = 'm'})
+check(servers.f_popup() == false, 'remove then back')
+check(count('removeServer') == 1 and calls[lastIndex('removeServer')].args[1] == 'added-0123456789', 'removed')
+check(#warnings == 1 and warnings[1]:find('Remove Zeta Cup?', 1, true) == 1, 'remove question: ' .. tostring(warnings[1]))
+`)
+}
+
+// The ranked notice: only on a server the player added, once per server
+// per run after a yes; a no goes back.
+func TestServerPickerRankedNotice(t *testing.T) {
+	runServerPickerLua(t, `
+check(realOnline.f_rankedNotice(true) == true and #warnings == 0, 'notice on an official server')
+selected = 'added-0123456789'
+check(realOnline.f_unofficialServer().name == 'Zeta Cup', 'unofficial server')
+check(realOnline.f_rankedNotice(false) == true and #warnings == 0, 'notice without a player to ask')
+warnAnswer = false
+check(realOnline.f_rankedNotice(true) == false and #warnings == 1, 'no')
+check(warnings[1] == 'UNOFFICIAL SERVER\nOwn ranking only.', warnings[1])
+warnAnswer = true
+check(realOnline.f_rankedNotice(true) == true and #warnings == 2, 'yes')
+check(realOnline.f_rankedNotice(true) == true and #warnings == 2, 'asked again after a yes')
+selected = 'home'
+check(realOnline.f_unofficialServer() == nil, 'official server unofficial')
+`)
+}
+
+// The RANKINGS line and the HOW RANKING WORKS page's first line: only on a
+// server the player added.
+func TestServerPickerRankingsLine(t *testing.T) {
+	runServerPickerLua(t, `
+local ri = motif.lobby_info.rankings
+drawn = {}
+I.drawRankingUnofficial(ri, {unofficial = nil})
+check(#drawn == 0, 'line on an official server')
+I.drawRankingUnofficial(ri, {unofficial = 'Zeta Cup'})
+check(drawn[1] == "UNOFFICIAL: Zeta Cup's own ranking", tostring(drawn[1]))
+local lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, nil)
+check(#lines == 1 and lines[1].kind == 'system', 'page on an official server')
+lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, 'Zeta Cup')
+check(#lines == 2 and lines[1].kind == 'unofficial' and lines[1].args[1] == 'Zeta Cup', 'page on an unofficial server')
+`)
+}

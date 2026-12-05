@@ -101,6 +101,9 @@ online.text = {
 	test_ai_denied = 'This account may not use test AI on this server.\nAccount ID: {user_id}',
 	test_ai_server = 'This server does not offer test AI.',
 	test_ai_ranked = 'Test AI is never used in ranked matches.',
+	-- Before a ranked search on a server the player added, when the
+	-- screenpack has no [Lobby Info] serverpicker.ranked.unofficial.text.
+	ranked_unofficial = 'UNOFFICIAL SERVER\nRanked sets here count only on this server\'s own ranking, not the game\'s.',
 }
 
 -- The shortest win streak the screen after a ranked set mentions.
@@ -451,6 +454,84 @@ function online.f_chooseServer(interactive, draw)
 		main.f_warning(servers.f_wrap(text, servers.messageWidth), motif.title_info, motif[main.background])
 	end
 	return true
+end
+
+-- The server the game connects to (nakama.serverList's selected one) when
+-- the player added it: the server list's item, else nil (an official
+-- server, whose ranking is the game's).
+function online.f_unofficialServer(sl)
+	if nakama == nil or nakama.serverList == nil then
+		return nil
+	end
+	sl = sl or nakama.serverList()
+	for _, s in ipairs(sl.servers or {}) do
+		if s.selected then
+			if s.official == false then
+				return s
+			end
+			return nil
+		end
+	end
+	return nil
+end
+
+-- -menu: whether the path's last item is itemname (main.f_menuPathSelected
+-- without using up its answer, which the match settings read later).
+local function menuPathAt(itemname)
+	local last = main ~= nil and main.menuPathLast or nil
+	return last ~= nil and itemname ~= nil and last:lower() == tostring(itemname):lower()
+end
+
+-- The server picker popup ([Lobby Info] serverpicker.popup = 1) before an
+-- online mode (mode: 'unranked', 'ranked', 'lobby', 'rankings'; itemname:
+-- the title menu item). Returns false when the player backed out: the
+-- mode does not start. Without the popup, with -nakama-server or at the
+-- end of a -menu path it returns true at once.
+function online.f_pickServer(mode, itemname)
+	if nakama == nil or nakama.serverList == nil or servers == nil or servers.f_popup == nil then
+		return true
+	end
+	local li = motif ~= nil and motif.lobby_info or nil
+	if li == nil or li.serverpicker == nil or li.serverpicker.popup ~= true then
+		return true
+	end
+	if menuPathAt(itemname) then
+		return true
+	end
+	if nakama.serverList().flag_server ~= nil then
+		return true
+	end
+	return servers.f_popup() == true
+end
+
+-- The ranked notices already accepted this run, by server id.
+local rankedNoticeSeen = {}
+
+-- Before a ranked search on a server the player added: a yes/no notice
+-- that its ranked sets count on that server's own ranking only, once per
+-- server per run (until the player says yes). Returns false when the
+-- player said no. On the game's own servers, and when not interactive,
+-- nothing is shown.
+function online.f_rankedNotice(interactive)
+	local s = online.f_unofficialServer()
+	if s == nil or rankedNoticeSeen[s.id] or not interactive then
+		return true
+	end
+	local text = online.text.ranked_unofficial
+	local li = motif ~= nil and motif.lobby_info or nil
+	local sp = li ~= nil and li.serverpicker or nil
+	if sp ~= nil and sp.ranked ~= nil and sp.ranked.unofficial ~= nil and (sp.ranked.unofficial.text or '') ~= '' then
+		text = sp.ranked.unofficial.text:gsub('\\n', '\n')
+	end
+	if servers ~= nil and servers.f_wrap ~= nil then
+		text = servers.f_wrap(text, servers.messageWidth)
+	end
+	local yes = main.f_warning(text, motif[main.group], motif[main.background])
+	resetKey()
+	if yes then
+		rankedNoticeSeen[s.id] = true
+	end
+	return yes == true
 end
 
 -- Connects to the Nakama server from the client profile when needed.
@@ -1210,6 +1291,17 @@ function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 	-- Test AI (-netplay-ai) is never used in ranked play: nothing is sent.
 	if mode == 'ranked' and online.f_testAI() ~= nil then
 		main.f_warning(online.f_reasonText('test_ai_ranked'), motif[main.group], motif[main.background])
+		esc(false)
+		return nil
+	end
+	-- The server picker, when the screenpack has it; then, before a ranked
+	-- search on a server the player added, what its ranking is.
+	local itemname = t[item].itemname
+	if not online.f_pickServer(mode, itemname) then
+		esc(false)
+		return nil
+	end
+	if mode == 'ranked' and not online.f_rankedNotice(not menuPathAt(itemname)) then
 		esc(false)
 		return nil
 	end
