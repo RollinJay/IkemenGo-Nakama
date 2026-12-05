@@ -310,7 +310,8 @@ function V.approve(v, sid, number, name, cap)
             return nil, err, kind
         end
     end
-    local clean = ""
+    -- The name the setup joined with stays unless the organiser gives one.
+    local clean = s.name or ""
     if name ~= nil then
         clean, err, kind = clean_name(name)
         if clean == nil then

@@ -93,7 +93,7 @@ check(att and att.check == j.setup.check and att.setup.name == "Booth", "attenti
 check(o.setups[1].user_id == "m1" and o.setups[1].online == true and o.setups[1].is_player == false, "setups %s",
     nk.json_encode(o.setups))
 o = ok("alice", "setup", { id = id, action = "approve", setup = j.setup.id })
-check(o.setups[1].state == "ready" and o.setups[1].number == 1 and o.setups[1].name == "SETUP 1", "approved %s",
+check(o.setups[1].state == "ready" and o.setups[1].number == 1 and o.setups[1].name == "Booth", "approved %s",
     nk.json_encode(o.setups[1]))
 ok("m2", "setup", { id = id, action = "join" })
 ok("m3", "setup", { id = id, action = "join" })
