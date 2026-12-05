@@ -173,6 +173,10 @@ type serverChoice struct {
 	// server list): "" not asked for, closerCheckDue once they allowed the
 	// pings, closerCheckDone once the pings answered.
 	CloserCheck string `json:"closer_check,omitempty"`
+	// RegionGuessed: the one-time move of an automatic choice to the
+	// region row of its server that the time zone gives
+	// (regionGuessMoveLocked) has run.
+	RegionGuessed bool `json:"region_guessed,omitempty"`
 }
 
 const (
@@ -206,6 +210,9 @@ type serverDirectory struct {
 	now    func() time.Time
 	netw   serverNetwork
 	notify func() // after the state changed (the "servers" event)
+	// regionGuess is the time zone's region id, "" for none
+	// (regionGuessFunc; tests replace it).
+	regionGuess func() string
 
 	mu       sync.Mutex
 	profiles *NakamaServerProfiles
@@ -292,7 +299,7 @@ func currentServerDirectory() *serverDirectory {
 // download; and the player's choice. Nothing here uses the network.
 func newServerDirectory(path string, raw []byte, profiles *NakamaServerProfiles, saveDir string, now func() time.Time, netw serverNetwork, notify func()) *serverDirectory {
 	d := &serverDirectory{
-		path: path, raw: raw, saveDir: saveDir, now: now, netw: netw, notify: notify,
+		path: path, raw: raw, saveDir: saveDir, now: now, netw: netw, notify: notify, regionGuess: regionGuessFunc,
 		profiles: profiles, pings: map[string]int{}, names: map[string]string{},
 	}
 	for _, p := range profiles.Servers {
@@ -678,10 +685,83 @@ func siblings(cands []serverCandidate, a, b string) bool {
 	return okA && okB && ca.Source != serverSourceAdded && cb.Source != serverSourceAdded && serverGroup(ca) == serverGroup(cb)
 }
 
+// guessedRegion is the time zone's region id, "" for none.
+func (d *serverDirectory) guessedRegion() string {
+	if d.regionGuess == nil {
+		return ""
+	}
+	return d.regionGuess()
+}
+
+// serverRows is c's server's official rows in cands (c included when it
+// is one of them).
+func serverRows(cands []serverCandidate, c serverCandidate) []serverCandidate {
+	var rows []serverCandidate
+	g := serverGroup(c)
+	for _, s := range cands {
+		if s.Source != serverSourceAdded && serverGroup(s) == g {
+			rows = append(rows, s)
+		}
+	}
+	return rows
+}
+
 // preferRegionLocked is the region row of c's server to use for an
-// automatic choice: c itself for now. d.mu is held.
+// automatic choice: the row of the time zone's region, else the first
+// row in that region's NearbyRegions order, else c. A server without
+// region rows, an added server or no guess is c. d.mu is held.
 func (d *serverDirectory) preferRegionLocked(cands []serverCandidate, c serverCandidate) serverCandidate {
+	if c.Source == serverSourceAdded {
+		return c
+	}
+	guess := d.guessedRegion()
+	if guess == "" || c.Profile.Region == guess {
+		return c
+	}
+	rows := serverRows(cands, c)
+	if len(rows) < 2 {
+		return c
+	}
+	for _, want := range append([]string{guess}, hostproto.NearbyRegions(guess)...) {
+		for _, r := range rows {
+			if r.Profile.Region == want {
+				return r
+			}
+		}
+	}
 	return c
+}
+
+// regionGuessMoveLocked moves an automatic choice (signed in or not) to
+// the region row of its server that the time zone gives, once
+// (RegionGuessed), with a notice. The account is the same, so LoggedIn
+// and the mode stay. A manual choice is never moved. A server without
+// region rows leaves RegionGuessed unset: rows shipped later still get
+// the move. d.mu is held.
+func (d *serverDirectory) regionGuessMoveLocked(cands []serverCandidate) {
+	c := d.choice
+	if c.RegionGuessed || c.ServerID == "" || (c.Mode != serverModeAuto && c.Mode != "") || flagServer() != "" {
+		return
+	}
+	cand, ok := findCandidate(cands, c.ServerID)
+	if !ok || cand.Source == serverSourceAdded || len(serverRows(cands, cand)) < 2 {
+		return
+	}
+	d.choice.RegionGuessed = true
+	to := d.preferRegionLocked(cands, cand)
+	if to.Profile.ID == cand.Profile.ID {
+		if d.hasFile {
+			d.saveChoiceLocked()
+		}
+		return
+	}
+	d.choice.ServerID = to.Profile.ID
+	label := regionLabelOf(to.Profile.Region, to.RegionLabel)
+	// No semicolons or colons in notices: some screenpack fonts have none.
+	d.notice = fmt.Sprintf("Searching from %s first (your time zone). Change it in the SERVER menu.", label)
+	d.noticeID++
+	log.Printf("Server list: %s moved to %s (time zone region %s)", cand.Profile.ID, to.Profile.ID, d.guessedRegion())
+	d.saveChoiceLocked()
 }
 
 // serverGroups counts the distinct servers (host and port) of cands.
@@ -723,6 +803,7 @@ func (d *serverDirectory) resolveLocked(cands []serverCandidate) (serverCandidat
 // resolveDueLocked is resolveLocked, with whether a pick is due whatever
 // the player answered (or not yet) about the automatic choice.
 func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandidate, bool) {
+	d.regionGuessMoveLocked(cands)
 	c := d.choice
 	if c.ServerID != "" {
 		// An added server is only ever a manual choice.
@@ -736,9 +817,11 @@ func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandi
 	def := d.shippedDefault()
 	cand, ok := findCandidate(cands, def.ID)
 	if !ok {
-		cand = serverCandidate{Profile: def, Source: serverSourceShipped}
+		cand = serverCandidate{Profile: def, RegionLabel: def.RegionLabel, Source: serverSourceShipped}
 	}
-	return cand, d.autoAvailableLocked(cands)
+	// The default's region row that the time zone gives (no directory
+	// needed, and the same every time).
+	return d.preferRegionLocked(cands, cand), d.autoAvailableLocked(cands)
 }
 
 // stickyAutoLocked tells whether the choice in use is an automatic one
@@ -1112,12 +1195,14 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	// Inside the winning server, a region row: the one in use when it is
 	// one of them (the player's region stays), else preferRegionLocked's.
 	sibling := siblings(cands, prev.ServerID, best)
+	guessed := prev.RegionGuessed
 	if sibling {
 		best = prev.ServerID
 	} else if c, ok := findCandidate(cands, best); ok {
 		best = d.preferRegionLocked(cands, c).Profile.ID
+		guessed = guessed || (d.guessedRegion() != "" && len(serverRows(cands, c)) >= 2)
 	}
-	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings}
+	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings, RegionGuessed: guessed}
 	if sibling || prev.ServerID == best {
 		// The same server: the account is the same.
 		c.LoggedIn = prev.LoggedIn
