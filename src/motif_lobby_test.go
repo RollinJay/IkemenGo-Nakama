@@ -108,7 +108,8 @@ func TestLobbyAutoWatchMenuItem(t *testing.T) {
 // lobby.lua must at least parse: the engine only finds a syntax error when
 // the lobby is opened.
 func TestLobbyScriptParses(t *testing.T) {
-	for _, path := range []string{"../external/script/lobby.lua", "../external/script/lobby_match.lua"} {
+	for _, path := range []string{"../external/script/lobby.lua", "../external/script/lobby_match.lua",
+		"../external/script/tournament.lua", "../external/script/tournament_match.lua"} {
 		f, err := os.Open(path)
 		if os.IsNotExist(err) {
 			continue

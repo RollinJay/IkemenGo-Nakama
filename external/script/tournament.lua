@@ -1,0 +1,1603 @@
+-- Tournaments: the tournament screens of the title menu item
+-- onlinetournaments.
+--
+-- The tournaments themselves live on the Nakama server
+-- (nakama/modules/ikemen_tournament.lua, nakama/README.md, Tournaments);
+-- this script shows them and acts on them through nakama.rpc, which calls
+-- only the server's ikemen_tournament_* RPCs:
+--   * the list of the server's tournaments (all, or the player's own) and
+--     NEW TOURNAMENT;
+--   * an event: sign up, leave, check in, its sets, standings and rules,
+--     the player's next set, and a way into the screens below;
+--   * setup mode (USE AS SETUP): this machine runs the sets the organiser
+--     calls to it, as local versus between two controllers, under the
+--     event's match rules, and reports each result once both players have
+--     confirmed it on their own controllers;
+--   * the venue board, read only, for a screen at the venue;
+--   * the organiser (TO) menu.
+-- Screens poll the server (the floor RPC) every few seconds, and at once
+-- when a tournament notification nudges them; notifications are only
+-- nudges, the poll is the truth. A setup's reports wait in a file
+-- (T.pendingPath) until the server has answered them, across restarts.
+--
+-- Every element comes from [Lobby Info] tournament.* (nakama/
+-- lobby-screenpack.md) and [LobbyBgDef]; the drawing, menu and input
+-- helpers are the lobby's (lobby.ui). Screens move with up/down only:
+-- tournament.menu's next, previous, done, cancel and extra keys.
+
+local T = {}
+
+-- Where this machine's choices are kept: {server, last_id, setup =
+-- {server, id}} (a setup that boots into setup mode with -menu).
+T.prefsPath = 'save/tournament.json'
+-- Setup reports not answered yet (T.f_queueReport).
+T.pendingPath = 'save/tournament_pending.json'
+-- Seconds between polls, per screen (the server's poll limit is 90 a
+-- minute per account).
+T.pollSeconds = {setup = 5, board = 5, organiser = 3, event = 10}
+-- How long a blocking request waits for its answer, in frames.
+T.requestFrames = 60 * 12
+-- A pending report is sent again 5 s, then 15 s after a failure, then
+-- every 60 s, and dropped after 24 hours.
+T.retrySeconds = {5, 15, 60}
+T.dropSeconds = 24 * 60 * 60
+-- Seconds between reconnection attempts after the connection dropped.
+T.reconnectSeconds = {2, 4, 8, 16, 30}
+-- Input ignored when a screen opens, in frames.
+T.inputGuardFrames = 12
+-- How long the result screen waits for the server's answer to a report,
+-- in seconds, before it says the report will be sent later.
+T.reportWaitSeconds = 6
+
+local RPC_PREFIX = 'ikemen_tournament_'
+
+local ui = lobby ~= nil and lobby.ui or {}
+
+local function info()
+	return ui.info()
+end
+
+local function ti()
+	return ui.info().tournament
+end
+
+local fmt = function(pattern, ...)
+	return ui.fmt(pattern, ...)
+end
+
+local function copy(t)
+	local out = {}
+	for k, v in pairs(t or {}) do
+		out[k] = v
+	end
+	return out
+end
+
+local function hasKeys(keys)
+	return type(keys) == 'table' and #keys > 0
+end
+
+-- Keys of every tournament screen (tournament.menu's).
+local function menuKeys()
+	return ti().menu
+end
+
+local function pressedKeys(keys, pn)
+	return hasKeys(keys) and getInput(pn or -1, keys)
+end
+
+local function status()
+	return online.f_status()
+end
+
+local function now()
+	return os.clock()
+end
+
+-- ---------------------------------------------------------------------------
+-- Calls to the server
+
+-- Replies by tag (nakama.rpc's third argument), for the tags awaited.
+T.replies = {}
+local awaiting = {}
+local tagCounter = 0
+-- Nudges: T.nudge[tournament id] once a tournament notification arrived.
+T.nudge = {}
+-- The last tournament notification: {subject, content}.
+T.notice = nil
+
+if nakama ~= nil and nakama.on ~= nil then
+	nakama.on('rpc', function(_, ev)
+		local p = ev.payload
+		if type(p) ~= 'table' or type(p.tag) ~= 'string' or not awaiting[p.tag] then
+			return
+		end
+		awaiting[p.tag] = nil
+		T.replies[p.tag] = {answer = p.answer, err = ev.error, code = tonumber(p.code) or 0}
+	end, 'tournament')
+	nakama.on('notification', function(_, ev)
+		local p = ev.payload
+		if type(p) ~= 'table' or type(p.subject) ~= 'string' or p.subject:sub(1, #RPC_PREFIX) ~= RPC_PREFIX then
+			return
+		end
+		local c = type(p.content) == 'table' and p.content or {}
+		if c.id ~= nil then
+			T.nudge[tostring(c.id)] = true
+		end
+		T.notice = {subject = p.subject, content = c}
+	end, 'tournament')
+end
+
+-- Whether a tournament notification nudged id since the last call.
+function T.nudged(id)
+	if id ~= nil and T.nudge[id] then
+		T.nudge[id] = nil
+		return true
+	end
+	return false
+end
+
+-- Sends ikemen_tournament_<rpc> with payload; returns its tag, or nil and
+-- why it was not sent.
+function T.send(rpc, payload)
+	if nakama == nil or nakama.rpc == nil then
+		return nil, 'no tournament calls in this engine'
+	end
+	tagCounter = tagCounter + 1
+	local tag = 'tournament:' .. tagCounter
+	awaiting[tag] = true
+	local ok, sent, err = pcall(nakama.rpc, RPC_PREFIX .. rpc, payload or {}, tag)
+	if not ok or sent ~= true then
+		awaiting[tag] = nil
+		return nil, tostring(ok and err or sent)
+	end
+	return tag
+end
+
+-- The reply of tag once it came: {answer, err, code}, taken once.
+function T.take(tag)
+	local r = T.replies[tag]
+	if r ~= nil then
+		T.replies[tag] = nil
+	end
+	return r
+end
+
+-- Forgets a tag: its late reply is dropped.
+function T.drop(tag)
+	if tag ~= nil then
+		awaiting[tag] = nil
+		T.replies[tag] = nil
+	end
+end
+
+-- The parts of a reply: answer (nil unless it succeeded), err, code.
+local function replyParts(r)
+	if r == nil then
+		return nil, 'no answer', -1
+	end
+	if r.err ~= nil or (r.code or 0) ~= 0 then
+		return nil, r.err or 'error', r.code or 0
+	end
+	return type(r.answer) == 'table' and r.answer or {}, nil, 0
+end
+
+-- A blocking call: waits for the answer while drawing status.text.<key>
+-- (tournamentsend by default) over draw(); the player can cancel. Returns
+-- answer | nil, err, code (code -1: no answer at all).
+function T.call(rpc, payload, draw, key)
+	local tag, err = T.send(rpc, payload)
+	if tag == nil then
+		return nil, err, -1
+	end
+	local r = ui.waitFor(key or 'tournamentsend', nil, T.requestFrames, function()
+		if T.replies[tag] ~= nil then
+			return true
+		end
+		if not status().connected then
+			return false
+		end
+	end, draw)
+	local reply = T.take(tag)
+	if reply == nil then
+		T.drop(tag)
+		if r == 'cancel' then
+			return nil, 'cancel', -1
+		end
+		return nil, r == 'timeout' and 'The server did not answer.' or 'disconnected', -1
+	end
+	return replyParts(reply)
+end
+
+-- Asynchronous requests by key: a newer request of the same key drops the
+-- older one's late answer.
+local requests = {}
+
+function T.request(key, rpc, payload)
+	T.drop(requests[key])
+	local tag, err = T.send(rpc, payload)
+	requests[key] = tag
+	return tag ~= nil, err
+end
+
+-- The answer of the request of key once it came: answer | nil, err, code,
+-- and true; nothing while it is on its way.
+function T.response(key)
+	local tag = requests[key]
+	if tag == nil then
+		return nil
+	end
+	local reply = T.take(tag)
+	if reply == nil then
+		return nil
+	end
+	requests[key] = nil
+	local answer, err, code = replyParts(reply)
+	return answer, err, code, true
+end
+
+-- A poller: asks rpc with payload every seconds (and at once when id is
+-- nudged), sending the last since so that an unchanged answer keeps the
+-- data it has. T.pollTick(p) returns true when p.data changed.
+local pollers = 0
+
+function T.newPoller(rpc, payload, seconds, id)
+	pollers = pollers + 1
+	return {rpc = rpc, payload = payload, seconds = seconds, id = id, at = 0, key = 'poll' .. pollers,
+		data = nil, since = nil, err = nil, code = 0, busy = false, sentAt = 0}
+end
+
+function T.pollTick(p, t)
+	t = t or now()
+	local changed = false
+	if p.busy then
+		local answer, err, code, came = T.response(p.key)
+		if came then
+			p.busy = false
+			if answer ~= nil then
+				p.err, p.code = nil, 0
+				if answer.unchanged then
+					p.since = answer.since or p.since
+				else
+					p.data = answer
+					p.since = answer.since
+					changed = true
+				end
+			else
+				p.err, p.code = err, code
+			end
+		elseif t - p.sentAt > T.requestFrames / 60 then
+			p.busy = false
+		end
+	end
+	if not p.busy and (t >= p.at or T.nudged(p.id)) then
+		local payload = copy(p.payload)
+		payload.since = p.since
+		if T.request(p.key, p.rpc, payload) then
+			p.busy = true
+			p.sentAt = t
+		end
+		p.at = t + p.seconds
+	end
+	return changed
+end
+
+-- Polls again at once.
+function T.pollNow(p)
+	p.at = 0
+end
+
+-- Keeps the connection: when it dropped, tries again after 2, 4, 8, 16,
+-- then every 30 seconds; once back, flushes the pending reports. Returns
+-- whether the game is connected. state keeps the attempts.
+function T.f_keepConnected(state, draw)
+	if status().connected then
+		state.failures = 0
+		return true
+	end
+	local t = now()
+	if t < (state.nextAt or 0) then
+		return false
+	end
+	if online.f_ensureConnected(false, draw) then
+		state.failures = 0
+		state.reconnected = true
+		T.f_flushReports()
+		return true
+	end
+	state.failures = (state.failures or 0) + 1
+	state.nextAt = t + T.reconnectSeconds[math.min(state.failures, #T.reconnectSeconds)]
+	return false
+end
+
+-- ---------------------------------------------------------------------------
+-- This machine's choices and the server it is on
+
+-- The server the game is on: the server list's choice ('' with a single
+-- server).
+function T.serverKey()
+	if nakama ~= nil and nakama.serverList ~= nil then
+		local ok, sl = pcall(nakama.serverList)
+		if ok and type(sl) == 'table' and type(sl.selected) == 'string' then
+			return sl.selected
+		end
+	end
+	return ''
+end
+
+local prefs = nil
+
+function T.f_prefs()
+	if prefs == nil then
+		prefs = {}
+		local ok, t = pcall(jsonDecode, T.prefsPath)
+		if ok and type(t) == 'table' then
+			prefs = t
+		end
+	end
+	return prefs
+end
+
+function T.f_savePrefs()
+	local ok, err = pcall(jsonEncode, T.f_prefs(), T.prefsPath)
+	if not ok then
+		print('Tournament: ' .. tostring(err))
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Pending setup reports
+
+-- The reports a setup has not had answered: {server, id, set, gen,
+-- winner, scores, disputed, at, sends, next_at} (at and next_at: os.time()).
+T.pending = nil
+-- The report on its way: {entry, tag}.
+local flight = nil
+-- Answers to reports, by tournament id .. '/' .. set .. '/' .. gen:
+-- {kind = 'done'|'refused', answer, err}.
+T.reportAnswers = {}
+
+local function reportKey(r)
+	return tostring(r.id) .. '/' .. tostring(r.set) .. '/' .. tostring(r.gen)
+end
+
+local function validEntry(e)
+	return type(e) == 'table' and type(e.id) == 'string' and type(e.set) == 'string' and tonumber(e.gen) ~= nil
+		and (e.winner == 'a' or e.winner == 'b')
+end
+
+function T.f_loadPending()
+	T.pending = {}
+	local ok, t = pcall(jsonDecode, T.pendingPath)
+	if ok and type(t) == 'table' then
+		for _, e in ipairs(t) do
+			if validEntry(e) then
+				e.server = tostring(e.server or '')
+				e.sends = tonumber(e.sends) or 0
+				e.next_at = tonumber(e.next_at) or 0
+				e.at = tonumber(e.at) or os.time()
+				table.insert(T.pending, e)
+			end
+		end
+	end
+	return T.pending
+end
+
+function T.f_savePending()
+	local ok, err = pcall(jsonEncode, T.pending or {}, T.pendingPath)
+	if not ok then
+		print('Tournament: ' .. tostring(err))
+	end
+end
+
+-- Queues a setup's report {id, set, gen, winner, scores, disputed} for the
+-- connected server and saves the queue. Returns the entry.
+function T.f_queueReport(r)
+	if T.pending == nil then
+		T.f_loadPending()
+	end
+	local e = {server = T.serverKey(), id = r.id, set = r.set, gen = r.gen, winner = r.winner, scores = r.scores,
+		disputed = r.disputed == true or nil, at = os.time(), sends = 0, next_at = 0}
+	table.insert(T.pending, e)
+	T.f_savePending()
+	return e
+end
+
+-- What to do with a report's answer: 'done' (any success answer: recorded,
+-- disputed, waiting, superseded), 'refused' (codes 3, 5, 7, 9: dropped)
+-- or 'retry' (any other failure, or no answer).
+function T.classify(answer, code)
+	code = tonumber(code) or 0
+	if answer ~= nil and code == 0 then
+		return 'done'
+	end
+	if code == 3 or code == 5 or code == 7 or code == 9 then
+		return 'refused'
+	end
+	return 'retry'
+end
+
+local function removeEntry(e)
+	for i, x in ipairs(T.pending or {}) do
+		if x == e then
+			table.remove(T.pending, i)
+			return
+		end
+	end
+end
+
+-- Sends the oldest report due for the connected server, one at a time,
+-- and takes the answer of the one on its way. t: os.time().
+function T.f_flushReports(t)
+	t = t or os.time()
+	if T.pending == nil then
+		T.f_loadPending()
+	end
+	if flight ~= nil then
+		local answer, err, code, came = T.response('report')
+		if not came then
+			return
+		end
+		local e = flight.entry
+		flight = nil
+		local kind = T.classify(answer, code)
+		if kind == 'retry' then
+			e.sends = e.sends + 1
+			e.next_at = t + T.retrySeconds[math.min(e.sends, #T.retrySeconds)]
+			print(string.format('Tournament: report of set %s will be sent again: %s', e.set, tostring(err)))
+		else
+			removeEntry(e)
+			T.reportAnswers[reportKey(e)] = {kind = kind, answer = answer, err = err}
+			if kind == 'refused' then
+				print(string.format('Tournament: report of set %s refused (%s): %s', e.set, tostring(code), tostring(err)))
+			end
+		end
+		T.f_savePending()
+	end
+	local server = T.serverKey()
+	local changed = false
+	for i = #T.pending, 1, -1 do
+		if t - (T.pending[i].at or t) > T.dropSeconds then
+			print('Tournament: report of set ' .. tostring(T.pending[i].set) .. ' dropped after 24 hours')
+			table.remove(T.pending, i)
+			changed = true
+		end
+	end
+	if changed then
+		T.f_savePending()
+	end
+	if not status().connected then
+		return
+	end
+	for _, e in ipairs(T.pending) do
+		if e.server == server and (e.next_at or 0) <= t then
+			local payload = {id = e.id, set = e.set, gen = tonumber(e.gen), winner = e.winner, scores = e.scores}
+			if e.disputed then
+				payload.disputed = true
+			end
+			if T.request('report', 'claim', payload) then
+				flight = {entry = e}
+			else
+				e.sends = e.sends + 1
+				e.next_at = t + T.retrySeconds[math.min(e.sends, #T.retrySeconds)]
+			end
+			return
+		end
+	end
+end
+
+-- The answer to report r once the server gave it: {kind, answer, err}.
+function T.f_reportAnswer(r)
+	return T.reportAnswers[reportKey(r)]
+end
+
+-- ---------------------------------------------------------------------------
+-- Texts
+
+-- A round's name ({key, n}, the server's round_info) from
+-- tournament.round.text.<key>.
+function T.roundText(round)
+	if type(round) ~= 'table' or round.key == nil then
+		return ''
+	end
+	local text = (ti().round.text or {})[round.key]
+	if text == nil or text == '' then
+		return tostring(round.key)
+	end
+	return fmt(text, tonumber(round.n) or 0)
+end
+
+-- The scores a best-of set can end with, the winner's first: Bo3 gives
+-- {2,0}, {2,1}, {0,2}, {1,2}. nil (no fixed best-of) gives none.
+function T.scoreChoices(bestOf)
+	local bo = tonumber(bestOf)
+	if bo == nil or bo < 1 then
+		return {}
+	end
+	local need = math.floor(bo / 2) + 1
+	local out = {}
+	for l = 0, need - 1 do
+		table.insert(out, {need, l})
+	end
+	for l = 0, need - 1 do
+		table.insert(out, {l, need})
+	end
+	return out
+end
+
+local function formatText(format)
+	local t = ti().format.text or {}
+	return t[format or ''] or tostring(format or '')
+end
+
+local function phaseText(state, phase)
+	local t = ti().phase.text or {}
+	if state == 'finished' then
+		return t.finished or ''
+	elseif state == 'open' then
+		return t.open or ''
+	end
+	return t[phase or ''] or tostring(phase or '')
+end
+
+-- Best-of per stage, as lines (tournament.bestof.text.*).
+function T.bestOfLines(options)
+	local o = options or {}
+	local b = ti().bestof.text or {}
+	local lines = {}
+	if tonumber(o.best_of) ~= nil then
+		table.insert(lines, fmt(b.all, o.best_of))
+	else
+		table.insert(lines, b.any or '')
+	end
+	if tonumber(o.pools_best_of) ~= nil then
+		table.insert(lines, fmt(b.pools, o.pools_best_of))
+	end
+	if (tonumber(o.top_size) or 0) > 0 and tonumber(o.top_best_of) ~= nil then
+		table.insert(lines, fmt(b.top, o.top_size, o.top_best_of))
+	end
+	return lines
+end
+
+-- The event's match rules as lines (lobby.f_ruleText), in the match
+-- settings' order.
+T.ruleOrder = {'rounds', 'time', 'life', 'game_speed', 'max_draw_games', 'auto_guard', 'guard_break', 'dizzy', 'red_life'}
+local ruleItem = {rounds = 'rounds', time = 'time', life = 'life', game_speed = 'speed', max_draw_games = 'draws',
+	auto_guard = 'autoguard', guard_break = 'guardbreak', dizzy = 'dizzy', red_life = 'redlife'}
+
+function T.ruleLines(rules)
+	local lines = {}
+	local names = (info().matchsettings and info().matchsettings.menu and info().matchsettings.menu.itemname) or {}
+	for _, key in ipairs(T.ruleOrder) do
+		local v = type(rules) == 'table' and rules[key] or nil
+		if v ~= nil then
+			local name = names[ruleItem[key]] or key
+			table.insert(lines, name .. '  ' .. lobby.f_ruleText(key, v))
+		end
+	end
+	return lines
+end
+
+-- The rules on one line (the list's detail and a setup's call).
+function T.rulesSummary(rules)
+	local parts = {}
+	for _, line in ipairs(T.ruleLines(rules)) do
+		table.insert(parts, line)
+	end
+	return table.concat(parts, ', ')
+end
+
+-- A setup's name, or SETUP n when it has none.
+function T.setupLabel(s)
+	if type(s) ~= 'table' then
+		return ''
+	end
+	if type(s.name) == 'string' and s.name ~= '' then
+		return s.name
+	end
+	return fmt((ti().organiser.valuename or {}).number, tonumber(s.number) or 0)
+end
+
+local function message(key)
+	local m = info().message or {}
+	return m[key] or key
+end
+
+-- ---------------------------------------------------------------------------
+-- Screens: shared parts
+
+local function frame(draw)
+	ui.drawBackground()
+	draw()
+	ui.drawForeground()
+	refresh()
+end
+
+local function warn(text)
+	ui.warn(text)
+end
+
+local function serverError(err, code)
+	if code == 5 or code == 12 then
+		return message('tournamentoff')
+	end
+	return tostring(err or '')
+end
+
+-- A yes/no question (tournament.ask.text.<key>); choices are other answers
+-- (their texts tournament.ask.text.<choice>). Starts on the last choice;
+-- cancel answers 'no'. drawBehind draws the screen behind it.
+function T.f_ask(key, choices, drawBehind)
+	choices = choices or {'yes', 'no'}
+	local a = ti().ask
+	local m = menuKeys()
+	local sel = #choices >= 2 and 2 or 1
+	local guard = T.inputGuardFrames
+	resetKey()
+	while true do
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(m) then
+			ui.snd(info().cancel.snd)
+			return 'no'
+		elseif pressedKeys(m.next.key) then
+			sel = sel % #choices + 1
+			ui.snd(info().cursor.move.snd)
+		elseif pressedKeys(m.previous.key) then
+			sel = (sel - 2) % #choices + 1
+			ui.snd(info().cursor.move.snd)
+		elseif pressedKeys(m.done.key) then
+			ui.snd(info().cursor.done.snd)
+			resetKey()
+			return choices[sel]
+		end
+		frame(function()
+			if drawBehind ~= nil then
+				drawBehind()
+			end
+			if a.overlay ~= nil and a.overlay.RectData ~= nil then
+				rectDraw(a.overlay.RectData)
+			end
+			local texts = a.text or {}
+			ui.drawText(a, texts[key] or key)
+			local it = a.item
+			for i, c in ipairs(choices) do
+				local el = i == sel and it.active or it
+				local x = it.offset[1] - el.offset[1] + (i - 1) * it.spacing[1]
+				local y = it.offset[2] - el.offset[2] + (i - 1) * it.spacing[2]
+				ui.drawText(el, texts[c] or c, x, y)
+			end
+		end)
+	end
+end
+
+-- A list screen in the settings.* style (the organiser's screens, the
+-- event settings and NEW TOURNAMENT): o.items() returns {name, text,
+-- value} rows, read again when o.tick() returns true (new data) or after
+-- o.select(name), which returns 'back' to close the screen, 'done' to
+-- close it with true, or nil. There are no left/right keys: confirm acts.
+-- o.title, o.info(name).
+function T.f_listScreen(o)
+	local si = info().settings
+	local menu = copy(si.menu)
+	menu.add, menu.subtract = {}, {}
+	local keys = menuKeys()
+	menu.next, menu.previous = keys.next, keys.previous
+	menu.done, menu.cancel = keys.done, keys.cancel
+	local m = ui.newMenu(menu)
+	local function rebuild()
+		local rows = o.items()
+		menu.itemname, menu.itemname_order = {}, {}
+		local values = {}
+		for _, r in ipairs(rows) do
+			menu.itemname[r.name] = r.text
+			table.insert(menu.itemname_order, r.name)
+			values[r.name] = r.value
+		end
+		ui.setMenuItems(m, ui.menuItems(menu))
+		for _, it in ipairs(m.items) do
+			it.vardisplay = values[it.itemname]
+		end
+	end
+	rebuild()
+	main.f_menuSnap(m.sec)
+	local guard = T.inputGuardFrames
+	resetKey()
+	while true do
+		if o.tick ~= nil then
+			local r = o.tick()
+			if r == 'close' then
+				return nil
+			elseif r then
+				rebuild()
+			end
+		end
+		local name = m.items[m.item] and m.items[m.item].itemname or ''
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(keys) then
+			ui.snd(info().cancel.snd)
+			return nil
+		elseif o.extra ~= nil and pressedKeys(keys.extra.key) then
+			if o.extra(name) then
+				rebuild()
+			end
+		elseif pressedKeys(keys.done.key) then
+			ui.snd(info().cursor.done.snd)
+			local r = o.select(name)
+			if r == 'back' then
+				return nil
+			elseif r == 'done' then
+				return true
+			end
+			rebuild()
+			guard = T.inputGuardFrames
+		else
+			ui.menuMove(m)
+		end
+		frame(function()
+			ui.drawPanels(si.panel)
+			ui.drawText(si.title, o.title or '')
+			ui.menuDraw(m)
+			local n = m.items[m.item] and m.items[m.item].itemname or ''
+			ui.drawText(si.info, o.info ~= nil and o.info(n) or '')
+		end)
+	end
+end
+
+-- The player's entrant in a view, and entrants by id.
+local function entrantsById(view)
+	local by = {}
+	for _, e in ipairs(view and view.entrants or {}) do
+		by[e.id] = e
+	end
+	return by
+end
+
+local function nameOf(by, id)
+	local e = id and by[id]
+	return e and e.name or ''
+end
+
+-- ---------------------------------------------------------------------------
+-- The list of tournaments
+
+local stateOrder = {running = 1, open = 2, finished = 3}
+
+-- The list's rows from a list answer, running first, then open, then
+-- finished (each newest first).
+function T.listRows(answer)
+	local rows = {}
+	for _, x in ipairs(type(answer) == 'table' and answer.tournaments or {}) do
+		if type(x) == 'table' and type(x.id) == 'string' then
+			table.insert(rows, x)
+		end
+	end
+	table.sort(rows, function(a, b)
+		local sa, sb = stateOrder[a.state] or 4, stateOrder[b.state] or 4
+		if sa ~= sb then
+			return sa < sb
+		end
+		local ua, ub = tonumber(a.updated or a.created) or 0, tonumber(b.updated or b.created) or 0
+		if ua ~= ub then
+			return ua > ub
+		end
+		return a.id < b.id
+	end)
+	return rows
+end
+
+-- A list row's state line: YOU ARE IN when the player is in it, else its
+-- state (CHECK-IN while check-in is open, when the list knows it).
+local function rowState(r)
+	local st = ti().list.state.text or {}
+	if r.you ~= nil and st.you ~= nil and r.state ~= 'finished' then
+		return st.you
+	end
+	if r.state == 'open' and r.checkin == true then
+		return st.checkin or ''
+	end
+	return st[r.state or ''] or ''
+end
+
+local function drawList(rows, sel, top, filter, newRow, detail)
+	local tr = ti()
+	local li = tr.list
+	ui.drawPanels(tr.panel)
+	ui.drawText(tr.title, tr.title.text)
+	ui.drawText(tr.count, fmt(tr.count.text, #rows))
+	ui.drawText(tr.filter, (tr.filter.text or {})[filter] or '')
+	local visible = math.max(1, li.visibleitems or 6)
+	ui.drawBox(li.box, li.pos[1], li.pos[2])
+	local total = #rows + (newRow and 1 or 0)
+	if #rows == 0 and not newRow then
+		ui.drawText(li.empty, li.empty.text, li.pos[1], li.pos[2])
+	end
+	for row = 1, visible do
+		local i = top + row - 1
+		if i > total then
+			break
+		end
+		local x = li.pos[1] + (row - 1) * li.spacing[1]
+		local y = li.pos[2] + (row - 1) * li.spacing[2]
+		local rowEl = i == sel and li.active or li.row
+		ui.drawElement(rowEl, x, y, '')
+		if newRow and i == 1 then
+			ui.drawText(li.new, li.new.text, x, y)
+		else
+			local r = rows[i - (newRow and 1 or 0)]
+			local c = rowEl.box.coords
+			local window = rowEl.box.visible and {x + c[1], y + c[2], x + c[3], y + c[4] + 1} or nil
+			ui.drawText(li.name, fmt(li.name.text, r.name or ''), x, y, window)
+			ui.drawText(li.format, fmt(li.format.text, formatText(r.format)), x, y, window)
+			ui.drawText(li.entrants, fmt(li.entrants.text, tonumber(r.entrants) or 0), x, y)
+			ui.drawText(li.state, rowState(r), x, y)
+		end
+	end
+	if top > 1 and li.arrow.up.AnimData ~= nil then
+		main.f_animPosDraw(li.arrow.up.AnimData)
+	end
+	if top + visible - 1 < total and li.arrow.down.AnimData ~= nil then
+		main.f_animPosDraw(li.arrow.down.AnimData)
+	end
+	local r = rows[sel - (newRow and 1 or 0)]
+	if r ~= nil then
+		local d = tr.detail
+		local x, y = d.pos[1], d.pos[2]
+		ui.drawBox(d.box, x, y)
+		local c = d.box.coords
+		local window = d.box.visible and {x + c[1], y + c[2], x + c[3], y + c[4] + 1} or nil
+		ui.drawText(d.name, fmt(d.name.text, r.name or ''), x, y, window)
+		ui.drawText(d.format, fmt(d.format.text, formatText(r.format) .. '  ' .. phaseText(r.state, r.phase)), x, y, window)
+		ui.drawText(d.you, (d.you.text or {})[r.you or ''] or '', x, y, window)
+		if detail ~= nil and detail.id == r.id then
+			ui.drawText(d.rules, fmt(d.rules.text, table.concat(T.ruleLines(detail.rules), '\n')), x, y, window)
+			ui.drawText(d.bestof, fmt(d.bestof.text, table.concat(T.bestOfLines(detail.options), '\n')), x, y, window)
+		end
+	end
+end
+
+-- The list screen. Returns when the player backs out.
+function T.f_list()
+	local filter = 'all'
+	local rows = {}
+	local sel, top = 1, 1
+	local newRow = T.f_create ~= nil
+	local detail = nil
+	local detailFor = nil
+	local function load()
+		local payload = {state = 'all', limit = 100}
+		if filter == 'mine' then
+			payload.mine = true
+		end
+		local answer, err, code = T.call('list', payload, function()
+			drawList(rows, sel, top, filter, newRow, detail)
+		end, 'tournaments')
+		if answer == nil then
+			if err ~= 'cancel' then
+				warn(serverError(err, code))
+			end
+			return false
+		end
+		rows = T.listRows(answer)
+		return true
+	end
+	if not load() then
+		return
+	end
+	local guard = T.inputGuardFrames
+	local conn = {}
+	local m = menuKeys()
+	local li = ti().list
+	local nextKeys = hasKeys(li.next.key) and li.next.key or m.next.key
+	local previousKeys = hasKeys(li.previous.key) and li.previous.key or m.previous.key
+	while true do
+		local visible = math.max(1, li.visibleitems or 6)
+		local total = #rows + (newRow and 1 or 0)
+		if not T.f_keepConnected(conn) then
+			warn(online.f_reasonText('service'))
+			return
+		end
+		-- The highlighted tournament's rules and best-of (a get, once).
+		local r = rows[sel - (newRow and 1 or 0)]
+		if r ~= nil and detailFor ~= r.id then
+			detailFor = r.id
+			T.request('detail', 'get', {id = r.id})
+		end
+		local answer = T.response('detail')
+		if answer ~= nil then
+			detail = answer
+		end
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(m) then
+			ui.snd(info().cancel.snd)
+			return
+		elseif pressedKeys(m.extra.key) then
+			filter = filter == 'all' and 'mine' or 'all'
+			ui.snd(info().cursor.move.snd)
+			sel, top = 1, 1
+			if not load() then
+				return
+			end
+			guard = T.inputGuardFrames
+		elseif pressedKeys(nextKeys) then
+			if sel < total then
+				sel = sel + 1
+				ui.snd(info().cursor.move.snd)
+			end
+		elseif pressedKeys(previousKeys) then
+			if sel > 1 then
+				sel = sel - 1
+				ui.snd(info().cursor.move.snd)
+			end
+		elseif pressedKeys(m.done.key) and total > 0 then
+			ui.snd(info().cursor.done.snd)
+			local id
+			if newRow and sel == 1 then
+				id = T.f_create()
+			elseif r ~= nil then
+				id = r.id
+			end
+			if id ~= nil then
+				T.f_prefs().last_id = id
+				T.f_savePrefs()
+				T.f_event(id)
+			end
+			if not status().connected or not load() then
+				return
+			end
+			detailFor = nil
+			guard = T.inputGuardFrames
+		end
+		if sel > total then
+			sel = math.max(1, total)
+		end
+		if sel < top then
+			top = sel
+		elseif sel > top + visible - 1 then
+			top = sel - visible + 1
+		end
+		frame(function()
+			drawList(rows, sel, top, filter, newRow, detail)
+		end)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- The event screen
+
+-- The event menu's items that apply (tournament.menu.itemname.* names) for
+-- view (the get answer) and floor (the player's floor answer): a set of
+-- names.
+function T.eventItems(view, floor)
+	view = view or {}
+	floor = floor or {}
+	local you = type(floor.you) == 'table' and floor.you or nil
+	local linked = view.you ~= nil or (you ~= nil and you.entrant ~= nil)
+	local requested = view.requested == true or (you ~= nil and you.requested == true)
+	local open = view.state == 'open'
+	local signup = type(view.options) == 'table' and view.options.signup or 'closed'
+	if type(floor.signup) == 'table' and floor.signup.mode ~= nil then
+		signup = floor.signup.mode
+	end
+	local checkedIn = you ~= nil and you.checked_in == true
+	if not checkedIn and view.you ~= nil then
+		for _, e in ipairs(view.entrants or {}) do
+			if e.id == view.you and e.checked_in then
+				checkedIn = true
+			end
+		end
+	end
+	local checkinOpen = type(view.checkin) == 'table' and view.checkin.open == true
+	if type(floor.checkin) == 'table' and floor.checkin.open ~= nil then
+		checkinOpen = floor.checkin.open == true
+	end
+	return {
+		signup = open and signup ~= 'closed' and not linked and not requested,
+		leave = open and ((you ~= nil and you.self == true) or requested),
+		checkin = linked and checkinOpen and not checkedIn and open,
+		sets = true,
+		standings = true,
+		rules = true,
+		setup = view.state ~= 'finished',
+		board = true,
+		organiser = view.organiser == true,
+		back = true,
+	}
+end
+
+-- The status line's key and argument for view and floor.
+function T.eventStatus(view, floor)
+	view = view or {}
+	floor = floor or {}
+	local you = type(floor.you) == 'table' and floor.you or {}
+	if view.state == 'finished' then
+		local first = type(view.standings) == 'table' and view.standings[1] or nil
+		return 'finished', first and first.name or ''
+	end
+	if type(floor.call) == 'table' then
+		if floor.call.state == 'playing' then
+			return 'playing'
+		end
+		return 'called', T.setupLabel(floor.call.setup)
+	end
+	if you.requested then
+		return 'requested'
+	end
+	if you.entrant == nil and view.you == nil then
+		return 'notentered'
+	end
+	if you.eliminated then
+		return 'eliminated'
+	end
+	if view.state == 'open' then
+		if you.checked_in then
+			return 'checkedin'
+		elseif type(view.checkin) == 'table' and view.checkin.open then
+			return 'checkin'
+		end
+	end
+	return 'waiting'
+end
+
+-- The next set panel's lines: {round, opponent, line}.
+function T.nextSetLines(floor)
+	local n = ti().event.next.text or {}
+	floor = floor or {}
+	local you = type(floor.you) == 'table' and floor.you or {}
+	local c = floor.call
+	if type(c) == 'table' then
+		return {set = c.set, round = T.roundText(c.round), opponent = c.opponent and c.opponent.name or '',
+			line = fmt(n.called, T.setupLabel(c.setup))}
+	end
+	if you.eliminated then
+		if tonumber(you.place) == 1 then
+			return {line = n.champion or ''}
+		end
+		return {line = fmt(n.eliminated, tonumber(you.place) or 0)}
+	end
+	local x = floor.next
+	if type(x) == 'table' then
+		local line
+		if x.status == 'ready' and tonumber(x.ahead) ~= nil then
+			line = fmt(n.ahead, tonumber(x.ahead))
+		elseif x.opponent == nil then
+			line = fmt(n.waiting, x.set or '')
+		else
+			line = ''
+		end
+		return {set = x.set, round = T.roundText(x.round), opponent = x.opponent and x.opponent.name or '', line = line}
+	end
+	if you.entrant ~= nil and you.place ~= nil and tonumber(you.place) == 1 then
+		return {line = n.champion or ''}
+	end
+	return {line = you.entrant ~= nil and (n.none or '') or ''}
+end
+
+local function drawEvent(m, view, floor)
+	local tr = ti()
+	local ev = tr.event
+	ui.drawPanels(ev.panel)
+	if view ~= nil then
+		ui.drawText(ev.name, fmt(ev.name.text, view.name or ''))
+		ui.drawText(ev.phase, fmt(ev.phase.text, formatText(view.format), phaseText(view.state, view.phase)))
+		ui.drawText(ev.entrants, fmt(ev.entrants.text, #(view.entrants or {})))
+		local key, arg = T.eventStatus(view, floor)
+		ui.drawText(ev.status, fmt((ev.status.text or {})[key] or '', arg or ''))
+	end
+	local nx = ev.next
+	local lines = T.nextSetLines(floor)
+	if lines.set ~= nil or (lines.line or '') ~= '' then
+		ui.drawElement(nx.bg, nx.pos[1], nx.pos[2], '')
+		ui.drawText(nx.title, nx.title.text, nx.pos[1], nx.pos[2])
+		if lines.set ~= nil then
+			ui.drawText(nx.round, fmt(nx.round.text, lines.set, lines.round or ''), nx.pos[1], nx.pos[2])
+			if (lines.opponent or '') ~= '' then
+				ui.drawText(nx.opponent, fmt(nx.opponent.text, lines.opponent), nx.pos[1], nx.pos[2])
+			end
+		end
+		ui.drawText(nx.setup, lines.line or '', nx.pos[1], nx.pos[2])
+	end
+	ui.menuDraw(m)
+	local name = m.items[m.item] and m.items[m.item].itemname or ''
+	ui.drawText(tr.info, (tr.info.text or {})[name] or '')
+end
+
+-- A tournament's view: get, as a poller.
+local function viewPoller(id)
+	return T.newPoller('get', {id = id}, T.pollSeconds.event, nil)
+end
+
+-- The event screen of tournament id. Returns when the player backs out.
+function T.f_event(id)
+	local m = ui.newMenu(menuKeys())
+	local view, floor = nil, nil
+	local function rebuild()
+		local shown = T.eventItems(view, floor)
+		ui.setMenuItems(m, ui.menuItems(menuKeys(), function(name)
+			return shown[name] == true
+		end))
+	end
+	local answer, err, code = T.call('get', {id = id}, function() end, 'tournament')
+	if answer == nil then
+		if err ~= 'cancel' then
+			warn(serverError(err, code))
+		end
+		return
+	end
+	view = answer
+	local vp = viewPoller(id)
+	vp.data, vp.since = view, view.since
+	vp.at = now() + vp.seconds
+	local fp = T.newPoller('floor', {id = id, as = 'player'}, T.pollSeconds.event, id)
+	rebuild()
+	main.f_menuSnap(m.sec)
+	local guard = T.inputGuardFrames
+	local conn = {}
+	local function refreshAll()
+		T.pollNow(vp)
+		T.pollNow(fp)
+	end
+	while true do
+		if not T.f_keepConnected(conn) then
+			warn(online.f_reasonText('service'))
+			return
+		end
+		if conn.reconnected then
+			conn.reconnected = false
+			refreshAll()
+		end
+		local changed = false
+		if T.pollTick(vp) then
+			view = vp.data
+			changed = true
+		end
+		-- 4111: the player's set was called to a setup.
+		local n = T.notice
+		if n ~= nil and n.subject == 'ikemen_tournament_called' and tostring(n.content.id) == id then
+			T.notice = nil
+			T.pollNow(fp)
+			warn(fmt((ti().event.status.text or {}).called or '', T.setupLabel(n.content.setup)))
+			guard = T.inputGuardFrames
+		end
+		if T.pollTick(fp) then
+			floor = fp.data
+			-- A nudge for this tournament polls the view too.
+			T.pollNow(vp)
+			changed = true
+		end
+		if changed then
+			rebuild()
+		end
+		local name = m.items[m.item] and m.items[m.item].itemname or ''
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(menuKeys()) then
+			ui.snd(info().cancel.snd)
+			return
+		elseif pressedKeys(menuKeys().done.key) then
+			ui.snd(info().cursor.done.snd)
+			local draw = function()
+				drawEvent(m, view, floor)
+			end
+			if name == 'back' then
+				return
+			elseif name == 'signup' then
+				local a, e, c = T.call('join', {id = id}, draw)
+				if a ~= nil then
+					if a.result == 'joined' or a.result == 'already' then
+						warn(message('tournamentjoined'))
+					elseif a.result == 'requested' then
+						warn(message('tournamentrequested'))
+					end
+				elseif c == 8 then
+					warn(message('tournamentfull'))
+				elseif c == 9 and type(view.options) == 'table' and view.options.signup == 'closed' then
+					warn(message('tournamentclosed'))
+				elseif e ~= 'cancel' then
+					warn(serverError(e, c))
+				end
+			elseif name == 'leave' then
+				if T.f_ask('leave', nil, draw) == 'yes' then
+					local a, e, c = T.call('leave', {id = id}, draw)
+					if a == nil and e ~= 'cancel' then
+						warn(serverError(e, c))
+					end
+				end
+			elseif name == 'checkin' then
+				-- The tag and team this machine keeps (save/tournament.json's
+				-- tag and team), when it keeps them.
+				local p = {id = id}
+				local pr = T.f_prefs()
+				if type(pr.tag) == 'string' and pr.tag ~= '' then
+					p.tag = pr.tag
+				end
+				if type(pr.team) == 'string' and pr.team ~= '' then
+					p.team = pr.team
+				end
+				local a, e, c = T.call('checkin', p, draw)
+				if a ~= nil then
+					view = a
+				elseif e ~= 'cancel' then
+					warn(serverError(e, c))
+				end
+			elseif name == 'sets' then
+				T.f_sets(id, view)
+			elseif name == 'standings' then
+				T.f_standings(view)
+			elseif name == 'rules' then
+				T.f_rules(view)
+			elseif name == 'setup' then
+				if T.f_ask('setup', nil, draw) == 'yes' then
+					T.f_setupMode(id)
+				end
+			elseif name == 'board' then
+				T.f_board(id)
+			elseif name == 'organiser' then
+				T.f_organiser(id)
+			end
+			if not status().connected then
+				warn(online.f_reasonText('service'))
+				return
+			end
+			refreshAll()
+			guard = T.inputGuardFrames
+		else
+			ui.menuMove(m)
+		end
+		frame(function()
+			drawEvent(m, view, floor)
+		end)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Sets, standings and rules
+
+-- The sets screen's rows for view, by filter ('all', 'ready', 'mine'),
+-- with board (the board's floor: what is on the setups). Each row: {set,
+-- id, round, p1, p2, state, mine}.
+function T.setRows(view, filter, board)
+	local by = entrantsById(view)
+	local st = ti().sets.state.text or {}
+	local onSetup = {}
+	for _, c in ipairs(type(board) == 'table' and board.on_setups or {}) do
+		onSetup[c.set] = c
+	end
+	local rows = {}
+	for _, s in ipairs(view and view.sets or {}) do
+		local mine = view.you ~= nil and (s.a == view.you or s.b == view.you)
+		local keep = filter == 'all' or (filter == 'ready' and s.status == 'ready') or (filter == 'mine' and mine)
+		if keep and s.kind ~= 'bye' then
+			local state
+			local c = onSetup[s.id]
+			if s.status == 'done' then
+				if type(s.scores) == 'table' and s.scores[1] ~= nil then
+					state = fmt(st.done, tonumber(s.scores[1]) or 0, tonumber(s.scores[2]) or 0)
+				else
+					state = fmt(st.won, nameOf(by, s.winner))
+				end
+			elseif s.status == 'dead' then
+				state = st.dead or ''
+			elseif s.disputed then
+				state = st.disputed or ''
+			elseif c ~= nil and c.state == 'playing' then
+				state = st.playing or ''
+			elseif c ~= nil then
+				state = fmt(st.called, T.setupLabel(c))
+			else
+				state = st[s.status or ''] or ''
+			end
+			table.insert(rows, {set = s, id = s.id, round = T.roundText(s.round_info or s.round), p1 = nameOf(by, s.a),
+				p2 = nameOf(by, s.b), state = state, mine = mine})
+		end
+	end
+	return rows
+end
+
+local function drawRows(title, filterText, rows, sel, top, drawRow, emptyEl)
+	local s = ti().sets
+	ui.drawText(title, title.text)
+	if filterText ~= nil then
+		ui.drawText(s.filter, filterText)
+	end
+	local x0, y0 = s.pos[1], s.pos[2]
+	ui.drawBox(s.box, x0, y0)
+	if #rows == 0 then
+		ui.drawText(emptyEl, emptyEl.text, x0, y0)
+	end
+	local visible = math.max(1, s.visibleitems or 9)
+	for row = 1, visible do
+		local i = top + row - 1
+		local r = rows[i]
+		if r == nil then
+			break
+		end
+		local x = x0 + (row - 1) * s.spacing[1]
+		local y = y0 + (row - 1) * s.spacing[2]
+		local el = s.row
+		if i == sel and sel > 0 then
+			el = s.active
+		elseif r.mine then
+			el = s.self
+		end
+		ui.drawElement(el, x, y, '')
+		drawRow(r, x, y)
+	end
+end
+
+local function drawSetRow(r, x, y)
+	local s = ti().sets
+	ui.drawText(s.id, fmt(s.id.text, r.id), x, y)
+	ui.drawText(s.round, fmt(s.round.text, r.round), x, y)
+	ui.drawText(s.p1, fmt(s.p1.text, r.p1), x, y)
+	if r.p1 ~= '' or r.p2 ~= '' then
+		ui.drawText(s.vs, s.vs.text, x, y)
+	end
+	ui.drawText(s.p2, fmt(s.p2.text, r.p2), x, y)
+	ui.drawText(s.state, r.state, x, y)
+end
+
+-- A scrolling list screen over rows: draw(sel, top), select(row) when
+-- confirm is pressed on a row (only when select is given), extra() when
+-- the extra key is pressed, tick() each frame (true: rows changed; rows()
+-- gives them again).
+local function scrollScreen(o)
+	local m = menuKeys()
+	local s = ti().sets
+	local sel, top = 1, 1
+	local rows = o.rows()
+	local guard = T.inputGuardFrames
+	local conn = {}
+	resetKey()
+	while true do
+		if not T.f_keepConnected(conn) then
+			return
+		end
+		if o.tick ~= nil and o.tick() then
+			rows = o.rows()
+		end
+		local visible = math.max(1, s.visibleitems or 9)
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(m) then
+			ui.snd(info().cancel.snd)
+			return
+		elseif o.extra ~= nil and pressedKeys(m.extra.key) then
+			ui.snd(info().cursor.move.snd)
+			o.extra()
+			rows = o.rows()
+			sel, top = 1, 1
+		elseif pressedKeys(m.next.key) then
+			if sel < #rows then
+				sel = sel + 1
+				ui.snd(info().cursor.move.snd)
+			end
+		elseif pressedKeys(m.previous.key) then
+			if sel > 1 then
+				sel = sel - 1
+				ui.snd(info().cursor.move.snd)
+			end
+		elseif pressedKeys(m.done.key) then
+			if o.select ~= nil and rows[sel] ~= nil then
+				ui.snd(info().cursor.done.snd)
+				o.select(rows[sel])
+				rows = o.rows()
+				guard = T.inputGuardFrames
+			else
+				ui.snd(info().cancel.snd)
+				return
+			end
+		end
+		if sel > #rows then
+			sel = math.max(1, #rows)
+		end
+		if sel < top then
+			top = sel
+		elseif sel > top + visible - 1 then
+			top = sel - visible + 1
+		end
+		frame(function()
+			o.draw(rows, o.select ~= nil and sel or 0, top)
+		end)
+	end
+end
+
+local setFilters = {'all', 'ready', 'mine'}
+
+-- The sets screen. Organisers act on a set with confirm (T.f_setActions).
+function T.f_sets(id, view)
+	local filter = 'all'
+	local vp = viewPoller(id)
+	vp.data, vp.since = view, view.since
+	vp.at = now() + vp.seconds
+	local bp = T.newPoller('floor', {id = id, as = 'board'}, T.pollSeconds.event, id)
+	local s = ti().sets
+	scrollScreen({
+		rows = function()
+			return T.setRows(vp.data, filter, bp.data)
+		end,
+		tick = function()
+			local a = T.pollTick(vp)
+			local b = T.pollTick(bp)
+			return a or b
+		end,
+		extra = function()
+			for i, f in ipairs(setFilters) do
+				if f == filter then
+					filter = setFilters[i % #setFilters + 1]
+					break
+				end
+			end
+		end,
+		select = (view.organiser and T.f_setActions ~= nil) and function(r)
+			local v = T.f_setActions(id, vp.data, r.set)
+			if v ~= nil then
+				vp.data = v
+			end
+			T.pollNow(vp)
+		end or nil,
+		draw = function(rows, sel, top)
+			drawRows(s.title, (s.filter.text or {})[filter], rows, sel, top, drawSetRow, s.empty)
+		end,
+	})
+end
+
+-- The standings rows of view: {place, name, tag, wins, losses, mine}.
+function T.standingRows(view)
+	local rows = {}
+	for i, r in ipairs(view and view.standings or {}) do
+		table.insert(rows, {place = tonumber(r.placement or r.seed_rank) or i, name = r.name or '', tag = r.tag or '',
+			wins = tonumber(r.wins), losses = tonumber(r.losses), mine = view.you ~= nil and r.id == view.you})
+	end
+	return rows
+end
+
+function T.f_standings(view)
+	local st = ti().standings
+	scrollScreen({
+		rows = function()
+			return T.standingRows(view)
+		end,
+		draw = function(rows, sel, top)
+			drawRows(st.title, nil, rows, 0, top, function(r, x, y)
+				ui.drawText(st.place, fmt(st.place.text, r.place), x, y)
+				ui.drawText(st.name, fmt(st.name.text, r.name), x, y)
+				ui.drawText(st.tag, fmt(st.tag.text, r.tag), x, y)
+				if r.wins ~= nil then
+					ui.drawText(st.record, fmt(st.record.text, r.wins, r.losses or 0), x, y)
+				end
+			end, st.empty)
+		end,
+	})
+end
+
+-- The rules screen's lines: {kind = 'header'|'line', text}.
+function T.rulesLines(view)
+	local rt = ti().rules.text or {}
+	local out = {}
+	table.insert(out, {kind = 'header', text = rt.bestof or ''})
+	for _, line in ipairs(T.bestOfLines(view and view.options)) do
+		table.insert(out, {kind = 'line', text = line})
+	end
+	table.insert(out, {kind = 'header', text = rt.match or ''})
+	local rules = T.ruleLines(view and view.rules)
+	if #rules == 0 then
+		table.insert(out, {kind = 'line', text = rt.none or ''})
+	end
+	for _, line in ipairs(rules) do
+		table.insert(out, {kind = 'line', text = line})
+	end
+	local notes = view and view.rules_text or ''
+	if notes ~= '' then
+		table.insert(out, {kind = 'header', text = rt.notes or ''})
+		local r = ti().rules
+		local width = 320 - 2 * r.pos[1]
+		for _, line in ipairs(ui.wrapText(r.line, notes, width)) do
+			table.insert(out, {kind = 'line', text = line})
+		end
+	end
+	return out
+end
+
+function T.f_rules(view)
+	local r = ti().rules
+	local lines = T.rulesLines(view)
+	local visible = math.max(1, r.visibleitems or 16)
+	local top = 1
+	local m = menuKeys()
+	local guard = T.inputGuardFrames
+	resetKey()
+	while true do
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(m) or pressedKeys(m.done.key) then
+			ui.snd(info().cancel.snd)
+			return
+		elseif pressedKeys(m.next.key) then
+			if top + visible <= #lines then
+				top = top + visible
+				ui.snd(info().cursor.move.snd)
+			end
+		elseif pressedKeys(m.previous.key) then
+			if top > 1 then
+				top = math.max(1, top - visible)
+				ui.snd(info().cursor.move.snd)
+			end
+		end
+		frame(function()
+			ui.drawText(r.title, r.title.text)
+			for i = top, math.min(#lines, top + visible - 1) do
+				local l = lines[i]
+				local el = l.kind == 'header' and r.header or r.line
+				ui.drawText(el, l.text, r.pos[1] + (i - top) * r.spacing[1], r.pos[2] + (i - top) * r.spacing[2])
+			end
+		end)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- The screens of the later parts (setup mode, venue board, organiser):
+-- placeholders until they are defined below.
+
+function T.f_setupMode(id)
+end
+
+function T.f_board(id)
+end
+
+function T.f_organiser(id)
+end
+
+-- ---------------------------------------------------------------------------
+-- Title menu item
+
+-- main.t_itemname.onlinetournaments: returns the function the title menu
+-- runs after its fade out, or nil on an engine without nakama.rpc (an
+-- older engine: the item does nothing).
+function T.f_menu(t, item)
+	if nakama == nil or nakama.rpc == nil then
+		return nil
+	end
+	-- -menu ending on this item: a machine that is a setup on this server
+	-- goes straight into setup mode.
+	local boot = t ~= nil and item ~= nil and t[item] ~= nil and main.f_menuPathSelected(t[item].itemname)
+	hook.run('main.t_itemname', t, item)
+	return function()
+		main.f_waitForPreloads(true)
+		T.f_run(boot)
+		esc(false)
+		resetKey()
+		bgReset(motif[main.background].BGDef)
+		fadeInInit(motif[main.group].fadein.FadeData)
+		playBgm({source = 'motif.title', interrupt = true})
+	end
+end
+
+-- The screens from the title menu: the list, or setup mode when boot and
+-- this machine is a setup on the connected server.
+function T.f_run(boot)
+	if not online.f_ensureConnected(true, function()
+		ui.drawBackground()
+		ui.drawStatus('connecting')
+		ui.drawForeground()
+		refresh()
+	end) then
+		warn(online.f_reasonText('service'))
+		return
+	end
+	bgReset(motif.lobbybgdef.BGDef)
+	fadeInInit(info().fadein.FadeData)
+	ui.playMusic(false)
+	T.f_loadPending()
+	T.f_flushReports()
+	local p = T.f_prefs()
+	if boot and type(p.setup) == 'table' and p.setup.id ~= nil and tostring(p.setup.server or '') == T.serverKey() then
+		T.f_setupMode(p.setup.id)
+		return
+	end
+	T.f_list()
+end
+
+return T

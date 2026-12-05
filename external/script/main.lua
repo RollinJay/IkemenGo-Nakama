@@ -2281,6 +2281,7 @@ start = require('external.script.start')
 options = require('external.script.options')
 menu = require('external.script.menu')
 lobby = require('external.script.lobby')
+tournament = require('external.script.tournament')
 servers = require('external.script.servers')
 exitconfirm = require('external.script.exitconfirm')
 
@@ -2774,6 +2775,11 @@ main.t_itemname = {
 	['onlinerankings'] = function(t, item)
 		main.f_menuPathEnd()
 		return lobby.f_rankingsMenu(t, item)
+	end,
+	--TOURNAMENTS (the online server's tournaments: sign-up, sets, setups, the venue board and the organiser's menu)
+	['onlinetournaments'] = function(t, item)
+		main.f_menuPathEnd()
+		return tournament.f_menu(t, item)
 	end,
 	--ONLINE SERVER (the game's servers: the nearest, or one the player picks)
 	['onlineserver'] = function(t, item)

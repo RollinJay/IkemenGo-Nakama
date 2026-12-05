@@ -1,0 +1,285 @@
+package main
+
+import (
+	"os"
+	"testing"
+)
+
+// tournamentLuaSetup loads tournament.lua over the lobby stubs: nakama.rpc
+// records each call in rpcs (reply(i, answer, err, code) answers call i
+// through the "rpc" handler), the server list's choice is selected, and
+// jsonEncode/jsonDecode keep copies in files.
+const tournamentLuaSetup = `
+rpcs = {}
+handlers = {}
+nakama.on = function(ev, fn, name) handlers[ev] = fn end
+rpcRefused = nil
+nakama.rpc = function(id, payload, tag)
+	if rpcRefused ~= nil then
+		return false, rpcRefused
+	end
+	table.insert(rpcs, {id = id, payload = payload, tag = tag})
+	return true
+end
+selected = ''
+nakama.serverList = function() return {servers = {}, selected = selected} end
+local function deep(v)
+	if type(v) ~= 'table' then
+		return v
+	end
+	local out = {}
+	for k, x in pairs(v) do
+		out[k] = deep(x)
+	end
+	return out
+end
+files = {}
+jsonEncode = function(v, path) files[path] = deep(v) end
+jsonDecode = function(path)
+	if files[path] == nil then
+		error('no file ' .. path)
+	end
+	return deep(files[path])
+end
+inputs = {}
+getInput = function(pn, keys)
+	local k = pn .. ':' .. tostring(keys and keys[1])
+	if inputs[k] then
+		inputs[k] = nil
+		return true
+	end
+	return false
+end
+hook.run = function() end
+motif.lobby_info.tournament = {
+	round = {text = {winners = 'WINNERS ROUND %d', grand_final = 'GRAND FINAL', pool = 'POOL %d'}},
+	organiser = {valuename = {number = 'SETUP %d'}},
+	bestof = {text = {all = 'BEST OF %d', pools = 'POOLS: BEST OF %d', top = 'TOP %d: BEST OF %d', any = 'ANY SCORE'}},
+	format = {text = {single = 'SINGLE ELIMINATION'}},
+	phase = {text = {open = 'SIGN-UP', bracket = 'BRACKET', finished = 'FINISHED'}},
+	event = {status = {text = {called = 'YOUR SET IS ON %s'}}, next = {text = {called = 'ON %s', ahead = '%d SETS AHEAD',
+		waiting = 'WAITING FOR SET %s', eliminated = 'OUT, PLACE %d', champion = 'CHAMPION', none = 'NO SET YET'}}},
+	sets = {state = {text = {pending = 'NOT READY', ready = 'READY', called = 'ON %s', playing = 'PLAYING',
+		disputed = 'DISPUTED', done = '%d-%d', won = '%s WINS', dead = 'NOT PLAYED'}}},
+	menu = {next = {key = {'D'}}, previous = {key = {'U'}}, done = {key = {'a'}}, cancel = {key = {'m'}}, extra = {key = {'s'}}},
+}
+T = dofile('../external/script/tournament.lua')
+function reply(i, answer, err, code)
+	handlers.rpc('rpc', {payload = {id = rpcs[i].id, tag = rpcs[i].tag, code = code or 0, answer = answer}, error = err})
+end
+`
+
+func runTournamentLua(t *testing.T, body string) {
+	t.Helper()
+	if _, err := os.Stat("../external/script/tournament.lua"); err != nil {
+		t.Skip(err)
+	}
+	runLobbyLua(t, tournamentLuaSetup+body)
+}
+
+// The event menu shows sign up, leave, check in and organiser only when
+// they apply.
+func TestTournamentEventItems(t *testing.T) {
+	runTournamentLua(t, `
+		local function items(view, floor)
+			local shown = T.eventItems(view, floor)
+			local out = {}
+			for _, k in ipairs({'signup', 'leave', 'checkin', 'sets', 'standings', 'rules', 'setup', 'board', 'organiser', 'back'}) do
+				if shown[k] then
+					table.insert(out, k)
+				end
+			end
+			return table.concat(out, ' ')
+		end
+		local always = 'sets standings rules setup board back'
+		-- Open with self sign-up, not in it.
+		local open = {state = 'open', options = {signup = 'open'}, checkin = {open = false}}
+		check(items(open, {signup = {open = true, mode = 'open'}, checkin = {open = false}}) == 'signup ' .. always, 'open: ' .. items(open, {}))
+		-- Sign-up closed: no SIGN UP.
+		local closed = {state = 'open', options = {signup = 'closed'}, checkin = {open = false}}
+		check(items(closed, {}) == always, 'closed: ' .. items(closed, {}))
+		-- Requested: LEAVE takes the request back.
+		check(items(open, {you = {requested = true}}) == 'leave ' .. always, 'requested: ' .. items(open, {you = {requested = true}}))
+		-- Signed up by themselves, check-in open: LEAVE and CHECK IN.
+		local ci = {state = 'open', options = {signup = 'open'}, checkin = {open = true}, you = 'e1'}
+		local floor = {you = {entrant = 'e1', self = true, checked_in = false}, checkin = {open = true}}
+		check(items(ci, floor) == 'leave checkin ' .. always, 'check-in: ' .. items(ci, floor))
+		-- Checked in, put in by the organiser: neither.
+		floor = {you = {entrant = 'e1', self = false, checked_in = true}, checkin = {open = true}}
+		check(items(ci, floor) == always, 'checked in: ' .. items(ci, floor))
+		-- Running, organiser: ORGANISER, no sign-up items.
+		local running = {state = 'running', options = {signup = 'open'}, organiser = true, checkin = {open = true}}
+		check(items(running, {}) == 'sets standings rules setup board organiser back', 'running: ' .. items(running, {}))
+		-- Finished: no USE AS SETUP.
+		local done = {state = 'finished', options = {signup = 'open'}}
+		check(items(done, {}) == 'sets standings rules board back', 'finished: ' .. items(done, {}))
+		-- The status line.
+		check(T.eventStatus(open, {}) == 'notentered', 'not entered')
+		check(T.eventStatus(open, {you = {requested = true}}) == 'requested', 'requested status')
+		local key, arg = T.eventStatus(running, {you = {entrant = 'e1'}, call = {setup = {number = 3, name = ''}}})
+		check(key == 'called' and arg == 'SETUP 3', 'called: ' .. tostring(key) .. ' ' .. tostring(arg))
+		key, arg = T.eventStatus({state = 'finished', standings = {{name = 'ANNA'}}}, {})
+		check(key == 'finished' and arg == 'ANNA', 'finished status')
+		-- The next set panel.
+		local n = T.nextSetLines({you = {entrant = 'e1'}, next = {set = 'W2-1', round = {key = 'winners', n = 2}, status = 'ready', ahead = 2, opponent = {name = 'BEN'}}})
+		check(n.set == 'W2-1' and n.round == 'WINNERS ROUND 2' and n.opponent == 'BEN' and n.line == '2 SETS AHEAD', 'next: ' .. tostring(n.line))
+		n = T.nextSetLines({you = {entrant = 'e1'}, call = {set = 'W2-1', round = {key = 'winners', n = 2}, setup = {number = 4, name = 'TV'}, opponent = {name = 'BEN'}}})
+		check(n.line == 'ON TV', 'called line: ' .. tostring(n.line))
+		n = T.nextSetLines({you = {entrant = 'e1', eliminated = true, place = 5}})
+		check(n.line == 'OUT, PLACE 5', 'eliminated line')
+	`)
+}
+
+// Round names come from tournament.round.text.<key>, with the number.
+func TestTournamentRoundText(t *testing.T) {
+	runTournamentLua(t, `
+		check(T.roundText({key = 'winners', n = 2}) == 'WINNERS ROUND 2', T.roundText({key = 'winners', n = 2}))
+		check(T.roundText({key = 'grand_final', n = 1}) == 'GRAND FINAL', 'grand final')
+		check(T.roundText({key = 'pool', n = 3}) == 'POOL 3', 'pool')
+		-- A key the screenpack does not name shows as itself; nothing, as nothing.
+		check(T.roundText({key = 'mystery', n = 1}) == 'mystery', 'unknown key')
+		check(T.roundText(nil) == '', 'nil round')
+		-- The sets screen reads round_info (the view's field).
+		local rows = T.setRows({sets = {{id = 'W1-1', a = 'e1', b = 'e2', status = 'ready', round_info = {key = 'winners', n = 1}}},
+			entrants = {{id = 'e1', name = 'ANNA'}, {id = 'e2', name = 'BEN'}}}, 'all', {on_setups = {{set = 'W1-1', number = 2, name = '', state = 'called'}}})
+		check(#rows == 1 and rows[1].round == 'WINNERS ROUND 1' and rows[1].p1 == 'ANNA' and rows[1].state == 'ON SETUP 2', 'set row: ' .. tostring(rows[1] and rows[1].state))
+		rows = T.setRows({sets = {{id = 'W1-1', a = 'e1', b = 'e2', status = 'done', winner = 'e1', scores = {2, 1}, round_info = {key = 'winners', n = 1}}},
+			entrants = {{id = 'e1', name = 'ANNA'}, {id = 'e2', name = 'BEN'}}}, 'ready', nil)
+		check(#rows == 0, 'ready filter kept a done set')
+	`)
+}
+
+// A report's answer: any success is done; codes 3, 5, 7 and 9 are refused
+// (dropped); anything else is sent again.
+func TestTournamentClassify(t *testing.T) {
+	runTournamentLua(t, `
+		check(T.classify({result = 'recorded'}, 0) == 'done', 'recorded')
+		check(T.classify({result = 'superseded'}, 0) == 'done', 'superseded')
+		check(T.classify({result = 'waiting'}, 0) == 'done', 'waiting')
+		for _, c in ipairs({3, 5, 7, 9}) do
+			check(T.classify(nil, c) == 'refused', 'code ' .. c)
+		end
+		for _, c in ipairs({0, -1, 2, 8, 10, 13, 14}) do
+			check(T.classify(nil, c) == 'retry', 'code ' .. c)
+		end
+	`)
+}
+
+// Bo3 can end 2-0, 2-1, 0-2 or 1-2; no fixed best-of has no choices.
+func TestTournamentScoreChoices(t *testing.T) {
+	runTournamentLua(t, `
+		local function text(list)
+			local out = {}
+			for _, s in ipairs(list) do
+				table.insert(out, s[1] .. '-' .. s[2])
+			end
+			return table.concat(out, ' ')
+		end
+		check(text(T.scoreChoices(3)) == '2-0 2-1 0-2 1-2', text(T.scoreChoices(3)))
+		check(text(T.scoreChoices(1)) == '1-0 0-1', text(T.scoreChoices(1)))
+		check(text(T.scoreChoices(5)) == '3-0 3-1 3-2 0-3 1-3 2-3', text(T.scoreChoices(5)))
+		check(#T.scoreChoices(nil) == 0, 'nil best-of')
+	`)
+}
+
+// Pending reports survive a restart (the file) and go only to the server
+// they were made on, one at a time; a retry waits, a refusal drops.
+func TestTournamentPendingRoundTrip(t *testing.T) {
+	runTournamentLua(t, `
+		selected = 's1'
+		T.f_queueReport({id = 't1', set = 'W1-1', gen = 2, winner = 'a', scores = {2, 1}})
+		selected = 's2'
+		T.f_queueReport({id = 't9', set = 'W1-2', gen = 1, winner = 'b', scores = {0, 2}, disputed = true})
+		-- A restart: the queue comes back from the file.
+		T.pending = nil
+		local p = T.f_loadPending()
+		check(#p == 2 and p[1].server == 's1' and p[2].server == 's2' and p[2].disputed == true, 'reloaded')
+		-- On s1 only s1's report is sent.
+		selected = 's1'
+		T.f_flushReports(1000)
+		check(#rpcs == 1 and rpcs[1].id == 'ikemen_tournament_claim' and rpcs[1].payload.id == 't1', 'sent s1 report')
+		check(rpcs[1].payload.gen == 2 and rpcs[1].payload.winner == 'a' and rpcs[1].payload.scores[2] == 1 and rpcs[1].payload.disputed == nil, 'payload')
+		-- One at a time: nothing more until it is answered.
+		T.f_flushReports(1001)
+		check(#rpcs == 1, 'second send before the answer')
+		-- A failure with no code: sent again after 5 s.
+		reply(1, nil, 'timeout', 0)
+		T.f_flushReports(1002)
+		check(#T.pending == 2 and T.pending[1].sends == 1 and T.pending[1].next_at == 1007, 'retry wait: ' .. tostring(T.pending[1].next_at))
+		check(#rpcs == 1, 'sent again at once')
+		T.f_flushReports(1007)
+		check(#rpcs == 2 and rpcs[2].payload.id == 't1', 'not sent again after 5 s')
+		reply(2, {result = 'recorded'})
+		T.f_flushReports(1008)
+		check(#T.pending == 1 and T.pending[1].id == 't9', 'done report kept')
+		check(T.f_reportAnswer({id = 't1', set = 'W1-1', gen = 2}).kind == 'done', 'answer kept')
+		check(#files[T.pendingPath] == 1, 'file not saved')
+		-- s2's report on s2: refused (code 9) and dropped.
+		selected = 's2'
+		T.f_flushReports(1009)
+		check(#rpcs == 3 and rpcs[3].payload.disputed == true, 'disputed report')
+		reply(3, nil, 'not running', 9)
+		T.f_flushReports(1010)
+		check(#T.pending == 0 and T.f_reportAnswer({id = 't9', set = 'W1-2', gen = 1}).kind == 'refused', 'refused report kept')
+		-- Dropped after 24 hours.
+		T.f_queueReport({id = 't1', set = 'W2-1', gen = 1, winner = 'a', scores = {2, 0}})
+		T.pending[1].at = 1000
+		T.f_flushReports(1000 + T.dropSeconds + 1)
+		check(#T.pending == 0, 'old report kept')
+	`)
+}
+
+// A blocking call answers answer, err and code; a newer request of the same
+// key drops the older one's late answer; a poller keeps its data when the
+// server says unchanged.
+func TestTournamentRequests(t *testing.T) {
+	runTournamentLua(t, `
+		T.request('k', 'get', {id = 't1'})
+		T.request('k', 'get', {id = 't2'})
+		reply(1, {id = 't1'})
+		check(T.response('k') == nil, 'late answer taken')
+		reply(2, {id = 't2'})
+		local a, err, code, came = T.response('k')
+		check(came and a.id == 't2' and code == 0, 'answer')
+		T.request('k', 'get', {id = 't3'})
+		reply(3, nil, 'Tournament not found', 5)
+		a, err, code, came = T.response('k')
+		check(came and a == nil and code == 5 and err == 'Tournament not found', 'error answer')
+		-- A poller.
+		local p = T.newPoller('floor', {id = 't1', as = 'board'}, 5, 't1')
+		T.pollTick(p, 0)
+		check(#rpcs == 4 and rpcs[4].payload.as == 'board' and rpcs[4].payload.since == nil, 'first poll')
+		reply(4, {on_setups = {}, since = 'v1'})
+		check(T.pollTick(p, 1) == true and p.since == 'v1', 'first data')
+		T.pollTick(p, 5)
+		check(rpcs[5].payload.since == 'v1', 'since not sent')
+		reply(5, {unchanged = true, since = 'v1'})
+		check(T.pollTick(p, 6) == false and p.data.on_setups ~= nil, 'unchanged lost the data')
+		-- A nudge polls at once.
+		handlers.notification('notification', {payload = {subject = 'ikemen_tournament_called', content = {id = 't1', set = 'W1-1'}}})
+		T.pollTick(p, 7)
+		check(#rpcs == 6 and rpcs[6].payload.since == 'v1', 'nudge did not poll: ' .. #rpcs)
+		-- Other subjects are not nudges.
+		handlers.notification('notification', {payload = {subject = 'ikemen_ranked_settled', content = {id = 't1'}}})
+		check(T.nudge['t1'] == nil, 'ranked notification nudged')
+	`)
+}
+
+// The title item does nothing on an engine without nakama.rpc.
+func TestTournamentMenuNeedsRPC(t *testing.T) {
+	runTournamentLua(t, `
+		check(type(T.f_menu(nil, nil)) == 'function', 'menu with nakama.rpc')
+		local rpc = nakama.rpc
+		nakama.rpc = nil
+		check(T.f_menu(nil, nil) == nil, 'menu without nakama.rpc')
+		nakama.rpc = rpc
+		local n = nakama
+		nakama = nil
+		check(T.f_menu(nil, nil) == nil, 'menu without nakama')
+		nakama = n
+		-- T.call without an engine call answers at once.
+		nakama.rpc = nil
+		local a, err, code = T.call('get', {id = 't1'})
+		check(a == nil and code == -1 and err ~= nil, 'call without nakama.rpc')
+	`)
+}
