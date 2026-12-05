@@ -238,13 +238,15 @@ end
 
 -- A poller: asks rpc with payload every seconds (and at once when id is
 -- nudged), sending the last since so that an unchanged answer keeps the
--- data it has. T.pollTick(p) returns true when p.data changed.
+-- data it has. T.pollTick(p) returns true when p.data changed. p.seq
+-- counts the polls sent, p.answered is the number of the last one answered
+-- (so that p.answered > n means a poll sent after the n-th has answered).
 local pollers = 0
 
 function T.newPoller(rpc, payload, seconds, id)
 	pollers = pollers + 1
 	return {rpc = rpc, payload = payload, seconds = seconds, id = id, at = 0, key = 'poll' .. pollers,
-		data = nil, since = nil, err = nil, code = 0, busy = false, sentAt = 0}
+		data = nil, since = nil, err = nil, code = 0, busy = false, sentAt = 0, seq = 0, sentSeq = 0, answered = 0}
 end
 
 function T.pollTick(p, t)
@@ -256,6 +258,7 @@ function T.pollTick(p, t)
 			p.busy = false
 			if answer ~= nil then
 				p.err, p.code = nil, 0
+				p.answered = p.sentSeq
 				if answer.unchanged then
 					p.since = answer.since or p.since
 				else
@@ -276,6 +279,8 @@ function T.pollTick(p, t)
 		if T.request(p.key, p.rpc, payload) then
 			p.busy = true
 			p.sentAt = t
+			p.seq = p.seq + 1
+			p.sentSeq = p.seq
 		end
 		p.at = t + p.seconds
 	end
@@ -490,6 +495,22 @@ end
 -- The answer to report r once the server gave it: {kind, answer, err}.
 function T.f_reportAnswer(r)
 	return T.reportAnswers[reportKey(r)]
+end
+
+-- Whether this machine reported set (id, set, gen): a report waits for
+-- the connected server, or the server answered one.
+function T.f_reported(id, set, gen)
+	local k = reportKey({id = id, set = set, gen = tonumber(gen)})
+	if T.reportAnswers[k] ~= nil then
+		return true
+	end
+	local server = T.serverKey()
+	for _, e in ipairs(T.pending or {}) do
+		if e.server == server and reportKey({id = e.id, set = e.set, gen = tonumber(e.gen)}) == k then
+			return true
+		end
+	end
+	return false
 end
 
 -- ---------------------------------------------------------------------------
@@ -1944,12 +1965,31 @@ function T.f_setupMode(id)
 	local keys = setupKeys()
 	local c = ti().call
 	local st = {floor = nil, callKey = nil, here = {false, false}, swapped = false, endedKey = nil, ended = nil,
-		polledAt = now(), sentHere = nil}
+		polledAt = now(), sentHere = nil, spent = nil}
+	local fp = nil
+	-- The floor's call, unless this machine is done with it: it reported
+	-- the set, or it just left the set (st.spent) and no poll sent after
+	-- that has answered yet. A floor from before the report (the call
+	-- still playing, or called with both players here) must not start the
+	-- set again.
+	local function liveCall()
+		local call = st.floor and st.floor.call
+		if type(call) ~= 'table' then
+			return nil
+		end
+		if T.f_reported(id, call.set, call.gen) then
+			return nil
+		end
+		if st.spent ~= nil and st.spent.key == tostring(call.set) .. '/' .. tostring(call.gen) then
+			return nil
+		end
+		return call
+	end
 	local function drawCurrent()
 		local f = st.floor or {}
 		drawSetupHeader(f.setup)
 		local s = f.setup or {}
-		local call = f.call
+		local call = liveCall()
 		if s.state == 'pending' then
 			ui.drawText(c.wait, c.wait.text)
 			ui.drawText(c.check, fmt(c.check.text, s.check or ''))
@@ -1989,7 +2029,7 @@ function T.f_setupMode(id)
 	pr.setup = {server = T.serverKey(), id = id}
 	T.f_savePrefs()
 	st.floor = answer
-	local fp = T.newPoller('floor', {id = id, as = 'setup'}, T.pollSeconds.setup, id)
+	fp = T.newPoller('floor', {id = id, as = 'setup'}, T.pollSeconds.setup, id)
 	fp.data = answer
 	fp.at = now() + fp.seconds
 	local conn = {}
@@ -2052,6 +2092,12 @@ function T.f_setupMode(id)
 				return 'leave'
 			end
 		end
+		-- Done with this call: it waits for a poll sent from now on, and
+		-- the players start again from not here.
+		st.spent = {key = tostring(call.set) .. '/' .. tostring(call.gen), after = fp.seq}
+		st.callKey = nil
+		st.here = {false, false}
+		st.swapped = false
 		T.pollNow(fp)
 		guard = T.inputGuardFrames
 		return nil
@@ -2068,6 +2114,13 @@ function T.f_setupMode(id)
 		if T.pollTick(fp) then
 			takeFloor(fp.data)
 		end
+		if st.spent ~= nil and fp.answered > st.spent.after then
+			-- A poll sent after the set answered: its floor is the truth.
+			st.spent = nil
+			if fp.data ~= nil then
+				takeFloor(fp.data)
+			end
+		end
 		if fp.code == 7 then
 			-- This machine is no longer a setup of the tournament.
 			st.ended = {reason = 'removed'}
@@ -2079,7 +2132,7 @@ function T.f_setupMode(id)
 			return
 		end
 		local f = st.floor or {}
-		local call = type(f.call) == 'table' and f.call or nil
+		local call = liveCall()
 		local key = call and (tostring(call.set) .. '/' .. tostring(call.gen)) or nil
 		if key ~= st.callKey then
 			st.callKey = key

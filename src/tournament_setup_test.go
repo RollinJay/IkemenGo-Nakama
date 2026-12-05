@@ -341,3 +341,162 @@ func TestTournamentSetupModeFlow(t *testing.T) {
 		check(T.localSet == nil and #T.pending == 0, 'set or report left over')
 	`)
 }
+
+// tournamentLaggedFlow plays one set W1-1 through setup mode with every
+// reply arriving lag frames after its call (the server's state as it was
+// when the call was sent), then leaves setup mode. The select screen must
+// open once: after the report, a floor answered before the claim (the call
+// still playing, or still called with both players here) does not start
+// the set again.
+const tournamentLaggedFlow = `
+	local called = {set = 'W1-1', gen = 4, best_of = 3, a = {name = 'ANNA'}, b = {name = 'BEN'}, rules = {rounds = 2}, state = 'called'}
+	local playing = {set = 'W1-1', gen = 4, best_of = 3, a = {name = 'ANNA'}, b = {name = 'BEN'}, rules = {rounds = 2}, state = 'playing', a_here = true, b_here = true}
+	local claimed = false
+	local setup = {id = 's1', state = 'ready', number = 1, name = '', check = '1234'}
+	autoReply = function(id, p)
+		if id == 'ikemen_tournament_setup' then
+			return {setup = setup, call = called, joined = true}
+		elseif id == 'ikemen_tournament_floor' then
+			if claimed then
+				return {setup = setup, ended = {set = 'W1-1', gen = 4, reason = 'recorded'}, since = 'x'}
+			end
+			return {setup = setup, call = playing, since = 'p'}
+		elseif id == 'ikemen_tournament_ready' then
+			return {result = 'ok', call = p.playing and playing or called}
+		elseif id == 'ikemen_tournament_claim' then
+			claimed = true
+			return {result = 'recorded', set = p.set, gen = p.gen}
+		end
+		return {}
+	end
+	local queue = {}
+	nakama.rpc = function(id, payload, tag)
+		if rpcRefused ~= nil then
+			return false, rpcRefused
+		end
+		table.insert(rpcs, {id = id, payload = payload, tag = tag})
+		local answer, err, code = autoReply(id, payload)
+		table.insert(queue, {at = frameNo + lag, ev = {payload = {id = id, tag = tag, code = code or 0, answer = answer}, error = err}})
+		return true
+	end
+	local function deliver()
+		local keep = {}
+		for _, q in ipairs(queue) do
+			if q.at <= frameNo then
+				handlers.rpc('rpc', q.ev)
+			else
+				table.insert(keep, q)
+			end
+		end
+		queue = keep
+	end
+	selects = 0
+	selectMode = function()
+		selects = selects + 1
+		if selects > 1 then
+			error('the select screen opened again for ' .. tostring(T.localSet and T.localSet.set) .. ' with ' .. #(T.pending or {}) .. ' reports pending')
+		end
+		T.f_afterGame(1)
+		T.f_afterGame(1)
+	end
+	local steps = {'-1:m', '-1:U', '-1:U', '-1:a'}
+	local step = 0
+	local idle = 0
+	frameNo = 0
+	tick = function()
+		deliver()
+		if frameNo % 15 ~= 0 then
+			return
+		end
+		if selects == 0 or T.localSet ~= nil then
+			inputs['1:x'] = true
+			inputs['2:x'] = true
+		elseif idle < 20 then
+			-- Five seconds with no input after the set (the last
+			-- confirms dropped).
+			inputs = {}
+			idle = idle + 1
+		elseif step < #steps then
+			step = step + 1
+			inputs[steps[step]] = true
+		end
+	end
+	T.f_setupMode('t1')
+	tick = nil
+	check(selects == 1, 'selects: ' .. selects)
+`
+
+func TestTournamentSetupStaleFloorAfterSet(t *testing.T) {
+	for _, lag := range []string{"1", "13", "30"} {
+		t.Run("lag"+lag, func(t *testing.T) {
+			runTournamentSetupLua(t, "lag = "+lag+"\n"+tournamentLaggedFlow+`
+				local claims = 0
+				for _, r in ipairs(rpcs) do
+					if r.id == 'ikemen_tournament_claim' then
+						claims = claims + 1
+					end
+				end
+				check(claims == 1, 'claims: ' .. claims)
+			`)
+		})
+	}
+}
+
+// The server drops after the call: the set is played anyway and its report
+// saved; the setup does not start the set again on its own.
+func TestTournamentSetupOfflineSetNotReplayed(t *testing.T) {
+	runTournamentSetupLua(t, `
+		lag = 1
+		offline = false
+		online.f_status = function() return {connected = not offline} end
+		online.f_ensureConnected = function() return false end
+	`+tournamentOfflineFlow)
+}
+
+const tournamentOfflineFlow = `
+	local called = {set = 'W1-1', gen = 4, best_of = 3, a = {name = 'ANNA'}, b = {name = 'BEN'}, rules = {rounds = 2}, state = 'called'}
+	local setup = {id = 's1', state = 'ready', number = 1, name = '', check = '1234'}
+	autoReply = function(id, p)
+		if id == 'ikemen_tournament_setup' then
+			return {setup = setup, call = called, joined = true}
+		end
+		return {setup = setup, call = called, since = 'c'}
+	end
+	selects = 0
+	selectMode = function()
+		selects = selects + 1
+		if selects > 1 then
+			error('the select screen opened again with ' .. #(T.pending or {}) .. ' reports pending')
+		end
+		T.f_afterGame(1)
+		T.f_afterGame(1)
+	end
+	local steps = {'-1:m', '-1:U', '-1:U', '-1:a'}
+	local step = 0
+	local idle = 0
+	frameNo = 0
+	tick = function()
+		if frameNo % 15 ~= 0 then
+			return
+		end
+		if selects == 0 or T.localSet ~= nil then
+			-- The server drops once the players are at the call.
+			if frameNo >= 30 then
+				offline = true
+				rpcRefused = 'not connected'
+			end
+			inputs['1:x'] = true
+			inputs['2:x'] = true
+		elseif idle < 20 then
+			inputs = {}
+			idle = idle + 1
+		elseif step < #steps then
+			step = step + 1
+			inputs[steps[step]] = true
+		end
+	end
+	T.f_setupMode('t1')
+	tick = nil
+	check(selects == 1, 'selects: ' .. selects)
+	check(#T.pending == 1 and T.pending[1].set == 'W1-1', 'report not kept')
+`
