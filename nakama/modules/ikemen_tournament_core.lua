@@ -344,11 +344,31 @@ end
 M.copy = copy
 
 -- ---------------------------------------------------------------------------
--- Indexes of a tournament's sets and entrants, kept beside the table (never
--- stored): ensure builds them.
+-- Indexes of a tournament's sets and entrants, kept in the table's own
+-- metatable (never stored: storage and JSON ignore metatables): ensure
+-- builds them. Not in a module-level table: Nakama shares a module's
+-- upvalues between all its Lua runtimes, which run requests at the same
+-- time, and two writes to one Lua table at once crash the whole server
+-- ("concurrent map writes"). A tournament table belongs to one request.
 
-local SETS = setmetatable({}, { __mode = "k" })
-local ENTRANTS = setmetatable({}, { __mode = "k" })
+local function indexes(t)
+    local mt = getmetatable(t)
+    if mt == nil then
+        mt = {}
+        setmetatable(t, mt)
+    end
+    return mt
+end
+
+local function sets_of(t)
+    local mt = getmetatable(t)
+    return mt and mt.ikemen_sets
+end
+
+local function entrants_of(t)
+    local mt = getmetatable(t)
+    return mt and mt.ikemen_entrants
+end
 
 local function reindex(t)
     local s, e = {}, {}
@@ -358,7 +378,8 @@ local function reindex(t)
     for _, ent in ipairs(t.entrants) do
         e[ent.id] = ent
     end
-    SETS[t], ENTRANTS[t] = s, e
+    local mt = indexes(t)
+    mt.ikemen_sets, mt.ikemen_entrants = s, e
 end
 
 -- ensure fills in the tables a stored record lacks (storage drops empty
@@ -392,11 +413,11 @@ end
 M.ensure = ensure
 
 local function entrant(t, id)
-    return ENTRANTS[t][id]
+    return entrants_of(t)[id]
 end
 
 local function find_set(t, id)
-    return SETS[t][id]
+    return sets_of(t)[id]
 end
 
 function M.find_set(t, id)
@@ -415,15 +436,15 @@ end
 -- ensure on every call: a caller with many ids to look up runs ensure
 -- once and uses these.
 function M.index(t)
-    if SETS[t] == nil then
+    if sets_of(t) == nil then
         ensure(t)
     end
-    return SETS[t], ENTRANTS[t]
+    return sets_of(t), entrants_of(t)
 end
 
 local function add_set(t, s)
     t.sets[#t.sets + 1] = s
-    SETS[t][s.id] = s
+    sets_of(t)[s.id] = s
     return s
 end
 
@@ -827,7 +848,7 @@ local function push_entrant(t, c)
         user_id = c.user_id or "",
     }
     t.entrants[#t.entrants + 1] = e
-    ENTRANTS[t][e.id] = e
+    entrants_of(t)[e.id] = e
     changed(t)
     return e
 end
@@ -921,7 +942,7 @@ function M.remove_entrant(t, id)
             break
         end
     end
-    ENTRANTS[t][id] = nil
+    entrants_of(t)[id] = nil
     local kept = {}
     for _, p in ipairs(t.keep_apart) do
         if p.a ~= id and p.b ~= id then
