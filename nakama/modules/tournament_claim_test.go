@@ -741,6 +741,17 @@ check(stored_set(w, wc.set).status == "ready", "counted before the window")
 now_ms = now_ms + 2000
 ok("zed", "floor", { id = w, as = "board" })
 check(stored_set(w, wc.set).status == "done" and stored_set(w, wc.set).by == "auto", "after the window")
+-- REPORT A PROBLEM just too late: a conflict for the organisers too.
+mark = #sent_notes
+local lated = claim_ok(user_of(wc.b), w, wc, { winner = "b", disputed = true })
+check(lated.result == "superseded" and lated.reason == "recorded" and lated.winner == "a", "late dispute %s",
+    nk.json_encode(lated))
+local wcf = venue_record(w).conflicts
+check(#wcf == 1 and wcf[1].entrant == wc.b and wcf[1].winner == "b" and wcf[1].disputed == true, "late dispute row %s",
+    nk.json_encode(wcf))
+check(#notes("alice", 4113, mark) == 1 and notes("alice", 4113, mark)[1].content.conflict == true, "late dispute 4113")
+local wrow = find(ok("alice", "floor", { id = w }).attention, function(a) return a.kind == "conflict" end)
+check(wrow and wrow.disputed == true and wrow.winner == "b", "late dispute desk %s", nk.json_encode(wrow))
 -- A dispute from a player without an online call is still refused.
 local plain = event(2)
 ok("alice", "start", { id = plain })

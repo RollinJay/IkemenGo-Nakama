@@ -2213,10 +2213,12 @@ function M.claim(context, data, s, user_id)
             local answer = { result = "superseded", reason = "recorded", winner = side, scores = set.scores, setup = sid }
             -- The safety net of auto_confirm_single: a player's claim of
             -- the other winner, after the server counted one claim alone.
-            if set.by == "auto" and side ~= data.winner and v and me and not setup and (set.a == me.id or set.b == me.id)
-                and not data.disputed then
+            -- REPORT A PROBLEM that came too late counts too: it names the
+            -- other winner (disputed: the organisers see it was a dispute).
+            if set.by == "auto" and side ~= data.winner and v and me and not setup and (set.a == me.id or set.b == me.id) then
                 local fresh = venue.add_conflict(v, {
                     set = set.id, gen = gen, entrant = me.id, winner = data.winner, scores = scores, at = now(),
+                    disputed = data.disputed == true or nil,
                 })
                 if fresh then
                     ctl.events[#ctl.events + 1] = { kind = "conflict", set = set.id }

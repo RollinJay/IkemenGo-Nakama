@@ -2112,7 +2112,7 @@ The session tells the venue when a game was played (the first valid rematch choi
 
 - `disputed: true` from a player of the online call of this `gen` (REPORT A PROBLEM) marks the set disputed by that player (`dispute.by: "player"`, with the entrant) and answers `{result: "disputed"}`; the same again answers `{result: "disputed", already: true}`.
 - Claims keep their time. One claim waiting tells the other player (4116) with `confirm_in`, the seconds until it counts by itself, when it will.
-- A player's claim of the other winner on a set the server recorded from one claim (`by: "auto"`) answers `superseded` as before and is also kept as a **conflict** for the organisers (once per player; 4113 with `conflict: true`). The desk shows it until an organiser dismisses it (`call {action: "dismiss", conflict: <set>}`) or the result changes.
+- A player's claim of the other winner on a set the server recorded from one claim (`by: "auto"`) answers `superseded` as before and is also kept as a **conflict** for the organisers (once per player; 4113 with `conflict: true`). A REPORT A PROBLEM that comes after the result counts the same way (the desk's row has `disputed: true`). The desk shows it until an organiser dismisses it (`call {action: "dismiss", conflict: <set>}`) or the result changes.
 
 Disagreeing claims mark the set disputed by the players (`dispute.by: "players"`, bound to the generation), so the call ends with the reason `disputed`. Every result and dispute of an online set tells both players (4117).
 

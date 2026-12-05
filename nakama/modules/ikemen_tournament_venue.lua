@@ -1036,7 +1036,7 @@ end
 -- Online calls: conflicts and the server's timers
 
 -- add_conflict keeps a late claim (row {set, gen, entrant, winner,
--- scores, at}) that differs from a result the server made (by = "auto"):
+-- scores, at, disputed}) that differs from a result the server made (by = "auto"):
 -- once per entrant and set gen, at most V.CONFLICTS (the oldest go).
 -- Returns true when it is new.
 function V.add_conflict(v, row)
@@ -1519,7 +1519,7 @@ function V.organiser_view(t, v, now, online, opts)
         attention[#attention + 1] = {
             kind = "conflict", set = c.set, gen = c.gen, round = set and L.round(set), a = set and player_of(L, set.a),
             b = set and player_of(L, set.b), entrant = player_of(L, c.entrant), winner = c.winner,
-            scores = c.scores, result = set and { winner = set.winner == set.a and "a" or "b", scores = set.scores },
+            scores = c.scores, disputed = c.disputed == true or nil, result = set and { winner = set.winner == set.a and "a" or "b", scores = set.scores },
             waited = math.max(0, now - (tonumber(c.at) or now)),
         }
     end
