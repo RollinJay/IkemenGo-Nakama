@@ -92,7 +92,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 	}
 	r := tr.Result
 	if r.Title.Text != "%s WINS %d-%d" || r.State.Text["waiting"] == "" || r.State.Text["confirmed"] == "" || r.Sent.Text == "" ||
-		r.Saved.Text == "" || r.Recorded.Text == "" || r.Disputed.Text == "" || r.Hint.Text == "" {
+		r.Saved.Text == "" || r.Refused.Text == "" || r.Recorded.Text == "" || r.Disputed.Text == "" || r.Hint.Text == "" {
 		t.Errorf("result texts %+v", r)
 	}
 	b := tr.Board

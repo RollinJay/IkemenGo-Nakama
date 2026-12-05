@@ -568,8 +568,8 @@ Names shared by the screens:
 | `tournament.result.p1`, `tournament.result.p2` | text | The players (%s). |
 | `tournament.result.p1state`, `tournament.result.p2state` | text | Each player's confirm, with `tournament.result.state.text.waiting` and `.confirmed`. |
 | `tournament.result.state` | text map | `waiting`, `confirmed`. |
-| `tournament.result.hint` | text | A line about the keys; after both confirmed, it shows `tournament.result.sent.text`, then `tournament.result.recorded.text`, `tournament.result.disputed.text`, or `tournament.result.saved.text` (no answer yet: it will be sent). |
-| `tournament.result.sent`, `tournament.result.saved`, `tournament.result.recorded`, `tournament.result.disputed` | | Their `.text`, drawn with `tournament.result.hint`. |
+| `tournament.result.hint` | text | A line about the keys; after both confirmed, it shows `tournament.result.sent.text`, then `tournament.result.recorded.text`, `tournament.result.disputed.text`, `tournament.result.saved.text` (no answer yet: it will be sent), or `tournament.result.refused.text` (the server refused it: it is not sent again, the organiser decides). |
+| `tournament.result.sent`, `tournament.result.saved`, `tournament.result.refused`, `tournament.result.recorded`, `tournament.result.disputed` | | Their `.text`, drawn with `tournament.result.hint`. |
 
 **Venue board.** Read only, for a screen at the venue: it asks the server every 5 seconds and turns its page every `tournament.board.pagetime` frames (the extra key turns it at once; cancel leaves): ON THE SETUPS with UP NEXT, RECENT RESULTS, and STANDINGS (pools, Swiss, or once finished). A page with nothing to show is left out.
 

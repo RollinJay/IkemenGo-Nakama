@@ -500,3 +500,33 @@ const tournamentOfflineFlow = `
 	check(selects == 1, 'selects: ' .. selects)
 	check(#T.pending == 1 and T.pending[1].set == 'W1-1', 'report not kept')
 `
+
+// A refused report (dropped from the queue) says so on the result screen:
+// it is not saved to be sent later.
+func TestTournamentResultScreenRefused(t *testing.T) {
+	runTournamentSetupLua(t, `
+		local r = motif.lobby_info.tournament.result
+		r.saved = {text = 'SAVED, WILL SEND'}
+		r.refused = {text = 'NOT RECORDED, ASK THE ORGANISER'}
+		local drawn = {}
+		local drawText = lobby.ui.drawText
+		lobby.ui.drawText = function(el, text, ...)
+			if el == r.hint then
+				drawn[tostring(text)] = true
+			end
+			return drawText(el, text, ...)
+		end
+		autoReply = function(id, p)
+			return nil, 'The tournament is not running', 9
+		end
+		local ls = T.newLocalSet('t1', call, false)
+		ls.wins = {2, 0}
+		ls.winnerSide = 1
+		ls.decided = true
+		frameNo = 0
+		onFrame = {[13] = function() inputs['1:x'] = true inputs['2:x'] = true end}
+		check(T.f_resultScreen(ls, nil) == 'report', 'not reported')
+		check(#T.pending == 0, 'refused report kept')
+		check(drawn['NOT RECORDED, ASK THE ORGANISER'] and not drawn['SAVED, WILL SEND'], 'refusal shown as saved')
+	`)
+}

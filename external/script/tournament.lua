@@ -1936,7 +1936,11 @@ function T.f_resultScreen(ls, poll)
 					line = r.recorded.text
 				end
 				shown = now()
-			elseif (a ~= nil and a.kind == 'refused') or now() >= deadline or not status().connected then
+			elseif a ~= nil and a.kind == 'refused' then
+				-- Dropped from the queue: it will not be sent.
+				line = r.refused.text
+				shown = now()
+			elseif now() >= deadline or not status().connected then
 				line = r.saved.text
 				shown = now()
 			end

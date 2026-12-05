@@ -659,6 +659,7 @@ type LobbyTournamentProperties struct {
 		Hint     TextProperties                 `ini:"hint"`
 		Sent     LobbyTextOnly                  `ini:"sent"` // drawn with hint
 		Saved    LobbyTextOnly                  `ini:"saved"`
+		Refused  LobbyTextOnly                  `ini:"refused"`
 		Recorded LobbyTextOnly                  `ini:"recorded"`
 		Disputed LobbyTextOnly                  `ini:"disputed"`
 	} `ini:"result"`
