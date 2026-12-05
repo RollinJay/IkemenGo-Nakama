@@ -1993,16 +1993,125 @@ function T.sideNames(call, swapped)
 	return a, b
 end
 
+-- The side rules of a setup's set: the event's switch_sides and
+-- winner_keeps_selection (in the call's rules).
+function T.localSideRules(call)
+	local r = type(call) == 'table' and type(call.rules) == 'table' and call.rules or {}
+	return r.switch_sides == true, r.winner_keeps_selection == true
+end
+
 -- The set a setup plays: {id, set, gen, wins = {P1, P2}, need, swapped,
--- decided, winnerSide, aborted, ended}.
+-- decided, winnerSide, aborted, ended, switchSides, winnerKeeps, games}.
+-- P1 and P2 are the two controllers (seats): a sits at P1 unless
+-- swapped. With switch sides on, the players change sides on screen, not
+-- seats, so wins and the result screen stay by seat. games lists the
+-- winners so far ('a' or 'b'), to put the sides back after a pause.
 function T.newLocalSet(id, call, swapped)
 	local bo = tonumber(call.best_of) or 3
+	local switchSides, winnerKeeps = T.localSideRules(call)
 	return {id = id, set = call.set, gen = tonumber(call.gen), wins = {0, 0}, need = math.floor(bo / 2) + 1,
-		bestOf = bo, swapped = swapped == true, decided = false, aborted = false, names = {T.sideNames(call, swapped)}}
+		bestOf = bo, swapped = swapped == true, decided = false, aborted = false, names = {T.sideNames(call, swapped)},
+		switchSides = switchSides, winnerKeeps = winnerKeeps, games = {}}
+end
+
+-- Swaps the controllers of each pair of players (1 and 2, 3 and 4, ...),
+-- as start.f_game does after a ranked side switch.
+local function swapRemap()
+	local players = tonumber(gameOption('Config.Players')) or 2
+	for pn = 1, math.max(2, players) - 1, 2 do
+		local a = getRemapInput(pn)
+		local b = getRemapInput(pn + 1)
+		remapInput(pn, b)
+		remapInput(pn + 1, a)
+	end
+end
+
+-- Whether the players of local set ls sit on the other sides from their
+-- seats now (a switch sides set after an odd number of switches).
+function T.localFlipped(ls)
+	if ls == nil or not ls.ranked or nakama == nil or nakama.rankedSet == nil then
+		return false
+	end
+	local ok, rs = pcall(nakama.rankedSet)
+	if not ok or type(rs) ~= 'table' or not rs.active or rs.kind ~= 'tournament' then
+		return false
+	end
+	return tonumber(rs.p1_side) ~= (ls.swapped and 2 or 1)
+end
+
+-- Begins the engine's ranked set for local set ls when the event switches
+-- sides or lets the winner keep their pick (nakama.beginSet, local: no
+-- session, never claimed). start.lua then switches sides and keeps the
+-- winner's pick by itself, as in a ranked set. After a pause the games so
+-- far are recorded again, so the sides are where they were, and the
+-- controllers follow them. Returns whether the ranked set is on. Without
+-- the side rules, or on an engine without beginSet, nothing changes.
+function T.f_beginLocalSides(ls)
+	ls.ranked = false
+	if not (ls.switchSides or ls.winnerKeeps) or nakama == nil or nakama.beginSet == nil
+		or nakama.rankedSet == nil or nakama.rankedSetRecordMatch == nil then
+		return false
+	end
+	local ok, began, why = pcall(nakama.beginSet, {kind = 'tournament', ['local'] = true, id = ls.id, set = ls.set,
+		gen = ls.gen, players = {'a', 'b'}, host = ls.swapped and 'b' or 'a', best_of = ls.bestOf,
+		switch_sides = ls.switchSides == true, winner_keeps = ls.winnerKeeps == true})
+	if not ok or began ~= true then
+		print('Tournament: the side rules are off for this set: ' .. tostring(ok and why or began))
+		return false
+	end
+	ls.ranked = true
+	for _, g in ipairs(ls.games or {}) do
+		local rs = nakama.rankedSet()
+		nakama.rankedSetRecordMatch(g == 'a' and rs.p1_side or rs.p2_side)
+	end
+	if T.localFlipped(ls) then
+		swapRemap()
+	end
+	return true
+end
+
+-- Ends the ranked set of local set ls and gives each controller its own
+-- player again. exitNetPlay only resets the ranked set here: a setup has
+-- no netplay session.
+function T.f_endLocalSides(ls)
+	if ls == nil or not ls.ranked then
+		return
+	end
+	ls.ranked = false
+	pcall(exitNetPlay)
+	resetRemapInput()
+end
+
+-- Just before each game of the local set (tournament_match.lua): notes
+-- whether the players are on the other sides from their seats, and puts
+-- the names in side order.
+function T.f_beforeGame()
+	local ls = T.localSet
+	if ls == nil then
+		return
+	end
+	ls.flipped = T.localFlipped(ls)
+	if ls.ranked and nakama ~= nil and nakama.setMatchNames ~= nil then
+		local i, j = 1, 2
+		if ls.flipped then
+			i, j = 2, 1
+		end
+		pcall(nakama.setMatchNames, ls.names[i] or '', ls.names[j] or '')
+	end
+end
+
+-- The seat (controller) of the winner side of the game just played
+-- (side: 1 or 2; 0 and -1 stay as they are).
+function T.f_seatOf(side)
+	local ls = T.localSet
+	if ls ~= nil and ls.flipped and (side == 1 or side == 2) then
+		return 3 - side
+	end
+	return side
 end
 
 -- One game of the local set ended (tournament_match.lua): 1 or 2 add a
--- game to that side; 0 (a draw) and -1 (quit) count nothing, so the game
+-- game to that seat; 0 (a draw) and -1 (quit) count nothing, so the game
 -- is played again. Returns whether the set is decided.
 function T.f_recordGame(winner)
 	local ls = T.localSet
@@ -2010,6 +2119,8 @@ function T.f_recordGame(winner)
 		return false
 	end
 	if winner == 1 or winner == 2 then
+		ls.games = ls.games or {}
+		table.insert(ls.games, winner == (ls.swapped and 2 or 1) and 'a' or 'b')
 		ls.wins[winner] = ls.wins[winner] + 1
 		if ls.wins[winner] >= ls.need then
 			ls.decided = true
@@ -2019,9 +2130,16 @@ function T.f_recordGame(winner)
 	return ls.decided
 end
 
--- The select screen's title: SET W2-1  1-0.
+-- The select screen's title: SET W2-1  1-0, the games of the player on
+-- side 1 first.
 function T.f_selectTitle(ls)
-	local text = fmt((ti().call.selecttitle or {}).text, ls.set or '', ls.wins[1], ls.wins[2])
+	-- Two plain assignments: gopher-lua can get a, b = b, a wrong.
+	local w1, w2 = ls.wins[1], ls.wins[2]
+	if T.localFlipped(ls) then
+		w1 = ls.wins[2]
+		w2 = ls.wins[1]
+	end
+	local text = fmt((ti().call.selecttitle or {}).text, ls.set or '', w1, w2)
 	if motif.select_info ~= nil and motif.select_info.title ~= nil and motif.select_info.title.TextSpriteData ~= nil then
 		textImgSetText(motif.select_info.title.TextSpriteData, text)
 	end
@@ -2125,8 +2243,12 @@ function T.f_playSet(call, ls)
 			main.f_clearShuffleTables()
 		end
 		T.f_setupMatch(call, ls)
+		if T.f_beginLocalSides(ls) then
+			T.f_selectTitle(ls)
+		end
 		start.f_selectMode()
 	end)
+	T.f_endLocalSides(ls)
 	if applyLocalMatchRules ~= nil then
 		local restored, why = pcall(applyLocalMatchRules, nil)
 		if not restored then
@@ -3272,6 +3394,11 @@ function T.f_onlineSetOver()
 	end
 	local rs = nakama.rankedSet()
 	if type(rs) ~= 'table' or rs.kind ~= 'tournament' or type(rs.tournament) ~= 'table' then
+		return false
+	end
+	-- A setup's set (side rules only): no claim, nothing to wait for. The
+	-- setup's own result screen comes next.
+	if rs['local'] then
 		return false
 	end
 	local ts = rs.tournament
