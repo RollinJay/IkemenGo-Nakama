@@ -127,6 +127,16 @@ func nakamaScriptInit(l *lua.LState) {
 			log.Printf("Nakama main-thread event queue is full; dropping %q", ev.Type)
 		}
 	})
+	// The answers to tournament sets' claims reach Lua as
+	// "tournament_result".
+	tournamentClaims.setListener(func(a rankedAnswer) {
+		ev := NakamaEvent{Type: "tournament_result", Payload: a.tournamentLuaPayload(), Error: a.Err}
+		select {
+		case sys.mainThreadTask <- func() { nakamaDispatchLuaEvent(l, callbacks, ev) }:
+		default:
+			log.Printf("Nakama main-thread event queue is full; dropping %q", ev.Type)
+		}
+	})
 
 	api.RawSetString("connect", l.NewFunction(func(l *lua.LState) int {
 		cfg := NakamaConfig{
@@ -217,6 +227,7 @@ func nakamaScriptInit(l *lua.LState) {
 			n.emit(NakamaEvent{Type: "connected"})
 			// Claims that wait for an answer go again at once.
 			rankedClaims.reconnected()
+			tournamentClaims.reconnected()
 		})
 		return 0
 	}))
@@ -1000,6 +1011,13 @@ func nakamaScriptInit(l *lua.LState) {
 	// server's answer}, status settled, disputed, void, refused, open (the
 	// other player's claim has not come), error (no answer: error says why)
 	// or expired (a day old, no longer sent).
+	//
+	// For a tournament set (beginSet) it claims with the tournament
+	// instead (ikemen_tournament_claim {id, set, gen, winner, scores}),
+	// test AI or not, and returns true and "t:<id>:<set>:<gen>"; a local
+	// set is never claimed. Each answer emits "tournament_result": {set_id,
+	// id, set, gen, status, final, sends, answer}, status recorded,
+	// disputed, superseded, waiting (not final), refused, error or expired.
 	api.RawSetString("submitRankedSet", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.Push(lua.LFalse)
@@ -1011,12 +1029,30 @@ func nakamaScriptInit(l *lua.LState) {
 			l.Push(lua.LFalse)
 			return 1
 		}
-		// A tournament set is claimed with the tournament, never as a
-		// ranked set.
+		// A tournament set is claimed with the tournament
+		// (ikemen_tournament_claim), never as a ranked set. Test AI may
+		// play it: the server allowed it at READY.
 		if sys.rankedSet.IsTournament() {
-			log.Printf("Nakama tournament set %s: no tournament claim queue in this build", tournamentSetID(sys.rankedSet.Tournament()))
-			l.Push(lua.LFalse)
-			return 1
+			winner, scores, ok := sys.rankedSet.ClaimTournament()
+			if !ok {
+				l.Push(lua.LFalse)
+				return 1
+			}
+			ts := sys.rankedSet.Tournament()
+			setID := tournamentSetID(ts)
+			log.Printf("Nakama tournament set %s: claiming %s %v", setID, winner, scores)
+			tournamentClaims.add(rankedPendingClaim{
+				SetID:      setID,
+				MatchID:    ts.ID,
+				Winner:     winner,
+				UserID:     session.UserID,
+				Server:     pendingServerOf(n),
+				Kind:       rankedSetKindTournament,
+				Tournament: &tournamentClaimInfo{ID: ts.ID, Set: ts.Set, Gen: ts.Gen, Winner: winner, Scores: scores},
+			}, n)
+			l.Push(lua.LTrue)
+			l.Push(lua.LString(setID))
+			return 2
 		}
 		// Never a ranked result with test AI (netplay_testai.go).
 		if sys.testAIInSession() {
@@ -1049,6 +1085,41 @@ func nakamaScriptInit(l *lua.LState) {
 		l.Push(lua.LTrue)
 		l.Push(lua.LString(setID))
 		return 2
+	}))
+
+	// tournamentClaims() lists the tournament claims that wait for a final
+	// answer: {set_id, id, set, gen, created (Unix time), sends, next
+	// (seconds until sent again)}.
+	api.RawSetString("tournamentClaims", l.NewFunction(func(l *lua.LState) int {
+		t := l.NewTable()
+		now := time.Now()
+		for _, c := range tournamentClaims.pending() {
+			e := l.NewTable()
+			e.RawSetString("set_id", lua.LString(c.SetID))
+			if c.Tournament != nil {
+				e.RawSetString("id", lua.LString(c.Tournament.ID))
+				e.RawSetString("set", lua.LString(c.Tournament.Set))
+				e.RawSetString("gen", lua.LNumber(c.Tournament.Gen))
+			}
+			e.RawSetString("created", lua.LNumber(c.Created))
+			e.RawSetString("sends", lua.LNumber(c.Sends))
+			next := c.next.Sub(now).Seconds()
+			if next < 0 {
+				next = 0
+			}
+			e.RawSetString("next", lua.LNumber(next))
+			t.Append(e)
+		}
+		l.Push(t)
+		return 1
+	}))
+
+	// resumeTournamentClaims() reads the tournament claims an earlier run
+	// left in save/tournament_claims.json (the first time) and sends every
+	// claim now. online.lua calls it next to resumeRankedClaims.
+	api.RawSetString("resumeTournamentClaims", l.NewFunction(func(l *lua.LState) int {
+		tournamentClaims.resume()
+		return 0
 	}))
 
 	// rankedClaims() lists the claims that wait for a final answer: {set_id,

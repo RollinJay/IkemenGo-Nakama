@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -85,16 +86,29 @@ func TestRankedSetTournamentKind(t *testing.T) {
 
 // tournamentScriptState is a Lua state with the nakama API and a client
 // signed in as user, in match (no socket: beginSet needs only the session
-// and the match).
-func tournamentScriptState(t *testing.T, user, match string) *lua.LState {
+// and the match). The tournament queue is a fresh one whose sends go to
+// the returned channel and are answered with answer.
+func tournamentScriptState(t *testing.T, user, match string) (*lua.LState, chan nakamaTournamentClaim) {
 	t.Helper()
 	prevNakama, prevSet, prevFlag := sys.nakama, sys.rankedSet, sys.testAIFlag
 	prevPath := rankedClaims.path
-	rankedClaims.path = filepath.Join(t.TempDir(), "ranked_pending.json")
+	prevQueue := tournamentClaims
+	dir := t.TempDir()
+	rankedClaims.path = filepath.Join(dir, "ranked_pending.json")
+	sent := make(chan nakamaTournamentClaim, 8)
+	tournamentClaims = &rankedClaimQueue{
+		kind: prevQueue.kind, name: prevQueue.name, call: prevQueue.call, classify: prevQueue.classify,
+		path: filepath.Join(dir, "tournament_claims.json"),
+		send: func(c *rankedQueued) ([]byte, error) {
+			sent <- c.tournamentClaim()
+			return []byte(`{"result":"recorded","set":"x","gen":1}`), nil
+		},
+	}
 	t.Cleanup(func() {
 		sys.nakama, sys.rankedSet, sys.testAIFlag = prevNakama, prevSet, prevFlag
 		rankedClaims.path = prevPath
 		rankedClaims.setListener(nil)
+		tournamentClaims = prevQueue
 	})
 	sys.nakama = nil
 	if user != "" {
@@ -105,7 +119,7 @@ func tournamentScriptState(t *testing.T, user, match string) *lua.LState {
 	l := lua.NewState()
 	t.Cleanup(l.Close)
 	nakamaScriptInit(l)
-	return l
+	return l, sent
 }
 
 // nakama.beginSet begins a tournament set in the session the game joined:
@@ -114,7 +128,7 @@ func tournamentScriptState(t *testing.T, user, match string) *lua.LState {
 // session, outside a match, for an account that does not play the set,
 // and for anything but a tournament set. A local set needs no session.
 func TestNakamaBeginSet(t *testing.T) {
-	l := tournamentScriptState(t, "ub", "m1.nk")
+	l, _ := tournamentScriptState(t, "ub", "m1.nk")
 	if err := l.DoString(`
 		local ok, msg = nakama.beginSet{kind = 'tournament', id = 't1', set = 'W1-1', gen = 3,
 			players = {'ua', 'ub'}, host = 'b', best_of = 5, switch_sides = true, winner_keeps = true,
@@ -185,7 +199,7 @@ func TestNakamaBeginSet(t *testing.T) {
 // set's games (the server allowed test AI at READY) and still never a
 // ranked set's.
 func TestRankedSetRecordMatchTestAIByKind(t *testing.T) {
-	l := tournamentScriptState(t, "ua", "m1.nk")
+	l, _ := tournamentScriptState(t, "ua", "m1.nk")
 	sys.testAIFlag = testAIFlag{on: true, level: 4}
 	if err := l.DoString(`
 		assert(nakama.beginSet{kind = 'tournament', id = 't1', set = 'W1-1', gen = 1, players = {'ua', 'ub'}, best_of = 3})
@@ -203,28 +217,40 @@ func TestRankedSetRecordMatchTestAIByKind(t *testing.T) {
 	}
 }
 
-// submitRankedSet never claims a tournament set as a ranked set: no
-// NakamaRankedClaim, nothing in the ranked queue.
-func TestSubmitRankedSetSkipsTournamentSets(t *testing.T) {
-	l := tournamentScriptState(t, "ua", "m1.nk")
+// submitRankedSet claims a decided tournament set with the tournament
+// queue, with test AI on, and never as a ranked set: no
+// NakamaRankedClaim, nothing in the ranked queue. Once only.
+func TestSubmitRankedSetTournament(t *testing.T) {
+	l, sent := tournamentScriptState(t, "ua", "m1.nk")
+	sys.testAIFlag = testAIFlag{on: true, level: 4}
 	before := len(rankedClaims.pending())
 	if err := l.DoString(`
-		assert(nakama.beginSet{kind = 'tournament', id = 't1', set = 'W1-1', gen = 1, players = {'ua', 'ub'}, best_of = 1})
-		assert(nakama.rankedSetRecordMatch(1) == true, 'the set is decided')
-		ranked_sent = nakama.submitRankedSet()
+		assert(nakama.beginSet{kind = 'tournament', id = 't1', set = 'W1-1', gen = 2, players = {'ua', 'ub'},
+			host = 'b', best_of = 3})
+		assert(nakama.submitRankedSet() == false, 'a set not decided was claimed')
+		assert(nakama.rankedSetRecordMatch(2) == false)
+		assert(nakama.rankedSetRecordMatch(2) == true, 'a won on side 2 twice')
+		local ok, id = nakama.submitRankedSet()
+		assert(ok == true and id == 't:t1:W1-1:2', 'claim: ' .. tostring(ok) .. ' ' .. tostring(id))
+		assert(nakama.submitRankedSet() == false, 'claimed twice')
 	`); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case c := <-sent:
+		if c.ID != "t1" || c.Set != "W1-1" || c.Gen != 2 || c.Winner != "a" || len(c.Scores) != 2 || c.Scores[0] != 2 || c.Scores[1] != 0 {
+			t.Fatalf("sent %+v, want t1 W1-1 gen 2, a 2-0", c)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tournament claim was not sent")
+	}
 	for _, c := range rankedClaims.pending() {
-		if strings.HasPrefix(c.SetID, "t:") || c.MatchID == "m1.nk" {
+		if strings.HasPrefix(c.SetID, "t:") || c.MatchID == "m1.nk" || c.MatchID == "t1" {
 			t.Fatalf("a tournament set is in the ranked queue: %+v", c)
 		}
 	}
 	if len(rankedClaims.pending()) != before {
 		t.Fatal("the ranked queue changed")
-	}
-	if lua.LVAsBool(l.GetGlobal("ranked_sent")) {
-		t.Fatal("submitRankedSet sent a tournament set")
 	}
 }
 
