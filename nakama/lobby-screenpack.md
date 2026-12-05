@@ -526,6 +526,7 @@ Names shared by the screens:
 
 | Key | Type | Meaning |
 |---|---|---|
+| `tournament.sets.panel.<name>` | box | Boxes behind the sets screen (none by default), drawn in name order. |
 | `tournament.sets.title` | text | Screen title. |
 | `tournament.sets.filter` | text map | `all`, `ready`, `mine`. |
 | `tournament.sets` | | `tournament.sets.pos`, `tournament.sets.spacing`, `tournament.sets.visibleitems` and `tournament.sets.box`; the standings screen uses them too. |
@@ -535,6 +536,7 @@ Names shared by the screens:
 | `tournament.sets.state` | text map | `pending`, `ready`, `called` (%s: the setup), `playing`, `disputed`, `done` (%d, %d: the score), `won` (%s: the winner, without a score), `dead` (never played). |
 | `tournament.sets.alert` | text | Optional font for a DISPUTED row's state (for example red), drawn at `tournament.sets.state`'s place; only its `font` matters. Unset: the state's own font. |
 | `tournament.sets.empty` | text | Shown when there is no set. |
+| `tournament.standings.panel.<name>` | box | Boxes behind the standings screen (none by default), drawn in name order. |
 | `tournament.standings.title` | text | Screen title. |
 | `tournament.standings.place`, `tournament.standings.name`, `tournament.standings.tag` | text | Place (%d), name and tag (%s). |
 | `tournament.standings.record` | text | Wins and losses (%d, %d), when the standings have them. |

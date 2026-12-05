@@ -1381,8 +1381,9 @@ function T.setRows(view, filter, board)
 	return rows
 end
 
-local function drawRows(title, filterText, rows, sel, top, drawRow, emptyEl)
+local function drawRows(title, filterText, rows, sel, top, drawRow, emptyEl, panel)
 	local s = ti().sets
+	ui.drawPanels(panel)
 	ui.drawText(title, title.text)
 	if filterText ~= nil then
 		ui.drawText(s.filter, filterText)
@@ -1545,7 +1546,7 @@ function T.f_sets(id, view)
 			T.pollNow(vp)
 		end or nil,
 		draw = function(rows, sel, top)
-			drawRows(s.title, (s.filter.text or {})[filter], rows, sel, top, drawSetRow, s.empty)
+			drawRows(s.title, (s.filter.text or {})[filter], rows, sel, top, drawSetRow, s.empty, s.panel)
 		end,
 	})
 end
@@ -1574,7 +1575,7 @@ function T.f_standings(view)
 				if r.wins ~= nil then
 					ui.drawText(st.record, fmt(st.record.text, r.wins, r.losses or 0), x, y)
 				end
-			end, st.empty)
+			end, st.empty, st.panel)
 		end,
 	})
 end

@@ -578,20 +578,21 @@ type LobbyTournamentProperties struct {
 
 	// Sets: one row a set (rankings.list's geometry).
 	Sets struct {
-		Title        TextProperties         `ini:"title"`
-		Filter       TextMapProperties      `ini:"filter"` // text.all, text.ready, text.mine
-		Pos          [2]float32             `ini:"pos"`
-		Spacing      [2]float32             `ini:"spacing"`
-		VisibleItems int32                  `ini:"visibleitems" default:"9"`
-		Box          LobbyBoxProperties     `ini:"box"`
-		Row          LobbyElementProperties `ini:"row"`
-		Self         LobbyElementProperties `ini:"self"`   // the player's own sets
-		Active       LobbyElementProperties `ini:"active"` // the highlighted row
-		ID           TextProperties         `ini:"id"`     // %s
-		Round        TextProperties         `ini:"round"`  // %s
-		P1           TextProperties         `ini:"p1"`     // %s
-		Vs           TextProperties         `ini:"vs"`
-		P2           TextProperties         `ini:"p2"` // %s
+		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
+		Title        TextProperties                 `ini:"title"`
+		Filter       TextMapProperties              `ini:"filter"` // text.all, text.ready, text.mine
+		Pos          [2]float32                     `ini:"pos"`
+		Spacing      [2]float32                     `ini:"spacing"`
+		VisibleItems int32                          `ini:"visibleitems" default:"9"`
+		Box          LobbyBoxProperties             `ini:"box"`
+		Row          LobbyElementProperties         `ini:"row"`
+		Self         LobbyElementProperties         `ini:"self"`   // the player's own sets
+		Active       LobbyElementProperties         `ini:"active"` // the highlighted row
+		ID           TextProperties                 `ini:"id"`     // %s
+		Round        TextProperties                 `ini:"round"`  // %s
+		P1           TextProperties                 `ini:"p1"`     // %s
+		Vs           TextProperties                 `ini:"vs"`
+		P2           TextProperties                 `ini:"p2"` // %s
 		// text.<state>: pending, ready, called (%s: the setup), playing,
 		// disputed, done (%d, %d), won (%s: a result without a score),
 		// dead.
@@ -602,12 +603,13 @@ type LobbyTournamentProperties struct {
 		Empty TextProperties `ini:"empty"`
 	} `ini:"sets"`
 	Standings struct {
-		Title  TextProperties `ini:"title"`
-		Place  TextProperties `ini:"place"`  // %d
-		Name   TextProperties `ini:"name"`   // %s
-		Tag    TextProperties `ini:"tag"`    // %s
-		Record TextProperties `ini:"record"` // %d, %d: wins, losses
-		Empty  TextProperties `ini:"empty"`
+		Panel  map[string]*LobbyBoxProperties `ini:"panel"`
+		Title  TextProperties                 `ini:"title"`
+		Place  TextProperties                 `ini:"place"`  // %d
+		Name   TextProperties                 `ini:"name"`   // %s
+		Tag    TextProperties                 `ini:"tag"`    // %s
+		Record TextProperties                 `ini:"record"` // %d, %d: wins, losses
+		Empty  TextProperties                 `ini:"empty"`
 	} `ini:"standings"`
 	// Rules: best-of per stage, match rules, the organiser's notes.
 	Rules struct {
