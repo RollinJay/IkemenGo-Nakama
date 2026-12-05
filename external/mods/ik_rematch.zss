@@ -1,6 +1,7 @@
 [statedef -2]
+# ik_rematch_online: the online prompt holds the match until a decision (ik_rematch.lua timeout)
 
-ignorehitpause if ( roundstate=3 && map(ik_rematch_on) || roundstate=4 && map(ik_rematch)) && teamside=[1,2]
+ignorehitpause if ( roundstate=3 && map(ik_rematch_on) || roundstate=4 && map(ik_rematch) || roundstate=[3,4] && map(ik_rematch_online)) && teamside=[1,2]
 {
 assertspecial{flag:roundnotskip;flag2:roundnotover}
 
