@@ -2336,22 +2336,29 @@ local function swiss_scores(t)
 end
 
 -- pair_dfs pairs list (in order) with allowed(p, q), trying each player's
--- opponents in order and backing up when stuck, within budget steps.
--- Iterative: Nakama's Lua call stack is short. Returns the pairs or nil.
-local function pair_dfs(list, score, allowed, mystery, budget)
+-- opponents in order and backing up when stuck, within the work left in
+-- work.left (each player looked at costs one; one work table can be shared
+-- by several searches). Iterative: Nakama's Lua call stack is short.
+-- Returns the pairs, or nil when there are none or the work runs out
+-- (work.left is then below zero).
+local function pair_dfs(list, score, allowed, mystery, work)
     local n = #list
     local used, out = {}, {}
-    local function next_unused()
-        for i = 1, n do
+    -- The first player not paired yet, from index from on.
+    local function next_unused(from)
+        for i = from, n do
             if not used[i] then
+                work.left = work.left - (i - from + 1)
                 return i
             end
         end
+        work.left = work.left - (n - from + 1)
         return nil
     end
     local function candidates(i)
         local p = list[i]
         local same, rest = {}, {}
+        work.left = work.left - (n - i)
         for j = i + 1, n do
             if not used[j] then
                 if score[list[j]] == score[p] then
@@ -2382,7 +2389,7 @@ local function pair_dfs(list, score, allowed, mystery, budget)
         end
         return c
     end
-    local first = next_unused()
+    local first = next_unused(1)
     if not first then
         return out
     end
@@ -2391,10 +2398,8 @@ local function pair_dfs(list, score, allowed, mystery, budget)
         return { i = i, cands = candidates(i), k = 1 }
     end
     local stack = { frame(first) }
-    local steps = 0
     while #stack > 0 do
-        steps = steps + 1
-        if steps > budget then
+        if work.left < 0 then
             return nil
         end
         local f = stack[#stack]
@@ -2407,6 +2412,7 @@ local function pair_dfs(list, score, allowed, mystery, budget)
         while f.k <= #f.cands do
             local j = f.cands[f.k]
             f.k = f.k + 1
+            work.left = work.left - 1
             if not used[j] and allowed(list[f.i], list[j]) then
                 used[j] = true
                 out[#out + 1] = { list[f.i], list[j] }
@@ -2416,7 +2422,8 @@ local function pair_dfs(list, score, allowed, mystery, budget)
             end
         end
         if placed then
-            local nxt = next_unused()
+            -- Everyone before f.i is paired already.
+            local nxt = next_unused(f.i + 1)
             if not nxt then
                 return out
             end
@@ -2431,7 +2438,29 @@ end
 
 M.pair_dfs = pair_dfs
 
-local SWISS_BUDGET = 20000
+-- The work (players looked at) the pairing of one Swiss round may do at
+-- each level of rules, on top of n * n for n players: so that a rule that
+-- cannot hold never keeps a request running long. Past it, the level's
+-- rules give way, as when they cannot hold. The last level (no rules) needs
+-- no limit: it never backs up.
+M.SWISS_WORK = 200000
+
+-- crowded tells whether one group of list (group[id], "" for none) holds
+-- more than half of it: a rule keeping the group's players apart cannot
+-- hold then.
+local function crowded(list, group)
+    local count = {}
+    for _, id in ipairs(list) do
+        local g = group[id]
+        if g ~= "" then
+            count[g] = (count[g] or 0) + 1
+            if count[g] * 2 > #list then
+                return true
+            end
+        end
+    end
+    return false
+end
 
 -- swiss_round pairs the next Swiss round.
 local function swiss_round(t)
@@ -2501,7 +2530,9 @@ local function swiss_round(t)
         {},
     }
     local pairs_, bye, bye_relaxed
-    for _, lv in ipairs(levels) do
+    for li, lv in ipairs(levels) do
+        -- One limit for every bye tried at this level.
+        local work = { left = li == #levels and math.huge or M.SWISS_WORK + #players * #players }
         local function allowed(p, q)
             if lv.rematch and met[pair_key(p, q)] then
                 return false
@@ -2538,10 +2569,19 @@ local function swiss_round(t)
                     list[#list + 1] = id
                 end
             end
-            pairs_ = pair_dfs(list, score, allowed, mystery, SWISS_BUDGET)
-            if pairs_ then
-                bye = b
-                break
+            -- A team or region holding more than half the players cannot
+            -- be kept apart: no search needed.
+            if not ((lv.team and crowded(list, team)) or (lv.region and crowded(list, region))) then
+                pairs_ = pair_dfs(list, score, allowed, mystery, work)
+                if pairs_ then
+                    bye = b
+                    break
+                end
+                if work.left < 0 then
+                    -- Out of work, not out of pairings: another bye would
+                    -- most likely run out too.
+                    break
+                end
             end
         end
         if pairs_ then

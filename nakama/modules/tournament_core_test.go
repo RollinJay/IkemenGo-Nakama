@@ -408,6 +408,50 @@ refused("can play at most 3 Swiss rounds", core.place(make("swiss", 4, { swiss_r
 `)
 }
 
+// Swiss pairing stays quick when a rule cannot hold: a team with most of
+// the players is let go at once, and one work limit covers every search
+// (and every bye tried) of a level.
+func TestTournamentSwissWork(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- A search that cannot succeed stops at the limit, counting every player
+-- it looks at.
+local list, score = {}, {}
+for i = 1, 40 do list[i] = "p" .. i; score[list[i]] = 0 end
+local work = { left = 5000 }
+local r = core.pair_dfs(list, score, function(p, q) return p ~= "p40" and q ~= "p40" end, false, work)
+check(r == nil and work.left < 0 and work.left > -100, "search: %s, work left %s", tostring(r), tostring(work.left))
+work = { left = math.huge }
+check(#core.pair_dfs(list, score, function() return true end, false, work) == 20, "no rules: pairs")
+
+-- 200 of 255 on one team, apart until the final: the team rule gives way
+-- at once (it took over a minute).
+for _, n in ipairs({ 255, 256 }) do
+    local t = make("swiss", n, { separation = { team_until = 2 } }, function(i)
+        if i <= 200 then return { team = "Big" } end
+    end)
+    local c = os.clock()
+    must(core.start(t))
+    check(os.clock() - c < 5, "%d: round one took %.1f s", n, os.clock() - c)
+    local rel = t.swiss.relaxed.R1
+    check(rel and rel[1].rule == "same_team", "%d: relaxed %s", n, rel and rel[1].rule or "none")
+end
+
+-- A player kept apart from everyone else (no team or region to count):
+-- the levels with keep-apart pairs run out of work, quickly, and the
+-- pair gives way.
+local k = make("swiss", 255)
+local ka = {}
+for i = 1, 255 do if i ~= 200 then ka[#ka + 1] = { a = "e200", b = "e" .. i } end end
+must(core.set_keep_apart(k, ka))
+local c = os.clock()
+must(core.start(k))
+check(os.clock() - c < 5, "keep-apart: round one took %.1f s", os.clock() - c)
+local rel = k.swiss.relaxed.R1
+check(rel and rel[1].rule == "keep_apart" and #rel == 1, "keep-apart: relaxed %s", rel and rel[1].rule or "none")
+`)
+}
+
 // Redraws: deterministic for a seed; a round is drawn only once the round
 // before is over; double elimination shuffles within a round only.
 func TestTournamentRedraw(t *testing.T) {
