@@ -244,6 +244,15 @@ ok("adam", "update", { id = id, name = "Still Adam's" })
 ENV.IKEMEN_TOURNAMENT = "off"
 denied(9, "Tournaments are off", "alice", "get", { id = id })
 denied(9, "Tournaments are off", "", "list", {})
+-- Phase 2's RPCs too: the floor's polls, setups, calls, reports and sign-up.
+denied(9, "Tournaments are off", "alice", "floor", { id = id })
+denied(9, "Tournaments are off", "", "floor", { id = id, as = "board" })
+denied(9, "Tournaments are off", "mallory", "setup", { id = id, action = "join" })
+denied(9, "Tournaments are off", "alice", "call", { id = id, action = "run" })
+denied(9, "Tournaments are off", "mallory", "ready", { id = id, set = "W1-1", gen = 1, a_here = true })
+denied(9, "Tournaments are off", "mallory", "claim", { id = id, set = "W1-1", gen = 1, winner = "a" })
+denied(9, "Tournaments are off", "mallory", "join", { id = id })
+denied(9, "Tournaments are off", "mallory", "leave", { id = id })
 ENV.IKEMEN_TOURNAMENT = "of"
 denied(9, "Tournaments are off", "alice", "get", { id = id })
 ENV.IKEMEN_TOURNAMENT = nil
