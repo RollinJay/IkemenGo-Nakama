@@ -2605,6 +2605,370 @@ function T.f_board(id)
 end
 
 -- ---------------------------------------------------------------------------
+-- Online sets (phase 3)
+--
+-- An online call (the organiser's venue setting PLAY ONLINE or SETUPS
+-- FIRST) is played between the two players' own games. Each player says
+-- READY on the event screen; once both are ready the server makes the
+-- set's session (ikemen_session, mode tournament). Each game then joins it,
+-- begins a tournament set in the engine's ranked set (nakama.beginSet),
+-- opens the P2P session and plays the set through the ranked flow
+-- (start.lua). When the set is decided, each game claims its result
+-- through the engine's claim queue (nakama.submitRankedSet), and the screen
+-- after the set (T.f_onlineSetOver) shows the server's answer.
+
+-- The reasons a session did not come up that the server takes (ready
+-- {failed}); any other is sent as p2p.
+local failReasons = {p2p = true, p2p_old = true, session_failed = true, cancel = true}
+
+-- The answers to this game's tournament claims, by claim id
+-- ("t:<id>:<set>:<gen>"): {status, final, answer}. The engine's claim
+-- queue (src/nakama_ranked_queue.go) sends them: recorded, disputed or
+-- superseded (final), waiting (sent again), refused, error (no answer) or
+-- expired.
+T.claimAnswers = {}
+
+if nakama ~= nil and nakama.on ~= nil then
+	nakama.on('tournament_result', function(_, ev)
+		local p = type(ev.payload) == 'table' and ev.payload or {}
+		local key = tostring(p.set_id or '')
+		if key == '' then
+			return
+		end
+		local st = tostring(p.status or '')
+		print('Tournament set ' .. key .. ' claim: ' .. st .. (ev.error ~= nil and (': ' .. tostring(ev.error)) or ''))
+		-- A failed send does not hide an answer that came before it.
+		local had = T.claimAnswers[key]
+		if st == 'error' and had ~= nil and had.status ~= 'error' then
+			return
+		end
+		T.claimAnswers[key] = {status = st, final = p.final == true, answer = p.answer}
+	end, 'tournament')
+end
+
+-- The online set being played: {id, set, gen}, or nil.
+T.onlineSet = nil
+-- The online call this game is joining ("<id>:<set>:<gen>"), or nil.
+T.onlineJoining = nil
+
+-- The two sides of an online call for this game: the user ids by side
+-- ({a = ..., b = ...}), the host's side and the guest's side. me is this
+-- account's user id; call.peer is the other player's.
+function T.onlineSides(call, me)
+	local side = call.side == 'b' and 'b' or 'a'
+	local other = side == 'a' and 'b' or 'a'
+	local users = {[side] = me, [other] = call.peer or ''}
+	local host = call.host == true and side or other
+	return users, host, host == 'a' and 'b' or 'a'
+end
+
+-- Calls step() each frame until it answers true or false (returned), the
+-- player cancels ('cancel') or frames pass ('timeout'). draw() draws a
+-- frame.
+function T.waitFrames(frames, step, draw)
+	local n = 0
+	while frames == nil or n < frames do
+		local r = step()
+		if r ~= nil then
+			return r
+		end
+		if esc() or ui.cancelPressed(menuKeys()) then
+			esc(false)
+			ui.snd(info().cancel.snd)
+			return 'cancel'
+		end
+		draw()
+		n = n + 1
+	end
+	return 'timeout'
+end
+
+-- The select screen's title of the online set: SET W2-1  1-0, the games
+-- of a, then of b (the ranked set keeps players in that order).
+function T.f_onlineSelectTitle()
+	local os_ = T.onlineSet
+	if os_ == nil then
+		return
+	end
+	local wins = {0, 0}
+	if nakama ~= nil and nakama.rankedSet ~= nil then
+		local ok, rs = pcall(nakama.rankedSet)
+		if ok and type(rs) == 'table' and rs.kind == 'tournament' then
+			wins = {tonumber(rs.p1_wins) or 0, tonumber(rs.p2_wins) or 0}
+		end
+	end
+	T.f_selectTitle({set = os_.set, wins = wins})
+end
+
+if hook ~= nil and hook.add ~= nil then
+	hook.add('start.f_selectReset', 'tournament', T.f_onlineSelectTitle)
+end
+
+-- Versus between the two games of an online set, one character a side,
+-- as the netplay menu's versus (the mode ik_rematch's online menu runs
+-- in). The match rules are the call's: the host plays by the ranked set's
+-- rules and the guest checks them (nakama.beginSet).
+function T.f_setupOnlineSet(call)
+	main.f_default()
+	main.cpuSide[2] = false
+	main.motif.vsscreen = true
+	main.motif.victoryscreen = true
+	main.orderSelect[1] = true
+	main.orderSelect[2] = true
+	main.pauseMenu = false
+	main.selectMenu[2] = true
+	main.stageMenu = true
+	for side = 1, 2 do
+		main.teamMenu[side].single = true
+		main.teamMenu[side].simul = false
+		main.teamMenu[side].tag = false
+		main.teamMenu[side].turns = false
+	end
+	setGameMode('netplayversus')
+	setHomeTeam(1)
+	T.f_onlineSelectTitle()
+	hook.run('tournament.f_setupOnlineSet', call)
+end
+
+-- Plays online call (the floor's call, with its session) of tournament
+-- id: joins the session, pairs with the other player, begins the set,
+-- opens the P2P session and plays the set. you is the floor's you (this
+-- player's name). drawBehind draws the event screen while it waits.
+-- Returns 'played', or the reason it did not start (sent to the server
+-- as ready {failed}, so that the call goes back to called), or 'service'.
+function T.f_playOnline(id, call, you, drawBehind)
+	drawBehind = drawBehind or function() end
+	local function draw()
+		ui.drawBackground()
+		drawBehind()
+		ui.drawForeground()
+		refresh()
+	end
+	local function giveUp(reason)
+		pcall(exitNetPlay)
+		online.f_leave()
+		online.f_clearMatchNames()
+		replay.context = nil
+		T.onlineJoining = nil
+		T.request('onlinefailed', 'ready', {id = id, set = call.set, gen = call.gen, failed = reason})
+		print('Tournament set ' .. tostring(call.set) .. ': the session did not start (' .. reason .. ')')
+		return reason
+	end
+	if not status().connected and not online.f_ensureConnected(false) then
+		return 'service'
+	end
+	T.onlineJoining = id .. ':' .. tostring(call.set) .. ':' .. tostring(call.gen)
+	-- 1. The set's session, by its match id (the server expects only the
+	-- two players).
+	pcall(nakama.clearError)
+	local okJoin = pcall(nakama.joinMatch, call.session)
+	if not okJoin then
+		return giveUp('session_failed')
+	end
+	local r = T.waitFrames(T.requestFrames, function()
+		local st = status()
+		if not st.connected or (st.error ~= nil and st.error ~= '') then
+			return false
+		end
+		if st.match_id == call.session then
+			return true
+		end
+	end, draw)
+	if r ~= true then
+		return giveUp(r == 'cancel' and 'cancel' or 'session_failed')
+	end
+	-- 2. The pairing, with the test AI levels the server wrote at READY.
+	local me = nakama.userId()
+	local users, host, guest = T.onlineSides(call, me)
+	local levels = type(call.test_ai) == 'table' and call.test_ai or {}
+	pcall(nakama.setPairing, call.peer, call.host == true, {player1 = levels[host], player2 = levels[guest]})
+	-- 3. The set: counted, sides switched and the winner's pick kept as in
+	-- a ranked set; claimed with the tournament when it is decided.
+	local sides = type(call.sides) == 'table' and call.sides or {}
+	local okBegin, began, why = pcall(nakama.beginSet, {
+		kind = 'tournament', id = id, set = call.set, gen = call.gen, players = {users.a, users.b}, host = host,
+		best_of = tonumber(call.best_of) or 3, switch_sides = sides.switch == true, winner_keeps = sides.keep == true,
+		rules = type(call.rules) == 'table' and call.rules or {},
+	})
+	if not okBegin or began ~= true then
+		print('Tournament set ' .. tostring(call.set) .. ': ' .. tostring(okBegin and why or began))
+		return giveUp('session_failed')
+	end
+	-- 4. The fight screen's names and the match replays' context.
+	local mine = call.side == 'b' and 'b' or 'a'
+	local names = {[mine] = type(you) == 'table' and you.name or '',
+		[mine == 'a' and 'b' or 'a'] = type(call.opponent) == 'table' and call.opponent.name or ''}
+	online.f_clearMatchNames()
+	if nakama.setMatchNames ~= nil then
+		pcall(nakama.setMatchNames, names[host] or '', names[guest] or '', users[host], users[guest])
+	end
+	replay.context = {kind = 'tournament', tournament = {id = id, set = call.set}, accounts = {}, users = {users[host], users[guest]}}
+	-- 5. The P2P session.
+	local ok, reason = online.f_openSession(true, call.host == true, function()
+		draw()
+	end)
+	if not ok then
+		return giveUp(failReasons[reason] and reason or 'p2p')
+	end
+	T.onlineJoining = nil
+	-- 6. The set, through the ranked flow.
+	T.onlineSet = {id = id, set = call.set, gen = call.gen}
+	local okSync, synced = pcall(synchronize)
+	if not okSync then
+		print('Tournament set ' .. tostring(call.set) .. ': ' .. tostring(synced))
+		synced = false
+	end
+	local okPlay, err = true, nil
+	if synced then
+		if main.f_clearShuffleTables ~= nil then
+			main.f_clearShuffleTables()
+		end
+		T.f_setupOnlineSet(call)
+		okPlay, err = pcall(start.f_selectMode)
+	end
+	-- 7. Back to the event screen.
+	T.onlineSet = nil
+	replayStop()
+	exitNetPlay()
+	exitReplay()
+	online.f_endSession()
+	online.f_leave()
+	online.f_clearMatchNames()
+	replay.context = nil
+	main.f_default()
+	backToLobby()
+	if not okPlay then
+		error(err, 0)
+	end
+	if not synced then
+		T.request('onlinefailed', 'ready', {id = id, set = call.set, gen = call.gen, failed = 'session_failed'})
+		return 'session_failed'
+	end
+	return 'played'
+end
+
+-- How long the screen after an online set waits for the server's answer
+-- to the claim, as the ranked screen does (online.lua): in frames of the
+-- session, which both games count the same, and in seconds when this
+-- game waits alone. Then how long it shows the answer, in frames.
+T.onlineWaitFrames = 60 * 10
+T.onlineWaitSeconds = 10
+T.onlineResultFrames = 60 * 4
+
+-- The claim line (tournament.claim.<key>) for the answer to a claim (from
+-- T.claimAnswers), or nil: saved (no answer yet: the queue sends it
+-- later), recorded, waiting (the other player has not claimed), disputed,
+-- or conflict (the server has another result).
+function T.claimKey(answer)
+	if answer == nil then
+		return 'saved'
+	end
+	local st = answer.status
+	if st == 'recorded' or st == 'waiting' or st == 'disputed' then
+		return st
+	elseif st == 'superseded' or st == 'refused' then
+		return 'conflict'
+	end
+	return 'saved'
+end
+
+local function drawSetOver(set, key)
+	local nx = ti().event.next
+	local cl = ti().claim or {}
+	ui.drawBackground()
+	ui.drawElement(nx.bg, nx.pos[1], nx.pos[2], '')
+	ui.drawText(nx.round, fmt(nx.round.text, set or '', ''), nx.pos[1], nx.pos[2])
+	if key ~= nil and cl[key] ~= nil then
+		ui.drawText(cl[key], cl[key].text or '', nx.pos[1], nx.pos[2])
+	elseif key == nil then
+		ui.drawStatus('tournamentsend')
+	end
+	ui.drawForeground()
+	refresh()
+end
+
+-- The screen after an online set (start.lua, through
+-- online.f_rankedSetOver): waits for the server's answer to this game's
+-- claim, then shows RECORDED, WAITING FOR YOUR OPPONENT, DISPUTED, the
+-- server's other result, or SAVED, WILL SEND. The two games run it in
+-- step and leave it on the same frame, as the ranked screen: each raises
+-- its ready bit (nakama.setReady) once it has its answer, and the screen
+-- ends on the first frame both bits are up, or after T.onlineWaitFrames.
+-- Alone (the other player left), it waits until its answer came or
+-- T.onlineWaitSeconds passed. Returns true when the answer came in time.
+function T.f_onlineSetOver()
+	if nakama == nil or nakama.rankedSet == nil or nakama.setReady == nil then
+		return false
+	end
+	local rs = nakama.rankedSet()
+	if type(rs) ~= 'table' or rs.kind ~= 'tournament' or type(rs.tournament) ~= 'table' then
+		return false
+	end
+	local ts = rs.tournament
+	local key = string.format('t:%s:%s:%d', tostring(ts.id or ''), tostring(ts.set or ''), tonumber(ts.gen) or 0)
+	local function pending()
+		if nakama.tournamentClaims == nil then
+			return false
+		end
+		local ok, list = pcall(nakama.tournamentClaims)
+		for _, c in ipairs(ok and type(list) == 'table' and list or {}) do
+			if c.set_id == key then
+				return true
+			end
+		end
+		return false
+	end
+	local function answered()
+		local a = T.claimAnswers[key]
+		if a ~= nil and a.status ~= 'error' then
+			return true
+		end
+		-- No claim on its way: nothing to wait for.
+		return a == nil and not pending()
+	end
+	pcall(nakama.setReady, false)
+	local started = os.clock()
+	local frames = 0
+	local alone = false
+	local how = 'timeout'
+	while true do
+		local _, running = nakama.sessionFrame()
+		if not running and not alone then
+			alone = true
+		end
+		if alone then
+			if answered() then
+				how = 'answer'
+				break
+			end
+			if os.clock() - started >= T.onlineWaitSeconds then
+				break
+			end
+		else
+			if nakama.ready() then
+				how = 'ready'
+				break
+			end
+			if frames >= T.onlineWaitFrames then
+				break
+			end
+			if answered() then
+				pcall(nakama.setReady, true)
+			end
+		end
+		drawSetOver(ts.set, answered() and 'waiting' or nil)
+		frames = frames + 1
+	end
+	print(string.format('Tournament set %s: the wait ended (%s%s) after %d frames', key, how, alone and ', alone' or '', frames))
+	pcall(nakama.setReady, false)
+	local answer = T.claimAnswers[key]
+	for _ = 1, T.onlineResultFrames do
+		drawSetOver(ts.set, T.claimKey(answer))
+	end
+	return answer ~= nil and answer.status ~= 'error'
+end
+
+-- ---------------------------------------------------------------------------
 -- The organiser (TO) menu
 
 local function ov()
