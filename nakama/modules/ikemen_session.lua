@@ -3,6 +3,7 @@ local ranked = require("ikemen_ranked")
 local p2p_relay = require("ikemen_relay")
 local telemetry = require("ikemen_telemetry")
 local limits = require("ikemen_limits")
+local tournament = require("ikemen_tournament")
 
 -- IKEMEN GO matchmaking/session coordination match.
 -- This match is a Nakama relay for P2P signaling and delayed replay chunks.
@@ -21,6 +22,14 @@ local limits = require("ikemen_limits")
 -- What it keeps of a player's streams is limited per set
 -- (IKEMEN_RANKED_REPLAY_MAX_BYTES) and grows no faster than play makes it
 -- (REPLAY_RATE); a stream is kept only as it continues, frame after frame.
+--
+-- A tournament session (mode "tournament") is the session of one online
+-- tournament set (ikemen_tournament.lua makes it when both players are
+-- ready). It follows the set as a ranked session does (forfeits on a
+-- departure or a forfeit choice; no "Play Another Set"), but writes
+-- nothing of the ranked records: no set, no replay. It tells the
+-- tournament's venue when a game was played (the first rematch choice)
+-- and when a player left the other before the set was decided.
 
 local MAX_PLAYERS = 8
 local OP_REMATCH_CHOICE = 1229673027
@@ -102,12 +111,15 @@ end
 -- a forfeit, both players' choice of another set, or both players' claims
 -- (one claim alone does not decide it: a player can claim at any time). Each
 -- player's replay of the set is stored once their last stream of it has
--- ended.
+-- ended (ranked sessions only: a tournament session keeps no replay).
 local function set_decided(state)
-    if not state.ranked or state.decided[state.set_no] then
+    if not state.sets or state.decided[state.set_no] then
         return
     end
     state.decided[state.set_no] = true
+    if not state.ranked then
+        return
+    end
     for user_id, buf in pairs(state.replay_bufs) do
         if buf.set == state.set_no and buf.open == nil then
             store_replay(state, user_id)
@@ -379,8 +391,33 @@ local function keep_stream(state, message)
     end
 end
 
+-- note_tournament tells the venue of a tournament session's set what
+-- happened (what: "played" or "left", by user_id). An error (the database
+-- failed) is logged, not raised: the session goes on.
+local function note_tournament(state, what, user_id)
+    local tt = state.tournament
+    if tt == nil then
+        return
+    end
+    local ok, err = pcall(tournament.note_session, { env = state.env }, tt.id, tt.set, tt.gen, what, user_id, state.match_id)
+    if not ok then
+        nk.logger_error(string.format("ikemen tournament: noting %s of set %s failed: %s", what, tostring(tt.set),
+            tostring(type(err) == "table" and err[1] or err)))
+    end
+end
+
+-- The tournament set of a session's params ({id, set, gen}), or nil.
+local function tournament_of(params)
+    local tt = params.tournament
+    if type(tt) ~= "table" or type(tt.id) ~= "string" or tt.id == "" or #tt.id > 64 or type(tt.set) ~= "string"
+        or tt.set == "" or #tt.set > 32 or type(tt.gen) ~= "number" then
+        return nil
+    end
+    return { id = tt.id, set = tt.set, gen = tt.gen }
+end
+
 local function rematch_decision(dispatcher, state, action, snapshot, source_user_id, reason)
-    if state.ranked and (action == "forfeit" or action == "new_set") then
+    if state.sets and (action == "forfeit" or action == "new_set") then
         set_decided(state)
     end
     local payload = {
@@ -405,12 +442,15 @@ end
 
 local function match_init(context, params)
     params = params or {}
-    -- A pair with test AI (ikemen_test_ai.lua) is never ranked.
+    -- A pair with test AI (ikemen_test_ai.lua) is never ranked. A
+    -- tournament session keeps its mode: the tournament allowed the test
+    -- AI, and nothing ranked is written for it.
     local with_test_ai = params.test_ai == true
     local mode = params.mode or "unranked"
-    if with_test_ai then
+    if with_test_ai and mode == "ranked" then
         mode = "unranked"
     end
+    local tt = mode == "tournament" and tournament_of(params) or nil
     local state = {
         mode = mode,
         test_ai = with_test_ai,
@@ -433,6 +473,10 @@ local function match_init(context, params)
         match_id = context.match_id,
         env = context.env,
         ranked = mode == "ranked",
+        -- Ranked and tournament sessions follow sets: forfeits, and a set
+        -- that is decided.
+        sets = mode == "ranked" or mode == "tournament",
+        tournament = tt,
         set_no = 1,
         decided = {},
         played = {},
@@ -470,6 +514,7 @@ local function match_init(context, params)
         ranked_winner_keeps_selection = state.ranked_winner_keeps_selection,
         ranked_rules = state.ranked_rules,
         test_ai = state.test_ai or nil,
+        tournament = tt and { id = tt.id, set = tt.set } or nil,
         max_players = MAX_PLAYERS,
     })
 end
@@ -602,7 +647,7 @@ end
 -- A 1v1 post-match decision cannot complete once the opponent has left.
 local function resolve_departure(dispatcher, state, reason)
     local departed_id = next(state.departed)
-    if state.mode == "ranked" and not state.rematch_set_final and departed_id ~= nil then
+    if state.sets and not state.rematch_set_final and departed_id ~= nil then
         rematch_decision(dispatcher, state, "forfeit", nil, departed_id, reason)
     else
         rematch_decision(dispatcher, state, "exit", nil, departed_id or "", reason)
@@ -626,6 +671,9 @@ local function match_leave(context, dispatcher, tick, state, presences)
             end
             store_replay(state, presence.user_id)
         end
+        if state.tournament and not state.decided[state.set_no] and player_count(state) > 0 then
+            note_tournament(state, "left", presence.user_id)
+        end
     end
     local count = 0
     for _ in pairs(state.players) do
@@ -641,7 +689,7 @@ local function match_leave(context, dispatcher, tick, state, presences)
         break
     end
     if outstanding then
-        if state.mode == "ranked" and not state.rematch_set_final and leaving_id ~= nil then
+        if state.sets and not state.rematch_set_final and leaving_id ~= nil then
             rematch_decision(dispatcher, state, "forfeit", nil, leaving_id, "opponent_left")
         else
             rematch_decision(dispatcher, state, "exit", nil, "", "opponent_left")
@@ -722,6 +770,12 @@ local function match_loop(context, dispatcher, tick, state, messages)
             if sender_id ~= "" and state.players[sender_id] ~= nil then
                 local ok, command = pcall(nk.json_decode, message.data or "{}")
                 if ok and type(command) == "table" and tonumber(command.version or 0) == 1 then
+                    -- A rematch choice follows a finished game: the
+                    -- tournament set had a game played.
+                    if state.tournament and not state.noted_played then
+                        state.noted_played = true
+                        note_tournament(state, "played", sender_id)
+                    end
                     local round = tonumber(command.round or state.rematch_round) or state.rematch_round
                     local action = tostring(command.action or "")
                     if round == state.rematch_round and (action == "rematch" or action == "select" or action == "exit" or action == "forfeit" or action == "new_set") then
@@ -732,7 +786,7 @@ local function match_loop(context, dispatcher, tick, state, messages)
                         if action == "exit" then
                             rematch_decision(dispatcher, state, "exit", nil, sender_id, "player_exit")
                         elseif action == "forfeit" then
-                            if state.mode == "ranked" and not state.rematch_set_final then
+                            if state.sets and not state.rematch_set_final then
                                 rematch_decision(dispatcher, state, "forfeit", nil, sender_id, "player_forfeit")
                             else
                                 rematch_decision(dispatcher, state, "exit", nil, sender_id, "invalid_forfeit_action")
@@ -746,6 +800,7 @@ local function match_loop(context, dispatcher, tick, state, messages)
                         elseif action == "new_set" then
                             -- Starting another ranked set is a two-party decision.
                             -- An exit/forfeit from either side still resolves immediately.
+                            -- A tournament set is one set: new_set resolves exit.
                             if state.mode == "ranked" and state.rematch_set_final then
                                 state.rematch_choices[sender_id] = true
                                 if player_count(state) < 2 then

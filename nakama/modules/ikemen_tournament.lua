@@ -1785,6 +1785,48 @@ function M.claim(context, data, s, user_id)
     }
 end
 
+-- note_session: what a tournament session (ikemen_session.lua, mode
+-- "tournament", match_id) saw of online set (set, gen) of tournament tid:
+-- what = "played" (a game was played: auto_confirm_single may count one
+-- claim) or "left" (user_id left the other player before the set was
+-- decided). Written on the online call when it still has this gen and
+-- this session; anything else is ignored. Errors are raised (the session
+-- logs them).
+function M.note_session(context, tid, set, gen, what, user_id, match_id)
+    if what ~= "played" and what ~= "left" then
+        return false
+    end
+    local _, noted = M.update_both(tid, function(t, v)
+        local c = v and venue.call_for_set(v, set)
+        if not c or not c.online or c.gen ~= gen or c.session == nil or c.session ~= match_id then
+            return false, false, false
+        end
+        if what == "played" then
+            if c.played then
+                return false, false, false
+            end
+            c.played = true
+        else
+            local owner = owner_of(t)
+            local side
+            if owner(c.a) == user_id then
+                side = "a"
+            elseif owner(c.b) == user_id then
+                side = "b"
+            end
+            c.left = type(c.left) == "table" and c.left or {}
+            if not side or c.left[side] then
+                return false, false, false
+            end
+            c.left[side] = true
+        end
+        nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: %s %s", tostring(tid), tostring(set), gen,
+            what, tostring(user_id)))
+        return true, false, true
+    end)
+    return noted
+end
+
 local FLOOR_AS = { setup = true, player = true, board = true, organiser = true }
 
 -- floor {id, as, since}: what a setup, a player, the venue board or an
