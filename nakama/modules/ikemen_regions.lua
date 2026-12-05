@@ -74,7 +74,12 @@ local limits = require("ikemen_limits")
 -- "off" it keeps when each player's search started (local cache, key
 -- ikemen_region_search:<user id>) and never allows a stage before its time
 -- (5 s of grace for latency). If that entry is lost, the next ticket
--- restarts at the own region.
+-- restarts at the own region. That holds tickets of games with region
+-- priority that have a region: a ticket without a region, or without
+-- region_client while old_games is "open", searches worldwide whatever
+-- "open" says (decide, below), so a server runner who needs "off" to hold
+-- every player also sets old_games "region". Such a ticket still meets only
+-- players whose own stage allows it: the mutual clauses hold.
 --
 -- Nakama's matchmaker.interval_sec (15 s by default) quantises the stages:
 -- with the default waits the nearby stage pairs from about 21-36 s and

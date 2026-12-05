@@ -527,14 +527,14 @@ runtime:
 |---|---|---|
 | `own_seconds` | 20 | Seconds of own region only, 0 to 300. 0 starts at the nearby regions. |
 | `nearby_seconds` | 20 | Seconds of own and nearby regions, 0 to 300. 0 goes from the own region straight to worldwide. Worldwide starts at `own_seconds + nearby_seconds`. |
-| `open` | `allowed` | `allowed`: the player chooses. `off`: OPEN searches run as My region first, and the server times every search itself (below). `only`: every search is worldwide from the start; the game says "Players worldwide (server rule)". |
+| `open` | `allowed` | `allowed`: the player chooses. `off`: OPEN searches run as My region first, and the server times every search itself (below); a player who chose OPEN sees "(server rule)" after the own and nearby lines. `only`: every search is worldwide from the start; the game says "Players worldwide (server rule)". |
 | `old_games` | `open` | Games released before region priority (no `region_client`): `open` meets anyone (worldwide terms), `region` keeps them in their own region for good, as before. Either way their tickets carry the mutual clauses, so they never pull a My region first player out of their region early. |
 
 A number is floored and clamped; a wrong type, an unknown field or an unknown value gives that field's default; a value that is not JSON gives the defaults. The server's log says so when it starts, then states the settings (`ikemen regions: ...`). There are no per-game settings: each game runs its own server.
 
-With `allowed` or `only` the server keeps no state and trusts the stage a game asks for, because widening early is no more than choosing OPEN. With `off` it keeps when each player's search started (Nakama's local cache, per user and search id) and never allows a stage before its time, with 5 seconds of grace for latency; when that entry is lost, the next ticket starts again at the own region. A pair found deletes both players' entries, and the log has `ikemen matchmaker: pair regions <a>/<b> stages <x>/<y>`.
+With `allowed` or `only` the server keeps no state and trusts the stage a game asks for, because widening early is no more than choosing OPEN. With `off` it keeps when each player's search started (Nakama's local cache, per user and search id) and never allows a stage before its time, with 5 seconds of grace for latency; when that entry is lost, the next ticket starts again at the own region. This holds every ticket that says it is from a game with region priority and has a region. Two kinds of ticket search worldwide at once whatever `open` says: one without a region (a server with no region, group `custom`), and one without `region_client` (an older game) while `old_games` is `open`. A modified game could send either to skip its own wait, so a server runner who needs `off` to hold every player also sets `old_games` to `region` (older games then stay in their own region for good). Either way such a ticket meets only players whose own stage allows it: the mutual clauses keep it from pulling a My region first player out of their region early. A pair found deletes both players' entries, and the log has `ikemen matchmaker: pair regions <a>/<b> stages <x>/<y>`.
 
-**`ikemen_region_info`.** The game asks for the settings before its first search on a server (a player's session; 30 calls a minute): `{}` → `{"version": 1, "own_seconds": 20, "nearby_seconds": 20, "open": "allowed", "enforced": false}`. A server without the RPC (older modules) answers that it is not found: the game then sends one ticket, as before, and the REGION choice is ignored. Any other error uses the defaults.
+**`ikemen_region_info`.** The game asks for the settings before its first search on a server (a player's session; 30 calls a minute): `{}` → `{"version": 1, "own_seconds": 20, "nearby_seconds": 20, "open": "allowed", "enforced": false}`. A server without the RPC (older modules) answers that it is not found: the game then sends one ticket, as before, and the REGION choice is ignored. Any other error (a timeout on a slow link, say) uses the default waits, asks for the settings again at each stage, and after the default worldwide stage asks for worldwide again every 20 s, up to 600 s (the longest waits a server can set): a server under `off` with longer waits widens the search by its own clock, so the search still reaches worldwide.
 
 **Compatibility.**
 
@@ -647,7 +647,10 @@ local st = nakama.status()
 --   (an older server, a profile without a region); st.matchmaking stays true
 --   while the game replaces its ticket between stages
 -- st.search_forced: the server's rule when it overrides the choice: only (every
---   search worldwide) or off (OPEN not allowed), "" otherwise (see Region priority)
+--   search worldwide), or off when the player chose OPEN (it runs as My region
+--   first), "" otherwise (see Region priority). search_stage is the stage the
+--   server gives the ticket as far as its rules tell (under off, no wider than
+--   its clock allows)
 -- st.watch_links: lobby members this client, as a match's host, sends the stream to directly
 
 nakama.setPairing(peer_user_id, is_host[, {player1 = level, player2 = level}]) -- a lobby pairing, before startP2P; the table: the test AI levels of the lobby state's current pairing

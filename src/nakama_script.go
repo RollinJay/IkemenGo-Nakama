@@ -462,9 +462,10 @@ func nakamaScriptInit(l *lua.LState) {
 		// region_label: the region's name (the server profile's, else the
 		// region table's, else the id). search_stage: the region stage of
 		// the search ('own', 'near', 'world'; '' without one, or on a
-		// server without region priority). search_forced: 'only' (the
-		// server makes every search worldwide) or 'off' (OPEN runs as MY
-		// REGION FIRST), else ''.
+		// server without region priority; under 'off' no wider than the
+		// server's clock allows). search_forced: 'only' (the server makes
+		// every search worldwide) or 'off' (the player chose OPEN, which
+		// the server runs as MY REGION FIRST), else ''.
 		t.RawSetString("region_label", lua.LString(st.RegionLabel))
 		t.RawSetString("search_stage", lua.LString(st.SearchStage))
 		t.RawSetString("search_forced", lua.LString(st.SearchForced))

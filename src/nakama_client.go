@@ -1058,8 +1058,10 @@ type NakamaStatus struct {
 	// SearchStage is the region stage a search is in ("own", "near",
 	// "world"), "" without a region search or on a server without region
 	// priority; SearchForced is the server runner's rule when it overrides
-	// the player's choice ("only": every search worldwide; "off": OPEN runs
-	// as MY REGION FIRST), else "" (nakama_search.go).
+	// the player's choice ("only": every search worldwide; "off": the
+	// player chose OPEN, which runs as MY REGION FIRST), else ""
+	// (nakama_search.go). Under "off" SearchStage is no wider than the
+	// server's clock allows.
 	SearchStage  string
 	SearchForced string
 }

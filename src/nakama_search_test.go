@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -453,7 +454,8 @@ func TestRegionSearchLegacyServer(t *testing.T) {
 }
 
 // Any other RPC error: the default waits, re-sends even for OPEN (a server
-// that turned OPEN off may have clamped it), not cached.
+// that turned OPEN off may have clamped it), asked again at the step, not
+// cached.
 func TestRegionSearchRulesUnknown(t *testing.T) {
 	e := newSearchEnv(t, "", errors.New("timeout"))
 	first := e.start("open")
@@ -467,9 +469,12 @@ func TestRegionSearchRulesUnknown(t *testing.T) {
 	if got := e.must("add"); got.str["region_stage"] != "world" {
 		t.Fatalf("OPEN re-send asks %q", got.str["region_stage"])
 	}
+	if e.rpcs != 2 {
+		t.Fatalf("rules not asked again at the step: rpcs %d", e.rpcs)
+	}
 	e.n.CancelMatchmaking()
 	e.start("")
-	if e.rpcs != 2 {
+	if e.rpcs != 3 {
 		t.Fatalf("rules cached after an error: rpcs %d", e.rpcs)
 	}
 }
@@ -501,8 +506,10 @@ func TestRegionSearchOpenOnlyOff(t *testing.T) {
 	e = newSearchEnv(t, `{"version":1,"own_seconds":10,"nearby_seconds":0,"open":"off","enforced":true}`, nil)
 	first = e.start("open")
 	e.ack(first.cid, "T1")
-	if st := e.n.Status(); st.SearchForced != "off" || st.SearchStage != "world" {
-		t.Fatalf("off status before its rules applied: %+v", st)
+	// Its first ticket asked for worldwide before the rules came; the
+	// server holds it in its own region, and the screen says so.
+	if st := e.n.Status(); st.SearchForced != "off" || st.SearchStage != "own" {
+		t.Fatalf("off status after its rules came: %+v", st)
 	}
 	e.clock.advance(11 * time.Second)
 	rm := e.must("remove")
@@ -517,8 +524,17 @@ func TestRegionSearchOpenOnlyOff(t *testing.T) {
 	if got := e.start("open"); got.str["region_stage"] != "own" {
 		t.Fatalf("OPEN under a known off asks %q", got.str["region_stage"])
 	}
-	if st := e.n.Status(); st.SearchStage != "own" {
+	if st := e.n.Status(); st.SearchStage != "own" || st.SearchForced != "off" {
 		t.Fatalf("off status: %+v", st)
+	}
+	// MY REGION FIRST under "off": the rule changes nothing for this player.
+	_ = e.n.CancelMatchmaking()
+	if st := e.n.Status(); st.SearchStage != "" {
+		t.Fatalf("status after the cancel: %+v", st)
+	}
+	e.start("")
+	if st := e.n.Status(); st.SearchStage != "own" || st.SearchForced != "" {
+		t.Fatalf("off status of MY REGION FIRST: %+v", st)
 	}
 }
 
@@ -589,5 +605,107 @@ func TestRegionSearchInputsOutsideQuery(t *testing.T) {
 	}
 	if strings.Contains(first.query, "region_") {
 		t.Fatalf("an input in the query: %s", first.query)
+	}
+}
+
+// stagesOver runs a search's replacements for d, answering every request,
+// and returns the stage each add asked for with the seconds it went at.
+func (e *searchEnv) stagesOver(d time.Duration, ticket string) []string {
+	e.t.Helper()
+	start := e.clock.Now()
+	var got []string
+	n := 1
+	for e.clock.Now().Sub(start) < d {
+		e.clock.advance(time.Second)
+		for {
+			s, ok := e.next()
+			if !ok {
+				break
+			}
+			switch s.field {
+			case "remove":
+				e.removed(s.cid)
+			case "add":
+				n++
+				got = append(got, s.str["region_stage"]+"@"+strconv.Itoa(int(e.clock.Now().Sub(start)/time.Second))+"s")
+				e.ack(s.cid, ticket+string(rune('0'+n%10)))
+			}
+		}
+	}
+	return got
+}
+
+// Rules not read (an RPC error other than not-found): the search must reach
+// worldwide on a server that runs longer waits under open "off", which
+// clamps every ticket by its own clock. So the game keeps asking for
+// worldwide every 20 s after its default timetable ends, up to the longest
+// waits a server can set, and asks for the rules again at each step.
+func TestRegionSearchRulesUnknownKeepsAsking(t *testing.T) {
+	e := newSearchEnv(t, "", errors.New("timeout"))
+	first := e.start("")
+	e.ack(first.cid, "T1")
+	got := e.stagesOver(22*time.Minute, "T")
+	want := []string{"near@21s", "world@41s", "world@61s", "world@81s", "world@101s", "world@121s"}
+	if len(got) < len(want) || strings.Join(got[:len(want)], " ") != strings.Join(want, " ") {
+		t.Fatalf("asked %v, want %v first", got, want)
+	}
+	// Every 20 s up to the longest waits a server can set (300 + 300 s),
+	// then nothing more.
+	if last := got[len(got)-1]; len(got) != 30 || last != "world@601s" {
+		t.Fatalf("asked %d tickets, the last %s: %v", len(got), last, got)
+	}
+	if e.rpcs != 1+len(got) {
+		t.Fatalf("rpcs %d, want %d", e.rpcs, 1+len(got))
+	}
+	if live := e.clock.live(); live != 0 {
+		t.Fatalf("%d timers left", live)
+	}
+}
+
+// The rules arrive on a retry: the search follows them from then on (open
+// "off", 60/60: near at 61 s and worldwide at 121 s) and stops asking.
+func TestRegionSearchRulesArriveLate(t *testing.T) {
+	e := newSearchEnv(t, "", errors.New("timeout"))
+	calls := 0
+	e.n.regionRPC = func(context.Context) ([]byte, error) {
+		calls++
+		if calls < 3 {
+			return nil, errors.New("timeout")
+		}
+		return []byte(`{"version":1,"own_seconds":60,"nearby_seconds":60,"open":"off","enforced":true}`), nil
+	}
+	first := e.start("open")
+	e.ack(first.cid, "T1")
+	got := e.stagesOver(10*time.Minute, "T")
+	// 21 s: asks worldwide (rules unknown; call 2 fails); 41 s: asks
+	// worldwide, call 3 reads the rules: the server held it in its own
+	// region, so near at 61 s and worldwide at 121 s.
+	want := []string{"world@21s", "world@41s", "near@61s", "world@121s"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("asked %v, want %v", got, want)
+	}
+	if calls != 3 {
+		t.Fatalf("rpc calls %d", calls)
+	}
+}
+
+// Rules "allowed" read late after a priority search already asked for
+// worldwide: the search never narrows again.
+func TestRegionSearchRulesLateNeverNarrow(t *testing.T) {
+	e := newSearchEnv(t, "", errors.New("timeout"))
+	calls := 0
+	e.n.regionRPC = func(context.Context) ([]byte, error) {
+		calls++
+		if calls < 3 {
+			return nil, errors.New("timeout")
+		}
+		return []byte(`{"version":1,"own_seconds":60,"nearby_seconds":60,"open":"allowed","enforced":false}`), nil
+	}
+	first := e.start("")
+	e.ack(first.cid, "T1")
+	got := e.stagesOver(10*time.Minute, "T")
+	want := []string{"near@21s", "world@41s"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("asked %v, want %v", got, want)
 	}
 }

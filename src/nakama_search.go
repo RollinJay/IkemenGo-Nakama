@@ -61,6 +61,12 @@ const (
 	regionOpenOff         = "off"
 	regionOpenOnly        = "only"
 	regionRulesMaxSeconds = 300
+	// Rules not read: after the default timetable, worldwide is asked
+	// again this often, up to the longest waits a server can set (own +
+	// nearby, each at most regionRulesMaxSeconds), because a server under
+	// open "off" clamps every ticket by its own clock.
+	regionUnknownRepeat = 20 * time.Second
+	regionUnknownUntil  = 2 * regionRulesMaxSeconds * time.Second
 )
 
 // searchTimer is what time.AfterFunc returns (a fake in tests).
@@ -106,8 +112,10 @@ type regionStep struct {
 }
 
 // regionTimetable is the stages a search goes through. Rules not known
-// (yet): the priority timetable whatever the choice, so that a server that
-// turned OPEN off can still widen a search it clamped. Legacy: none.
+// (yet): the priority timetable whatever the choice, then worldwide again
+// every regionUnknownRepeat up to regionUnknownUntil, so that a server that
+// turned OPEN off, with waits of its own, can still widen a search it
+// clamped. Legacy: none.
 func regionTimetable(r *regionRules, choice, region string) []regionStep {
 	if r.Legacy {
 		return nil
@@ -128,7 +136,40 @@ func regionTimetable(r *regionRules, choice, region string) []regionStep {
 	if len(steps) == 0 {
 		at = 0
 	}
-	return append(steps, regionStep{regionStageWorld, at})
+	steps = append(steps, regionStep{regionStageWorld, at})
+	if !r.Known {
+		for at += regionUnknownRepeat; at <= regionUnknownUntil; at += regionUnknownRepeat {
+			steps = append(steps, regionStep{regionStageWorld, at})
+		}
+	}
+	return steps
+}
+
+var regionStageRank = map[string]int{regionStageOwn: 1, regionStageNear: 2, regionStageWorld: 3}
+
+// grantedStage is the stage the server gives a ticket asking for asked at
+// the timetable step starting at at, as far as the rules tell: under "only"
+// worldwide, under "off" no wider than the server's clock allows at that
+// step; otherwise (or with rules not known) the stage asked for.
+func grantedStage(r *regionRules, choice, region, asked string, at time.Duration) string {
+	if !r.Known || r.Legacy {
+		return asked
+	}
+	switch r.Open {
+	case regionOpenOnly:
+		return regionStageWorld
+	case regionOpenOff:
+		clock := ""
+		for _, step := range regionTimetable(r, choice, region) {
+			if clock == "" || step.start <= at {
+				clock = step.stage
+			}
+		}
+		if clock != "" && regionStageRank[clock] < regionStageRank[asked] {
+			return clock
+		}
+	}
+	return asked
 }
 
 // askedStage is the stage a ticket asks for at a step of the timetable: an
@@ -153,6 +194,8 @@ type nakamaSearch struct {
 	at      time.Duration // the timetable start of the live ticket's step
 	want    *regionStep   // the step to add next
 	ticket  string        // the live ticket
+	// fetching: an ikemen_region_info call of this search is running.
+	fetching bool
 	// The cids of the add and the remove waiting for the server's answer.
 	addCID, removeCID string
 	removeLost        time.Time // a remove failed: wait for a match until then
@@ -250,6 +293,9 @@ func (n *NakamaClient) fetchRegionRules(s *nakamaSearch) {
 			return n.CallRPC(ctx, nakamaRegionInfoRPC, map[string]any{})
 		}
 	}
+	n.mu.Lock()
+	s.fetching = true
+	n.mu.Unlock()
 	run(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), regionRulesTimeout)
 		defer cancel()
@@ -270,6 +316,7 @@ func (n *NakamaClient) fetchRegionRules(s *nakamaSearch) {
 			rules, cache = defaultRegionRules(), false
 		}
 		n.mu.Lock()
+		s.fetching = false
 		if cache {
 			n.regionRules = rules
 		}
@@ -285,14 +332,18 @@ func (n *NakamaClient) fetchRegionRules(s *nakamaSearch) {
 	})
 }
 
-// armLocked sets the timer for the search's next step, if any.
+// armLocked sets the timer for the search's next step, if any. With the
+// rules known, a step that would not widen what the server gave the live
+// ticket is skipped (rules read late never narrow a search); with the rules
+// not known every step goes, since what the server gave is not known.
 func (n *NakamaClient) armLocked(s *nakamaSearch) {
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
+	granted := regionStageRank[grantedStage(s.rules, s.choice, s.region, s.stage, s.at)]
 	for _, step := range regionTimetable(s.rules, s.choice, s.region) {
-		if step.start > s.at {
+		if step.start > s.at && (!s.rules.Known || regionStageRank[askedStage(s.rules, s.choice, step.stage)] > granted) {
 			step := step
 			d := s.started.Add(step.start + regionStageMargin).Sub(n.nowLocked())
 			s.timer = n.afterLocked(max(d, 0), func() { n.searchTimerFired(s, step) })
@@ -311,8 +362,14 @@ func (n *NakamaClient) searchTimerFired(s *nakamaSearch, step regionStep) {
 	if s.want == nil || step.start > s.want.start {
 		s.want = &step
 	}
+	// Rules not read yet: ask again at each step (3 a minute at most, under
+	// the RPC's limit), so that the search follows them once they come.
+	refetch := !s.rules.Known && !s.fetching
 	n.mu.Unlock()
 	n.searchStep(s)
+	if refetch {
+		n.fetchRegionRules(s)
+	}
 }
 
 // searchStep sends what the search needs next: one request at a time.
@@ -536,14 +593,17 @@ func (n *NakamaClient) handleSearchReply(raw map[string]json.RawMessage) bool {
 	return false
 }
 
-// searchStatusLocked is the stage and the forced rule Status reports.
+// searchStatusLocked is the stage and the forced rule Status reports: the
+// stage the server gives the live ticket as far as the rules tell
+// (grantedStage), and "only", or "off" when the player chose OPEN (the
+// rule holds their search to the stages).
 func (n *NakamaClient) searchStatusLocked() (stage, forced string) {
 	s := n.search
 	if s == nil || s.rules.Legacy {
 		return "", ""
 	}
-	if s.rules.Known && (s.rules.Open == regionOpenOnly || s.rules.Open == regionOpenOff) {
+	if s.rules.Known && (s.rules.Open == regionOpenOnly || s.rules.Open == regionOpenOff && s.choice == regionSearchOpen) {
 		forced = s.rules.Open
 	}
-	return s.stage, forced
+	return grantedStage(s.rules, s.choice, s.region, s.stage, s.at), forced
 }

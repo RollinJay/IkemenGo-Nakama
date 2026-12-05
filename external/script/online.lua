@@ -45,10 +45,13 @@ online.text = {
 	-- Under searching, in quick match and ranked searches: whom the search
 	-- looks for now (status().search_stage), {region} the player's region.
 	-- searching_forced: the server makes every search worldwide.
+	-- searching_ruled: the player chose OPEN and the server runs it as MY
+	-- REGION FIRST; {line} is the own or nearby line.
 	searching_own = 'Players in {region} first',
 	searching_near = '{region} and nearby regions',
 	searching_world = 'Players worldwide',
 	searching_forced = 'Players worldwide (server rule)',
+	searching_ruled = '{line} (server rule)',
 	found = 'Opponent found. Opening a connection...',
 	-- In place of found in a ranked search, when the server sent the
 	-- opponent's rank ({tier} may be empty); found_retry is added under it
@@ -214,7 +217,12 @@ function online.f_stageText(st)
 	if region == nil or region == '' then
 		region = st.region or ''
 	end
-	return online.f_fill(text, {region = region})
+	text = online.f_fill(text, {region = region})
+	local ruled = online.text.searching_ruled
+	if st.search_forced == 'off' and stage ~= 'world' and ruled ~= nil and ruled ~= '' then
+		text = online.f_fill(ruled, {line = text})
+	end
+	return text
 end
 
 -- The searching screen's text: text, then the player's level, the region

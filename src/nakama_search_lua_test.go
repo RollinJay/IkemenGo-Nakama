@@ -119,7 +119,7 @@ func TestLuaStatusSearchFields(t *testing.T) {
 	n.handleJSON([]byte(`{"cid":"` + cid + `","matchmaker_ticket":{"ticket":"T1"}}`))
 	if err := l.DoString(`
 		local st = nakama.status()
-		assert(st.matchmaking == true and st.search_stage == 'own' and st.search_forced == 'only', st.search_stage .. ' ' .. st.search_forced)
+		assert(st.matchmaking == true and st.search_stage == 'world' and st.search_forced == 'only', st.search_stage .. ' ' .. st.search_forced)
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +190,8 @@ func TestOnlineSearchStageLine(t *testing.T) {
 		world = online.f_stageText(st('world', '', 'NA West'))
 		forced = online.f_stageText(st('world', 'only', 'NA West'))
 		off = online.f_stageText(st('own', 'off', 'NA West'))
+		offnear = online.f_stageText(st('near', 'off', 'NA West'))
+		offworld = online.f_stageText(st('world', 'off', 'NA West'))
 		nolabel = online.f_stageText(st('own', '', ''))
 		none = tostring(online.f_stageText(st('', '', 'NA West')))
 		legacy = tostring(online.f_stageText({}))
@@ -207,7 +209,9 @@ func TestOnlineSearchStageLine(t *testing.T) {
 		"near":        "NA West and nearby regions",
 		"world":       "Players worldwide",
 		"forced":      "Players worldwide (server rule)",
-		"off":         "Players in NA West first",
+		"off":         "Players in NA West first (server rule)",
+		"offnear":     "NA West and nearby regions (server rule)",
+		"offworld":    "Players worldwide",
 		"nolabel":     "Players in us-west first",
 		"none":        "nil",
 		"legacy":      "nil",
