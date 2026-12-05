@@ -1149,7 +1149,13 @@ function T.eventStatus(view, floor)
 		return 'requested'
 	end
 	if you.entrant == nil and view.you == nil then
-		return 'notentered'
+		-- SIGN UP TO PLAY only while players can sign up; otherwise this
+		-- account watches.
+		local o = type(view.options) == 'table' and view.options or {}
+		if view.state == 'open' and o.signup ~= nil and o.signup ~= 'closed' then
+			return 'notentered'
+		end
+		return 'watching'
 	end
 	if you.eliminated then
 		return 'eliminated'

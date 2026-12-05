@@ -183,6 +183,9 @@ func TestTournamentEventItems(t *testing.T) {
 		check(items(done, {}) == 'sets standings rules board back', 'finished: ' .. items(done, {}))
 		-- The status line.
 		check(T.eventStatus(open, {}) == 'notentered', 'not entered')
+		-- Not entered, and nobody can sign up: watching.
+		check(T.eventStatus({state = 'open', options = {signup = 'closed'}}, {}) == 'watching', 'closed sign-up')
+		check(T.eventStatus({state = 'running', options = {signup = 'open'}}, {}) == 'watching', 'running, not entered')
 		check(T.eventStatus(open, {you = {requested = true}}) == 'requested', 'requested status')
 		local key, arg = T.eventStatus(running, {you = {entrant = 'e1'}, call = {setup = {number = 3, name = ''}}})
 		check(key == 'called' and arg == 'SETUP 3', 'called: ' .. tostring(key) .. ' ' .. tostring(arg))

@@ -553,7 +553,7 @@ type LobbyTournamentProperties struct {
 		Name     TextProperties                 `ini:"name"`     // %s
 		Phase    TextProperties                 `ini:"phase"`    // %s, %s: format, phase
 		Entrants TextProperties                 `ini:"entrants"` // %d
-		// text.<key>: notentered, requested, checkin, checkedin, waiting,
+		// text.<key>: notentered, watching, requested, checkin, checkedin, waiting,
 		// called (%s: the setup), playing, eliminated, finished (%s: the
 		// winner).
 		Status TextMapProperties `ini:"status"`

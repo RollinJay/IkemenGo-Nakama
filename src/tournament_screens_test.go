@@ -67,7 +67,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 			t.Errorf("tournament.format.text.%s is missing", f)
 		}
 	}
-	for _, s := range []string{"notentered", "requested", "checkin", "checkedin", "waiting", "called", "playing", "eliminated", "finished"} {
+	for _, s := range []string{"notentered", "watching", "requested", "checkin", "checkedin", "waiting", "called", "playing", "eliminated", "finished"} {
 		if tr.Event.Status.Text[s] == "" {
 			t.Errorf("tournament.event.status.text.%s is missing", s)
 		}

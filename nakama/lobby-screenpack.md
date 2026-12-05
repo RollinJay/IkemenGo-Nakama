@@ -512,7 +512,7 @@ Names shared by the screens:
 | `tournament.event.name` | text | Event name (%s). |
 | `tournament.event.phase` | text | Format and phase (%s, %s). |
 | `tournament.event.entrants` | text | Players (%d). |
-| `tournament.event.status` | text map | `notentered`, `requested`, `checkin`, `checkedin`, `waiting`, `called` (%s: the setup), `playing`, `eliminated`, `finished` (%s: the winner). |
+| `tournament.event.status` | text map | `notentered` (sign-up is open), `watching` (not entered, no sign-up), `requested`, `checkin`, `checkedin`, `waiting`, `called` (%s: the setup), `playing`, `eliminated`, `finished` (%s: the winner). |
 | `tournament.event.next` | | The next set panel at `tournament.event.next.pos`; `tournament.event.next.text.<key>`: `called` (%s: the setup), `ahead` (%d: sets ahead in the queue), `waiting` (%s: the set it waits for), `eliminated` (%d: the place), `champion`, `none`. |
 | `tournament.event.next.bg` | element | Behind the panel. |
 | `tournament.event.next.title` | text | Panel title. |
