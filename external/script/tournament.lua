@@ -1516,6 +1516,8 @@ function T.f_event(id)
 		if oc ~= nil and oc.state == 'called' and not here.mine and T.autoReady(view) and not ol.refused[callKey(oc)]
 			and now() - ol.autoAt >= T.pollSeconds.online then
 			ol.autoAt = now()
+			-- The account ID for the refusal screen, if the server says no.
+			T.f_checkTestAIAllowed()
 			T.f_sendReady(id, oc, true)
 		end
 		-- The set's session is made: join it at once.
@@ -4270,6 +4272,10 @@ function T.f_checkTestAIAllowed()
 	nakama.on('test_ai', function(_, ev)
 		local p = type(ev.payload) == 'table' and ev.payload or {}
 		T.testAIAllowed = ev.error == nil and p.enabled == true and p.allowed == true
+		-- The refusal screen shows it (online.f_reasonText 'test_ai_denied').
+		if type(p.user_id) == 'string' and p.user_id ~= '' then
+			online.testAIUser = p.user_id
+		end
 	end, 'tournament_test_ai')
 	if not pcall(nakama.checkTestAI) then
 		T.testAIAllowed = false

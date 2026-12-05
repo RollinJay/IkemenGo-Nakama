@@ -272,6 +272,8 @@ func TestTournamentOnlineAutoReadyAndJoin(t *testing.T) {
 	runTournamentLua(t, tournamentPanelTexts+tournamentEventStubs+`
 		keys({'a'}, {'m'}, {'s'})
 		testAI = 4
+		testAIAsked = 0
+		nakama.checkTestAI = function() testAIAsked = testAIAsked + 1 end
 		floorAnswer = onlineFloor()
 		-- Not allowed by the tournament: nothing.
 		run({}, 300)
@@ -282,6 +284,11 @@ func TestTournamentOnlineAutoReadyAndJoin(t *testing.T) {
 		run({}, 100)
 		local r = sent('ready')
 		check(#r >= 1 and r[1].here == true and r[1].test_ai == 4, 'auto ready: ' .. #r)
+		-- Auto READY also asks ikemen_test_ai, whose answer keeps the
+		-- account ID for the refusal screen.
+		check(testAIAsked == 1, 'test AI check: ' .. tostring(testAIAsked))
+		handlers.test_ai('test_ai', {payload = {enabled = true, allowed = false, user_id = 'u-me'}})
+		check(online.testAIUser == 'u-me', 'account ID: ' .. tostring(online.testAIUser))
 		-- Refused (code 7): sent once, then never again.
 		readyAnswer = function() return nil, 'not allowed', 7 end
 		rpcs = {}
