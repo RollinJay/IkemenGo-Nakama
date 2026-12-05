@@ -8,17 +8,31 @@
 --
 --   settings    auto_call (true), noshow_seconds (600; 0: no timer),
 --               setup_mode ("approve" | "open": joins are approved at once,
---               for closed LANs only), stream_takes ("any" | "marked")
+--               for closed LANs only), stream_takes ("any" | "marked"),
+--               online_calls ("off" | "all": every call is online |
+--               "overflow": setups first, then online), host ("a" | "b":
+--               the player who hosts an online set's session)
 --   setups      the machines sets are played on: {id ("s1"), user_id, name,
 --               number (0 while pending), state ("pending" | "ready"),
 --               stream, paused, joined}
 --   calls       at most one per setup and one per set: {set, gen, a, b,
 --               setup, at, state ("called" | "playing"), a_here, b_here,
---               started, by ("auto" | "organiser")}
+--               started, by ("auto" | "organiser")}. An online call (the
+--               set is played between its players' own games) has no
+--               setup and online = true, the rules, best_of, sides and
+--               host frozen at the call, test_ai (levels the server
+--               allowed), session (the match id) and session_at, since
+--               (when it last went back to called), attempts, left
+--               ({a, b}: who left the session), played (a game was
+--               played in it) and games (the live score)
 --   holds       set -> gen: kept out of the queue while that gen lasts
 --   marks       set -> true: sets for the stream setup
---   ended       setup -> {set, gen, reason, at}: why its last call went
+--   ended       setup -> {set, gen, reason, at}: why its last call went;
+--               "o:" .. set for an online call (kept an hour)
 --   recent      the last results of called sets (at most V.RECENT)
+--   conflicts   late claims that differ from a result the server made
+--               (by = "auto"): {set, gen, entrant, winner, scores, at},
+--               at most V.CONFLICTS, until an organiser dismisses them
 --
 -- Every call is bound to a set's generation (s.gen, from the core): when
 -- the set leaves ready, gets a result or a new gen, reconcile ends the
@@ -35,7 +49,19 @@ V.RECENT = 16
 V.NAME_CHARS = 24
 V.NUMBER_MAX = 999
 
-V.DEFAULT_SETTINGS = { auto_call = true, noshow_seconds = 600, setup_mode = "approve", stream_takes = "any" }
+V.DEFAULT_SETTINGS = {
+    auto_call = true, noshow_seconds = 600, setup_mode = "approve", stream_takes = "any", online_calls = "off", host = "a",
+}
+-- The values of online_calls.
+V.ONLINE_MODES = { off = true, all = true, overflow = true }
+-- The most online calls at once (the server's IKEMEN_TOURNAMENT_ONLINE_CALLS
+-- passes its own), the conflicts kept, and the failed sessions of a call
+-- before the organisers are asked (noconnect).
+V.ONLINE_CALLS = 64
+V.CONFLICTS = 16
+V.ATTEMPTS = 3
+-- How long an online call's ended reason is kept (seconds).
+V.ENDED_ONLINE_SECONDS = 3600
 
 -- The reasons a call ended.
 V.REASONS = { recorded = true, organiser = true, disputed = true, uncalled = true, removed = true, changed = true }
@@ -80,6 +106,7 @@ function V.ensure(v)
     v.marks = is_list(v.marks) and v.marks or {}
     v.ended = is_list(v.ended) and v.ended or {}
     v.recent = is_list(v.recent) and v.recent or {}
+    v.conflicts = is_list(v.conflicts) and v.conflicts or {}
     for _, s in ipairs(v.setups) do
         s.number = tonumber(s.number) or 0
         s.state = s.state or "pending"
@@ -90,8 +117,26 @@ function V.ensure(v)
         c.a_here = c.a_here == true
         c.b_here = c.b_here == true
         c.state = c.state or "called"
+        if c.online then
+            c.attempts = tonumber(c.attempts) or 0
+            c.played = c.played == true
+            c.left = is_list(c.left) and c.left or {}
+            c.left.a, c.left.b = c.left.a == true, c.left.b == true
+            c.test_ai = is_list(c.test_ai) and c.test_ai or {}
+            c.sides = is_list(c.sides) and c.sides or {}
+            c.rules = is_list(c.rules) and c.rules or {}
+        end
     end
     return v
+end
+
+-- ended_key: where v.ended keeps why call went: its setup, or "o:" .. set
+-- for an online call.
+function V.ended_key(call)
+    if call.online then
+        return "o:" .. tostring(call.set)
+    end
+    return call.setup
 end
 
 -- check_code: the four digits a setup shows, which the organiser matches
@@ -134,6 +179,9 @@ function V.call_for_set(v, set)
 end
 
 function V.call_for_setup(v, sid)
+    if sid == nil then
+        return nil
+    end
     for i, c in ipairs(v.calls) do
         if c.setup == sid then
             return c, i
@@ -515,37 +563,112 @@ local function call_event(call, setup)
     }
 end
 
+-- The set rules of t.rules (phase 3): not match fields, so they stay out
+-- of an online call's frozen rules and go in its sides.
+local SET_RULE_KEYS = { switch_sides = true, winner_keeps_selection = true }
+
+-- online_fields: what an online call of set s freezes: the event's match
+-- rules, the set's best-of and the side rules (opts.rules, opts.best_of(s)
+-- and opts.sides when given, else from t).
+local function online_fields(t, s, opts)
+    opts = opts or {}
+    local rules = opts.rules
+    if rules == nil then
+        rules = {}
+        for k, x in pairs(t.rules or {}) do
+            if not SET_RULE_KEYS[k] then
+                rules[k] = core.copy(x)
+            end
+        end
+    end
+    local best_of
+    if opts.best_of then
+        best_of = opts.best_of(s)
+    else
+        best_of = core.set_best_of(t, s)
+    end
+    local sides = opts.sides or {
+        switch = (t.rules or {}).switch_sides == true, keep = (t.rules or {}).winner_keeps_selection == true,
+    }
+    return core.copy(rules), best_of, { switch = sides.switch == true, keep = sides.keep == true }
+end
+
+-- add_online_call calls queue item c (a set ready at gen) to its players'
+-- own games.
+local function add_online_call(t, v, c, set, now, by, opts)
+    local rules, best_of, sides = online_fields(t, set, opts)
+    local call = {
+        set = c.set, gen = c.gen, a = c.a, b = c.b, online = true, at = now, since = now, state = "called",
+        a_here = false, b_here = false, by = by or "auto", rules = rules, best_of = best_of, sides = sides,
+        host = v.settings.host == "b" and "b" or "a", test_ai = {}, attempts = 0, left = { a = false, b = false },
+        played = false,
+    }
+    v.calls[#v.calls + 1] = call
+    v.ended["o:" .. c.set] = nil
+    return call
+end
+
+local function online_event(call)
+    return { kind = "call", online = true, set = call.set, gen = call.gen, a = call.a, b = call.b }
+end
+
+-- online_count: the online calls of v.
+local function online_count(v)
+    local n = 0
+    for _, c in ipairs(v.calls) do
+        if c.online then
+            n = n + 1
+        end
+    end
+    return n
+end
+
 -- assign calls the queue's sets to the free setups (ready, not paused,
 -- online, without a call), and returns the events: {kind = "call", ...}.
 -- online[setup id] tells whether a setup is online; owner_of(entrant id)
 -- gives the user an entrant is linked to: a player's own setup never gets
 -- their set. Marked sets wait for the stream setup when there is one; it
 -- takes other sets when none marked waits (stream_takes = "any").
-function V.assign(t, v, now, online, owner_of)
+--
+-- With online_calls on, a third pass calls the sets left (every set, for
+-- "all": setups are not used) to their two players' own games, when both
+-- are linked: {kind = "call", online = true, ...}. opts: cap (the most
+-- online calls at once, V.ONLINE_CALLS by default; 0: none), and rules,
+-- best_of(s) and sides for the frozen fields (from t by default).
+function V.assign(t, v, now, online, owner_of, opts)
     local events = {}
     if t.state ~= "running" then
         return events
     end
+    opts = opts or {}
     online = online or {}
     local L = lookups(t)
     owner_of = owner_of or function(id)
         local e = id and L.entrants[id]
         return e and e.user_id ~= "" and e.user_id or nil
     end
+    local mode = v.settings.online_calls
+    if not V.ONLINE_MODES[mode] then
+        mode = "off"
+    end
     local free, stream_setup, stream = {}, nil, nil
     local has_call = {}
     for _, c in ipairs(v.calls) do
-        has_call[c.setup] = true
-    end
-    for _, s in ipairs(v.setups) do
-        if s.state == "ready" and s.stream then
-            stream_setup = s
+        if c.setup then
+            has_call[c.setup] = true
         end
-        if s.state == "ready" and not s.paused and online[s.id] and not has_call[s.id] then
-            if s.stream then
-                stream = s
-            else
-                free[#free + 1] = s
+    end
+    if mode ~= "all" then
+        for _, s in ipairs(v.setups) do
+            if s.state == "ready" and s.stream then
+                stream_setup = s
+            end
+            if s.state == "ready" and not s.paused and online[s.id] and not has_call[s.id] then
+                if s.stream then
+                    stream = s
+                else
+                    free[#free + 1] = s
+                end
             end
         end
     end
@@ -555,7 +678,7 @@ function V.assign(t, v, now, online, owner_of)
         end
         return x.id < y.id
     end)
-    if #free == 0 and not stream then
+    if #free == 0 and not stream and mode == "off" then
         return events
     end
     local busy = V.busy(v)
@@ -574,41 +697,65 @@ function V.assign(t, v, now, online, owner_of)
     end
     local waiting_marked = false
     local rest = {}
-    for _, c in ipairs(cands) do
-        if c.marked and stream_setup and not owned(stream_setup, c) then
-            if stream and not busy[c.a] and not busy[c.b] then
-                call(c, stream)
-                stream = nil
+    local waiting = {}
+    if mode == "all" then
+        rest = cands
+    else
+        for _, c in ipairs(cands) do
+            if c.marked and stream_setup and not owned(stream_setup, c) then
+                if stream and not busy[c.a] and not busy[c.b] then
+                    call(c, stream)
+                    stream = nil
+                else
+                    -- It waits for the stream setup, online calls or not.
+                    waiting_marked = true
+                    waiting[c.set] = true
+                end
             else
-                waiting_marked = true
+                -- Unmarked, or marked but the stream setup is one of its
+                -- players' own: the other setups take it.
+                rest[#rest + 1] = c
             end
-        else
-            -- Unmarked, or marked but the stream setup is one of its
-            -- players' own: the other setups take it.
-            rest[#rest + 1] = c
         end
-    end
-    for _, c in ipairs(rest) do
-        if #free == 0 and not stream then
-            break
-        end
-        if not busy[c.a] and not busy[c.b] then
-            local target, at
-            for i, s in ipairs(free) do
-                if not owned(s, c) then
-                    target, at = s, i
-                    break
+        for _, c in ipairs(rest) do
+            if #free == 0 and not stream then
+                break
+            end
+            if not busy[c.a] and not busy[c.b] then
+                local target, at
+                for i, s in ipairs(free) do
+                    if not owned(s, c) then
+                        target, at = s, i
+                        break
+                    end
+                end
+                if target then
+                    table.remove(free, at)
+                elseif v.settings.stream_takes == "any" and stream and not waiting_marked and not owned(stream, c) then
+                    target = stream
+                    stream = nil
+                end
+                if target then
+                    call(c, target)
                 end
             end
-            if target then
-                table.remove(free, at)
-            elseif v.settings.stream_takes == "any" and stream and not waiting_marked and not owned(stream, c) then
-                target = stream
-                stream = nil
-            end
-            if target then
-                call(c, target)
-            end
+        end
+    end
+    if mode == "off" then
+        return events
+    end
+    -- Pass 3: online.
+    local cap = tonumber(opts.cap) or V.ONLINE_CALLS
+    local count = online_count(v)
+    for _, c in ipairs(rest) do
+        if count >= cap then
+            break
+        end
+        if not busy[c.a] and not busy[c.b] and not waiting[c.set] and owner_of(c.a) and owner_of(c.b) then
+            local made = add_online_call(t, v, c, L.sets[c.set], now, "auto", opts)
+            busy[c.a], busy[c.b] = true, true
+            count = count + 1
+            events[#events + 1] = online_event(made)
         end
     end
     return events
@@ -655,13 +802,18 @@ function V.manual_call(t, v, set_id, sid, now)
         return state_err(string.format("%s has a set", setup_label(setup)))
     end
     local on = V.call_for_set(v, s.id)
-    if on then
+    if on and on.online then
+        return state_err(string.format("set %s is called online", s.id))
+    elseif on then
         local where = V.find_setup(v, on.setup)
         return state_err(string.format("set %s is called to %s", s.id, where and setup_label(where) or on.setup))
     end
     for _, c in ipairs(v.calls) do
         for _, p in ipairs({ s.a, s.b }) do
             if c.a == p or c.b == p then
+                if c.online then
+                    return state_err(string.format("%s is playing set %s online", name_of(L, p), c.set))
+                end
                 local where = V.find_setup(v, c.setup)
                 return state_err(string.format("%s is playing on %s", name_of(L, p), where and setup_label(where) or c.setup))
             end
@@ -669,6 +821,48 @@ function V.manual_call(t, v, set_id, sid, now)
     end
     local call = add_call(v, { set = s.id, gen = s.gen, a = s.a, b = s.b }, setup, now, "organiser")
     return call, { call_event(call, setup) }
+end
+
+-- manual_online_call calls set_id to its players' own games (the
+-- organiser's): the set must be one the queue could take (holds and the
+-- order do not matter), both players linked and in no other call, and
+-- fewer than cap online calls running. opts as assign's. Returns the call
+-- and its events.
+function V.manual_online_call(t, v, set_id, now, opts)
+    opts = opts or {}
+    local L = lookups(t)
+    local s = L.sets[set_id]
+    if not s then
+        return missing("no set " .. tostring(set_id))
+    end
+    if s.status ~= "ready" or s.gen == nil or not s.a or not s.b then
+        return state_err(string.format("set %s is not ready", s.id))
+    end
+    if s.disputed or has_claims(s) then
+        return state_err(string.format("set %s has claims or a dispute: report it", s.id))
+    end
+    if V.call_for_set(v, s.id) then
+        return state_err(string.format("set %s is called already", s.id))
+    end
+    for _, p in ipairs({ s.a, s.b }) do
+        local e = L.entrants[p]
+        if not e or (e.user_id or "") == "" then
+            return state_err(string.format("%s has no account linked: an online set needs both players' accounts",
+                name_of(L, p)))
+        end
+    end
+    local busy = V.busy(v)
+    for _, p in ipairs({ s.a, s.b }) do
+        if busy[p] then
+            return state_err(string.format("%s is in another call", name_of(L, p)))
+        end
+    end
+    local cap = tonumber(opts.cap) or V.ONLINE_CALLS
+    if online_count(v) >= cap then
+        return nil, string.format("this server runs at most %d online sets at once", cap), "full"
+    end
+    local call = add_online_call(t, v, { set = s.id, gen = s.gen, a = s.a, b = s.b }, s, now, "organiser", opts)
+    return call, { online_event(call) }
 end
 
 -- uncall takes a call back ("uncalled"); hold (true by default) keeps the
@@ -680,24 +874,59 @@ function V.uncall(t, v, set_id, now, hold)
     end
     table.remove(v.calls, i)
     local setup = V.find_setup(v, c.setup)
-    v.ended[c.setup] = { set = c.set, gen = c.gen, reason = "uncalled", at = now }
+    v.ended[V.ended_key(c)] = { set = c.set, gen = c.gen, reason = "uncalled", at = now }
     if hold ~= false then
         v.holds[c.set] = c.gen
     end
     return { { kind = "ended", setup = c.setup, user_id = setup and setup.user_id, set = c.set, gen = c.gen,
-        reason = "uncalled" } }
+        reason = "uncalled", online = c.online, a = c.a, b = c.b } }
 end
 
--- late: how many seconds a called set is past the no-show time, or nil.
+-- back_to_called puts an online call back to called: nobody here, no
+-- session, the no-show timer from now. failed counts an attempt.
+function V.back_to_called(call, now, failed)
+    call.state = "called"
+    call.a_here, call.b_here = false, false
+    call.session, call.session_at, call.started = nil, nil, nil
+    call.since = now
+    if failed then
+        call.attempts = (tonumber(call.attempts) or 0) + 1
+    end
+end
+
+-- missing_sides: the sides of call not here, as a list.
+local function missing_sides(call)
+    local out = {}
+    if not call.a_here then
+        out[#out + 1] = "a"
+    end
+    if not call.b_here then
+        out[#out + 1] = "b"
+    end
+    return out
+end
+
+-- late: how many seconds a called set is past the no-show time, or nil;
+-- and the sides not here ({"a"}, {"b"} or {"a", "b"}). An online call is
+-- late only while a side is not here, and its timer starts again when it
+-- goes back to called (since); restart_timer moves at.
 function V.late(v, call, now, settings)
     settings = settings or v.settings
     local limit = tonumber(settings.noshow_seconds) or 0
     if call.state ~= "called" or limit <= 0 then
         return nil
     end
-    local waited = now - (tonumber(call.at) or now)
+    local missing_list = missing_sides(call)
+    if call.online and #missing_list == 0 then
+        return nil
+    end
+    local from = tonumber(call.at) or now
+    if call.online then
+        from = math.max(from, tonumber(call.since) or from)
+    end
+    local waited = now - from
     if waited >= limit then
-        return waited - limit
+        return waited - limit, missing_list
     end
     return nil
 end
@@ -708,7 +937,7 @@ end
 local function result_of(L, s, call, now)
     return {
         set = s.id, round = L.round(s), a = s.a, b = s.b, winner = (s.winner == s.a) and "a" or "b",
-        scores = s.scores and { s.scores[1], s.scores[2] } or nil, setup = call.setup, at = now,
+        scores = s.scores and { s.scores[1], s.scores[2] } or nil, setup = call.setup, online = call.online, at = now,
     }
 end
 
@@ -724,23 +953,28 @@ function V.reconcile(t, v, now)
     local kept = {}
     for _, call in ipairs(v.calls) do
         local s = L.sets[call.set]
-        local setup = by_id[call.setup]
-        local drop = s == nil or s.gen ~= call.gen or s.status ~= "ready" or s.disputed or setup == nil
-            or setup.state ~= "ready" or owner(L, setup, call.a, call.b) ~= nil
+        local setup = call.setup and by_id[call.setup]
+        local drop = s == nil or s.gen ~= call.gen or s.status ~= "ready" or s.disputed
+        if not call.online then
+            drop = drop or setup == nil or setup.state ~= "ready" or owner(L, setup, call.a, call.b) ~= nil
+        end
         if drop then
             local reason = "changed"
             local done = s ~= nil and s.status == "done" and s.done_gen == call.gen
             if done then
-                reason = s.by == "setup" and "recorded" or "organiser"
+                -- The setup's report, or the players' claims (and the
+                -- server's results from them) of an online set.
+                local recorded = s.by == "setup" or (call.online and (s.by == "players" or s.by == "auto"))
+                reason = recorded and "recorded" or "organiser"
             elseif s ~= nil and type(s.dispute) == "table" and s.dispute.gen == call.gen then
                 reason = "disputed"
-            elseif setup == nil then
+            elseif setup == nil and not call.online then
                 reason = "removed"
             end
-            v.ended[call.setup] = { set = call.set, gen = call.gen, reason = reason, at = now }
+            v.ended[V.ended_key(call)] = { set = call.set, gen = call.gen, reason = reason, at = now }
             events[#events + 1] = {
-                kind = "ended", setup = call.setup, user_id = setup and setup.user_id or removed[call.setup], set = call.set,
-                gen = call.gen, reason = reason,
+                kind = "ended", setup = call.setup, user_id = setup and setup.user_id or (call.setup and removed[call.setup]),
+                set = call.set, gen = call.gen, reason = reason, online = call.online, a = call.a, b = call.b,
             }
             if done then
                 local r = result_of(L, s, call, now)
@@ -748,9 +982,10 @@ function V.reconcile(t, v, now)
                 while #v.recent > V.RECENT do
                     table.remove(v.recent, 1)
                 end
-                events[#events + 1] = { kind = "result", set = s.id, winner = r.winner, scores = r.scores }
+                events[#events + 1] = { kind = "result", set = s.id, winner = r.winner, scores = r.scores, online = call.online,
+                    a = call.a, b = call.b, by = s.by }
             elseif reason == "disputed" then
-                events[#events + 1] = { kind = "disputed", set = call.set }
+                events[#events + 1] = { kind = "disputed", set = call.set, online = call.online, a = call.a, b = call.b }
             end
         else
             kept[#kept + 1] = call
@@ -770,13 +1005,125 @@ function V.reconcile(t, v, now)
             v.marks[set] = nil
         end
     end
-    -- What a setup that is gone can no longer read.
-    for sid in pairs(v.ended) do
-        if not by_id[sid] then
-            v.ended[sid] = nil
+    -- What a setup that is gone can no longer read, and online calls'
+    -- reasons once old or their set is gone.
+    for key, e in pairs(v.ended) do
+        local set = type(key) == "string" and key:match("^o:(.*)$")
+        if set then
+            if not L.sets[set] or type(e) ~= "table" or now - (tonumber(e.at) or 0) > V.ENDED_ONLINE_SECONDS then
+                v.ended[key] = nil
+            end
+        elseif not by_id[key] then
+            v.ended[key] = nil
         end
     end
+    -- Conflicts whose set is gone or has another result now.
+    local conflicts = {}
+    for _, c in ipairs(v.conflicts) do
+        local s = L.sets[c.set]
+        if s and s.status == "done" and s.done_gen == c.gen then
+            conflicts[#conflicts + 1] = c
+        end
+    end
+    v.conflicts = conflicts
     return events
+end
+
+-- ---------------------------------------------------------------------------
+-- Online calls: conflicts and the server's timers
+
+-- add_conflict keeps a late claim (row {set, gen, entrant, winner,
+-- scores, at}) that differs from a result the server made (by = "auto"):
+-- once per entrant and set gen, at most V.CONFLICTS (the oldest go).
+-- Returns true when it is new.
+function V.add_conflict(v, row)
+    for _, c in ipairs(v.conflicts) do
+        if c.set == row.set and c.gen == row.gen and c.entrant == row.entrant then
+            return false
+        end
+    end
+    v.conflicts[#v.conflicts + 1] = row
+    while #v.conflicts > V.CONFLICTS do
+        table.remove(v.conflicts, 1)
+    end
+    return true
+end
+
+-- dismiss_conflict drops the conflict rows of set.
+function V.dismiss_conflict(v, set)
+    local kept, n = {}, 0
+    for _, c in ipairs(v.conflicts) do
+        if c.set == set then
+            n = n + 1
+        else
+            kept[#kept + 1] = c
+        end
+    end
+    if n == 0 then
+        return state_err(string.format("set %s has no conflict", tostring(set)))
+    end
+    v.conflicts = kept
+    return n
+end
+
+-- claim_of: the claim of call's side ("a" or "b") on set s, or nil.
+local function claim_of(s, call, side)
+    local id = call[side]
+    return type(s.claims) == "table" and id and s.claims[id] or nil
+end
+
+-- confirm_in: the seconds until the one claim on online call's set s
+-- counts by itself (auto_confirm_single), or nil when it will not: no
+-- single claim, no time on it, the window off, or no game played.
+function V.confirm_in(t, s, call, now)
+    local seconds = tonumber((t.options or {}).confirm_seconds) or core.CONFIRM_SECONDS
+    if not call.online or seconds <= 0 or not call.played or s.disputed then
+        return nil
+    end
+    local ca, cb = claim_of(s, call, "a"), claim_of(s, call, "b")
+    local one = (ca and not cb) and ca or ((cb and not ca) and cb or nil)
+    if not one or tonumber(one.at) == nil then
+        return nil
+    end
+    return math.max(0, seconds - (now - tonumber(one.at)))
+end
+
+-- due: what the server's timers would do now (it changes nothing): a list
+-- of {kind, set, gen, ...}:
+--   confirm   one claim on an online call, the other side silent, its
+--             confirm_seconds over and a game played (core.confirm by auto)
+--   no_show   auto_no_show on, exactly one side here and late (absent:
+--             the side not here)
+--   lost      the call's session is gone (opts.session_alive(id) false),
+--             no claim and no game played: the call goes back to called
+--   noresult  the same with a game played: for the organisers only
+function V.due(t, v, now, opts)
+    opts = opts or {}
+    local out = {}
+    if t.state ~= "running" then
+        return out
+    end
+    local L = lookups(t)
+    for _, call in ipairs(v.calls) do
+        local s = L.sets[call.set]
+        if call.online and s and s.status == "ready" and s.gen == call.gen and not s.disputed then
+            local claimed = has_claims(s)
+            local wait = V.confirm_in(t, s, call, now)
+            if wait ~= nil and wait <= 0 then
+                out[#out + 1] = { kind = "confirm", set = call.set, gen = call.gen }
+            end
+            if t.options.auto_no_show == true and not claimed then
+                local late, gone = V.late(v, call, now)
+                if late and #gone == 1 then
+                    out[#out + 1] = { kind = "no_show", set = call.set, gen = call.gen, absent = gone[1] }
+                end
+            end
+            if call.session and not claimed and opts.session_alive and not opts.session_alive(call.session) then
+                out[#out + 1] = { kind = call.played and "noresult" or "lost", set = call.set, gen = call.gen }
+            end
+        end
+    end
+    return out
 end
 
 -- ---------------------------------------------------------------------------
@@ -860,9 +1207,42 @@ local function next_set(L, called, live, positions)
     return best or pending
 end
 
--- player_view: what a player sees: {you, call, next, last, signup,
+-- side_claim: a claim as the set's sides see it: {winner = "a" | "b",
+-- scores}.
+local function side_claim(s, c)
+    if not c then
+        return nil
+    end
+    return { winner = c.winner == s.a and "a" or "b", scores = c.scores and { c.scores[1], c.scores[2] } or nil }
+end
+
+-- online_call_view: an online call as one of its players (side "a" or
+-- "b") sees it. The opponent's user id (peer) is the one user id a player
+-- gets: their game needs it to pair with the other, and only the two
+-- players of the call get it, while the call lasts.
+local function online_call_view(t, v, L, c, side, now)
+    local other = side == "a" and "b" or "a"
+    local oe = L.entrants[c[other]]
+    local late = V.late(v, c, now)
+    local levels = {}
+    for k, x in pairs(c.test_ai or {}) do
+        levels[k] = x
+    end
+    return {
+        online = true, side = side, host = (c.host or "a") == side, peer = oe and oe.user_id or nil,
+        here = { mine = c[side .. "_here"] == true, theirs = c[other .. "_here"] == true },
+        session = c.session, best_of = c.best_of or 3, best_of_default = c.best_of == nil or nil,
+        rules = core.copy(c.rules or {}), sides = core.copy(c.sides or {}), test_ai = levels,
+        attempts = c.attempts, games = c.games and { c.games[1], c.games[2] } or nil, late = late,
+        noshow_seconds = v.settings.noshow_seconds,
+    }
+end
+
+-- player_view: what a player sees: {you, call, claim, next, last, signup,
 -- checkin}. entrant_id is the caller's entrant (or nil); requested, when
--- they have a sign-up request.
+-- they have a sign-up request. An online call adds its fields (see
+-- online_call_view) and claim: {mine, theirs, confirm_in}, both claims as
+-- {winner = "a" | "b", scores}.
 function V.player_view(t, v, entrant_id, requested, now)
     local out = {
         signup = { open = t.state == "open" and (t.options.signup or "closed") ~= "closed", mode = t.options.signup or "closed" },
@@ -892,6 +1272,20 @@ function V.player_view(t, v, entrant_id, requested, now)
                 set = c.set, gen = c.gen, round = set and L.round(set), opponent = person(L, c.a == e.id and c.b or c.a),
                 setup = { number = where.number, name = where.name }, state = c.state, waited = waited(c, now),
             }
+            if c.online then
+                local side = c.a == e.id and "a" or "b"
+                out.call.setup = nil
+                for k, x in pairs(online_call_view(t, v, L, c, side, now)) do
+                    out.call[k] = x
+                end
+                if set and has_claims(set) then
+                    local other = side == "a" and "b" or "a"
+                    out.claim = {
+                        mine = side_claim(set, claim_of(set, c, side)), theirs = side_claim(set, claim_of(set, c, other)),
+                        confirm_in = V.confirm_in(t, set, c, now),
+                    }
+                end
+            end
         end
     end
     local positions = {}
@@ -905,6 +1299,9 @@ function V.player_view(t, v, entrant_id, requested, now)
             set = s.id, round = L.round(s), opponent = person(L, other),
             status = s.disputed and "disputed" or s.status, ahead = positions[s.id],
         }
+        if core.hidden(t, s, called) then
+            out.next.opponent, out.next.hidden = nil, true
+        end
     end
     local last
     for _, x in ipairs(t.sets) do
@@ -928,7 +1325,14 @@ local function sorted_calls(v, by_id)
     for _, c in ipairs(v.calls) do
         list[#list + 1] = c
     end
+    -- Setups' calls by number, then online calls by set.
     table.sort(list, function(x, y)
+        if (x.online == true) ~= (y.online == true) then
+            return not x.online
+        end
+        if x.online then
+            return tostring(x.set) < tostring(y.set)
+        end
         local sx, sy = by_id[x.setup], by_id[y.setup]
         local nx, ny = sx and sx.number or 0, sy and sy.number or 0
         if nx ~= ny then
@@ -940,18 +1344,21 @@ local function sorted_calls(v, by_id)
 end
 
 -- board_view: the venue board: {on_setups, up_next, recent, standings}.
+-- Online calls are rows of on_setups with setup = {online = true}; every
+-- row has the live score (games) when there is one.
 function V.board_view(t, v, now)
     v = v or V.new(t.id)
     local L = lookups(t)
     local by_id = setups_by_id(v)
     local out = { on_setups = {}, up_next = {}, recent = {} }
     for _, c in ipairs(sorted_calls(v, by_id)) do
-        local s = by_id[c.setup] or {}
+        local s = (c.setup and by_id[c.setup]) or {}
         local set = L.sets[c.set]
         out.on_setups[#out.on_setups + 1] = {
             number = s.number, name = s.name, stream = s.stream == true, set = c.set,
             round = set and L.round(set), a = person(L, c.a), b = person(L, c.b), state = c.state,
-            waited = waited(c, now),
+            waited = waited(c, now), setup = c.online and { online = true } or nil,
+            games = c.games and { c.games[1], c.games[2] } or nil,
         }
     end
     for i, item in ipairs(queue_in(t, v, false, L)) do
@@ -959,16 +1366,24 @@ function V.board_view(t, v, now)
             break
         end
         local set = L.sets[item.set]
-        out.up_next[#out.up_next + 1] = {
+        local row = {
             set = item.set, round = L.round(set), a = person(L, item.a), b = person(L, item.b), marked = item.marked,
         }
+        if core.hidden(t, set, nil) then
+            row.a, row.b, row.hidden = nil, nil, true
+        end
+        out.up_next[#out.up_next + 1] = row
     end
     for i = #v.recent, math.max(1, #v.recent - 7), -1 do
         local r = v.recent[i]
-        local s = by_id[r.setup]
+        local s = r.setup and by_id[r.setup]
+        local where = s and { number = s.number, name = s.name } or nil
+        if r.online then
+            where = { online = true }
+        end
         out.recent[#out.recent + 1] = {
             set = r.set, round = r.round, a = person(L, r.a), b = person(L, r.b), winner = r.winner, scores = r.scores,
-            setup = s and { number = s.number, name = s.name } or nil, ago = math.max(0, now - (tonumber(r.at) or now)),
+            setup = where, ago = math.max(0, now - (tonumber(r.at) or now)),
         }
     end
     if t.state ~= "open" and (t.state == "finished" or t.phase == "pools" or t.phase == "swiss") then
@@ -998,15 +1413,29 @@ local function side_claims(s)
 end
 
 -- organiser_view: the organiser's desk: {settings, counts, attention,
--- setups, queue, calls}. online[setup id] tells which setups are online.
-function V.organiser_view(t, v, now, online)
+-- setups, queue, calls}. online[setup id] tells which setups are online;
+-- opts.present[entrant id], which players polled lately, and
+-- opts.session_alive(match id), whether an online set's session runs.
+--
+-- Online calls are rows of calls with online = true, here, present,
+-- attempts, played, left and games. The attention kinds of online sets:
+-- claimed (one claim waiting, with confirm_in), noconnect (V.ATTEMPTS
+-- sessions failed), noresult (the session ended after a game, with no
+-- claim), conflict (a late claim against the server's result) and
+-- unlinked (a ready set with a player without an account, while
+-- online_calls is on).
+function V.organiser_view(t, v, now, online, opts)
     v = v or V.new(t.id)
     online = online or {}
+    opts = opts or {}
+    local present = opts.present or {}
     local L = lookups(t)
     local by_id = setups_by_id(v)
     local call_of = {}
     for _, c in ipairs(v.calls) do
-        call_of[c.setup] = c
+        if c.setup then
+            call_of[c.setup] = c
+        end
     end
     local linked = {}
     local checked = 0
@@ -1043,39 +1472,85 @@ function V.organiser_view(t, v, now, online)
                 kind = "disputed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
                 by = type(s.dispute) == "table" and s.dispute.by or "players", claims = side_claims(s), dispute = core.copy(s.dispute),
             }
-        elseif s.status == "ready" and has_claims(s) and not V.call_for_set(v, s.id) then
+        elseif s.status == "ready" and has_claims(s) then
             -- One player's claim keeps the set out of the queue until the
-            -- other claims too: shown, so that a stall is seen.
-            attention[#attention + 1] = {
-                kind = "claimed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
-                claims = side_claims(s),
-            }
+            -- other claims too: shown, so that a stall is seen. A setup's
+            -- call is the setup's business; an online call's claim is
+            -- shown with the time left before it counts.
+            local c = V.call_for_set(v, s.id)
+            if not c or c.online then
+                attention[#attention + 1] = {
+                    kind = "claimed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
+                    claims = side_claims(s), online = c and true or nil,
+                    confirm_in = c and c.gen == s.gen and V.confirm_in(t, s, c, now) or nil,
+                }
+            end
         end
+    end
+    if v.settings.online_calls ~= "off" then
+        for _, item in ipairs(queue_in(t, v, false, L)) do
+            local missing_list = {}
+            for _, side in ipairs({ "a", "b" }) do
+                local e = L.entrants[item[side]]
+                if not e or (e.user_id or "") == "" then
+                    missing_list[#missing_list + 1] = side
+                end
+            end
+            if #missing_list > 0 then
+                local set = L.sets[item.set]
+                attention[#attention + 1] = {
+                    kind = "unlinked", set = item.set, round = L.round(set), a = player_of(L, item.a),
+                    b = player_of(L, item.b), missing = missing_list,
+                }
+            end
+        end
+    end
+    for _, c in ipairs(v.conflicts) do
+        local set = L.sets[c.set]
+        attention[#attention + 1] = {
+            kind = "conflict", set = c.set, gen = c.gen, round = set and L.round(set), a = set and player_of(L, set.a),
+            b = set and player_of(L, set.b), entrant = player_of(L, c.entrant), winner = c.winner,
+            scores = c.scores, result = set and { winner = set.winner == set.a and "a" or "b", scores = set.scores },
+            waited = math.max(0, now - (tonumber(c.at) or now)),
+        }
     end
     local calls = {}
     for _, c in ipairs(sorted_calls(v, by_id)) do
         local set = L.sets[c.set]
-        local late = V.late(v, c, now)
-        calls[#calls + 1] = {
+        local late, gone = V.late(v, c, now)
+        local row = {
             set = c.set, gen = c.gen, round = set and L.round(set), a = player_of(L, c.a), b = player_of(L, c.b),
-            setup = setup_ref(by_id, c.setup), state = c.state, a_here = c.a_here, b_here = c.b_here, waited = waited(c, now),
-            late = late, by = c.by,
+            setup = c.setup and setup_ref(by_id, c.setup) or nil, state = c.state, a_here = c.a_here, b_here = c.b_here,
+            waited = waited(c, now), late = late, by = c.by, games = c.games and { c.games[1], c.games[2] } or nil,
         }
+        calls[#calls + 1] = row
+        if c.online then
+            row.online = true
+            row.here = { a = c.a_here == true, b = c.b_here == true }
+            row.present = { a = present[c.a] == true, b = present[c.b] == true }
+            row.attempts = c.attempts or 0
+            row.played = c.played == true
+            row.left = { a = (c.left or {}).a == true, b = (c.left or {}).b == true }
+            row.session = c.session ~= nil or nil
+        end
         if late then
-            local missing_sides = {}
-            if not c.a_here then
-                missing_sides[#missing_sides + 1] = "a"
-            end
-            if not c.b_here then
-                missing_sides[#missing_sides + 1] = "b"
-            end
             attention[#attention + 1] = {
-                kind = "late", set = c.set, setup = setup_ref(by_id, c.setup), missing = missing_sides, waited = waited(c, now),
+                kind = "late", set = c.set, setup = row.setup, online = row.online, missing = gone, waited = waited(c, now),
             }
         end
-        -- A game cannot poll while its set plays: only a setup with a set
-        -- still to start is missed.
-        if not online[c.setup] and c.state ~= "playing" then
+        if c.online then
+            if (tonumber(c.attempts) or 0) >= V.ATTEMPTS and c.state == "called" then
+                attention[#attention + 1] = {
+                    kind = "noconnect", set = c.set, round = row.round, a = row.a, b = row.b, attempts = c.attempts,
+                }
+            end
+            if c.session and c.played and set and not has_claims(set) and opts.session_alive
+                and not opts.session_alive(c.session) then
+                attention[#attention + 1] = { kind = "noresult", set = c.set, round = row.round, a = row.a, b = row.b }
+            end
+        elseif not online[c.setup] and c.state ~= "playing" then
+            -- A game cannot poll while its set plays: only a setup with a
+            -- set still to start is missed.
             attention[#attention + 1] = { kind = "offline", set = c.set, setup = setup_ref(by_id, c.setup) }
         end
     end

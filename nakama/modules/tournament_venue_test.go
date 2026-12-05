@@ -527,3 +527,388 @@ for _, takes in ipairs({ "any", "marked" }) do
 end
 `)
 }
+
+const tournamentVenueOnlinePrelude = `
+-- An event of n entrants; linked(i) tells which are linked (u<i>).
+function event_of(format, n, options, linked)
+    local t = must(core.new({ id = "t1", name = "Cup", format = format, options = options or {} }))
+    for i = 1, n do
+        local f = { name = "P" .. i }
+        if not linked or linked(i) then f.user_id = "u" .. i end
+        must(core.add_entrant(t, f))
+    end
+    must(core.start(t))
+    return t
+end
+
+function online_calls(v)
+    local out = {}
+    for _, c in ipairs(v.calls) do if c.online then out[#out + 1] = c.set end end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+
+function setup_calls(v)
+    local out = {}
+    for _, c in ipairs(v.calls) do if not c.online then out[#out + 1] = c.setup .. "=" .. c.set end end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+
+function find(list, pred)
+    for _, x in ipairs(list or {}) do if pred(x) then return x end end
+end
+
+-- Every user id anywhere in a view.
+function user_ids(x, out)
+    out = out or {}
+    if type(x) == "table" then
+        for k, y in pairs(x) do
+            if type(y) == "string" and y:match("^u%d+$") then out[#out + 1] = tostring(k) .. "=" .. y end
+            user_ids(y, out)
+        end
+    end
+    return out
+end
+`
+
+// Online calls: all ignores setups; overflow fills setups first; unlinked
+// players are skipped and listed; busy players never get two calls; the
+// cap; the frozen fields; manual online calls.
+func TestTournamentVenueOnlineAssign(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, tournamentVenueOnlinePrelude)
+	h.run(t, `
+-- all: setups are not used.
+local t = event_of("single", 8, { best_of = 3 })
+t.rules = { rounds = 3, time = 99, switch_sides = true }
+local v = venue(2)
+v.settings.online_calls = "all"
+local ev = V.assign(t, v, 100, all_online(v), owner_of(t))
+check(online_calls(v) == "W1-1,W1-2,W1-3,W1-4" and setup_calls(v) == "", "all: %s / %s", online_calls(v), setup_calls(v))
+check(#ev == 4 and ev[1].kind == "call" and ev[1].online and ev[1].setup == nil and ev[1].user_id == nil, "events %s",
+    nk.json_encode(ev))
+local c = v.calls[1]
+check(c.state == "called" and c.at == 100 and c.since == 100 and c.by == "auto" and c.attempts == 0 and c.host == "a"
+    and c.played == false and not c.left.a and not c.left.b, "call %s", nk.json_encode(c))
+check(c.rules.rounds == 3 and c.rules.time == 99 and c.rules.switch_sides == nil and c.best_of == 3
+    and c.sides.switch == true and c.sides.keep == false, "frozen %s", nk.json_encode(c))
+-- The rules are a copy: a later change does not reach the call.
+t.rules.rounds = 5
+check(v.calls[1].rules.rounds == 3, "frozen rules changed")
+-- The record keeps them.
+v = stored_v(v)
+check(v.calls[1].online and v.calls[1].rules.time == 99 and v.calls[1].sides.switch, "stored %s", nk.json_encode(v.calls[1]))
+
+-- overflow: setups first, then online.
+t = event_of("single", 8)
+v = venue(2)
+v.settings.online_calls = "overflow"
+v.settings.host = "b"
+V.assign(t, v, 0, all_online(v), owner_of(t))
+check(setup_calls(v) == "s1=W1-1,s2=W1-2" and online_calls(v) == "W1-3,W1-4", "overflow %s / %s", setup_calls(v),
+    online_calls(v))
+check(V.call_for_set(v, "W1-3").host == "b", "host b")
+-- No free setup: still online.
+t = event_of("single", 8)
+v = venue(0)
+v.settings.online_calls = "overflow"
+V.assign(t, v, 0, {}, owner_of(t))
+check(online_calls(v) == "W1-1,W1-2,W1-3,W1-4", "overflow without setups %s", online_calls(v))
+-- off: nothing online, as before.
+t = event_of("single", 8)
+v = venue(1)
+V.assign(t, v, 0, all_online(v), owner_of(t))
+check(setup_calls(v) == "s1=W1-1" and online_calls(v) == "", "off %s", online_calls(v))
+
+-- Unlinked players are skipped, and listed for the organisers.
+t = event_of("single", 8, nil, function(i) return i ~= 1 and i ~= 6 end)
+v = venue(0)
+v.settings.online_calls = "all"
+V.assign(t, v, 0, {}, owner_of(t))
+local skipped = {}
+for _, s in ipairs(t.sets) do
+    if s.status == "ready" and not V.call_for_set(v, s.id) then skipped[#skipped + 1] = s.id end
+end
+check(#skipped == 2 and #v.calls == 2, "unlinked skipped: %s", table.concat(skipped, ","))
+local o = V.organiser_view(t, v, 0, {})
+local un = {}
+for _, a in ipairs(o.attention) do if a.kind == "unlinked" then un[#un + 1] = a.set .. ":" .. table.concat(a.missing, "") end end
+check(#un == 2, "unlinked rows %s", table.concat(un, ","))
+v.settings.online_calls = "off"
+check(find(V.organiser_view(t, v, 0, {}).attention, function(a) return a.kind == "unlinked" end) == nil, "unlinked with off")
+
+-- Pools have every set ready at once: each player in one call only.
+local p = event_of("pools", 12, { pools = 2, pool_size = 6 })
+v = venue(2)
+v.settings.online_calls = "overflow"
+V.assign(p, v, 0, all_online(v), owner_of(p))
+local seen = {}
+for _, x in ipairs(v.calls) do
+    check(not seen[x.a] and not seen[x.b], "a player in two calls")
+    seen[x.a], seen[x.b] = true, true
+end
+check(#v.calls == 6, "pools calls %d", #v.calls)
+-- A second assign adds nothing.
+check(#V.assign(p, v, 0, all_online(v), owner_of(p)) == 0, "second assign")
+
+-- The cap.
+t = event_of("single", 8)
+v = venue(0)
+v.settings.online_calls = "all"
+V.assign(t, v, 0, {}, owner_of(t), { cap = 1 })
+check(online_calls(v) == "W1-1", "cap 1 %s", online_calls(v))
+refused("at most 1 online sets", V.manual_online_call(t, v, "W1-2", 0, { cap = 1 }))
+v = venue(0)
+v.settings.online_calls = "all"
+V.assign(t, v, 0, {}, owner_of(t), { cap = 0 })
+check(#v.calls == 0, "cap 0")
+
+-- Marked sets wait for the stream setup in overflow.
+t = event_of("single", 8)
+v = venue(1)
+must(V.edit(v, "s1", { stream = true }))
+v.marks["W1-4"] = true
+v.settings.online_calls = "overflow"
+V.assign(t, v, 0, {}, owner_of(t))
+check(V.call_for_set(v, "W1-4") == nil and online_calls(v) == "W1-1,W1-2,W1-3", "marked %s", online_calls(v))
+
+-- Manual online calls.
+t = event_of("single", 8, nil, function(i) return i ~= 1 end)
+v = venue(1)
+local unlinked = find(t.sets, function(s) return s.status == "ready" and (s.a == "e1" or s.b == "e1") end)
+refused("has no account linked", V.manual_online_call(t, v, unlinked.id, 0))
+local s2 = find(t.sets, function(s) return s.status == "ready" and s.id ~= unlinked.id end)
+local made, events = V.manual_online_call(t, v, s2.id, 7)
+check(made and made.online and made.by == "organiser" and events[1].online, "manual %s", nk.json_encode(made))
+refused("called already", V.manual_online_call(t, v, s2.id, 7))
+refused("called online", V.manual_call(t, v, s2.id, "s1", 7))
+refused("no set", V.manual_online_call(t, v, "W9-9", 7))
+refused("not ready", V.manual_online_call(t, v, "W2-1", 7))
+`)
+}
+
+// Reconcile and the timers of online calls: the reasons, late with the
+// sides missing, and due for each action and each "not yet".
+func TestTournamentVenueOnlineReconcileAndDue(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, tournamentVenueOnlinePrelude)
+	h.run(t, `
+local t = event_of("single", 8)
+local v = venue(0)
+v.settings.online_calls = "all"
+V.assign(t, v, 0, {}, owner_of(t))
+check(#v.calls == 4, "calls")
+local w1, w2, w3, w4 = core.find_set(t, "W1-1"), core.find_set(t, "W1-2"), core.find_set(t, "W1-3"), core.find_set(t, "W1-4")
+-- W1-1: claims agree (players); W1-2: one claim confirmed by auto; W1-3:
+-- the organiser's report; W1-4: claims disagree.
+must(core.claim(t, "W1-1", w1.a, { winner = w1.a }, 1))
+must(core.claim(t, "W1-1", w1.b, { winner = w1.a }, 2))
+must(core.claim(t, "W1-2", w2.b, { winner = w2.b }, 3))
+check(#V.reconcile(t, v, 4) == 2 and V.call_for_set(v, "W1-2") ~= nil, "one claim keeps the call")
+must(core.confirm(t, "W1-2", "auto"))
+must(core.report(t, "W1-3", { winner = "a" }))
+must(core.claim(t, "W1-4", w4.a, { winner = w4.a }, 5))
+must(core.claim(t, "W1-4", w4.b, { winner = w4.b }, 6))
+local ev = V.reconcile(t, v, 10)
+check(kinds(ev) == "ended:recorded,result,ended:organiser,result,ended:disputed,disputed", "events %s", kinds(ev))
+check(v.ended["o:W1-2"].reason == "recorded" and v.ended["o:W1-3"].reason == "organiser"
+    and v.ended["o:W1-4"].reason == "disputed" and v.ended["o:W1-1"] ~= nil, "ended %s", nk.json_encode(v.ended))
+check(ev[1].online and ev[1].a == w2.a and ev[2].online and ev[2].by == "auto", "event fields %s", nk.json_encode(ev))
+check(v.ended["o:W1-1"].reason == "recorded", "players' claims %s", nk.json_encode(v.ended["o:W1-1"]))
+check(#v.calls == 0, "calls left %d", #v.calls)
+check(v.recent[1].online and v.recent[1].setup == nil, "recent %s", nk.json_encode(v.recent[1]))
+-- The ended reasons of online calls stay an hour.
+V.reconcile(t, v, 10 + V.ENDED_ONLINE_SECONDS + 1)
+check(next(v.ended) == nil, "old reasons kept %s", nk.json_encode(v.ended))
+
+-- An undo: changed; an uncall: uncalled.
+t = event_of("single", 4)
+v = venue(0)
+v.settings.online_calls = "all"
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+V.assign(t, v, 0, {}, owner_of(t))
+check(online_calls(v) == "W2-1", "final %s", online_calls(v))
+must(core.undo(t, "W1-2"))
+check(kinds(V.reconcile(t, v, 0)) == "ended:changed" and v.ended["o:W2-1"].reason == "changed", "undo")
+must(core.report(t, "W1-2", { winner = "b" }))
+V.assign(t, v, 0, {}, owner_of(t))
+ev = must(V.uncall(t, v, "W2-1", 5))
+check(ev[1].reason == "uncalled" and ev[1].online and v.ended["o:W2-1"].reason == "uncalled" and v.holds["W2-1"], "uncall")
+
+-- late: from since; a side missing; none when both are here.
+t = event_of("single", 4, { auto_no_show = true })
+v = venue(0)
+v.settings.online_calls = "all"
+v.settings.noshow_seconds = 60
+V.assign(t, v, 100, {}, owner_of(t))
+local c = V.call_for_set(v, "W1-1")
+check(V.late(v, c, 159) == nil, "late early")
+local late, gone = V.late(v, c, 170)
+check(late == 10 and #gone == 2, "late %s %s", tostring(late), nk.json_encode(gone))
+c.a_here = true
+late, gone = V.late(v, c, 170)
+check(late == 10 and #gone == 1 and gone[1] == "b", "one missing %s", nk.json_encode(gone))
+c.b_here = true
+check(V.late(v, c, 170) == nil, "both here")
+V.back_to_called(c, 150, true)
+check(c.attempts == 1 and not c.a_here and c.since == 150 and V.late(v, c, 170) == nil, "back to called")
+check(V.late(v, c, 210) == 0, "late from since")
+
+-- due: no_show only with auto_no_show and exactly one side here, late.
+local function kinds_of(list)
+    local out = {}
+    for _, d in ipairs(list) do out[#out + 1] = d.kind .. ":" .. d.set .. (d.absent and (":" .. d.absent) or "") end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+local d2 = V.call_for_set(v, "W1-2")
+check(kinds_of(V.due(t, v, 170)) == "", "neither here: %s", kinds_of(V.due(t, v, 170)))
+d2.b_here = true
+check(kinds_of(V.due(t, v, 150)) == "", "not late yet")
+check(kinds_of(V.due(t, v, 170)) == "no_show:W1-2:a", "no_show %s", kinds_of(V.due(t, v, 170)))
+t.options.auto_no_show = false
+check(kinds_of(V.due(t, v, 170)) == "", "auto_no_show off")
+t.options.auto_no_show = true
+d2.a_here = true
+check(kinds_of(V.due(t, v, 170)) == "", "both here")
+
+-- due: confirm once the window is over, a game played, the other silent.
+local s2 = core.find_set(t, "W1-2")
+d2.state, d2.session = "playing", "m1"
+must(core.claim(t, "W1-2", s2.a, { winner = s2.a }, 200))
+local alive = { m1 = true }
+local opts = { session_alive = function(id) return alive[id] == true end }
+check(kinds_of(V.due(t, v, 1000, opts)) == "", "no game played: %s", kinds_of(V.due(t, v, 1000, opts)))
+d2.played = true
+check(kinds_of(V.due(t, v, 379, opts)) == "", "before the window")
+check(V.confirm_in(t, s2, d2, 300) == 80, "confirm_in %s", tostring(V.confirm_in(t, s2, d2, 300)))
+check(kinds_of(V.due(t, v, 380, opts)) == "confirm:W1-2", "confirm %s", kinds_of(V.due(t, v, 380, opts)))
+t.options.confirm_seconds = 0
+check(kinds_of(V.due(t, v, 380, opts)) == "" and V.confirm_in(t, s2, d2, 380) == nil, "window off")
+t.options.confirm_seconds = 180
+-- The other side's claim (disagreeing): disputed, nothing due.
+must(core.claim(t, "W1-2", s2.b, { winner = s2.b }, 210))
+check(kinds_of(V.due(t, v, 1000, opts)) == "", "disputed")
+-- A dead session: lost without a game, noresult with one; never with claims.
+local d1 = V.call_for_set(v, "W1-1")
+d1.state, d1.session = "playing", "m2"
+alive.m2 = true
+check(kinds_of(V.due(t, v, 100, opts)) == "", "alive")
+check(kinds_of(V.due(t, v, 100, {})) == "", "no session check")
+alive.m2 = nil
+check(kinds_of(V.due(t, v, 100, opts)) == "lost:W1-1", "lost %s", kinds_of(V.due(t, v, 100, opts)))
+d1.played = true
+check(kinds_of(V.due(t, v, 100, opts)) == "noresult:W1-1", "noresult")
+local o = V.organiser_view(t, v, 100, {}, opts)
+check(find(o.attention, function(a) return a.kind == "noresult" and a.set == "W1-1" end), "noresult attention")
+local s1 = core.find_set(t, "W1-1")
+must(core.claim(t, "W1-1", s1.a, { winner = s1.a }, 100))
+check(kinds_of(V.due(t, v, 100, opts)) == "", "claims: %s", kinds_of(V.due(t, v, 100, opts)))
+`)
+}
+
+// Views of online calls: the peer's user id goes only to the call's two
+// players; the board and others get none; the desk's rows and attention;
+// conflicts; hidden opponents.
+func TestTournamentVenueOnlineViews(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, tournamentVenueOnlinePrelude)
+	h.run(t, `
+local t = event_of("single", 8, { best_of = 5 })
+local v = venue(1)
+v.settings.online_calls = "overflow"
+V.assign(t, v, 0, all_online(v), owner_of(t))
+local c = V.call_for_set(v, "W1-2")
+check(c.online, "W1-2 online")
+c.a_here, c.games = true, { 1, 0 }
+local ua = core.find_entrant(t, c.a).user_id
+local ub = core.find_entrant(t, c.b).user_id
+local pa = V.player_view(t, v, c.a, false, 30)
+check(pa.call.online and pa.call.side == "a" and pa.call.host and pa.call.peer == ub and pa.call.here.mine
+    and not pa.call.here.theirs and pa.call.best_of == 5 and pa.call.setup == nil and pa.call.games[1] == 1,
+    "a's call %s", nk.json_encode(pa.call))
+local pb = V.player_view(t, v, c.b, false, 30)
+check(pb.call.side == "b" and not pb.call.host and pb.call.peer == ua and pb.call.here.theirs, "b's call %s",
+    nk.json_encode(pb.call))
+-- Only the peer's user id, and only to them.
+local ids = user_ids(pa)
+check(#ids == 1 and ids[1] == "peer=" .. ub, "a sees %s", table.concat(ids, ","))
+local other = V.call_for_set(v, "W1-3")
+local po = V.player_view(t, v, other.a, false, 30)
+check(po.call.peer ~= ua and po.call.peer ~= ub, "another player sees this call's ids")
+-- A setup call's players get no peer.
+local sc = V.call_for_set(v, "W1-1")
+local ps = V.player_view(t, v, sc.a, false, 30)
+check(not ps.call.online and ps.call.peer == nil and #user_ids(ps) == 0, "setup call %s", nk.json_encode(ps.call))
+-- The board: no user ids, online rows, the live score.
+local b = V.board_view(t, v, 30)
+check(#user_ids(b) == 0, "board ids %s", table.concat(user_ids(b), ","))
+local row = find(b.on_setups, function(r) return r.set == "W1-2" end)
+check(row and row.setup.online and row.games[1] == 1 and b.on_setups[1].set == "W1-1", "board rows %s",
+    nk.json_encode(b.on_setups))
+-- The desk.
+local o = V.organiser_view(t, v, 30, all_online(v), { present = { [c.a] = true } })
+local oc = find(o.calls, function(r) return r.set == "W1-2" end)
+check(oc.online and oc.here.a and not oc.here.b and oc.present.a and not oc.present.b and oc.attempts == 0
+    and oc.played == false and oc.games[2] == 0 and oc.setup == nil, "desk row %s", nk.json_encode(oc))
+check(find(o.attention, function(a) return a.kind == "offline" and a.set == "W1-2" end) == nil, "online call offline")
+c.attempts = V.ATTEMPTS
+o = V.organiser_view(t, v, 30, all_online(v))
+check(find(o.attention, function(a) return a.kind == "noconnect" and a.set == "W1-2" end), "noconnect")
+
+-- One claim: the players' claim panel and the desk's claimed row.
+local s = core.find_set(t, "W1-2")
+c.played = true
+must(core.claim(t, "W1-2", s.b, { winner = s.b, scores = { 1, 3 } }, 40))
+pa = V.player_view(t, v, c.a, false, 100)
+check(pa.claim and pa.claim.mine == nil and pa.claim.theirs.winner == "b" and pa.claim.theirs.scores[2] == 3
+    and pa.claim.confirm_in == 120, "claim panel %s", nk.json_encode(pa.claim))
+pb = V.player_view(t, v, c.b, false, 100)
+check(pb.claim.mine.winner == "b" and pb.claim.theirs == nil, "b's claim panel")
+o = V.organiser_view(t, v, 100, all_online(v))
+local cl = find(o.attention, function(a) return a.kind == "claimed" and a.set == "W1-2" end)
+check(cl and cl.online and cl.confirm_in == 120 and cl.claims.b.winner == "b", "claimed %s", nk.json_encode(cl))
+
+-- Conflicts: once per entrant and set gen, at most V.CONFLICTS, shown
+-- until dismissed or the result changes.
+must(core.confirm(t, "W1-2", "auto"))
+V.reconcile(t, v, 200)
+local row = { set = "W1-2", gen = s.done_gen, entrant = s.a, winner = "a", at = 210 }
+check(V.add_conflict(v, row) and not V.add_conflict(v, row), "once")
+o = V.organiser_view(t, v, 220, all_online(v))
+local cf = find(o.attention, function(a) return a.kind == "conflict" end)
+check(cf and cf.set == "W1-2" and cf.winner == "a" and cf.result.winner == "b" and cf.waited == 10, "conflict %s",
+    nk.json_encode(cf))
+v = stored_v(v)
+check(#v.conflicts == 1, "stored conflicts")
+check(must(V.dismiss_conflict(v, "W1-2")) == 1 and #v.conflicts == 0, "dismiss")
+refused("no conflict", V.dismiss_conflict(v, "W1-2"))
+for i = 1, V.CONFLICTS + 3 do
+    V.add_conflict(v, { set = "W1-2", gen = s.done_gen, entrant = "x" .. i, winner = "a", at = i })
+end
+check(#v.conflicts == V.CONFLICTS and v.conflicts[1].entrant == "x4", "cap %d", #v.conflicts)
+must(core.undo(t, "W1-2"))
+V.reconcile(t, v, 300)
+check(#v.conflicts == 0, "conflicts of an undone result kept")
+
+-- Hidden opponents: the player's next set and the board's up next.
+local r = event_of("single", 8, { redraw = true, seed = 3 })
+for _ = 1, 4 do
+    local x = find(r.sets, function(y) return y.status == "ready" end)
+    must(core.report(r, x.id, { winner = x.a }))
+end
+local rv = venue(0)
+local nx = find(r.sets, function(y) return y.status == "ready" end)
+local pv = V.player_view(r, rv, nx.a, false, 0)
+check(pv.next and pv.next.set == nx.id and pv.next.hidden and pv.next.opponent == nil, "next %s", nk.json_encode(pv.next))
+local bv = V.board_view(r, rv, 0)
+check(bv.up_next[1].hidden and bv.up_next[1].a == nil, "up next %s", nk.json_encode(bv.up_next[1]))
+-- Once called, the call shows the opponent.
+rv.settings.online_calls = "all"
+V.assign(r, rv, 0, {}, owner_of(r))
+pv = V.player_view(r, rv, nx.a, false, 0)
+check(pv.call and pv.call.opponent and pv.call.opponent.name ~= nil, "called %s", nk.json_encode(pv.call))
+`)
+}
