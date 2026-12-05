@@ -366,11 +366,17 @@ func (d *serverDirectory) saveAddedLocked() error {
 	return d.writeJSON(serverAddedPath, f)
 }
 
+// hostPortKey is host:port as compared between servers: the host in lower
+// case (an IP address in its usual form), the port 7350 when unset.
 func hostPortKey(host string, port int) string {
 	if port == 0 {
 		port = serverAddedPortPlain
 	}
-	return strings.ToLower(strings.TrimSpace(host)) + ":" + strconv.Itoa(port)
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if a, err := netip.ParseAddr(host); err == nil {
+		host = a.String()
+	}
+	return strings.ToLower(host) + ":" + strconv.Itoa(port)
 }
 
 // officialAtLocked is the official server at host:port, if any: a shipped

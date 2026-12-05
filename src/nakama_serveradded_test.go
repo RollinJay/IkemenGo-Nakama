@@ -361,6 +361,10 @@ func TestAddedServerDeviceIDScope(t *testing.T) {
 			t.Errorf("%s: %v", addr, err)
 		}
 	}
+	// An IP address is compared in its usual form.
+	if hostPortKey("[2001:DB8:0::1]", 0) != hostPortKey("2001:db8::1", 7350) {
+		t.Fatal("IPv6 forms differ")
+	}
 	// The import at home's address is not offered: home is.
 	d.mu.Lock()
 	cands := d.candidatesLocked()
