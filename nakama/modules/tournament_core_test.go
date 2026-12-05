@@ -515,6 +515,13 @@ check(drew[1] == "W2", "redrew %s", tostring(drew[1]))
 -- Once a set of the round has a result, there is nothing to redraw.
 must(core.report(t, "W2-1", { winner = core.find_set(t, "W2-1").a }))
 refused("nothing to redraw", core.redraw(t))
+-- Swiss round one drawn again: the round is made again, not lost.
+local sw = make("swiss", 8, { redraw = true, seed = 2 })
+must(core.start(sw))
+must(core.redraw(sw))
+sw = stored(sw)
+check(sw.swiss.round == 1 and #ready(sw) == 4 and sw.state == "running", "Swiss round one redrawn: round %d, %d ready",
+    sw.swiss.round, #ready(sw))
 -- Without the option, no redraw once running.
 local plain = make("single", 4)
 must(core.start(plain))

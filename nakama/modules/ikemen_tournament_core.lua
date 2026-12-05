@@ -3094,7 +3094,16 @@ local function advance(t)
     for _ = 1, 64 do
         resolve(t)
         if t.format == "swiss" then
-            if not phase_sets_resolved(t, "swiss") then
+            -- No Swiss set at all (a redraw of round one took them): the
+            -- round is made again.
+            local any_swiss = false
+            for _, s in ipairs(t.sets) do
+                if s.phase == "swiss" then
+                    any_swiss = true
+                    break
+                end
+            end
+            if any_swiss and not phase_sets_resolved(t, "swiss") then
                 return
             end
             if t.swiss.round < t.swiss.rounds and active_count(t) >= 2 then
