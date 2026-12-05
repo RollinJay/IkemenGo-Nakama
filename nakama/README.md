@@ -1898,7 +1898,7 @@ Nakama runtime environment values (`runtime.env`; Nakama needs a restart to read
 | `IKEMEN_TOURNAMENT_SETUPS` | 64 | Approved setups a tournament takes, 1 to 256. |
 | `IKEMEN_TOURNAMENT_PENDING_SETUPS` | 8 | Setups waiting for approval a tournament keeps besides, 1 to 64. When they are full, joins are refused until an organiser approves or removes one; an organiser's `add` still works. |
 | `IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS` | 30 | A setup is online while it polled in the last this many seconds, 10 to 600. |
-| `IKEMEN_TOURNAMENT_ONLINE_CALLS` | 64 | Online sets running at once per tournament, 0 to 1024 (0: no online sets on this server). See phase 3. |
+| `IKEMEN_TOURNAMENT_ONLINE_CALLS` | 64 | Online sets running at once on the server, over all its tournaments, 0 to 1024 (0: no online sets on this server). See phase 3. |
 | `IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS` | 30 | A player is shown as present to the organisers while they polled in the last this many seconds, 10 to 600. |
 
 Tournaments are system-owned objects in `ikemen_tournament` (the tournament), `ikemen_tournament_index` (a summary each, for the list, with the linked user IDs that `list {mine}` uses and never answers), `ikemen_tournament_owners` (each organiser's open tournaments, and the server's) and `ikemen_tournament_venue` (a tournament's venue, see phase 2). Players cannot write or read them through Nakama's storage API (see `ikemen_storage_guard.lua`); they read through the RPCs. A change reads the tournament (and its venue), changes it and writes it over the version it read, in one write, and starts again when another writer got in between.
@@ -2089,7 +2089,7 @@ The venue setting `online_calls` (`call {action: "settings"}`, or `create {venue
 - `all`: every call is online; setups are not used.
 - `overflow`: setups first; the sets left are called online. Marked sets still wait for the stream setup.
 
-A set is called online only when both its players are linked to accounts; a ready set with an unlinked player is an `unlinked` row on the desk. A player is in one call at a time, and the server runs at most `IKEMEN_TOURNAMENT_ONLINE_CALLS` online sets per tournament at once. Online calls do not wait for presence: a set is called when it is ready, and the no-show timer handles absence (waiting for presence would let a player stall the bracket by staying away). An organiser can also call a set online by hand: `call {action: "call", set, online: true}`.
+A set is called online only when both its players are linked to accounts; a ready set with an unlinked player is an `unlinked` row on the desk. A player is in one call at a time, and the server runs at most `IKEMEN_TOURNAMENT_ONLINE_CALLS` online sets at once, counted over all its tournaments (each venue's count is kept in the node's local cache, as presence; two events calling sets in the same moment may pass it by a few). A set the cap holds back is called at the tournament's next change, or the organiser desk's next poll, once there is room. Online calls do not wait for presence: a set is called when it is ready, and the no-show timer handles absence (waiting for presence would let a player stall the bracket by staying away). An organiser can also call a set online by hand: `call {action: "call", set, online: true}`.
 
 An online call freezes, at the call, the event's match rules, the set's best-of, the side rules (`switch_sides`, `winner_keeps_selection` from `rules`) and the host (`host`: `a`, the top slot, by default, or `b`). Both games read the same frozen rules; the guest checks the host applied them. A change by the organiser after the call does not reach a running set.
 
@@ -2171,7 +2171,7 @@ As phase 2's: nudges only, never persistent, IDs and small fields, never a user 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `IKEMEN_TOURNAMENT_ONLINE_CALLS` | 64 | Online sets running at once per tournament, 0 to 1024 (0: no online sets on this server). |
+| `IKEMEN_TOURNAMENT_ONLINE_CALLS` | 64 | Online sets running at once on the server, over all its tournaments, 0 to 1024 (0: no online sets on this server). |
 | `IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS` | 30 | A player is present while they polled (`floor` as `player`, `ready`, `claim`) in the last this many seconds, 10 to 600. Kept in the node's local cache, as setups' presence. |
 
 ### Security

@@ -836,7 +836,7 @@ only_tournament_writes()
 }
 
 // The organiser's online calls and settings, the hidden draw in get and
-// export, and the online call cap of the server.
+// export, and the online call cap of the server (over all tournaments).
 func TestTournamentOnlineOrganiser(t *testing.T) {
 	h := tournamentOnlineHarness(t)
 	h.run(t, `
@@ -869,7 +869,34 @@ local off = online_event(4)
 ok("alice", "start", { id = off })
 check(online_call(off) == nil, "online calls with the cap at 0")
 denied(8, "at most 0 online sets", "alice", "call", { id = off, action = "call", set = "W1-1", online = true })
+-- The cap is the server's, over all its tournaments.
+ENV.IKEMEN_TOURNAMENT_ONLINE_CALLS = "2"
+ENV.IKEMEN_TOURNAMENT_PER_ORGANISER = "0"
+local function online_count(tid)
+    local n = 0
+    for _, x in ipairs(venue_record(tid).calls) do if x.online then n = n + 1 end end
+    return n
+end
+local e1 = online_event(4)
+ok("alice", "start", { id = e1 })
+check(online_count(e1) == 2, "first event %d", online_count(e1))
+local e2 = online_event(4)
+ok("alice", "start", { id = e2 })
+check(online_count(e2) == 0, "second event past the server's cap: %d", online_count(e2))
+denied(8, "at most 2 online sets", "alice", "call", { id = e2, action = "call", set = "W1-1", online = true })
+-- Room on the server: the second event's desk poll calls a held set
+-- (the first event's count read from storage when the cache lost it).
+ok("alice", "call", { id = e1, action = "uncall", set = "W1-1" })
+cache["ikemen_tonline:" .. e1] = nil
+ok("alice", "floor", { id = e2 })
+check(online_count(e2) == 1 and online_count(e1) == 1, "after room: %d and %d", online_count(e2), online_count(e1))
+-- A deleted event's calls no longer count.
+ok("alice", "delete", { id = e1 })
+ok("alice", "floor", { id = e2 })
+check(online_count(e2) == 2, "after the delete: %d", online_count(e2))
+ok("alice", "delete", { id = e2 })
 ENV.IKEMEN_TOURNAMENT_ONLINE_CALLS = nil
+ENV.IKEMEN_TOURNAMENT_PER_ORGANISER = nil
 
 -- The hidden draw: get and export as a player.
 local r = online_event(8, { best_of = 3, redraw = true, seed = "x" }, { online_calls = "off" })

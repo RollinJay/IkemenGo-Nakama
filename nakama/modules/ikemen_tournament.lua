@@ -78,8 +78,9 @@
 --                                  ikemen-host, the server kit and the
 --                                  HDBZ servers run.
 --   IKEMEN_TOURNAMENT_ONLINE_CALLS online sets running at once on the
---                                  server, per tournament (64; 0 to 1024;
---                                  0: no online sets on this server)
+--                                  server, over all its tournaments (64; 0
+--                                  to 1024; 0: no online sets on this
+--                                  server; the local cache, as setups)
 --   IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS  a player is present while they
 --                                  polled in the last this many seconds
 --                                  (30; 10 to 600; the local cache, as
@@ -396,6 +397,68 @@ end
 
 M.session_alive = session_alive
 
+-- The online call cap (IKEMEN_TOURNAMENT_ONLINE_CALLS) is the server's:
+-- every open tournament's online calls count. Each venue's count is kept
+-- in the node's local cache (one node, as presence), written with each
+-- write or read of the venue in update_both, and read from storage when
+-- it is missing. Two tournaments calling sets in the same moment may
+-- pass the cap by a few.
+local ONLINE_TTL = 60
+
+local function online_key(tid)
+    return "ikemen_tonline:" .. tostring(tid)
+end
+
+local function count_online(v)
+    local n = 0
+    local calls = type(v) == "table" and type(v.calls) == "table" and v.calls or {}
+    for _, c in ipairs(calls) do
+        if type(c) == "table" and c.online then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function note_online(tid, v)
+    limits.cache_put(online_key(tid), tostring(count_online(v)), ONLINE_TTL)
+end
+
+-- online_elsewhere: the online calls of the server's open tournaments
+-- other than tid (the server's list of open tournaments).
+local function online_elsewhere(tid)
+    local records = nk.storage_read({ { collection = M.OWNERS, key = M.SERVER_KEY } })
+    local list = #records > 0 and type(records[1].value) == "table" and records[1].value.open
+    local n, reads = 0, {}
+    for _, id in ipairs(type(list) == "table" and list or {}) do
+        if type(id) == "string" and id ~= tid then
+            local cached = tonumber(limits.cache_get(online_key(id)))
+            if cached then
+                n = n + cached
+            else
+                reads[#reads + 1] = { collection = M.VENUE, key = id }
+            end
+        end
+    end
+    if #reads > 0 then
+        local found = {}
+        for _, o in ipairs(nk.storage_read(reads)) do
+            local k = count_online(o.value)
+            found[o.key] = true
+            n = n + k
+            limits.cache_put(online_key(o.key), tostring(k), ONLINE_TTL)
+        end
+        for _, r in ipairs(reads) do
+            if not found[r.key] then
+                limits.cache_put(online_key(r.key), "0", ONLINE_TTL)
+            end
+        end
+    end
+    return n
+end
+
+M.online_elsewhere = online_elsewhere
+
 -- The kinds of venue.due the server acts on (noresult is for the
 -- organisers only).
 local DUE_ACTS = { confirm = true, no_show = true, lost = true, late = true }
@@ -494,7 +557,9 @@ function M.update_both(id, fn)
                 events[#events + 1] = e
             end
             if (t.state == "running" and v.settings.auto_call) or ctl.force then
-                local opts = { cap = active_settings().online_calls }
+                local opts = { cap = active_settings().online_calls, elsewhere = function()
+                    return online_elsewhere(id)
+                end }
                 for _, e in ipairs(venue.assign(t, v, n, online_map(t.id, v), owner_of(t), opts)) do
                     events[#events + 1] = e
                 end
@@ -510,9 +575,15 @@ function M.update_both(id, fn)
                 permission_write = 0 }
         end
         if #writes == 0 then
+            if v then
+                note_online(id, v)
+            end
             return t, result, v
         end
         if pcall(nk.storage_write, writes) then
+            if v then
+                note_online(id, v)
+            end
             send_notifications(t, v, events)
             return t, result, v
         end
@@ -1436,6 +1507,8 @@ function M.delete(context, data, s, user_id)
     end
     nk.storage_delete({ { collection = M.COLLECTION, key = t.id }, { collection = M.INDEX, key = t.id },
         { collection = M.VENUE, key = t.id } })
+    -- Its online calls no longer count against the server's cap.
+    limits.cache_put(online_key(t.id), "0", ONLINE_TTL)
     nk.logger_info(string.format("ikemen tournament: %s deleted by %s", t.id, user_id ~= "" and user_id or "the server"))
     return { deleted = t.id }
 end
@@ -1772,7 +1845,10 @@ function M.call(context, data, s, user_id)
             if data.setup ~= nil then
                 fail("an online call has no setup")
             end
-            local made, events, kind = venue.manual_online_call(t, v, data.set, now(), { cap = s.online_calls })
+            local made, events, kind = venue.manual_online_call(t, v, data.set, now(), { cap = s.online_calls,
+                elsewhere = function()
+                    return online_elsewhere(data.id)
+                end })
             must(made, events, kind)
             for _, e in ipairs(events) do
                 ctl.events[#ctl.events + 1] = e
@@ -2349,9 +2425,10 @@ local FLOOR_AS = { setup = true, player = true, board = true, organiser = true }
 -- else board), with since: {unchanged, since} while nothing changed. A
 -- setup's poll is its heartbeat, and a player's poll their presence; a
 -- setup's or organiser's poll calls the next sets when a free online
--- setup and a set to call wait, and any poll runs the server's timers
--- when one is due (venue.due) (a write only then: free setups polling an
--- empty queue never write).
+-- setup and a set to call wait (an organiser's also when online calls
+-- are on, for the sets the server's online call cap held back), and any
+-- poll runs the server's timers when one is due (venue.due) (a write
+-- only then: free setups polling an empty queue never write).
 function M.floor(context, data, s, user_id)
     check_keys(data, { id = true, as = true, since = true })
     local t, tv = read(data.id)
@@ -2406,7 +2483,10 @@ function M.floor(context, data, s, user_id)
                 free = true
             end
         end
-        if due or (free and #venue.queue(t, copy) > 0) then
+        -- The organiser's desk also retries the online calls the server's
+        -- cap held back: another tournament's call may have ended.
+        local online_room = as == "organiser" and copy.settings.auto_call and copy.settings.online_calls ~= "off"
+        if due or ((free or online_room) and #venue.queue(t, copy) > 0) then
             M.update_both(data.id, function()
                 return nil, false, false
             end)

@@ -663,6 +663,24 @@ v = venue(0)
 v.settings.online_calls = "all"
 V.assign(t, v, 0, {}, owner_of(t), { cap = 0 })
 check(#v.calls == 0, "cap 0")
+-- The cap is the server's: the other tournaments' calls count, asked
+-- once, and only when a set could be called.
+local asked = 0
+local function others(n) return function() asked = asked + 1 return n end end
+v = venue(0)
+v.settings.online_calls = "all"
+V.assign(t, v, 0, {}, owner_of(t), { cap = 3, elsewhere = others(1) })
+check(#v.calls == 2 and asked == 1, "cap 3 with 1 elsewhere: %d calls, asked %d", #v.calls, asked)
+refused("at most 3 online sets", V.manual_online_call(t, v, "W1-3", 0, { cap = 3, elsewhere = others(1) }))
+check(V.manual_online_call(t, v, "W1-3", 0, { cap = 3, elsewhere = others(0) }) ~= nil, "manual call with room")
+asked = 0
+V.assign(t, v, 0, {}, owner_of(t), { cap = 64, elsewhere = others(0) })
+V.assign(t, v, 0, {}, owner_of(t), { cap = 64, elsewhere = others(0) })
+check(#v.calls == 4 and asked == 1, "asked with nothing to call: %d calls, asked %d", #v.calls, asked)
+v = venue(0)
+v.settings.online_calls = "all"
+V.assign(t, v, 0, {}, owner_of(t), { cap = 2, elsewhere = others(5) })
+check(#v.calls == 0, "past the cap elsewhere: %d calls", #v.calls)
 
 -- Marked sets wait for the stream setup in overflow.
 t = event_of("single", 8)

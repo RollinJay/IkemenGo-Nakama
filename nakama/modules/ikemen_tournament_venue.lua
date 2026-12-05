@@ -54,8 +54,8 @@ V.DEFAULT_SETTINGS = {
 }
 -- The values of online_calls.
 V.ONLINE_MODES = { off = true, all = true, overflow = true }
--- The most online calls at once (the server's IKEMEN_TOURNAMENT_ONLINE_CALLS
--- passes its own), the conflicts kept, and the failed sessions of a call
+-- The most online calls at once on the server, over all its tournaments
+-- (the server's IKEMEN_TOURNAMENT_ONLINE_CALLS passes its own), the conflicts kept, and the failed sessions of a call
 -- before the organisers are asked (noconnect).
 V.ONLINE_CALLS = 64
 V.CONFLICTS = 16
@@ -623,6 +623,15 @@ local function online_count(v)
     return n
 end
 
+-- elsewhere: the online calls of the server's other tournaments
+-- (opts.elsewhere(), a function, as the cap is the server's), 0 without.
+local function elsewhere(opts)
+    if type(opts.elsewhere) ~= "function" then
+        return 0
+    end
+    return math.max(0, tonumber(opts.elsewhere()) or 0)
+end
+
 -- assign calls the queue's sets to the free setups (ready, not paused,
 -- online, without a call), and returns the events: {kind = "call", ...}.
 -- online[setup id] tells whether a setup is online; owner_of(entrant id)
@@ -633,8 +642,11 @@ end
 -- With online_calls on, a third pass calls the sets left (every set, for
 -- "all": setups are not used) to their two players' own games, when both
 -- are linked: {kind = "call", online = true, ...}. opts: cap (the most
--- online calls at once, V.ONLINE_CALLS by default; 0: none), and rules,
--- best_of(s) and sides for the frozen fields (from t by default).
+-- online calls at once on the server, V.ONLINE_CALLS by default; 0:
+-- none), elsewhere (a function: the online calls of the server's other
+-- tournaments, which count against cap; called at most once, and only
+-- when a set could be called online), and rules, best_of(s) and sides
+-- for the frozen fields (from t by default).
 function V.assign(t, v, now, online, owner_of, opts)
     local events = {}
     if t.state ~= "running" then
@@ -744,14 +756,23 @@ function V.assign(t, v, now, online, owner_of, opts)
     if mode == "off" then
         return events
     end
-    -- Pass 3: online.
+    -- Pass 3: online. The cap is the server's: the other tournaments'
+    -- online calls count too (asked only when a set could be called).
     local cap = tonumber(opts.cap) or V.ONLINE_CALLS
     local count = online_count(v)
+    local asked = false
     for _, c in ipairs(rest) do
         if count >= cap then
             break
         end
         if not busy[c.a] and not busy[c.b] and not waiting[c.set] and owner_of(c.a) and owner_of(c.b) then
+            if not asked then
+                asked = true
+                count = count + elsewhere(opts)
+                if count >= cap then
+                    break
+                end
+            end
             local made = add_online_call(t, v, c, L.sets[c.set], now, "auto", opts)
             busy[c.a], busy[c.b] = true, true
             count = count + 1
@@ -826,7 +847,8 @@ end
 -- manual_online_call calls set_id to its players' own games (the
 -- organiser's): the set must be one the queue could take (holds and the
 -- order do not matter), both players linked and in no other call, and
--- fewer than cap online calls running. opts as assign's. Returns the call
+-- fewer than cap online calls running on the server (with
+-- opts.elsewhere). opts as assign's. Returns the call
 -- and its events.
 function V.manual_online_call(t, v, set_id, now, opts)
     opts = opts or {}
@@ -858,7 +880,7 @@ function V.manual_online_call(t, v, set_id, now, opts)
         end
     end
     local cap = tonumber(opts.cap) or V.ONLINE_CALLS
-    if online_count(v) >= cap then
+    if online_count(v) >= cap or online_count(v) + elsewhere(opts) >= cap then
         return nil, string.format("this server runs at most %d online sets at once", cap), "full"
     end
     local call = add_online_call(t, v, { set = s.id, gen = s.gen, a = s.a, b = s.b }, s, now, "organiser", opts)
