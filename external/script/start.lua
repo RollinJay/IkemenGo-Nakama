@@ -2359,6 +2359,15 @@ function start.f_selectMode()
 				start.f_leaveOnlineSession()
 				return
 			end
+			-- The rematch ended with no online decision (a draw, or nobody
+			-- chose in time): Character Select, as after the 'select'
+			-- decision. launchFight was called here, not by the mode's lua
+			-- path, so nothing has reset the selection: the rematch's teams
+			-- would stay in t_selected, and the select screen would add the
+			-- next pick to them as one more team member (a team that can
+			-- never be complete).
+			start.onlineP2PRequested = true
+			start.f_selectReset(false)
 		end
 		if start.onlineNextAction == 'exit' or start.onlineNextAction == 'forfeit' then
 			start.f_clearOnlineRematchState()
