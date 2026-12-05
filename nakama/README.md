@@ -282,6 +282,37 @@ local waiting = nakama.rankedClaims()
 nakama.resumeRankedClaims()
 nakama.submitResult(match_id, opponent_user_id, "my_game", 1, replay_hash)
 
+-- Tournament sets (see Tournaments (phase 3): online sets). beginSet
+-- begins a tournament set in the ranked set: a and b in the server's
+-- order, host the player on side 1 ("a" by default). Call it after
+-- joinMatch(session) and before the P2P session opens; it needs the
+-- signed-in account to be a or b. The set is counted, sides are switched
+-- and the winner keeps their pick as in a ranked set, and the guest checks
+-- that the host plays by rules (the call's frozen rules). Returns true, or
+-- false and why. local = true is a set on a setup: no session, no claim
+-- (the side rules only). rankedSet() then also has kind ("tournament"),
+-- tournament ({id, set, gen}) and local.
+nakama.beginSet({kind = "tournament", id = tournament_id, set = "W1-1", gen = 3,
+    players = {a_user_id, b_user_id}, host = "a", best_of = 3,
+    switch_sides = false, winner_keeps = false, rules = {rounds = 2}})
+-- For a tournament set, submitRankedSet() claims with the tournament
+-- (ikemen_tournament_claim {id, set, gen, winner, scores}), test AI or
+-- not, never as a ranked set, and returns true and "t:<id>:<set>:<gen>";
+-- a local set is never claimed. Claims wait in save/tournament_claims.json
+-- and are sent again as ranked claims are, until the answer is final. Each
+-- answer arrives as "tournament_result": data.payload has set_id, id, set,
+-- gen, status, final, sends and the server's answer; status is recorded,
+-- disputed, superseded (final), waiting (sent again), refused, error or
+-- expired.
+nakama.on("tournament_result", function(event, data) end, "mymod")
+-- The tournament claims that wait for a final answer: set_id, id, set,
+-- gen, created, sends and next.
+local waiting_sets = nakama.tournamentClaims()
+-- Reads the claims an earlier run left in save/tournament_claims.json
+-- (the first time) and sends every claim now; online.lua calls it next to
+-- resumeRankedClaims.
+nakama.resumeTournamentClaims()
+
 -- The ready bit of a netplay session's menus (see The screen after a
 -- ranked set). setReady raises or lowers this game's bit in the frames it
 -- sends from now on (synchronize() lowers it); ready() is whether both
@@ -2041,6 +2072,10 @@ The venue is one system-owned object, `ikemen_tournament_venue/<tournament id>`,
 The title menu item `onlinetournaments` (TOURNAMENTS; a screenpack adds it, the default menus do not have it) opens `external/script/tournament.lua` (after the server picker, when the build has one and the screenpack turns it on: `online.f_pickServer('tournaments', itemname)`), which calls the RPCs above through `nakama.rpc(id, payload[, tag])`, a script call for `ikemen_tournament_*` RPCs only, whose answer arrives as an `rpc` event (`{id, tag, code, answer}`, see [Lua API](#lua-api)). Its screens: the list of the server's tournaments (and NEW TOURNAMENT); an event (sign up, leave, check in, sets, standings, rules, and the player's next set from `floor` as `player`); setup mode (`setup {action: "join", name}`, the name asked first unless this machine is a setup of the event already, `floor` as `setup`, `ready` and `claim`); the venue board (`floor` as `board`); and the TO menu (`floor` as `organiser`, `call`, `setup`, `update`, `report`, `checkin`, `dq`, `start`, `redraw`). The screens poll at the intervals above and at once when a tournament notification arrives; vertical menus only, with one extra key, so a game whose menus have no left or right (Hyper DBZ's, for example) can run an event.
 
 A setup plays each set as local versus under the event's `rules`, applied for the set only (`applyLocalMatchRules(rules)`, and `applyLocalMatchRules(nil)` on every way out of the set, errors included; they never reach `config.ini`): draws and quit games are played again, and leaving the character select screen pauses the set with its score. Its reports wait in `save/tournament_pending.json`, per server, until the server answers them: any success answer (`recorded`, `disputed`, `waiting`, `superseded`) or a refusal with code 3, 5, 7 or 9 ends a report; anything else is sent again after 5 s, 15 s, then every 60 s, for 24 hours. The screens' keys are in [lobby-screenpack.md, Tournaments](lobby-screenpack.md#tournaments).
+
+When the event's `rules` have `switch_sides` or `winner_keeps_selection`, a setup begins a local tournament set (`nakama.beginSet{kind = "tournament", local = true}`), and `start.lua` switches sides and keeps the winner's pick as in a ranked set. The score, the result screen and the report stay by controller, so the report is the same as without the side rules. After a pause the games so far are counted again, so the sides are where they were; the winner's kept pick does not carry over a pause. After each game that counts, a setup sends the live score (`ready {score}`).
+
+**Online sets** (phase 3). While the player has an online call, the event screen polls `floor` every 3 seconds and shows the call: confirm says READY (`ready {here}`, with the test AI level when the game runs with `-netplay-ai` and the event allows test AI; such a game says READY by itself). Once the call has a session, the game joins it at once: `joinMatch(session)`, `setPairing(peer, host, levels)`, `beginSet`, the P2P session, then versus through the ranked flow (`start.f_selectMode`), which counts the games, switches sides, keeps the winner's pick and claims the decided set (`submitRankedSet`, queued in `save/tournament_claims.json`). After each counted game the game sends the live score (`ready {score}`, a then b). A session that does not open sends `ready {failed}` and shows CANNOT CONNECT. After the set, a screen waits up to 10 seconds for the answer to the claim (both games leave it on the same frame, as after a ranked set) and shows RECORDED, WAITING FOR YOUR OPPONENT, DISPUTED, the server's other result, or SAVED, WILL SEND. When the opponent's claim waits for this player, the event screen shows it with CONFIRM (the same claim) and REPORT A PROBLEM (`claim {disputed: true}`). At a tournament set's end, ik_rematch offers only Exit.
 
 ## Tournaments (phase 3): online sets
 
