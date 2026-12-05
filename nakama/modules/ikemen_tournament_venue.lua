@@ -1041,6 +1041,13 @@ function V.organiser_view(t, v, now, online)
                 kind = "disputed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
                 by = type(s.dispute) == "table" and "setup" or "players", claims = side_claims(s), dispute = core.copy(s.dispute),
             }
+        elseif s.status == "ready" and has_claims(s) and not V.call_for_set(v, s.id) then
+            -- One player's claim keeps the set out of the queue until the
+            -- other claims too: shown, so that a stall is seen.
+            attention[#attention + 1] = {
+                kind = "claimed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
+                claims = side_claims(s),
+            }
         end
     end
     local calls = {}

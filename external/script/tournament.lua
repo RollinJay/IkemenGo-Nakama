@@ -2671,6 +2671,8 @@ function T.attentionRows(desk)
 		local text
 		if a.kind == 'disputed' then
 			text = rowText('disputed', a.set or '', personName(a.a), personName(a.b))
+		elseif a.kind == 'claimed' then
+			text = rowText('claimed', a.set or '', personName(a.a), personName(a.b))
 		elseif a.kind == 'late' then
 			text = rowText('late', a.set or '', T.setupLabel(a.setup))
 		elseif a.kind == 'offline' then
@@ -2726,7 +2728,7 @@ end
 local function attentionActions(org, a)
 	local id = org.id
 	local rows = {}
-	if a.kind == 'disputed' then
+	if a.kind == 'disputed' or a.kind == 'claimed' then
 		table.insert(rows, {name = 'report', text = actionText('report'), value = ''})
 		local claims = type(a.claims) == 'table' and a.claims or {}
 		if claims.a ~= nil then
@@ -2735,7 +2737,7 @@ local function attentionActions(org, a)
 		if claims.b ~= nil then
 			table.insert(rows, {name = 'confirm_b', text = actionText('confirm_b', personName(a.b)), value = ''})
 		end
-		local pick = T.f_choose(rowText('disputed', a.set or '', personName(a.a), personName(a.b)), rows)
+		local pick = T.f_choose(rowText(a.kind, a.set or '', personName(a.a), personName(a.b)), rows)
 		if pick == 'report' then
 			T.f_reportFlow(id, a.set, {personName(a.a), personName(a.b)}, bestOfSet(org.view, a.set))
 		elseif pick == 'confirm_a' or pick == 'confirm_b' then

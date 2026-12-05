@@ -147,7 +147,7 @@ func TestTournamentOrganiserRows(t *testing.T) {
 	runTournamentLua(t, `
 		local tr = motif.lobby_info.tournament
 		tr.organiser.row = {text = {upnext = 'UP NEXT', onsetups = 'ON SETUPS', queue = '%s %s VS %s', call = '%s ON %s %s VS %s',
-			held = 'HELD', marked = 'STREAM', disputed = 'DISPUTED %s %s VS %s', late = 'LATE %s ON %s', request = 'SIGN-UP %s',
+			held = 'HELD', marked = 'STREAM', disputed = 'DISPUTED %s %s VS %s', claimed = 'ONE CLAIM %s %s VS %s', late = 'LATE %s ON %s', request = 'SIGN-UP %s',
 			setuprequest = 'NEW SETUP %s, CHECK %s', offline = '%s IS OFFLINE (SET %s)', none = 'NOTHING', setup = '%s CHECK %s',
 			player = '%s', checkedin = 'HERE', linked = 'LINKED', dropped = 'OUT'}}
 		tr.organiser.action = {text = {addplayer = 'ADD PLAYER', requests = 'REQUESTS (%d)'}}
@@ -163,6 +163,7 @@ func TestTournamentOrganiserRows(t *testing.T) {
 				{kind = 'late', set = 'W2-1', setup = {id = 's1', number = 1, name = ''}, missing = {'b'}, waited = 400},
 				{kind = 'request', user_id = 'u9', name = 'ZED'},
 				{kind = 'setup', setup = {id = 's4', name = 'TV'}, check = '4821'},
+				{kind = 'claimed', set = 'W1-2', a = {name = 'EVA'}, b = {name = 'FIN'}, claims = {b = {winner = 'b'}}},
 			},
 			setups = {{id = 's1', number = 1, name = '', state = 'ready', online = true, check = '1111', call = {set = 'W2-1'}},
 				{id = 's2', number = 2, name = '', state = 'ready', online = false, check = '2222'},
@@ -174,7 +175,8 @@ func TestTournamentOrganiserRows(t *testing.T) {
 		local free = T.freeSetups(desk)
 		check(#free == 1 and free[1].id == 's2', 'free setups')
 		local a = T.attentionRows(desk)
-		check(#a == 4 and a[1].text == 'DISPUTED W1-4 CARL VS DORA' and a[2].text == 'LATE W2-1 ON SETUP 1' and a[2].value == '6 MIN', 'attention rows')
+		check(#a == 5 and a[5].text == 'ONE CLAIM W1-2 EVA VS FIN', 'claimed row')
+		check(a[1].text == 'DISPUTED W1-4 CARL VS DORA' and a[2].text == 'LATE W2-1 ON SETUP 1' and a[2].value == '6 MIN', 'attention rows')
 		check(a[3].text == 'SIGN-UP ZED' and a[4].text == 'NEW SETUP TV, CHECK 4821', 'request rows')
 		check(T.attentionRows({})[1].text == 'NOTHING', 'empty attention')
 		local s = T.setupRows(desk)

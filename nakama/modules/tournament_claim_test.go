@@ -399,3 +399,31 @@ local r = claim_ok(ua, id, c, { winner = "a" })
 check(r.result == "disputed" and r.already == true, "repeat %s", nk.json_encode(r))
 `)
 }
+
+// One player's claim takes a ready set out of the queue until the other
+// claims too: the desk's attention shows it (claimed), so a stall is seen.
+func TestTournamentClaimOneClaimShown(t *testing.T) {
+	h := tournamentClaimHarness(t)
+	h.run(t, `
+local id = event(4)
+setups(id, 1)
+ok("alice", "start", { id = id })
+local called = call_of(id, "s1").set
+local s = find(ok("alice", "get", { id = id }).sets, function(x) return x.status == "ready" and x.id ~= called end)
+local c = { set = s.id, gen = s.gen }
+check(claim_ok(user_of(s.b), id, c, { winner = "b", scores = { 0, 2 } }).result == "waiting", "claim")
+local o = ok("alice", "floor", { id = id })
+local item = find(o.attention, function(a) return a.kind == "claimed" end)
+check(item and item.set == s.id and item.a.id == s.a and item.claims.b.winner == "b" and item.claims.a == nil
+    and item.round.key ~= nil, "claimed %s", nk.json_encode(o.attention))
+check(find(o.queue, function(q) return q.set == s.id end) == nil, "the claimed set is queued")
+-- A called set's claim is the setup's business; agreeing claims record it.
+local cs = call_of(id, "s1")
+claim_ok(user_of(cs.a), id, cs, { winner = "a" })
+o = ok("alice", "floor", { id = id })
+check(find(o.attention, function(a) return a.kind == "claimed" and a.set == cs.set end) == nil, "called set shown")
+claim_ok(user_of(s.a), id, c, { winner = "b", scores = { 0, 2 } })
+o = ok("alice", "floor", { id = id })
+check(find(o.attention, function(a) return a.kind == "claimed" end) == nil, "after the result %s", nk.json_encode(o.attention))
+`)
+}
