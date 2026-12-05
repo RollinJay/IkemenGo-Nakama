@@ -135,6 +135,11 @@ func validAddedHost(host string) (string, error) {
 		if a.Zone() != "" {
 			return "", errors.New("an IPv6 address with a zone (%) is not allowed")
 		}
+		// As when typed: an IPv4 address is written as one, so that it
+		// is compared with the official servers' addresses as one.
+		if a.Is4In6() {
+			return "", fmt.Errorf("%q is an IPv4 address: write it as %s", host, a.Unmap())
+		}
 		return a.String(), nil
 	}
 	if !validDNSName(host) {
@@ -367,14 +372,15 @@ func (d *serverDirectory) saveAddedLocked() error {
 }
 
 // hostPortKey is host:port as compared between servers: the host in lower
-// case (an IP address in its usual form), the port 7350 when unset.
+// case (an IP address in its usual form, an IPv4 address written as IPv6
+// as IPv4), the port 7350 when unset.
 func hostPortKey(host string, port int) string {
 	if port == 0 {
 		port = serverAddedPortPlain
 	}
 	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if a, err := netip.ParseAddr(host); err == nil {
-		host = a.String()
+		host = a.Unmap().String()
 	}
 	return strings.ToLower(host) + ":" + strconv.Itoa(port)
 }

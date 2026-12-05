@@ -94,6 +94,19 @@ func TestAddedServerAddressValidation(t *testing.T) {
 			t.Errorf("name %q key %q: %v", c.name, c.key, err)
 		}
 	}
+
+	// An IPv4 address written as IPv6 (::ffff:a.b.c.d) is refused in a
+	// saved or imported entry too, as when typed, and compares as the
+	// IPv4 address it is: such an entry cannot pass for another server
+	// than the official one at that address.
+	for _, host := range []string{"::ffff:203.0.113.5", "[::ffff:203.0.113.5]", "::FFFF:CB00:7105"} {
+		if e, err := normalizeAddedEntry(serverAddedEntry{Host: host, ServerKey: "k"}); err == nil {
+			t.Errorf("%q: accepted as %q", host, e.Host)
+		}
+	}
+	if a, b := hostPortKey("::ffff:203.0.113.5", 7350), hostPortKey("203.0.113.5", 0); a != b {
+		t.Errorf("mapped address key %q, IPv4 key %q", a, b)
+	}
 }
 
 // The file round trip, the TLS default and the name default.
