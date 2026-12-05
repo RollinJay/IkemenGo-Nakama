@@ -3041,11 +3041,22 @@ end
 
 local function build_bracket_stage(t)
     local tables = pool_tables(t)
+    -- The top `advance` of each pool still in: the next of the pool takes
+    -- the place of a disqualified player.
+    local going = {}
+    for p = 1, #tables do
+        going[p] = {}
+        for _, id in ipairs(tables[p]) do
+            if #going[p] < t.options.advance and not dropped(t, id) then
+                going[p][#going[p] + 1] = id
+            end
+        end
+    end
     local order, pool_of = {}, {}
     for k = 1, t.options.advance do
         for p = 1, #tables do
-            local id = tables[p][k]
-            if id and not dropped(t, id) then
+            local id = going[p][k]
+            if id then
                 order[#order + 1] = id
                 pool_of[id] = p
             end
@@ -3302,11 +3313,14 @@ function M.undo(t, set_id)
                 end
             end
             t.swiss.round = s.round
-        else
-            t.phase = "pools"
-            t.bracket = nil
-            t.drawn, t.draws = {}, {}
         end
+    end
+    if s.phase == "pools" and t.phase == "bracket" then
+        -- Back to the pools, even when the bracket had no sets (fewer than
+        -- two players went through).
+        t.phase = "pools"
+        t.bracket = nil
+        t.drawn, t.draws = {}, {}
     end
     local loser, was_kind = s.loser, s.kind
     reset_set(t, s)

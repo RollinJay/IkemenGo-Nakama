@@ -791,6 +791,60 @@ check(q1.status == "done" and q1.claims == nil, "claims on a forfeit")
 `)
 }
 
+// Pools: a disqualified player who would go to the bracket is replaced by
+// the next of their pool; and an undo in pools after the pools ended goes
+// back to the pools, even when no bracket was made.
+func TestTournamentPoolsDisqualified(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- Pools of 4 (1 4 5 8 | 2 3 6 7), one player each to the bracket. Seed 2
+-- beats 3 and 6, then is disqualified in their last set (against 7):
+-- 2 tops pool 2 (beat 3, who also has 2 wins) but is out, so 3 goes.
+local t = make("pools", 8, { pools = 2, advance = 1 })
+must(core.start(t))
+local order = core.seed_order(t)
+local function seed(n) return order[n] end
+local two, seven = seed(2), seed(7)
+local last
+for _, s in ipairs(t.sets) do
+    if (s.a == two and s.b == seven) or (s.a == seven and s.b == two) then last = s.id end
+end
+for _, s in ipairs(ready(t)) do
+    if s.id ~= last then
+        must(core.report(t, s.id, { winner = seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b }))
+    end
+end
+check(t.phase == "pools", "phase %s", t.phase)
+must(core.report(t, last, { winner = seven, dq = true }))
+t = stored(t)
+check(t.state == "running" and t.phase == "bracket", "%s %s", t.state, t.phase)
+check(#t.bracket.seeds == 2 and t.bracket.seeds[1] == seed(1) and t.bracket.seeds[2] == seed(3),
+    "bracket seeds %s", table.concat(t.bracket.seeds, ","))
+t = play(t)
+check(t.state == "finished" and core.standings(t)[1].id == seed(1), "champion")
+
+-- Every player of pool 2 out: one player left, so no bracket; undoing a
+-- pool set goes back to the pools, and the pools can end again.
+local p = make("pools", 8, { pools = 2, advance = 1 })
+must(core.start(p))
+for _, id in ipairs(p.pools[2]) do must(core.dq(p, id)) end
+local played
+for _, s in ipairs(ready(p)) do
+    must(core.report(p, s.id, { winner = seed_of(p, s.a) < seed_of(p, s.b) and s.a or s.b }))
+    played = s.id
+end
+p = stored(p)
+check(p.state == "finished" and p.phase == "bracket" and #p.bracket.seeds == 1, "%s %s", p.state, p.phase)
+must(core.undo(p, played))
+p = stored(p)
+check(p.state == "running" and p.phase == "pools" and p.bracket == nil, "after undo: %s %s", p.state, p.phase)
+local s = core.find_set(p, played)
+must(core.report(p, played, { winner = s.a }))
+p = stored(p)
+check(p.state == "finished", "stuck after the undo: %s %s", p.state, p.phase)
+`)
+}
+
 // Standings: wins, then head to head, then game difference (pools) or
 // Buchholz (Swiss), then seed.
 func TestTournamentStandings(t *testing.T) {
