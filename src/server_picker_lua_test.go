@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -275,4 +278,24 @@ check(#lines == 1 and lines[1].kind == 'system', 'page on an official server')
 lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, 'Zeta Cup')
 check(#lines == 2 and lines[1].kind == 'unofficial' and lines[1].args[1] == 'Zeta Cup', 'page on an unofficial server')
 `)
+}
+
+// The docs describe official and unofficial servers, adding one, the
+// import folder, the popup's keys and the rankings line.
+func TestServerPickerDocumented(t *testing.T) {
+	for path, wants := range map[string][]string{
+		"../nakama/README.md":           {"save/online_servers_added.json", "save/online_servers/", "nakama.addServer", "nakama.removeServer", "serverpicker.popup"},
+		"../nakama/lobby-screenpack.md": {"serverpicker.popup", "serverpicker.remove.key", "serverpicker.ranked.unofficial.text", "rankings.unofficial"},
+		"../nakama/hosting.md":          {"save/online_servers/"},
+	} {
+		b, err := os.ReadFile(filepath.FromSlash(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%s does not mention %s", path, want)
+			}
+		}
+	}
 }
