@@ -856,3 +856,75 @@ no_user_ids()
 only_tournament_writes()
 `)
 }
+
+// TestTournamentPhase3Documented: nakama/README.md has a phase 3 section
+// that names the new RPC fields, runtime.env values, notification
+// subjects and codes, and the session's "tournament" mode; the module
+// header names the new settings; the phase 2 section no longer calls
+// online sets a later phase.
+func TestTournamentPhase3Documented(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(b)
+	i := strings.Index(readme, "## Tournaments (phase 3): online sets")
+	if i < 0 {
+		t.Fatal("README.md has no phase 3 section")
+	}
+	end := strings.Index(readme[i:], "\n## Server modules")
+	if end < 0 {
+		t.Fatal("the phase 3 section does not end before Server modules")
+	}
+	section := readme[i : i+end]
+	for _, n := range []string{
+		"online_calls", "overflow", "host", "here", "test_ai", "failed", "score", "disputed: true", "confirm_in",
+		"conflict", "reset_session", "dismiss", "online: true", "venue: {online_calls, host}", "gf_best_of",
+		"hide_opponents", "confirm_seconds", "auto_no_show", "noconnect", "noresult", "unlinked", "peer",
+		"present", "IKEMEN_TOURNAMENT_ONLINE_CALLS", "IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS",
+		"ikemen_tournament_session", "ikemen_tournament_claimed", "ikemen_tournament_result",
+		"ikemen_tournament_late", "ikemen_tournament_site", "4115", "4116", "4117", "4118", "4119",
+		"mode `tournament`", "by: \"auto\"", "The organiser keeps the draw hidden",
+	} {
+		if !strings.Contains(section, n) {
+			t.Errorf("README.md's phase 3 section does not name %s", n)
+		}
+	}
+	if !strings.Contains(readme, "A session's `mode` is `ranked`, `unranked` or `tournament`") {
+		t.Error("the sessions section does not name the tournament mode")
+	}
+	if strings.Contains(readme, "are a later phase") {
+		t.Error("README.md still calls online tournament sets a later phase")
+	}
+	if strings.Contains(readme, "4115 to 4119 are kept for phase 3") {
+		t.Error("README.md still keeps 4115 to 4119 for phase 3")
+	}
+	header, err := os.ReadFile("ikemen_tournament.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"IKEMEN_TOURNAMENT_ONLINE_CALLS", "IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS"} {
+		if !strings.Contains(readme[:i], "| `"+n+"` |") {
+			t.Errorf("README.md's tournament settings table leaves out %s", n)
+		}
+		if !strings.Contains(string(header), n) {
+			t.Errorf("ikemen_tournament.lua's header leaves out %s", n)
+		}
+	}
+	// The module's notification subjects are the README's.
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+for what, n in pairs(tournament.NOTIFY) do
+    check(n.code >= 4110 and n.code <= 4119, "%s code %d", what, n.code)
+end
+check(tournament.NOTIFY.session.code == 4115 and tournament.NOTIFY.claimed.code == 4116
+    and tournament.NOTIFY.result.code == 4117 and tournament.NOTIFY.late.code == 4118
+    and tournament.NOTIFY.site.code == 4119, "phase 3 codes")
+`)
+	for _, sub := range []string{"ikemen_tournament_session", "ikemen_tournament_claimed", "ikemen_tournament_result",
+		"ikemen_tournament_late", "ikemen_tournament_site"} {
+		if !strings.Contains(string(header), `"`+sub+`"`) {
+			t.Errorf("ikemen_tournament.lua does not send %s", sub)
+		}
+	}
+}
