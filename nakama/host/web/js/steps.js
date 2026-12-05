@@ -270,7 +270,7 @@ function releaseChoice(name) {
 }
 
 // The screenpack's online menu items, as players see them.
-const MENU_NAMES = { onlinematch: 'Online match', onlineranked: 'Ranked match', onlinelobby: 'Lobbies', onlinerankings: 'Rankings', onlineserver: 'Server choice' };
+const MENU_NAMES = { onlinematch: 'Online match', onlineranked: 'Ranked match', onlinelobby: 'Lobbies', onlinerankings: 'Rankings', onlinetournaments: 'Tournaments', onlineserver: 'Server choice' };
 const menuName = (k) => MENU_NAMES[k] || k;
 
 export function reportView(r) {
