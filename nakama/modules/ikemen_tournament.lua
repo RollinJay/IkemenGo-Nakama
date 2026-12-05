@@ -1773,7 +1773,7 @@ function M.claim(context, data, s, user_id)
             local winner = data.winner == "a" and set.a or set.b
             local mine = type(set.claims) == "table" and set.claims[e.id]
             if mine and mine.winner == winner and same_scores(scores, mine.scores) and same_scores(mine.scores, scores) then
-                return { result = "waiting", already = true }, false, false
+                return { result = set.disputed and "disputed" or "waiting", already = true }, false, false
             end
             return { result = must(core.claim(t, set.id, e.id, { winner = winner, scores = scores })) }, true
         end

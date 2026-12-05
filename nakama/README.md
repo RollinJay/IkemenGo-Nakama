@@ -1979,7 +1979,7 @@ The setup's players confirm the result on their own controllers; the setup then 
 | 6 | The tournament is not running | 9 | none |
 | 7 | The caller is the approved setup holding the call of (set, gen) | `{result: "recorded"}` (a score the set's best-of refuses: 3), or `{result: "disputed"}` | the tournament (and the venue) |
 | 8 | The caller is a setup without that call | `{result: "superseded", reason: "uncalled"}` | none |
-| 9 | The caller is linked to one of the set's players (phase 3's path) | as phase 1's claims: `recorded`, `waiting` or `disputed`; the same claim again `{result: "waiting", already: true}`; `disputed: true` refused (3) | the tournament |
+| 9 | The caller is linked to one of the set's players (phase 3's path) | as phase 1's claims: `recorded`, `waiting` or `disputed`; the same claim again `{result: "waiting", already: true}` (`"disputed"` once the other claim disagrees); `disputed: true` refused (3) | the tournament |
 | 10 | Anyone else | 7 | none |
 
 Every answer carries `{set, gen}` and no view. `superseded` is a final answer, not an error: the call or set is over. A setup's game keeps a report until it gets an answer: it drops it on any success and on codes 3, 5, 7 and 9, and sends it again on 8, 10, other codes or no answer.

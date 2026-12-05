@@ -381,3 +381,21 @@ r = ok("m1", "ready", { id = id, set = next_call.set, gen = next_call.gen, a_her
 check(r.result == "superseded" and call_of(id, "s1") ~= nil, "no call in the ready's write: %s", nk.json_encode(r))
 `)
 }
+
+// A player's repeat of their claim on a set the claims disputed answers
+// disputed, not waiting.
+func TestTournamentClaimPlayersDisputed(t *testing.T) {
+	h := tournamentClaimHarness(t)
+	h.run(t, `
+local id = event(2)
+ok("alice", "start", { id = id })
+local s = ok("alice", "get", { id = id }).sets[1]
+local c = { set = s.id, gen = s.gen }
+local ua, ub = user_of(s.a), user_of(s.b)
+check(claim_ok(ua, id, c, { winner = "a" }).result == "waiting", "first claim")
+check(claim_ok(ua, id, c, { winner = "a" }).result == "waiting", "repeat before the other claim")
+check(claim_ok(ub, id, c, { winner = "b" }).result == "disputed", "second claim")
+local r = claim_ok(ua, id, c, { winner = "a" })
+check(r.result == "disputed" and r.already == true, "repeat %s", nk.json_encode(r))
+`)
+}
