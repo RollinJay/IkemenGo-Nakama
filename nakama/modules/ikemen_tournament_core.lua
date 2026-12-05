@@ -373,6 +373,17 @@ local function ensure(t)
     t.checkin = type(t.checkin) == "table" and t.checkin or {}
     t.options = type(t.options) == "table" and t.options or {}
     t.options.separation = type(t.options.separation) == "table" and t.options.separation or {}
+    if t.next_gen == nil then
+        -- A record from before set generations: its ready sets get theirs
+        -- in the order of t.sets, so that a read and a later write agree.
+        t.next_gen = 1
+        for _, s in ipairs(t.sets) do
+            if s.status == "ready" and s.gen == nil then
+                s.gen = t.next_gen
+                t.next_gen = t.next_gen + 1
+            end
+        end
+    end
     reindex(t)
     return t
 end
@@ -625,6 +636,7 @@ function M.new(info)
         drawn = {},
         draws = {},
         checkin = { open = false, used = false },
+        next_gen = 1,
         max_entrants = math.min(tonumber(info.max_entrants) or M.MAX_ENTRANTS, M.MAX_ENTRANTS),
     }
     ensure(t)
@@ -727,6 +739,13 @@ local function name_taken(t, name, except)
         end
     end
     return false
+end
+
+-- name_taken reports whether an entrant (other than except) has the name,
+-- compared without regard to case.
+function M.name_taken(t, name, except)
+    ensure(t)
+    return name_taken(t, name, except)
 end
 
 local function user_taken(t, user_id, except)
@@ -2090,6 +2109,21 @@ end
 
 local reset_set
 
+-- clear_claims drops a set's claims and dispute (the players' claims, and
+-- a setup's dispute): the one way they go.
+local function clear_claims(s)
+    s.claims, s.disputed, s.dispute = nil, nil, nil
+end
+
+-- ready_gen makes a set ready with a new generation: every call, ready and
+-- claim of the venue is bound to (set, gen), so a set that leaves ready and
+-- comes back is a new one to them.
+local function ready_gen(t, s)
+    s.status = "ready"
+    s.gen = t.next_gen
+    t.next_gen = t.next_gen + 1
+end
+
 local function dead_set(t, s)
     s.status = "dead"
     if s.next then
@@ -2110,8 +2144,9 @@ local function finish(t, s, winner, loser, kind, auto, scores)
     s.kind = kind
     s.auto = auto or nil
     s.scores = scores
+    s.done_gen = s.gen
     -- The result replaces the players' claims.
-    s.claims, s.disputed = nil, nil
+    clear_claims(s)
     if s.next then
         fill(find_set(t, s.next), s.next_slot, winner or false)
     end
@@ -2165,7 +2200,7 @@ local function resolve(t)
                                 finish(t, s, s.a, s.b, "dq", true)
                                 changed_any = true
                             elseif s.status ~= "ready" then
-                                s.status = "ready"
+                                ready_gen(t, s)
                                 changed_any = true
                             end
                         elseif ha or hb then
@@ -2190,7 +2225,7 @@ local function resolve(t)
                     elseif db then
                         finish(t, s, s.a, s.b, "dq", true)
                     else
-                        s.status = "ready"
+                        ready_gen(t, s)
                     end
                     changed_any = true
                 elseif s.reset and s.status == "ready" and (dropped(t, s.a) or dropped(t, s.b)) then
@@ -2231,6 +2266,29 @@ local function downstream(t, s)
     return out
 end
 
+-- downstream: the sets that depend on s's result (its next sets, and a
+-- drawn group after it).
+function M.downstream(t, s)
+    ensure(t)
+    return downstream(t, s)
+end
+
+-- feeders: a map from each set id to the list of sets whose next,
+-- loser_next or reset_next is that set.
+function M.feeders(t)
+    ensure(t)
+    local out = {}
+    for _, s in ipairs(t.sets) do
+        for _, id in ipairs({ s.next or false, s.loser_next or false, s.reset_next or false }) do
+            if id then
+                out[id] = out[id] or {}
+                table.insert(out[id], s)
+            end
+        end
+    end
+    return out
+end
+
 -- The first set after s that has a result an organiser or the players
 -- gave (which an undo of s would wipe out), or nil.
 local function find_blocker(t, s, seen)
@@ -2260,9 +2318,10 @@ local function clear_slot(t, s, slot)
     elseif s.status == "ready" then
         s.status = "pending"
     end
+    s.gen = nil
     s[slot] = nil
     s[slot .. "_dead"] = nil
-    s.claims, s.disputed = nil, nil
+    clear_claims(s)
 end
 
 -- undraw takes back the draw of group g and puts the feeders' results back
@@ -2275,11 +2334,12 @@ local function undraw(t, g)
         elseif gs.status == "ready" then
             gs.status = "pending"
         end
+        gs.gen = nil
         for slot in string.gmatch(gs.group_slots, ".") do
             gs[slot] = nil
             gs[slot .. "_dead"] = nil
         end
-        gs.claims, gs.disputed = nil, nil
+        clear_claims(gs)
     end
     for _, f in ipairs(group_feeders(t, g)) do
         local target = find_set(t, f.next)
@@ -2296,7 +2356,8 @@ reset_set = function(t, s)
     local was = s.status
     s.status = "pending"
     s.winner, s.loser, s.kind, s.auto, s.scores, s.by = nil, nil, nil, nil, nil, nil
-    s.claims, s.disputed = nil, nil
+    s.gen, s.done_gen = nil, nil
+    clear_claims(s)
     if was ~= "done" and was ~= "dead" then
         return
     end
@@ -2318,8 +2379,9 @@ reset_set = function(t, s)
             reset_set(t, rn)
         end
         rn.status = "pending"
+        rn.gen = nil
         rn.a, rn.b, rn.a_dead, rn.b_dead = nil, nil, nil, nil
-        rn.claims, rn.disputed = nil, nil
+        clear_claims(rn)
     end
 end
 
@@ -3391,7 +3453,7 @@ function M.report(t, set_id, result, by)
     end
     finish(t, s, r.winner, r.loser, r.kind, false, r.scores)
     s.by = by or "organiser"
-    s.claims, s.disputed = nil, nil
+    clear_claims(s)
     advance(t)
     return s
 end
@@ -3441,7 +3503,7 @@ function M.claim(t, set_id, entrant_id, result)
     end
     finish(t, s, mine.winner, mine.winner == s.a and s.b or s.a, "played", false, mine.scores or oc.scores)
     s.by = "players"
-    s.claims, s.disputed = nil, nil
+    clear_claims(s)
     advance(t)
     return "recorded"
 end
@@ -3470,6 +3532,39 @@ function M.confirm(t, set_id)
     end
     local c = claims[1]
     return M.report(t, set_id, { winner = c.winner, scores = c.scores or (claims[2] and claims[2].scores) }, "organiser")
+end
+
+-- flag_dispute marks a ready set disputed by a setup: d is {setup, winner
+-- ("a" or "b"), scores (nil or {a's games, b's games})}, what the setup's
+-- players saw. The set stays ready (and out of the venue's queue) until an
+-- organiser reports it; the dispute is bound to the set's generation.
+function M.flag_dispute(t, set_id, d)
+    ensure(t)
+    local s = find_set(t, set_id)
+    if not s then
+        return missing("no set " .. tostring(set_id))
+    end
+    if s.status ~= "ready" then
+        return state_err(string.format("set %s is not waiting for a result", s.id))
+    end
+    if type(d) ~= "table" or (d.winner ~= "a" and d.winner ~= "b") then
+        return invalid("a dispute names the winner the setup saw: a or b")
+    end
+    local scores
+    if d.scores ~= nil then
+        if type(d.scores) ~= "table" or #d.scores ~= 2 then
+            return invalid("scores must be a list of two numbers: the games of a, then of b")
+        end
+        local sa, err = whole(d.scores[1], "a score", 0, M.SCORE_MAX)
+        local sb, err2 = whole(d.scores[2], "a score", 0, M.SCORE_MAX)
+        if sa == nil or sb == nil then
+            return invalid(err or err2 or "scores must be whole numbers")
+        end
+        scores = { sa, sb }
+    end
+    s.disputed = true
+    s.dispute = { by = "setup", setup = d.setup, gen = s.gen, winner = d.winner, scores = scores }
+    return s
 end
 
 -- dq disqualifies an entrant: before the start they are left out; after
@@ -3749,6 +3844,9 @@ function M.view(t, organiser)
                 n = n + 1
             end
             x.claim_count = n > 0 and n or nil
+            if x.dispute then
+                x.dispute.setup = nil
+            end
         end
         v.sets[#v.sets + 1] = x
     end

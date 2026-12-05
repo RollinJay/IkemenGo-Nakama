@@ -7,7 +7,12 @@ package ikemenmodules
 // Every test stores the tournament as JSON between steps, as the server
 // does, so a table storage would break shows up here.
 
-import "testing"
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
 
 const tournamentCorePrelude = `
 core = require("ikemen_tournament_core")
@@ -672,12 +677,18 @@ local d = make("double", 5)
 must(core.start(d))
 d = stored(d)
 local first = ready(d)[1]
-local before = nk.json_encode(d.sets)
+-- The sets without their generations (a set ready again has a new one).
+local function shape(sets)
+    local c = nk.json_decode(nk.json_encode(sets))
+    for _, s in ipairs(c) do s.gen, s.done_gen = nil, nil end
+    return nk.json_encode(c)
+end
+local before = shape(d.sets)
 must(core.report(d, first.id, { winner = first.a }))
 d = stored(d)
 must(core.undo(d, first.id))
 d = stored(d)
-check(nk.json_encode(d.sets) == before, "undo did not restore the sets")
+check(shape(d.sets) == before, "undo did not restore the sets")
 
 -- Claims: both players must agree.
 local c = make("single", 4)
@@ -1050,4 +1061,188 @@ check(#rows == #t.sets + 1 and rows[1].fields[1] == "id" and rows[1].fields[5] =
 local st = must(core.parse_csv(csv.standings))
 check(#st == 7 and st[2].fields[1] == "1", "standings csv first %s", st[2].fields[1])
 `)
+}
+
+// Set generations: every set that becomes ready gets a new one, so a set
+// that leaves ready (an undo, a redraw, a slot change) and comes back is a
+// new set to the venue's calls; done_gen keeps the generation a result was
+// recorded for.
+func TestTournamentGenerations(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- Every ready set has a generation, in the order the sets became ready.
+local t = make("single", 8)
+check(t.next_gen == 1, "a new tournament starts at 1")
+must(core.start(t))
+t = stored(t)
+local seen, last = {}, 0
+for _, s in ipairs(ready(t)) do
+    check(s.gen ~= nil and not seen[s.gen], "%s gen %s", s.id, tostring(s.gen))
+    seen[s.gen] = true
+    last = math.max(last, s.gen)
+end
+check(t.next_gen == last + 1, "next_gen %d after %d", t.next_gen, last)
+for _, s in ipairs(t.sets) do
+    if s.status ~= "ready" then check(s.gen == nil, "%s (%s) has a gen", s.id, s.status) end
+end
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+t = stored(t)
+local w21 = core.find_set(t, "W2-1")
+check(w21.status == "ready" and w21.gen > last, "W2-1 gen %s", tostring(w21.gen))
+check(core.find_set(t, "W1-1").done_gen == core.find_set(t, "W1-1").gen, "done_gen")
+
+-- An undo takes the set out of ready (gen gone); the refill gives a new one.
+local g = w21.gen
+must(core.undo(t, "W1-2"))
+t = stored(t)
+w21 = core.find_set(t, "W2-1")
+check(w21.status == "pending" and w21.gen == nil, "W2-1 after the undo: %s %s", w21.status, tostring(w21.gen))
+-- The undone set is ready again with a new gen, and its done_gen is gone.
+local w12 = core.find_set(t, "W1-2")
+check(w12.status == "ready" and w12.done_gen == nil and w12.gen > g, "W1-2 %s %s %s", w12.status,
+    tostring(w12.done_gen), tostring(w12.gen))
+must(core.report(t, "W1-2", { winner = "b" }))
+t = stored(t)
+w21 = core.find_set(t, "W2-1")
+check(w21.status == "ready" and w21.gen > g, "refilled W2-1 gen %s (was %d)", tostring(w21.gen), g)
+-- An override goes through the undo: a new gen again.
+local before = core.find_set(t, "W2-1").gen
+must(core.report(t, "W1-2", { winner = "a", override = true }))
+check(core.find_set(t, "W2-1").gen > before, "override kept the gen")
+
+-- A redraw of an unplayed round: new gens for the redrawn sets.
+local r = make("single", 8, { redraw = true, seed = 5 })
+must(core.start(r))
+for _ = 1, 4 do
+    local s = ready(r)[1]
+    must(core.report(r, s.id, { winner = s.a }))
+end
+r = stored(r)
+local old = {}
+for _, s in ipairs(ready(r)) do old[s.id] = s.gen end
+local top = r.next_gen
+must(core.redraw(r))
+r = stored(r)
+for _, s in ipairs(ready(r)) do
+    check(s.gen >= top, "%s kept gen %s after the redraw (old %s)", s.id, tostring(s.gen), tostring(old[s.id]))
+end
+
+-- Swiss: the redone round's sets (rebuilt with the same ids) get new gens.
+local sw = make("swiss", 8, { redraw = true, seed = 2 })
+must(core.start(sw))
+sw = stored(sw)
+local s1 = {}
+for _, s in ipairs(ready(sw)) do s1[s.id] = s.gen end
+top = sw.next_gen
+must(core.redraw(sw))
+sw = stored(sw)
+for _, s in ipairs(ready(sw)) do
+    check(s.gen >= top, "Swiss %s gen %s (was %s)", s.id, tostring(s.gen), tostring(s1[s.id]))
+end
+-- A Swiss undo of an earlier round rebuilds the later round: new gens.
+for _, s in ipairs(ready(sw)) do must(core.report(sw, s.id, { winner = "a" })) end
+sw = stored(sw)
+check(sw.swiss.round == 2, "Swiss round %d", sw.swiss.round)
+top = sw.next_gen
+must(core.undo(sw, "S1-1"))
+sw = stored(sw)
+check(core.find_set(sw, "S1-1").gen >= top and core.find_set(sw, "S2-1") == nil, "Swiss undo")
+
+-- An old record (before generations): its ready sets get gens in t.sets
+-- order, and the same ones on every read.
+local o = make("double", 8)
+must(core.start(o))
+must(core.report(o, "W1-1", { winner = "a" }))
+local raw = nk.json_decode(nk.json_encode(o))
+raw.next_gen = nil
+for _, s in ipairs(raw.sets) do s.gen, s.done_gen = nil, nil end
+local text = nk.json_encode(raw)
+local m1 = core.ensure(nk.json_decode(text))
+local m2 = core.ensure(nk.json_decode(text))
+local n = 0
+for i, s in ipairs(m1.sets) do
+    if s.status == "ready" then
+        n = n + 1
+        check(s.gen == n and m2.sets[i].gen == n, "migrated %s gen %s", s.id, tostring(s.gen))
+    else
+        check(s.gen == nil, "migrated %s (%s) has a gen", s.id, s.status)
+    end
+end
+check(n > 0 and m1.next_gen == n + 1, "migrated next_gen %d (%d ready)", m1.next_gen, n)
+-- Once migrated, a set that becomes ready continues from next_gen.
+local s = ready(m1)[1]
+must(core.report(m1, s.id, { winner = "a" }))
+for _, x in ipairs(ready(m1)) do check(x.gen ~= nil, "%s without a gen", x.id) end
+`)
+}
+
+// A setup's dispute: the set stays ready and disputed, the organiser's
+// report clears it, and so does any change of the set's players.
+func TestTournamentSetupDispute(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("single", 4, { best_of = 3 })
+must(core.start(t))
+refused("not waiting", core.flag_dispute(t, "W2-1", { setup = "s1", winner = "a" }))
+refused("no set", core.flag_dispute(t, "W9-1", { setup = "s1", winner = "a" }))
+refused("a or b", core.flag_dispute(t, "W1-1", { setup = "s1", winner = "e1" }))
+refused("two numbers", core.flag_dispute(t, "W1-1", { setup = "s1", winner = "a", scores = { 1 } }))
+-- A paused set's score (1-0 in a best of 3) can go to the organiser.
+must(core.flag_dispute(t, "W1-1", { setup = "s1", winner = "a", scores = { 1, 0 } }))
+t = stored(t)
+local s = core.find_set(t, "W1-1")
+check(s.status == "ready" and s.disputed and s.dispute.by == "setup" and s.dispute.setup == "s1"
+    and s.dispute.gen == s.gen and s.dispute.winner == "a" and s.dispute.scores[2] == 0, "dispute %s",
+    nk.json_encode(s.dispute))
+refused("disagree", (function() must(core.claim(t, "W1-1", s.a, { winner = s.a })); return core.confirm(t, "W1-1") end)())
+-- Players see the dispute, not the setup that sent it.
+for _, x in ipairs(core.view(t, false).sets) do
+    if x.id == "W1-1" then check(x.dispute and x.dispute.setup == nil and x.dispute.winner == "a", "player view") end
+end
+for _, x in ipairs(core.view(t, true).sets) do
+    if x.id == "W1-1" then check(x.dispute.setup == "s1", "organiser view") end
+end
+-- The organiser's report clears it.
+must(core.report(t, "W1-1", { winner = "b", scores = { 1, 2 } }))
+s = core.find_set(t, "W1-1")
+check(s.dispute == nil and not s.disputed and s.claims == nil and s.done_gen == s.gen, "after the report")
+
+-- A slot change (an undo before it) clears it.
+must(core.report(t, "W1-2", { winner = "a" }))
+must(core.flag_dispute(t, "W2-1", { setup = "s2", winner = "b" }))
+must(core.undo(t, "W1-2"))
+t = stored(t)
+s = core.find_set(t, "W2-1")
+check(s.dispute == nil and not s.disputed and s.gen == nil, "after the undo %s", nk.json_encode(s))
+
+-- A redraw clears the redrawn sets' disputes.
+local r = make("single", 8, { redraw = true, seed = 3 })
+must(core.start(r))
+for _ = 1, 4 do
+    local x = ready(r)[1]
+    must(core.report(r, x.id, { winner = x.a }))
+end
+local x = ready(r)[1]
+must(core.flag_dispute(r, x.id, { setup = "s1", winner = "a" }))
+must(core.redraw(r))
+r = stored(r)
+for _, y in ipairs(r.sets) do check(y.dispute == nil and not y.disputed, "%s keeps its dispute", y.id) end
+`)
+}
+
+// Claims and disputes are cleared in one place (clear_claims): no raw
+// "s.claims, s.disputed = nil, nil" is left in the core.
+func TestTournamentClearClaimsOnly(t *testing.T) {
+	b, err := os.ReadFile("ikemen_tournament_core.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := regexp.MustCompile(`\.claims\s*,\s*[\w.]+\.disputed\s*=\s*nil`)
+	if m := raw.FindAllString(string(b), -1); len(m) > 0 {
+		t.Errorf("raw claim clearing left in the core: %q", m)
+	}
+	if n := strings.Count(string(b), "clear_claims("); n < 8 {
+		t.Errorf("clear_claims used %d times, want the helper and its 7 sites", n)
+	}
 }
