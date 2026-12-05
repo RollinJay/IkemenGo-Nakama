@@ -234,6 +234,15 @@ nakama.listLobbies()
 nakama.findLobby("K7M2QX")
 nakama.joinMatch(lobby_id, nil, {code = "K7M2QX"})
 
+-- Tournament RPCs (ikemen_tournament_* only; see Tournaments). payload is a
+-- table (lists stay lists, {} is the empty object); tag comes back with the
+-- answer. Returns true when sent, or false and why not. The answer arrives
+-- as an "rpc" event: data.payload = {id, tag, code (the server's error code,
+-- 0 on success), answer (the decoded answer, on success)}, data.error on a
+-- failure.
+nakama.rpc("ikemen_tournament_floor", {id = tournament_id, as = "board"}, "board:1")
+nakama.on("rpc", function(event, data) end, "mymod")
+
 -- Nakama chat channels. Lobby rooms have their own chat (see Lobbies).
 nakama.joinChat(room_name)
 nakama.sendChat(channel_id, "hello")
@@ -572,6 +581,13 @@ nakama.setPairing(peer_user_id, is_host[, {player1 = level, player2 = level}]) -
 -- lobby's rules; see Lobbies, Settings), used once; nil clears them. A
 -- ranked session plays by the server's rules instead.
 setNetplayMatchRules({rounds = 2, time = 99, life = 100}, 'lobby')
+-- Match rules for local matches (a tournament setup's sets): applies them to
+-- the game's options in memory, keeping the options it changed; nil puts
+-- them back. Returns whether anything changed. Refused (an error) while a
+-- netplay session's rules apply. Saving the options writes the player's own
+-- values, never these.
+applyLocalMatchRules({rounds = 2, time = 60})
+applyLocalMatchRules(nil)
 nakama.enterNetPlay()                    -- or enterNetPlay(is_host)
 nakama.clearError()
 ```
@@ -1736,7 +1752,7 @@ Commands (`nakama.lobbySend(kind, fields)`):
 
 `ikemen_tournament.lua` is a tournament server: it holds an event's entrants, seeding, bracket and results, and is the only judge of them. An organiser makes a tournament, enters or imports the entrants, sets the format and the separation rules, opens check-in, starts it (which locks the bracket), and records results; players check in and claim the results of their own sets. The brackets, seeding and separation are plain Lua with no Nakama calls (`ikemen_tournament_core.lua`), tested offline with a fixed random seed.
 
-This section is the first phase: the tournament itself and its RPCs, which organisers can use with `curl` or a tool of their own. [Phase 2](#tournaments-phase-2-setups-calls-and-the-venue-board) adds the venue (setups, calls of sets to them, the setups' own reports, the venue board), players' self sign-up, the event's match rules and a best-of per stage, and the RPCs the game's tournament screens use. There is no bracket-site sync yet (start.gg, Challonge), but the export keeps stable entrant and set IDs, round numbers and scores, so that a later sync can map to them.
+This section is the first phase: the tournament itself and its RPCs, which organisers can use with `curl` or a tool of their own (the game's own TOURNAMENTS screens use them too, see [The game's tournament screens](#the-games-tournament-screens)). [Phase 2](#tournaments-phase-2-setups-calls-and-the-venue-board) adds the venue (setups, calls of sets to them, the setups' own reports, the venue board), players' self sign-up, the event's match rules and a best-of per stage, and the RPCs the game's tournament screens use. There is no bracket-site sync yet (start.gg, Challonge), but the export keeps stable entrant and set IDs, round numbers and scores, so that a later sync can map to them.
 
 Tournament results never change ranked ratings, on any server, and there is no tournament rating: the module writes only its own collections, and communities keep their own rankings from the export. Ratings are a server's own. Only a game's official servers count towards its ranking; an organiser's own server (unofficial, see [Running a tournament on a LAN](#running-a-tournament-on-a-lan)) can keep a ranking system of its own.
 
@@ -1894,7 +1910,7 @@ curl -s "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_export?http_key=<runtime
 
 A venue without internet, or a community that wants its own events, runs its own server: IKEMEN Server Host ([hosting.md](hosting.md)), or `Ikemen_GO -server` on the organiser's PC (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)). Such a server is unofficial: its accounts and any ranking it keeps are its own and never count on the game's official servers. Players add it in the game's server picker, by its address and server key, or with a server profile file in `save/online_servers/` (the picker is being built; until it lands, a game reaches another server with `-nakama-config <file>`, see [Shipped client server profiles](#shipped-client-server-profiles)).
 
-The organiser makes the tournament on that server, and each PC the sets are played on joins it as a setup (`ikemen_tournament_setup {action: "join"}`, with the device account it signs in with); the organiser approves the setups, matching the four-digit check code each shows, or picks `setup_mode: "open"` on a closed LAN. Once the bracket starts, the server calls each ready set to a free setup, the setup's players confirm the result on their own controllers, and the setup reports it (see [phase 2](#tournaments-phase-2-setups-calls-and-the-venue-board)); the organiser runs the event from the organiser desk (`ikemen_tournament_floor` and `ikemen_tournament_call`), with an organiser account or the runtime HTTP key. An organiser making many changes from the game (entering a whole list by hand, say) can reach `IKEMEN_TOURNAMENT_PER_MINUTE` (30 changes a minute): on a LAN server, raise it, or use the HTTP key, which has no limit.
+The organiser makes the tournament on that server, in the game (TOURNAMENTS, then NEW TOURNAMENT) or with the RPCs. Each PC the sets are played on opens the event and picks USE AS SETUP, which joins it as a setup (`ikemen_tournament_setup {action: "join"}`, with the device account it signs in with) and remembers it, so a setup PC started with a `-menu` path ending on `onlinetournaments` goes straight back to it. The organiser approves the setups in the TO menu (ORGANISER, then ATTENTION or SETUPS), matching the four-digit check code each shows, or sets NEW SETUPS to open (`setup_mode: "open"`) on a closed LAN. Once the bracket starts (START THE BRACKET), the server calls each ready set to a free setup, the setup's players confirm the result on their own controllers, and the setup reports it (see [phase 2](#tournaments-phase-2-setups-calls-and-the-venue-board)); the organiser runs the event from the TO menu (the organiser desk: `ikemen_tournament_floor` and `ikemen_tournament_call`), with an organiser account, or from a tool of their own with the runtime HTTP key. A PC on a screen everyone can see can show VENUE BOARD. An organiser making many changes from the game (entering a whole list by hand, say) can reach `IKEMEN_TOURNAMENT_PER_MINUTE` (30 changes a minute): on a LAN server, raise it, or use the HTTP key, which has no limit.
 
 ## Tournaments (phase 2): setups, calls and the venue board
 
@@ -2013,6 +2029,12 @@ Sent once a change is written, never persistent, with IDs and names only. They a
 The venue's own settings (`call {action: "settings"}`): `auto_call` (true), `noshow_seconds` (600), `setup_mode` (`approve`, or `open` for closed LANs only) and `stream_takes` (`any` or `marked`). The server's settings are in [Tournament settings](#tournament-settings): `IKEMEN_TOURNAMENT_SETUPS`, `IKEMEN_TOURNAMENT_REQUESTS`, `IKEMEN_TOURNAMENT_POLLS_PER_MINUTE` and `IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS`. A game polls the floor every few seconds (a setup or the board every 5, the organiser desk every 3, the event screen every 10), within the 90 polls a minute; `IKEMEN_TOURNAMENT=off` turns every tournament RPC off, these included.
 
 The venue is one system-owned object, `ikemen_tournament_venue/<tournament id>`, made by the first setup join or organiser call: the setups, the calls, holds, stream marks, why each setup's last call ended and the last 16 results of called sets. Every change of the tournament rewrites the venue in the same storage write, after reconciling it with the tournament, so a change of the venue alone made against a tournament that changed meanwhile starts again; `delete` removes it too.
+
+### The game's tournament screens
+
+The title menu item `onlinetournaments` (TOURNAMENTS; a screenpack adds it, the default menus do not have it) opens `external/script/tournament.lua`, which calls the RPCs above through `nakama.rpc(id, payload[, tag])`, a script call for `ikemen_tournament_*` RPCs only, whose answer arrives as an `rpc` event (`{id, tag, code, answer}`, see [Lua API](#lua-api)). Its screens: the list of the server's tournaments (and NEW TOURNAMENT); an event (sign up, leave, check in, sets, standings, rules, and the player's next set from `floor` as `player`); setup mode (`setup {action: "join"}`, `floor` as `setup`, `ready` and `claim`); the venue board (`floor` as `board`); and the TO menu (`floor` as `organiser`, `call`, `setup`, `update`, `report`, `checkin`, `dq`, `start`, `redraw`). The screens poll at the intervals above and at once when a tournament notification arrives; vertical menus only, with one extra key, so a game whose menus have no left or right (Hyper DBZ's, for example) can run an event.
+
+A setup plays each set as local versus under the event's `rules`, applied for the set only (`applyLocalMatchRules(rules)`, and `applyLocalMatchRules(nil)` on every way out of the set, errors included; they never reach `config.ini`): draws and quit games are played again, and leaving the character select screen pauses the set with its score. Its reports wait in `save/tournament_pending.json`, per server, until the server answers them: any success answer (`recorded`, `disputed`, `waiting`, `superseded`) or a refusal with code 3, 5, 7 or 9 ends a report; anything else is sent again after 5 s, 15 s, then every 60 s, for 24 hours. The screens' keys are in [lobby-screenpack.md, Tournaments](lobby-screenpack.md#tournaments).
 
 ## Server modules
 
