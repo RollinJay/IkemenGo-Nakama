@@ -1539,10 +1539,6 @@ function T.f_rules(view)
 end
 
 -- ---------------------------------------------------------------------------
--- The organiser's screens: a placeholder until they are defined below.
-
-function T.f_organiser(id)
-end
 
 -- ---------------------------------------------------------------------------
 -- Setup mode: local sets
@@ -2353,6 +2349,981 @@ function T.f_board(id)
 			drawBoard(b)
 		end)
 	end
+end
+
+-- ---------------------------------------------------------------------------
+-- The organiser (TO) menu
+
+local function ov()
+	return ti().organiser
+end
+
+local function actionText(key, ...)
+	return fmt(((ov().action or {}).text or {})[key], ...)
+end
+
+local function rowText(key, ...)
+	return fmt(((ov().row or {}).text or {})[key], ...)
+end
+
+local function valueName(key, ...)
+	return fmt((ov().valuename or {})[key], ...)
+end
+
+-- The TO menu's items that apply (tournament.organiser.menu.itemname.*)
+-- for view (the get answer) and desk (the floor as organiser): a set of
+-- names.
+function T.organiserItems(view, desk)
+	view = view or {}
+	local open = view.state == 'open'
+	local running = view.state == 'running'
+	local live = open or running
+	local redraw = type(view.options) == 'table' and view.options.redraw == true
+	return {
+		attention = live,
+		calls = running,
+		setups = live,
+		players = live,
+		event = live,
+		checkin = open,
+		autocall = live,
+		callnext = running,
+		start = open,
+		redraw = live and redraw,
+		board = true,
+		back = true,
+	}
+end
+
+-- Each organiser action as the call it makes: T.orgActions[name](id, a)
+-- returns the RPC and its payload.
+T.orgActions = {
+	report = function(id, a)
+		return 'report', {id = id, set = a.set, winner = a.winner, scores = a.scores, override = a.override or nil}
+	end,
+	confirm = function(id, a)
+		return 'report', {id = id, set = a.set, winner = a.winner, scores = a.scores}
+	end,
+	undo = function(id, a)
+		return 'report', {id = id, set = a.set, undo = true}
+	end,
+	call = function(id, a)
+		return 'call', {id = id, action = 'call', set = a.set, setup = a.setup}
+	end,
+	uncall = function(id, a)
+		return 'call', {id = id, action = 'uncall', set = a.set}
+	end,
+	hold = function(id, a)
+		return 'call', {id = id, action = 'hold', set = a.set, on = a.on ~= false}
+	end,
+	mark = function(id, a)
+		return 'call', {id = id, action = 'mark', set = a.set, on = a.on ~= false}
+	end,
+	restart = function(id, a)
+		return 'call', {id = id, action = 'restart_timer', set = a.set}
+	end,
+	noshow = function(id, a)
+		return 'call', {id = id, action = 'no_show', set = a.set, absent = a.absent}
+	end,
+	run = function(id)
+		return 'call', {id = id, action = 'run'}
+	end,
+	settings = function(id, a)
+		return 'call', {id = id, action = 'settings', settings = a.settings}
+	end,
+	approve = function(id, a)
+		return 'setup', {id = id, action = 'approve', setup = a.setup, number = a.number}
+	end,
+	setupedit = function(id, a)
+		return 'setup', {id = id, action = 'edit', setup = a.setup, number = a.number, name = a.name, stream = a.stream,
+			paused = a.paused}
+	end,
+	setupremove = function(id, a)
+		return 'setup', {id = id, action = 'remove', setup = a.setup}
+	end,
+	request = function(id, a)
+		return 'update', {id = id, requests = {{user_id = a.user_id, action = a.action, entrant = a.entrant}}}
+	end,
+	addplayer = function(id, a)
+		return 'update', {id = id, add = {{name = a.name}}}
+	end,
+	rename = function(id, a)
+		return 'update', {id = id, edit = {{id = a.entrant, name = a.name}}}
+	end,
+	seed = function(id, a)
+		return 'update', {id = id, edit = {{id = a.entrant, seed = a.seed}}}
+	end,
+	remove = function(id, a)
+		return 'update', {id = id, remove = {a.entrant}}
+	end,
+	checkin = function(id, a)
+		return 'checkin', {id = id, entrant = a.entrant}
+	end,
+	dq = function(id, a)
+		return 'dq', {id = id, entrant = a.entrant}
+	end,
+	checkinwindow = function(id, a)
+		return 'update', {id = id, checkin = a.open and 'open' or 'close'}
+	end,
+	start = function(id)
+		return 'start', {id = id}
+	end,
+	redraw = function(id)
+		return 'redraw', {id = id}
+	end,
+	save = function(id, a)
+		return 'update', {id = id, rules = a.rules, format = a.format, options = a.options}
+	end,
+	create = function(_, a)
+		return 'create', {name = a.name, format = a.format, options = a.options}
+	end,
+}
+
+-- Runs organiser action name with a; a refusal shows the server's message.
+-- Returns the answer, err and code.
+function T.f_orgAction(id, name, a, draw)
+	local rpc, payload = T.orgActions[name](id, a or {})
+	local answer, err, code = T.call(rpc, payload, draw)
+	if answer == nil and err ~= 'cancel' then
+		warn(serverError(err, code))
+	end
+	return answer, err, code
+end
+
+-- Picks one of rows ({name, text, value}); nil when cancelled.
+function T.f_choose(title, rows, infoText)
+	local picked = nil
+	T.f_listScreen({
+		title = title,
+		items = function()
+			return rows
+		end,
+		select = function(name)
+			picked = name
+			return 'done'
+		end,
+		info = function()
+			return infoText or ''
+		end,
+	})
+	return picked
+end
+
+-- A number from lo to hi: confirm on + adds one (back to lo past hi), on
+-- - takes one away; SAVE takes it. nil when cancelled.
+function T.f_pickNumber(title, value, lo, hi, text)
+	local v = tonumber(value) or lo
+	local done = T.f_listScreen({
+		title = title,
+		items = function()
+			return {
+				{name = 'up', text = '+', value = fmt(text, v)},
+				{name = 'down', text = '-', value = fmt(text, v)},
+				{name = 'save', text = actionText('save'), value = ''},
+			}
+		end,
+		select = function(name)
+			if name == 'up' then
+				v = v >= hi and lo or v + 1
+			elseif name == 'down' then
+				v = v <= lo and hi or v - 1
+			elseif name == 'save' then
+				return 'done'
+			end
+		end,
+	})
+	if done then
+		return v
+	end
+	return nil
+end
+
+-- The best-of of set id in view (nil: no fixed best-of).
+local function bestOfSet(view, id)
+	for _, s in ipairs(view and view.sets or {}) do
+		if s.id == id then
+			return tonumber(s.best_of)
+		end
+	end
+	return nil
+end
+
+local function findSet(view, id)
+	for _, s in ipairs(view and view.sets or {}) do
+		if s.id == id then
+			return s
+		end
+	end
+	return nil
+end
+
+-- REPORT: the winner, then the score (from T.scoreChoices, or no score).
+-- names: {a, b}. Returns the answer or nil.
+function T.f_reportFlow(id, set, names, bestOf, override)
+	local w = T.f_choose(actionText('report'), {
+		{name = 'a', text = actionText('winner', names[1] or ''), value = ''},
+		{name = 'b', text = actionText('winner', names[2] or ''), value = ''},
+	})
+	if w == nil then
+		return nil
+	end
+	local rows = {}
+	for i, s in ipairs(T.scoreChoices(bestOf)) do
+		if (w == 'a' and s[1] > s[2]) or (w == 'b' and s[2] > s[1]) then
+			table.insert(rows, {name = 's' .. i, text = actionText('score', s[1], s[2]), value = '', scores = s})
+		end
+	end
+	table.insert(rows, {name = 'none', text = actionText('noscore'), value = ''})
+	local pick = T.f_choose(actionText('report'), rows)
+	if pick == nil then
+		return nil
+	end
+	local scores = nil
+	for _, r in ipairs(rows) do
+		if r.name == pick then
+			scores = r.scores
+		end
+	end
+	return T.f_orgAction(id, 'report', {set = set, winner = w, scores = scores, override = override})
+end
+
+-- The organiser's actions on a set of the sets screen: REPORT (ready),
+-- UNDO and OVERRIDE (done), DQ PLAYER. Returns the new view, if any.
+function T.f_setActions(id, view, s)
+	local by = entrantsById(view)
+	local names = {nameOf(by, s.a), nameOf(by, s.b)}
+	local rows = {}
+	if s.status == 'ready' then
+		table.insert(rows, {name = 'report', text = actionText('report'), value = ''})
+	elseif s.status == 'done' and not s.auto then
+		table.insert(rows, {name = 'undo', text = actionText('undo'), value = ''})
+		table.insert(rows, {name = 'override', text = actionText('override'), value = ''})
+	end
+	if s.status ~= 'done' and s.status ~= 'dead' then
+		if s.a ~= nil then
+			table.insert(rows, {name = 'dqa', text = actionText('dq') .. ' ' .. names[1], value = ''})
+		end
+		if s.b ~= nil then
+			table.insert(rows, {name = 'dqb', text = actionText('dq') .. ' ' .. names[2], value = ''})
+		end
+	end
+	if #rows == 0 then
+		return nil
+	end
+	local pick = T.f_choose(fmt((ti().sets.id or {}).text or '%s', s.id), rows)
+	if pick == 'report' or pick == 'override' then
+		return T.f_reportFlow(id, s.id, names, tonumber(s.best_of), pick == 'override')
+	elseif pick == 'undo' then
+		if T.f_ask('undo') == 'yes' then
+			return T.f_orgAction(id, 'undo', {set = s.id})
+		end
+	elseif pick == 'dqa' or pick == 'dqb' then
+		if T.f_ask('dq') == 'yes' then
+			return T.f_orgAction(id, 'dq', {entrant = pick == 'dqa' and s.a or s.b})
+		end
+	end
+	return nil
+end
+
+-- The calls screen's rows from desk: UP NEXT, the queue, ON SETUPS, the
+-- calls. Each: {name, text, value, kind = 'header'|'queue'|'call', item}.
+function T.queueRows(desk)
+	desk = desk or {}
+	local rows = {{name = 'upnext', text = rowText('upnext'), value = '', kind = 'header'}}
+	for i, q in ipairs(desk.queue or {}) do
+		local value = ''
+		if q.held then
+			value = rowText('held')
+		elseif q.marked then
+			value = rowText('marked')
+		end
+		table.insert(rows, {name = 'q' .. i, text = rowText('queue', q.set or '', personName(q.a), personName(q.b)), value = value, kind = 'queue', item = q})
+	end
+	table.insert(rows, {name = 'onsetups', text = rowText('onsetups'), value = '', kind = 'header'})
+	for i, c in ipairs(desk.calls or {}) do
+		local value
+		if c.state == 'playing' then
+			value = (ti().sets.state.text or {}).playing or ''
+		else
+			value = valueName('minutes', math.floor((tonumber(c.waited) or 0) / 60))
+		end
+		table.insert(rows, {name = 'c' .. i, text = rowText('call', c.set or '', T.setupLabel(c.setup), personName(c.a),
+			personName(c.b)), value = value, kind = 'call', item = c})
+	end
+	return rows
+end
+
+-- The setups that can take a call: ready, not paused, with no call.
+function T.freeSetups(desk)
+	local out = {}
+	for _, s in ipairs(desk and desk.setups or {}) do
+		if s.state == 'ready' and not s.paused and s.call == nil then
+			table.insert(out, s)
+		end
+	end
+	return out
+end
+
+-- The attention screen's rows from desk.
+function T.attentionRows(desk)
+	local rows = {}
+	for i, a in ipairs(desk and desk.attention or {}) do
+		local text
+		if a.kind == 'disputed' then
+			text = rowText('disputed', a.set or '', personName(a.a), personName(a.b))
+		elseif a.kind == 'late' then
+			text = rowText('late', a.set or '', T.setupLabel(a.setup))
+		elseif a.kind == 'offline' then
+			text = rowText('offline', T.setupLabel(a.setup), a.set or '')
+		elseif a.kind == 'request' then
+			text = rowText('request', a.name or '')
+		elseif a.kind == 'setup' then
+			text = rowText('setuprequest', T.setupLabel(a.setup), a.check or '')
+		end
+		if text ~= nil then
+			local value = ''
+			if tonumber(a.waited) ~= nil then
+				value = valueName('minutes', math.floor(a.waited / 60))
+			end
+			table.insert(rows, {name = 'a' .. i, text = text, value = value, item = a})
+		end
+	end
+	if #rows == 0 then
+		table.insert(rows, {name = 'none', text = rowText('none'), value = ''})
+	end
+	return rows
+end
+
+-- A number for a setup: the free numbers from 1 to 32 (and its own).
+local function numberRows(desk, own)
+	local taken = {}
+	for _, s in ipairs(desk and desk.setups or {}) do
+		if (tonumber(s.number) or 0) > 0 and s.number ~= own then
+			taken[s.number] = true
+		end
+	end
+	local rows = {}
+	for n = 1, 32 do
+		if not taken[n] then
+			table.insert(rows, {name = 'n' .. n, text = valueName('number', n), value = '', number = n})
+		end
+	end
+	return rows
+end
+
+local function pickSetupNumber(desk, own)
+	local rows = numberRows(desk, own)
+	local pick = T.f_choose(actionText('number'), rows)
+	for _, r in ipairs(rows) do
+		if r.name == pick then
+			return r.number
+		end
+	end
+	return nil
+end
+
+-- The organiser's actions on an attention row.
+local function attentionActions(org, a)
+	local id = org.id
+	local rows = {}
+	if a.kind == 'disputed' then
+		table.insert(rows, {name = 'report', text = actionText('report'), value = ''})
+		local claims = type(a.claims) == 'table' and a.claims or {}
+		if claims.a ~= nil then
+			table.insert(rows, {name = 'confirm_a', text = actionText('confirm_a', personName(a.a)), value = ''})
+		end
+		if claims.b ~= nil then
+			table.insert(rows, {name = 'confirm_b', text = actionText('confirm_b', personName(a.b)), value = ''})
+		end
+		local pick = T.f_choose(rowText('disputed', a.set or '', personName(a.a), personName(a.b)), rows)
+		if pick == 'report' then
+			T.f_reportFlow(id, a.set, {personName(a.a), personName(a.b)}, bestOfSet(org.view, a.set))
+		elseif pick == 'confirm_a' or pick == 'confirm_b' then
+			local c = claims[pick == 'confirm_a' and 'a' or 'b']
+			T.f_orgAction(id, 'confirm', {set = a.set, winner = c.winner, scores = c.scores})
+		end
+	elseif a.kind == 'late' or a.kind == 'offline' then
+		local call = nil
+		for _, c in ipairs(org.desk and org.desk.calls or {}) do
+			if c.set == a.set then
+				call = c
+			end
+		end
+		local missing = {}
+		for _, side in ipairs(a.missing or {}) do
+			missing[side] = true
+		end
+		if call ~= nil and a.kind == 'late' then
+			if missing.a then
+				table.insert(rows, {name = 'noshowp1', text = actionText('noshowp1', personName(call.a)), value = ''})
+			end
+			if missing.b then
+				table.insert(rows, {name = 'noshowp2', text = actionText('noshowp2', personName(call.b)), value = ''})
+			end
+			table.insert(rows, {name = 'restart', text = actionText('restart'), value = ''})
+		end
+		table.insert(rows, {name = 'uncall', text = actionText('uncall'), value = ''})
+		local pick = T.f_choose(a.set or '', rows)
+		if pick == 'noshowp1' or pick == 'noshowp2' then
+			T.f_orgAction(id, 'noshow', {set = a.set, absent = pick == 'noshowp1' and 'a' or 'b'})
+		elseif pick == 'restart' then
+			T.f_orgAction(id, 'restart', {set = a.set})
+		elseif pick == 'uncall' then
+			T.f_orgAction(id, 'uncall', {set = a.set})
+		end
+	elseif a.kind == 'request' then
+		table.insert(rows, {name = 'add', text = actionText('add'), value = ''})
+		if a.entrant ~= nil then
+			table.insert(rows, {name = 'link', text = actionText('link', nameOf(entrantsById(org.view), a.entrant)), value = ''})
+		end
+		table.insert(rows, {name = 'refuse', text = actionText('refuse'), value = ''})
+		local pick = T.f_choose(rowText('request', a.name or ''), rows)
+		if pick ~= nil then
+			T.f_orgAction(id, 'request', {user_id = a.user_id, action = pick, entrant = pick == 'link' and a.entrant or nil})
+		end
+	elseif a.kind == 'setup' then
+		table.insert(rows, {name = 'approve', text = actionText('approve'), value = ''})
+		table.insert(rows, {name = 'remove', text = actionText('remove'), value = ''})
+		local sid = type(a.setup) == 'table' and a.setup.id or nil
+		local pick = T.f_choose(rowText('setuprequest', T.setupLabel(a.setup), a.check or ''), rows)
+		if pick == 'approve' then
+			local n = pickSetupNumber(org.desk, nil)
+			if n ~= nil then
+				T.f_orgAction(id, 'approve', {setup = sid, number = n})
+			end
+		elseif pick == 'remove' and T.f_ask('remove') == 'yes' then
+			T.f_orgAction(id, 'setupremove', {setup = sid})
+		end
+	end
+end
+
+-- The organiser's actions on a calls row.
+local function callActions(org, r)
+	local id = org.id
+	local x = r.item
+	local rows = {}
+	if r.kind == 'queue' then
+		for _, s in ipairs(T.freeSetups(org.desk)) do
+			table.insert(rows, {name = 'call:' .. s.id, text = actionText('call', T.setupLabel(s)), value = '', setup = s.id})
+		end
+		table.insert(rows, x.held and {name = 'unhold', text = actionText('unhold'), value = ''} or
+			{name = 'hold', text = actionText('hold'), value = ''})
+		table.insert(rows, x.marked and {name = 'unmark', text = actionText('unmark'), value = ''} or
+			{name = 'mark', text = actionText('mark'), value = ''})
+		local pick = T.f_choose(r.text, rows)
+		if pick == nil then
+			return
+		elseif pick:sub(1, 5) == 'call:' then
+			T.f_orgAction(id, 'call', {set = x.set, setup = pick:sub(6)})
+		elseif pick == 'hold' or pick == 'unhold' then
+			T.f_orgAction(id, 'hold', {set = x.set, on = pick == 'hold'})
+		else
+			T.f_orgAction(id, 'mark', {set = x.set, on = pick == 'mark'})
+		end
+	elseif r.kind == 'call' then
+		rows = {
+			{name = 'uncall', text = actionText('uncall'), value = ''},
+			{name = 'restart', text = actionText('restart'), value = ''},
+			{name = 'noshowp1', text = actionText('noshowp1', personName(x.a)), value = ''},
+			{name = 'noshowp2', text = actionText('noshowp2', personName(x.b)), value = ''},
+			{name = 'report', text = actionText('report'), value = ''},
+		}
+		local pick = T.f_choose(r.text, rows)
+		if pick == 'uncall' then
+			T.f_orgAction(id, 'uncall', {set = x.set})
+		elseif pick == 'restart' then
+			T.f_orgAction(id, 'restart', {set = x.set})
+		elseif pick == 'noshowp1' or pick == 'noshowp2' then
+			T.f_orgAction(id, 'noshow', {set = x.set, absent = pick == 'noshowp1' and 'a' or 'b'})
+		elseif pick == 'report' then
+			T.f_reportFlow(id, x.set, {personName(x.a), personName(x.b)}, bestOfSet(org.view, x.set))
+		end
+	end
+end
+
+-- The setups screen's rows.
+function T.setupRows(desk)
+	local rows = {}
+	local vn = ov().valuename or {}
+	for i, s in ipairs(desk and desk.setups or {}) do
+		local value
+		if s.state == 'pending' then
+			value = vn.pending
+		else
+			value = s.online and vn.online or vn.offline
+		end
+		table.insert(rows, {name = 's' .. i, text = rowText('setup', T.setupLabel(s), s.check or ''), value = value or '',
+			item = s})
+	end
+	if #rows == 0 then
+		table.insert(rows, {name = 'none', text = rowText('none'), value = ''})
+	end
+	return rows
+end
+
+local function setupActions(org, s)
+	local id = org.id
+	local vn = ov().valuename or {}
+	local rows = {}
+	if s.state == 'pending' then
+		table.insert(rows, {name = 'approve', text = actionText('approve'), value = ''})
+	end
+	table.insert(rows, {name = 'number', text = actionText('number'), value = valueName('number', tonumber(s.number) or 0)})
+	table.insert(rows, {name = 'rename', text = actionText('rename'), value = s.name or ''})
+	table.insert(rows, {name = 'stream', text = actionText('stream'), value = s.stream and vn.on or vn.off})
+	table.insert(rows, {name = 'pause', text = actionText('pause'), value = s.paused and vn.on or vn.off})
+	table.insert(rows, {name = 'remove', text = actionText('remove'), value = ''})
+	local pick = T.f_choose(T.setupLabel(s), rows)
+	if pick == 'approve' or pick == 'number' then
+		local n = pickSetupNumber(org.desk, s.number)
+		if n ~= nil then
+			T.f_orgAction(id, pick == 'approve' and 'approve' or 'setupedit', {setup = s.id, number = n})
+		end
+	elseif pick == 'rename' then
+		local name = lobby.f_input('setupname', s.name or '', 24)
+		if name ~= nil then
+			T.f_orgAction(id, 'setupedit', {setup = s.id, name = name})
+		end
+	elseif pick == 'stream' then
+		T.f_orgAction(id, 'setupedit', {setup = s.id, stream = not s.stream})
+	elseif pick == 'pause' then
+		T.f_orgAction(id, 'setupedit', {setup = s.id, paused = not s.paused})
+	elseif pick == 'remove' and T.f_ask('remove') == 'yes' then
+		T.f_orgAction(id, 'setupremove', {setup = s.id})
+	end
+end
+
+-- The players screen's rows: ADD PLAYER (open), REQUESTS (n), then the
+-- entrants with their marks.
+function T.playerRows(view)
+	view = view or {}
+	local rows = {}
+	if view.state == 'open' then
+		table.insert(rows, {name = 'addplayer', text = actionText('addplayer'), value = ''})
+		table.insert(rows, {name = 'requests', text = actionText('requests', #(view.requests or {})), value = ''})
+	end
+	for i, e in ipairs(view.entrants or {}) do
+		local marks = {}
+		if e.dropped then
+			table.insert(marks, rowText('dropped'))
+		end
+		if e.checked_in then
+			table.insert(marks, rowText('checkedin'))
+		end
+		if e.linked then
+			table.insert(marks, rowText('linked'))
+		end
+		table.insert(rows, {name = 'e' .. i, text = rowText('player', e.name or ''), value = table.concat(marks, ' '), item = e})
+	end
+	return rows
+end
+
+local function playerActions(org, e)
+	local id = org.id
+	local open = org.view and org.view.state == 'open'
+	local rows = {
+		{name = 'checkin', text = actionText('checkin'), value = ''},
+		{name = 'rename', text = actionText('rename'), value = e.name or ''},
+	}
+	if open then
+		table.insert(rows, {name = 'seed', text = actionText('seed'), value = valueName('seed', tonumber(e.seed) or 0)})
+	end
+	if not open and not e.dropped then
+		table.insert(rows, {name = 'dq', text = actionText('dq'), value = ''})
+	end
+	if open then
+		table.insert(rows, {name = 'remove', text = actionText('remove'), value = ''})
+	end
+	local pick = T.f_choose(e.name or '', rows)
+	if pick == 'checkin' then
+		T.f_orgAction(id, 'checkin', {entrant = e.id})
+	elseif pick == 'rename' then
+		local name = lobby.f_input('entrant', e.name or '', 32)
+		if name ~= nil and name ~= '' then
+			T.f_orgAction(id, 'rename', {entrant = e.id, name = name})
+		end
+	elseif pick == 'seed' then
+		local n = T.f_pickNumber(actionText('seed'), tonumber(e.seed) or 0, 0, 64, (ov().valuename or {}).seed)
+		if n ~= nil then
+			T.f_orgAction(id, 'seed', {entrant = e.id, seed = n})
+		end
+	elseif pick == 'dq' and T.f_ask('dq') == 'yes' then
+		T.f_orgAction(id, 'dq', {entrant = e.id})
+	elseif pick == 'remove' and T.f_ask('remove') == 'yes' then
+		T.f_orgAction(id, 'remove', {entrant = e.id})
+	end
+end
+
+-- The event settings: the values shown and how confirm cycles them.
+T.formats = {'single', 'double', 'pools', 'swiss'}
+T.bestOfChoices = {false, 1, 3, 5, 7}
+T.topSizes = {0, 4, 8, 16, 32, 64}
+T.signupModes = {'closed', 'request', 'open'}
+T.noshowMinutes = {0, 3, 5, 10, 15}
+T.setupModes = {'approve', 'open'}
+T.streamTakes = {'any', 'marked'}
+
+local function cycle(list, v)
+	for i, x in ipairs(list) do
+		if x == v then
+			return list[i % #list + 1]
+		end
+	end
+	return list[1]
+end
+
+-- The rows of the event settings for s = {open, format, options, rules,
+-- settings}.
+function T.eventSettingRows(s)
+	local st = (ov().setting or {}).text or {}
+	local vn = ov().valuename or {}
+	local o = s.options
+	local rows = {}
+	local function add(name, value)
+		table.insert(rows, {name = name, text = st[name] or name, value = value or ''})
+	end
+	local function bo(v)
+		if tonumber(v) == nil then
+			return vn.any
+		end
+		return valueName('bestof', v)
+	end
+	if s.open then
+		add('format', formatText(s.format))
+		add('bestof', bo(o.best_of))
+		if s.format == 'pools' then
+			add('poolsbestof', bo(o.pools_best_of))
+		end
+		add('topcut', (tonumber(o.top_size) or 0) > 0 and valueName('topcut', o.top_size) or vn.off)
+		if (tonumber(o.top_size) or 0) > 0 then
+			add('topbestof', bo(o.top_best_of))
+		end
+		add('signup', (vn.signup or {})[o.signup or 'closed'] or o.signup)
+	end
+	for _, item in ipairs({'rounds', 'time', 'life', 'speed', 'guardbreak', 'dizzy', 'redlife', 'draws'}) do
+		local key = lobby.matchRuleItems[item]
+		local v = s.rules[key]
+		add(item, v == nil and vn.any or lobby.f_ruleText(key, v))
+	end
+	local secs = tonumber(s.settings.noshow_seconds) or 0
+	add('noshow', secs > 0 and valueName('minutes', math.floor(secs / 60)) or vn.off)
+	add('setupmode', (vn.setup_mode or {})[s.settings.setup_mode or 'approve'] or s.settings.setup_mode)
+	add('streamtakes', (vn.stream_takes or {})[s.settings.stream_takes or 'any'] or s.settings.stream_takes)
+	table.insert(rows, {name = 'save', text = actionText('save'), value = ''})
+	table.insert(rows, {name = 'back', text = actionText('back'), value = ''})
+	return rows
+end
+
+-- Confirm on an event setting: the next value. Returns true when it
+-- changed.
+function T.cycleEventSetting(s, name)
+	local o = s.options
+	local function nextBestOf(v)
+		local n = cycle(T.bestOfChoices, tonumber(v) or false)
+		return n or nil
+	end
+	if name == 'format' then
+		s.format = cycle(T.formats, s.format)
+		if s.format ~= 'pools' then
+			o.pools_best_of = nil
+		end
+		if s.format == 'pools' then
+			o.redraw = nil
+		end
+	elseif name == 'bestof' then
+		o.best_of = nextBestOf(o.best_of)
+	elseif name == 'poolsbestof' then
+		o.pools_best_of = nextBestOf(o.pools_best_of)
+	elseif name == 'topcut' then
+		o.top_size = cycle(T.topSizes, tonumber(o.top_size) or 0)
+		if o.top_size == 0 then
+			o.top_best_of = nil
+		end
+	elseif name == 'topbestof' then
+		o.top_best_of = nextBestOf(o.top_best_of)
+	elseif name == 'signup' then
+		o.signup = cycle(T.signupModes, o.signup or 'closed')
+	elseif name == 'noshow' then
+		local m = cycle(T.noshowMinutes, math.floor((tonumber(s.settings.noshow_seconds) or 0) / 60))
+		s.settings.noshow_seconds = m * 60
+	elseif name == 'setupmode' then
+		s.settings.setup_mode = cycle(T.setupModes, s.settings.setup_mode or 'approve')
+	elseif name == 'streamtakes' then
+		s.settings.stream_takes = cycle(T.streamTakes, s.settings.stream_takes or 'any')
+	elseif lobby.matchRuleItems[name] ~= nil then
+		return lobby.f_cycleRule(s.rules, lobby.matchRuleItems[name], 1)
+	else
+		return false
+	end
+	return true
+end
+
+-- SAVE: update {rules (and format and options while open)}, then the
+-- venue settings. Returns whether both were taken.
+function T.f_saveEventSettings(id, s, draw)
+	local a = {rules = s.rules}
+	if s.open then
+		a.format, a.options = s.format, s.options
+	end
+	local answer = T.f_orgAction(id, 'save', a, draw)
+	if answer == nil then
+		return false
+	end
+	local settings = {noshow_seconds = tonumber(s.settings.noshow_seconds) or 0, setup_mode = s.settings.setup_mode,
+		stream_takes = s.settings.stream_takes}
+	return T.f_orgAction(id, 'settings', {settings = settings}, draw) ~= nil
+end
+
+local function eventSettings(org)
+	local view, desk = org.view or {}, org.desk or {}
+	local s = {open = view.state == 'open', format = view.format, options = copy(view.options), rules = copy(view.rules),
+		settings = copy(desk.settings)}
+	T.f_listScreen({
+		title = (ov().menu.itemname or {}).event or '',
+		items = function()
+			return T.eventSettingRows(s)
+		end,
+		select = function(name)
+			if name == 'back' then
+				return 'back'
+			elseif name == 'save' then
+				if T.f_saveEventSettings(org.id, s) then
+					return 'done'
+				end
+				return nil
+			end
+			if T.cycleEventSetting(s, name) then
+				ui.snd(info().cursor.move.snd)
+			end
+		end,
+	})
+end
+
+-- The organiser's state: the view (get) and the desk (the floor as
+-- organiser), polled; tick() polls and answers whether either changed.
+local function newOrg(id)
+	local org = {id = id}
+	org.vp = T.newPoller('get', {id = id}, T.pollSeconds.event, nil)
+	org.dp = T.newPoller('floor', {id = id, as = 'organiser'}, T.pollSeconds.organiser, id)
+	org.conn = {}
+	function org.tick()
+		T.f_keepConnected(org.conn)
+		local changed = false
+		if T.pollTick(org.vp) then
+			org.view = org.vp.data
+			changed = true
+		end
+		if T.pollTick(org.dp) then
+			org.desk = org.dp.data
+			changed = true
+		end
+		return changed
+	end
+	function org.refresh()
+		T.pollNow(org.vp)
+		T.pollNow(org.dp)
+	end
+	return org
+end
+
+-- A screen of org's rows: rows(org) gives them, act(org, row) acts on one.
+local function orgRowsScreen(org, title, rows, act)
+	T.f_listScreen({
+		title = title,
+		items = function()
+			return rows(org)
+		end,
+		tick = org.tick,
+		select = function(name)
+			for _, r in ipairs(rows(org)) do
+				if r.name == name then
+					act(org, r)
+					org.refresh()
+					break
+				end
+			end
+		end,
+	})
+end
+
+-- The TO menu of tournament id.
+function T.f_organiser(id)
+	local org = newOrg(id)
+	local view, err, code = T.call('get', {id = id}, function() end, 'tournament')
+	if view == nil then
+		if err ~= 'cancel' then
+			warn(serverError(err, code))
+		end
+		return
+	end
+	org.view = view
+	org.vp.data, org.vp.since = view, view.since
+	org.vp.at = now() + org.vp.seconds
+	org.desk = T.call('floor', {id = id, as = 'organiser'}, function() end, 'tournament') or {}
+	org.dp.data, org.dp.since = org.desk, org.desk.since
+	org.dp.at = now() + org.dp.seconds
+	local mi = ov().menu
+	local infoTexts = ov().info.text or {}
+	local vn = ov().valuename or {}
+	T.f_listScreen({
+		title = ov().title.text,
+		items = function()
+			local shown = T.organiserItems(org.view, org.desk)
+			local rows = {}
+			for _, name in ipairs(mi.itemname_order or {}) do
+				local text = (mi.itemname or {})[name]
+				if shown[name] and text ~= nil and text ~= '' then
+					local value = ''
+					local settings = (org.desk or {}).settings or {}
+					if name == 'attention' then
+						value = tostring(#((org.desk or {}).attention or {}))
+					elseif name == 'checkin' then
+						value = (org.view.checkin or {}).open and vn.open or vn.closed
+					elseif name == 'autocall' then
+						value = settings.auto_call and vn.on or vn.off
+					end
+					table.insert(rows, {name = name, text = text, value = value or ''})
+				end
+			end
+			return rows
+		end,
+		tick = org.tick,
+		info = function(name)
+			return infoTexts[name] or ''
+		end,
+		select = function(name)
+			if name == 'back' then
+				return 'back'
+			elseif name == 'attention' then
+				orgRowsScreen(org, mi.itemname.attention, function(o)
+					return T.attentionRows(o.desk)
+				end, function(o, r)
+					if r.item ~= nil then
+						attentionActions(o, r.item)
+					end
+				end)
+			elseif name == 'calls' then
+				orgRowsScreen(org, mi.itemname.calls, function(o)
+					return T.queueRows(o.desk)
+				end, function(o, r)
+					if r.item ~= nil then
+						callActions(o, r)
+					end
+				end)
+			elseif name == 'setups' then
+				orgRowsScreen(org, mi.itemname.setups, function(o)
+					return T.setupRows(o.desk)
+				end, function(o, r)
+					if r.item ~= nil then
+						setupActions(o, r.item)
+					end
+				end)
+			elseif name == 'players' then
+				orgRowsScreen(org, mi.itemname.players, function(o)
+					return T.playerRows(o.view)
+				end, function(o, r)
+					if r.name == 'addplayer' then
+						local n = lobby.f_input('entrant', '', 32)
+						if n ~= nil and n ~= '' then
+							T.f_orgAction(o.id, 'addplayer', {name = n})
+						end
+					elseif r.name == 'requests' then
+						orgRowsScreen(o, actionText('requests', #(o.view.requests or {})), function(o2)
+							local rows = {}
+							for i, a in ipairs(T.attentionRows(o2.desk)) do
+								if a.item ~= nil and a.item.kind == 'request' then
+									table.insert(rows, a)
+								end
+							end
+							if #rows == 0 then
+								rows = {{name = 'none', text = rowText('none'), value = ''}}
+							end
+							return rows
+						end, function(o2, r2)
+							if r2.item ~= nil then
+								attentionActions(o2, r2.item)
+							end
+						end)
+					elseif r.item ~= nil then
+						playerActions(o, r.item)
+					end
+				end)
+			elseif name == 'event' then
+				eventSettings(org)
+			elseif name == 'checkin' then
+				T.f_orgAction(id, 'checkinwindow', {open = not (org.view.checkin or {}).open})
+			elseif name == 'autocall' then
+				local s = copy((org.desk or {}).settings)
+				T.f_orgAction(id, 'settings', {settings = {auto_call = not s.auto_call}})
+			elseif name == 'callnext' then
+				T.f_orgAction(id, 'run')
+			elseif name == 'start' then
+				if T.f_ask('start') == 'yes' then
+					T.f_orgAction(id, 'start')
+				end
+			elseif name == 'redraw' then
+				if T.f_ask('redraw') == 'yes' then
+					T.f_orgAction(id, 'redraw')
+				end
+			elseif name == 'board' then
+				T.f_board(id)
+			end
+			org.refresh()
+		end,
+	})
+end
+
+-- ---------------------------------------------------------------------------
+-- New tournament
+
+-- NEW TOURNAMENT: the name (keyboard), format, best-of and sign-up, then
+-- create; the creator lands in the TO menu. Returns the new tournament's
+-- id, or nil.
+function T.f_create()
+	local ct = ti().create.text or {}
+	local vn = ov().valuename or {}
+	local s = {name = ct.default or 'TOURNAMENT', format = 'single', options = {signup = 'closed'}}
+	local created = nil
+	T.f_listScreen({
+		title = ct.title or '',
+		items = function()
+			local bo = tonumber(s.options.best_of)
+			return {
+				{name = 'name', text = ct.name or 'NAME', value = s.name},
+				{name = 'format', text = ct.format or 'FORMAT', value = formatText(s.format)},
+				{name = 'bestof', text = ct.bestof or 'BEST OF', value = bo and valueName('bestof', bo) or (vn.any or '')},
+				{name = 'signup', text = ct.signup or 'SIGN-UP', value = (vn.signup or {})[s.options.signup] or s.options.signup},
+				{name = 'create', text = ct.create or 'CREATE', value = ''},
+				{name = 'back', text = ct.back or 'BACK', value = ''},
+			}
+		end,
+		select = function(name)
+			if name == 'back' then
+				return 'back'
+			elseif name == 'name' then
+				local n = lobby.f_input('tournamentname', s.name, 48)
+				if n ~= nil and n ~= '' then
+					s.name = n
+				end
+			elseif name == 'format' then
+				s.format = cycle(T.formats, s.format)
+			elseif name == 'bestof' then
+				s.options.best_of = cycle(T.bestOfChoices, tonumber(s.options.best_of) or false) or nil
+			elseif name == 'signup' then
+				s.options.signup = cycle(T.signupModes, s.options.signup)
+			elseif name == 'create' then
+				local answer = T.f_orgAction(nil, 'create', {name = s.name, format = s.format, options = s.options})
+				if answer ~= nil and type(answer.id) == 'string' then
+					created = answer.id
+					return 'done'
+				end
+			end
+		end,
+	})
+	if created ~= nil then
+		T.f_organiser(created)
+	end
+	return created
 end
 
 -- ---------------------------------------------------------------------------
