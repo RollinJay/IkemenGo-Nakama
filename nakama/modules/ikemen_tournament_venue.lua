@@ -24,7 +24,10 @@
 --               allowed), session (the match id) and session_at, since
 --               (when it last went back to called), attempts, left
 --               ({a, b}: who left the session), played (a game was
---               played in it) and games (the live score)
+--               played in it: the session's first valid rematch choice,
+--               or both games' live score from it), scored ({session, a,
+--               b}: whose game sent a live score of a game from that
+--               session) and games (the live score)
 --   holds       set -> gen: kept out of the queue while that gen lasts
 --   marks       set -> true: sets for the stream setup
 --   ended       setup -> {set, gen, reason, at}: why its last call went;
@@ -120,6 +123,7 @@ function V.ensure(v)
         if c.online then
             c.attempts = tonumber(c.attempts) or 0
             c.played = c.played == true
+            c.scored = is_list(c.scored) and c.scored or nil
             c.left = is_list(c.left) and c.left or {}
             c.left.a, c.left.b = c.left.a == true, c.left.b == true
             c.test_ai = is_list(c.test_ai) and c.test_ai or {}
@@ -905,13 +909,15 @@ function V.uncall(t, v, set_id, now, hold)
 end
 
 -- back_to_called puts an online call back to called: nobody here, no
--- session (nor its failure reports), the no-show timer from now. failed
--- counts an attempt.
+-- session (nor its failure reports, nor its evidence that a game was
+-- played: the next session plays the set from its start), the no-show
+-- timer from now. failed counts an attempt.
 function V.back_to_called(call, now, failed)
     call.state = "called"
     call.a_here, call.b_here = false, false
     call.session, call.session_at, call.started = nil, nil, nil
     call.failed = nil
+    call.played, call.scored = false, nil
     call.since = now
     call.late_told = nil
     if failed then

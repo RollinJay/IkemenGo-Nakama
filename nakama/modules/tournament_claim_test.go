@@ -763,6 +763,110 @@ only_tournament_writes()
 `)
 }
 
+// A game counts as played when both players' games sent a live score of
+// at least one game from the call's current session (a set's games go
+// straight back to select, with no rematch choice): one game's score, a
+// 0-0, a score without the session or from an earlier one never count.
+// Played, a single claim counts by auto after confirm_seconds and a gone
+// session with no claim asks the desk (noresult) rather than calling the
+// set again; going back to called forgets the evidence.
+func TestTournamentOnlinePlayedByScores(t *testing.T) {
+	h := tournamentOnlineHarness(t)
+	h.run(t, `
+written = {}
+local id = online_event(2, { best_of = 3, confirm_seconds = 60 })
+ok("alice", "start", { id = id })
+local c = online_call(id)
+local ua, ub = user_of(c.a), user_of(c.b)
+local m = both_ready(id, c)
+local function score(user, s, session)
+    return ok(user, "ready", { id = id, set = c.set, gen = c.gen, score = s, session = session })
+end
+denied(3, "failed and session go together", ua, "ready", { id = id, set = c.set, gen = c.gen, session = m.id })
+-- Not evidence: a 0-0, a score without the session, one from another session.
+score(ua, { 0, 0 }, m.id)
+score(ub, { 0, 0 }, m.id)
+check(not online_call(id).played, "0-0 counted")
+score(ua, { 1, 0 })
+score(ub, { 1, 0 }, "match-old")
+check(not online_call(id).played, "a score without the session, or from another, counted %s", nk.json_encode(online_call(id)))
+-- One game alone, however often: not played.
+score(ua, { 1, 0 }, m.id)
+score(ua, { 2, 0 }, m.id)
+local cc = online_call(id)
+check(not cc.played and cc.scored.a and not cc.scored.b and cc.scored.session == m.id, "one game %s", nk.json_encode(cc))
+check(stored_set(id, c.set).games[1] == 2, "the live score still kept")
+-- A claim now has no confirm_in: no game played.
+claim_ok(ua, id, c, { winner = "a" })
+local o = ok("alice", "floor", { id = id })
+local cl = find(o.attention, function(a) return a.kind == "claimed" and a.set == c.set end)
+check(cl and cl.confirm_in == nil, "claimed before evidence %s", nk.json_encode(cl))
+-- The other game's score: played.
+score(ub, { 1, 0 }, m.id)
+check(online_call(id).played == true, "both games' scores %s", nk.json_encode(online_call(id)))
+o = ok("alice", "floor", { id = id })
+cl = find(o.attention, function(a) return a.kind == "claimed" and a.set == c.set end)
+local row = find(o.calls, function(x) return x.set == c.set end)
+check(cl and cl.confirm_in ~= nil and row.played == true, "claimed after evidence %s / %s", nk.json_encode(cl), nk.json_encode(row))
+-- The opponent's game is gone: the one claim counts by auto after the window.
+running[m.id] = nil
+now_ms = now_ms + 61000
+ok("zed", "floor", { id = id, as = "board" })
+local s = stored_set(id, c.set)
+check(s.status == "done" and s.by == "auto" and s.winner == c.a, "auto %s", nk.json_encode(s))
+
+-- Played, then the session is gone with no claim: the desk is asked
+-- (noresult), the call is not called again.
+local id2 = online_event(2, { best_of = 3, confirm_seconds = 60 })
+ok("alice", "start", { id = id2 })
+local c2 = online_call(id2)
+local m2 = both_ready(id2, c2)
+ok(user_of(c2.a), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 0, 1 }, session = m2.id })
+ok(user_of(c2.b), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 0, 1 }, session = m2.id })
+running[m2.id] = nil
+now_ms = now_ms + 6000
+o = ok("alice", "floor", { id = id2 })
+check(online_call(id2).state == "playing" and online_call(id2).session == m2.id, "played session called again %s",
+    nk.json_encode(online_call(id2)))
+check(find(o.attention, function(a) return a.kind == "noresult" and a.set == c2.set end), "noresult %s",
+    nk.json_encode(o.attention))
+-- The organiser resets it: the evidence goes with the session.
+ok("alice", "call", { id = id2, action = "reset_session", set = c2.set })
+local rc = online_call(id2)
+check(rc.state == "called" and rc.played == false and rc.scored == nil, "reset %s", nk.json_encode(rc))
+-- A score of the old session after the reset is no evidence for the next.
+local m3 = both_ready(id2, rc)
+ok(user_of(c2.a), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 0, 1 }, session = m2.id })
+ok(user_of(c2.b), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 0, 1 }, session = m2.id })
+check(not online_call(id2).played and online_call(id2).scored == nil, "old session's scores %s", nk.json_encode(online_call(id2)))
+-- Half the evidence in one session, the other half in the next: nothing.
+ok(user_of(c2.a), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 1, 0 }, session = m3.id })
+ok(user_of(c2.a), "ready", { id = id2, set = c2.set, gen = c2.gen, failed = "p2p", session = m3.id })
+ok(user_of(c2.b), "ready", { id = id2, set = c2.set, gen = c2.gen, failed = "p2p", session = m3.id })
+check(online_call(id2).state == "called" and online_call(id2).scored == nil, "failed %s", nk.json_encode(online_call(id2)))
+local m4 = both_ready(id2, online_call(id2))
+ok(user_of(c2.b), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 1, 0 }, session = m4.id })
+check(not online_call(id2).played, "evidence carried over a new session %s", nk.json_encode(online_call(id2)))
+-- Unplayed and gone: back to called, as before.
+running[m4.id] = nil
+now_ms = now_ms + 6000
+ok("zed", "floor", { id = id2, as = "board" })
+check(online_call(id2).state == "called" and online_call(id2).session == nil, "lost %s", nk.json_encode(online_call(id2)))
+-- A new call of the set starts with no evidence.
+local m5 = both_ready(id2, online_call(id2))
+ok(user_of(c2.a), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 1, 0 }, session = m5.id })
+ok(user_of(c2.b), "ready", { id = id2, set = c2.set, gen = c2.gen, score = { 1, 0 }, session = m5.id })
+check(online_call(id2).played == true, "played")
+ok("alice", "call", { id = id2, action = "settings", settings = { auto_call = false } })
+ok("alice", "call", { id = id2, action = "uncall", set = c2.set })
+ok("alice", "call", { id = id2, action = "call", set = c2.set, online = true })
+local nc = online_call(id2)
+check(nc.played == false and nc.scored == nil and nc.session == nil, "new call %s", nk.json_encode(nc))
+no_user_ids()
+only_tournament_writes()
+`)
+}
+
 // The server's timers on polls: the automatic no-show only with one side
 // here (4118 auto to the absent player), the late notice without it
 // (once), and a lost session's call back to called.

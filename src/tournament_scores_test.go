@@ -49,9 +49,9 @@ func TestTournamentSetupSendsScore(t *testing.T) {
 	`)
 }
 
-// An online set sends the ranked set's score (a, then b) after each game
-// that counted, and start.f_game is the engine's again after the set,
-// errors included.
+// An online set sends the ranked set's score (a, then b) with its session
+// after each game that counted, and start.f_game is the engine's again
+// after the set, errors included.
 func TestTournamentOnlineSendsScore(t *testing.T) {
 	runTournamentOnlineLua(t, tournamentScoreHelpers+`
 		local engineGame = function() return 1 end
@@ -72,6 +72,7 @@ func TestTournamentOnlineSendsScore(t *testing.T) {
 		local sent = scoreRPCs()
 		check(#sent == 2, 'scores sent: ' .. #sent)
 		check(sent[1].id == 't1' and sent[1].set == 'W1-1' and sent[1].gen == 3, 'score ids')
+		check(sent[1].session == 'sess1' and sent[2].session == 'sess1', 'the session not sent with the score: ' .. tostring(sent[1].session))
 		check(sent[1].score[1] == 0 and sent[1].score[2] == 1, 'first score')
 		check(sent[2].score[1] == 1 and sent[2].score[2] == 1, 'second score')
 		check(sent[1].failed == nil and sent[1].here == nil, 'score sent with other fields')

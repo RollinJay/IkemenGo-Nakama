@@ -2184,12 +2184,14 @@ end
 -- Sends the live score of set (scores: {a's games, b's games}) with
 -- ready, for the board and the organiser's desk. It does not wait: the
 -- answer is dropped, and a newer score of the same key drops the older
--- one's answer. A lost score only leaves the board a game behind.
-function T.f_sendScore(key, id, set, gen, scores)
+-- one's answer. A lost score only leaves the board a game behind. An
+-- online set's score names its session (session): once both games sent
+-- one, the server knows a game was played in it.
+function T.f_sendScore(key, id, set, gen, scores, session)
 	if id == nil or set == nil or type(scores) ~= 'table' or not status().connected then
 		return false
 	end
-	return (T.request(key, 'ready', {id = id, set = set, gen = tonumber(gen), score = {scores[1], scores[2]}}))
+	return (T.request(key, 'ready', {id = id, set = set, gen = tonumber(gen), score = {scores[1], scores[2]}, session = session}))
 end
 
 -- After each game (tournament_match.lua): counts it, sends the live score
@@ -3170,8 +3172,9 @@ if hook ~= nil and hook.add ~= nil then
 end
 
 -- After each game of the online set: sends the ranked set's score (the
--- games of a, then of b) when a game counted since the last one sent.
--- Both games send it; the server keeps the last.
+-- games of a, then of b) when a game counted since the last one sent,
+-- with the session's id. Both games send it; the server keeps the last,
+-- and both games' scores are its evidence that a game was played.
 function T.f_onlineScore()
 	local os_ = T.onlineSet
 	if os_ == nil or nakama == nil or nakama.rankedSet == nil then
@@ -3187,7 +3190,7 @@ function T.f_onlineScore()
 		return false
 	end
 	os_.sent = scores
-	return T.f_sendScore('onlinescore', os_.id, os_.set, os_.gen, scores)
+	return T.f_sendScore('onlinescore', os_.id, os_.set, os_.gen, scores, os_.session)
 end
 
 -- Versus between the two games of an online set, one character a side,
@@ -3300,7 +3303,7 @@ function T.f_playOnline(id, call, you, drawBehind)
 	end
 	T.onlineJoining = nil
 	-- 6. The set, through the ranked flow.
-	T.onlineSet = {id = id, set = call.set, gen = call.gen}
+	T.onlineSet = {id = id, set = call.set, gen = call.gen, session = call.session}
 	local okSync, synced = pcall(synchronize)
 	if not okSync then
 		print('Tournament set ' .. tostring(call.set) .. ': ' .. tostring(synced))

@@ -2107,6 +2107,27 @@ local function ready_player(context, t, v, e, data, score, user_id)
             end
         end
     end
+    -- A game was played in the session in place once both players' games
+    -- sent a live score of at least one game from it (between the games
+    -- of a set the games go straight back to character select: no
+    -- rematch choice tells the session). One game's word alone, or a
+    -- score from an earlier session, is no evidence.
+    if score ~= nil and c.state == "playing" and c.session ~= nil and data.session == c.session
+        and score[1] + score[2] >= 1 then
+        local scored = type(c.scored) == "table" and c.scored.session == c.session and c.scored
+            or { session = c.session }
+        if scored[side] ~= true then
+            scored[side] = true
+            c.scored = scored
+            changed = true
+        end
+        if scored.a and scored.b and not c.played then
+            c.played = true
+            changed = true
+            nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: played (both games sent a score)", t.id,
+                c.set, c.gen))
+        end
+    end
     if set_score(t, c, score) then
         changed, t_changed = true, true
     end
@@ -2123,7 +2144,10 @@ end
 -- tournament and the server allow it), that the session failed (failed:
 -- p2p, p2p_old, session_failed or cancel, with session: its id; the call
 -- goes back to called once both players said so for the call's current
--- session, or that session is gone) and the live score. Once both players are ready the server makes the
+-- session, or that session is gone) and the live score (with session:
+-- the id of the session it is from; once both games sent a score of at
+-- least one game from the call's current session, a game was played in
+-- it). Once both players are ready the server makes the
 -- set's session (ikemen_session, mode "tournament"). Answers {result =
 -- "ok", call} or, when that call is over, {result = "superseded", reason}
 -- (a final answer, not an error).
@@ -2138,8 +2162,8 @@ function M.ready(context, data, s, user_id)
     if data.failed ~= nil and (type(data.failed) ~= "string" or not FAILED[data.failed]) then
         fail("failed must be p2p, p2p_old, session_failed or cancel")
     end
-    if (data.failed ~= nil) ~= (data.session ~= nil) then
-        fail("failed and session go together: session is the id of the session that failed")
+    if (data.failed ~= nil and data.session == nil) or (data.session ~= nil and data.failed == nil and data.score == nil) then
+        fail("failed and session go together: session is the id of the session that failed (or that a score is from)")
     end
     if data.session ~= nil and (type(data.session) ~= "string" or data.session == "" or #data.session > 128) then
         fail("session must be the id of the session that failed")
