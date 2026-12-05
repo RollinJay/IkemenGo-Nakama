@@ -570,7 +570,8 @@ type LobbyTournamentProperties struct {
 			Text map[string]string `ini:"text"`
 		} `ini:"next"`
 	} `ini:"event"`
-	// Menu items: signup, leave, checkin, sets, standings, rules, setup,
+	// Menu items: confirmclaim, problem (an online set's claim waiting for
+	// this player), signup, leave, checkin, sets, standings, rules, setup,
 	// board, organiser, back. Its keys are every tournament screen's.
 	Menu LobbyTournamentMenuProperties `ini:"menu"`
 	// text.<item>: the highlighted event menu item's description.
@@ -720,8 +721,11 @@ type LobbyTournamentProperties struct {
 			Name   TextProperties `ini:"name"`  // %s
 			Tag    TextProperties `ini:"tag"`   // %s
 		} `ini:"standings"`
-		Waiting LobbyTextOnly  `ini:"waiting"` // %d minutes, in live's score column
-		Empty   TextProperties `ini:"empty"`
+		Waiting LobbyTextOnly `ini:"waiting"` // %d minutes, in live's score column
+		// The live score of a set being played (%d, %d), in live's score
+		// column.
+		Games LobbyTextOnly  `ini:"games"`
+		Empty TextProperties `ini:"empty"`
 	} `ini:"board"`
 
 	// The organiser (TO) menu: texts only, drawn in settings.*'s style;
@@ -754,13 +758,55 @@ type LobbyTournamentProperties struct {
 			Minutes     string            `ini:"minutes"` // %d
 			Number      string            `ini:"number"`  // %d
 			Seed        string            `ini:"seed"`    // %d
+			// valuename.play.<off|all|overflow> (online_calls) and
+			// valuename.host.<a|b>.
+			Play map[string]string `ini:"play"`
+			Host map[string]string `ini:"host"`
 		} `ini:"valuename"`
 		Action  LobbyTextMap `ini:"action"`  // text.<action>
 		Setting LobbyTextMap `ini:"setting"` // text.<event setting>
 		Row     LobbyTextMap `ini:"row"`     // text.<row kind>
+		// text.<kind>: the online attention rows (claimed, noconnect,
+		// noresult, conflict, unlinked).
+		Attention LobbyTextMap `ini:"attention"`
 	} `ini:"organiser"`
 	// NEW TOURNAMENT: text.title and the items' names.
 	Create LobbyTextMap `ini:"create"`
+
+	// Online sets (phase 3). The online call panel takes the place of the
+	// next set's box on the event screen (event.next's pos and bg; its
+	// round and opponent lines stay); offsets are from event.next.pos.
+	Online struct {
+		Title   TextProperties `ini:"title"`
+		Ready   TextProperties `ini:"ready"`
+		Here    TextProperties `ini:"here"`
+		Waiting TextProperties `ini:"waiting"` // %s: the player not ready
+		Late    TextProperties `ini:"late"`    // %d, %02d: minutes, seconds to the no-show
+		Joining TextProperties `ini:"joining"`
+		Failed  TextProperties `ini:"failed"`
+		// The setup column of an online set (board, sets, calls).
+		Setup LobbyTextOnly `ini:"setup"`
+	} `ini:"online"`
+	// The claim panel (in the same place) and the screen after an online
+	// set.
+	Claim struct {
+		Theirs     TextProperties `ini:"theirs"`     // %d, %d: the claimed games
+		Theirslost TextProperties `ini:"theirslost"` // %d, %d
+		Counts     TextProperties `ini:"counts"`     // %d: seconds until it counts
+		Waiting    TextProperties `ini:"waiting"`
+		Recorded   TextProperties `ini:"recorded"`
+		Disputed   TextProperties `ini:"disputed"`
+		Saved      TextProperties `ini:"saved"`
+		Conflict   TextProperties `ini:"conflict"`
+	} `ini:"claim"`
+	// A hidden opponent's name.
+	Hidden LobbyTextOnly `ini:"hidden"`
+	// Bracket sites (phase 3b): the board's credit line (%s: the site's
+	// name) and name.<site> (startgg, challonge).
+	Site struct {
+		Credit TextProperties    `ini:"credit"`
+		Name   map[string]string `ini:"name"`
+	} `ini:"site"`
 
 	// Yes/no questions: text.<question>, text.yes, text.no; the items
 	// item.spacing apart from item's offset.

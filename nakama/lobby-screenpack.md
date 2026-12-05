@@ -612,6 +612,25 @@ Names shared by the screens:
 | `tournament.organiser.row` | | `tournament.organiser.row.text.<row>`: `upnext`, `onsetups`, `queue` (%s, %s, %s), `call` (%s, %s, %s, %s), `setup` (%s, %s), `player` (%s), `disputed` (%s, %s, %s), `claimed` (%s, %s, %s: a set one player claimed, waiting for the other), `late` (%s, %s), `offline` (%s, %s), `request` (%s), `setuprequest` (%s, %s), `none`, and the marks `held`, `marked`, `checkedin`, `linked`, `dropped`. |
 | `tournament.create` | | `tournament.create.text.<key>`: `title`, `name`, `format`, `bestof`, `signup`, `create`, `back`, and `default` (the name it starts with). |
 
+**Online sets (phase 3).** The keys of online tournament sets (see [README.md, Tournaments (phase 3): online sets](README.md#tournaments-phase-3-online-sets)). The online call panel and the claim panel take the place of the next set's box on the event screen: they use `tournament.event.next.pos` and `tournament.event.next.bg`, keep its round and opponent lines, and their offsets are from `tournament.event.next.pos`.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `tournament.online.title` | text | Above an online call (YOUR SET IS CALLED). |
+| `tournament.online.ready`, `tournament.online.here`, `tournament.online.waiting`, `tournament.online.joining`, `tournament.online.failed` | text | The call's state line: not ready yet, ready, waiting for the other player (%s), joining the set, and the set could not connect. |
+| `tournament.online.late` | text | The time left before a no-show (%d minutes, %02d seconds). |
+| `tournament.online.setup` | | `tournament.online.setup.text`: the setup column of an online set (board, sets, the organiser's calls). |
+| `tournament.claim.theirs`, `tournament.claim.theirslost` | text | The opponent claimed a win or a loss (%d, %d: the games). |
+| `tournament.claim.counts` | text | Seconds until a single claim counts by itself (%d). |
+| `tournament.claim.waiting`, `tournament.claim.recorded`, `tournament.claim.disputed`, `tournament.claim.saved`, `tournament.claim.conflict` | text | What became of this game's claim, on the claim panel and after an online set. |
+| `tournament.menu.itemname.confirmclaim`, `tournament.menu.itemname.problem` | | CONFIRM and REPORT A PROBLEM: event menu items while the opponent's claim waits for this player. |
+| `tournament.hidden` | | `tournament.hidden.text`: a hidden opponent (a redraw event's draw before the call). |
+| `tournament.board.games` | | `tournament.board.games.text`: the live score of a set being played (%d, %d), in `tournament.board.live.score`'s place. |
+| `tournament.organiser.valuename.play.<value>`, `tournament.organiser.valuename.host.<value>` | | PLAY (`off`, `all`, `overflow`) and HOST (`a`, `b`). |
+| `tournament.organiser.attention` | text map | `tournament.organiser.attention.text.<kind>`: the online attention rows, `claimed` (%s, %s), `noconnect` (%s), `noresult` (%s), `conflict` (%s), `unlinked` (%s). The organiser actions `resetsession`, `confirmclaim` and `dismiss` are `tournament.organiser.action.text` keys. |
+| `tournament.site.credit` | text | Bracket sites (phase 3b): the board's credit line (%s: the site's name). |
+| `tournament.site.name.startgg`, `tournament.site.name.challonge` | | The sites' names. A site event's round names use `tournament.round.text.site` (%s); the organiser item is `tournament.organiser.menu.itemname.site`; the prompts are `textinput.text.sitetoken` and `textinput.text.siteref`. |
+
 The `status` texts `status.text.tournaments` (loading the list), `status.text.tournament` (loading an event), `status.text.tournamentsend` (sending a change) and `status.text.tournamentsetup` (joining as a setup) show while the screens wait for the server; `textinput.text.entrant`, `textinput.text.setupname`, `textinput.text.setupjoin` and `textinput.text.tournamentname` are the keyboard prompts; `message.tournamentoff` (the server has tournaments off), `message.tournamentjoined`, `message.tournamentrequested`, `message.tournamentclosed` and `message.tournamentfull` are sign-up messages. Other refusals show the server's own message.
 
 ## Background, music and related screens
