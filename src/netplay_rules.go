@@ -290,13 +290,19 @@ func (r NetplayMatchRules) String() string {
 }
 
 // sessionMatchRules are the rules this game, as the host of the session nc,
-// applies, and where they come from: the server's in a ranked session,
-// otherwise those a script set for the session (a lobby pairing,
-// setNetplayMatchRules). expectFromServer is true for a ranked session with
-// the server's rules, whose guest checks that the host applied them.
+// applies, and where they come from: the server's in a ranked session or a
+// tournament set, otherwise those a script set for the session (a lobby
+// pairing, setNetplayMatchRules). expectFromServer is true for a ranked
+// session with the server's rules, and for a tournament set, whose guest
+// checks that the host applied them.
 func (s *System) sessionMatchRules(nc *NetConnection) (rules NetplayMatchRules, source string, expectFromServer bool) {
 	if nc != nil && nc.online && s.rankedSet.Active() {
 		if set := s.rankedSet.Rules(); set.FromServer {
+			// A tournament set's rules are those frozen in its call,
+			// which both games read from the server.
+			if s.rankedSet.IsTournament() {
+				return set.Match, "tournament (server)", true
+			}
 			return set.Match, "ranked (server)", true
 		}
 		// A ranked session on a server without rules: the host's options,
