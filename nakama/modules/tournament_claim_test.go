@@ -5,7 +5,12 @@ package ikemenmodules
 // stale generations, the no-show timer, the notifications and that nothing
 // is written outside the tournament collections.
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 const tournamentClaimPrelude = `
 -- The call of setup sid in the stored venue.
@@ -271,4 +276,49 @@ for _, x in ipairs(sent_notes) do
     end
 end
 `)
+}
+
+// TestTournamentPhase2Documented: nakama/README.md names phase 2's RPCs,
+// runtime.env values, notification subjects and codes, and the module
+// header names its settings.
+func TestTournamentPhase2Documented(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(b)
+	i := strings.Index(readme, "## Tournaments (phase 2)")
+	if i < 0 {
+		t.Fatal("README.md has no phase 2 section")
+	}
+	header, err := os.ReadFile("ikemen_tournament.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{
+		"ikemen_tournament_floor", "ikemen_tournament_setup", "ikemen_tournament_call", "ikemen_tournament_ready",
+		"ikemen_tournament_claim", "ikemen_tournament_join", "ikemen_tournament_leave",
+		"IKEMEN_TOURNAMENT_SETUPS", "IKEMEN_TOURNAMENT_REQUESTS", "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE",
+		"IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS",
+		"ikemen_tournament_called", "ikemen_tournament_ended", "ikemen_tournament_disputed",
+		"4110", "4111", "4112", "4113", "4114", "ikemen_tournament_venue", "one Nakama node", "closed LANs only",
+		"pools_best_of", "top_size", "top_best_of", "signup", "round_info",
+	}
+	for _, n := range names {
+		if !strings.Contains(readme[i:], n) {
+			t.Errorf("README.md's phase 2 section does not name %s", n)
+		}
+	}
+	for _, n := range []string{"IKEMEN_TOURNAMENT_SETUPS", "IKEMEN_TOURNAMENT_REQUESTS", "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE",
+		"IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS"} {
+		if !strings.Contains(readme[:i], "| `"+n+"` |") {
+			t.Errorf("README.md's tournament settings table leaves out %s", n)
+		}
+		if !strings.Contains(string(header), n) {
+			t.Errorf("ikemen_tournament.lua's header leaves out %s", n)
+		}
+	}
+	if strings.Contains(readme, "There is no in-game organiser screen yet") || strings.Contains(string(header), "no\n-- in-game organiser screen") {
+		t.Error("the docs still say there is no in-game screen")
+	}
 }

@@ -1,13 +1,18 @@
 -- SPDX-License-Identifier: MIT
--- Tournaments (phase 1): the tournament server's records and RPCs.
+-- Tournaments: the tournament server's records and RPCs.
 --
 -- The brackets, seeding, separation, results and standings are in
--- ikemen_tournament_core.lua (plain Lua, tested offline); this file stores
--- tournaments and lets organisers and players change them. There is no
--- in-game organiser screen yet, no calls of matches to setups and no
--- bracket-site sync: organisers use these RPCs (with curl, or a tool of
--- their own), and the export keeps stable ids so that a later sync can map
--- entrants, sets, rounds and scores to start.gg or Challonge.
+-- ikemen_tournament_core.lua, and a tournament's venue (its setups and the
+-- calls of sets to them) in ikemen_tournament_venue.lua (both plain Lua,
+-- tested offline); this file stores tournaments and their venues and lets
+-- organisers, setups and players change them. Phase 1 is the tournament
+-- itself (create, entrants, check-in, start, results, export); phase 2 adds
+-- self sign-up (join, leave), the event's match rules, setups (setup), the
+-- call queue (call), the floor every screen polls (floor: a setup, a
+-- player, the venue board or the organiser desk) and the setups' reports
+-- (ready, claim). There is no bracket-site sync: the export keeps stable
+-- ids so that a later sync can map entrants, sets, rounds and scores to
+-- start.gg or Challonge.
 --
 -- Tournament results never change ranked ratings, and there is no
 -- tournament rating: nothing here writes outside the ikemen_tournament
@@ -21,16 +26,19 @@
 --   ikemen_tournament_index   <id>       a small summary, for the list
 --   ikemen_tournament_owners  <user id>  the organiser's open tournaments
 --                             server     every open tournament
--- Changes read the tournament, change a copy and write it over the version
--- read (with its summary, in the same write); another writer in between
--- makes the change start again, at most 8 times.
+--   ikemen_tournament_venue   <id>       the tournament's venue
+-- Changes read the tournament and its venue, change copies and write them
+-- over the versions read (with its summary, in the same write); another
+-- writer in between makes the change start again, at most 8 times.
 --
 -- Roles: the creator and the admins the creator names are the tournament's
 -- organisers. A call with the server's runtime http_key (no player session)
 -- is an organiser of every tournament. Players read tournaments, check in
 -- for the entrant an organiser linked to their user ID, and claim the
 -- results of their own sets: when both players' claims agree the result is
--- recorded; organisers record, confirm or override results.
+-- recorded; organisers record, confirm or override results. A setup (an
+-- account an organiser approved) plays the sets called to it and reports
+-- them; its report counts at once, and a dispute goes to the organisers.
 --
 -- runtime.env (Nakama needs a restart to read it):
 --   IKEMEN_TOURNAMENT              on (default) | off | list: off refuses
