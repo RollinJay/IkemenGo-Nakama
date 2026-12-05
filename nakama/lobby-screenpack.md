@@ -112,7 +112,7 @@ An empty name hides an item. An empty `matchsettings.menu.itemname.confirm` turn
 
 ### Server picker
 
-With `serverpicker.popup = 1`, choosing QUICK MATCH, RANKED MATCH, ONLINE LOBBIES or RANKINGS (`onlinematch`, `onlineranked`, `onlinelobby`, `onlinerankings`) first opens a small menu over the title menu, where the player chooses the server the mode runs on (see [README.md, Regional servers](README.md#regional-servers-the-signed-server-list)). The default, `serverpicker.popup = 0`, keeps the items as they were, so a screenpack that sets nothing sees no change. It is not a lobby screen, but it is drawn from `[Lobby Info]` keys, in the lobby settings' style: the title menu behind it (inactive), `serverpicker.overlay`, the `serverpicker.panel.<name>` boxes, `serverpicker.title`, then the `serverpicker.menu` menu, the tags and `serverpicker.info`.
+With `serverpicker.popup = 1`, choosing QUICK MATCH, RANKED MATCH, ONLINE LOBBIES or RANKINGS (`onlinematch`, `onlineranked`, `onlinelobby`, `onlinerankings`) first opens a small menu over the title menu, where the player chooses the server the mode runs on (see [README.md, Regional servers](README.md#regional-servers-the-signed-server-list)). The default, `serverpicker.popup = 0`, keeps the items as they were: they start the mode at once. The ONLINE SERVER screen changes either way (see below). It is not a lobby screen, but it is drawn from `[Lobby Info]` keys, in the lobby settings' style: the title menu behind it (inactive), `serverpicker.overlay`, the `serverpicker.panel.<name>` boxes, `serverpicker.title`, then the `serverpicker.menu` menu, the tags and `serverpicker.info`.
 
 The menu has one item per server, then `add` (ADD SERVER) and `back` (BACK); an empty item name hides `add` or `back` (the cancel key still backs out). A server's item shows its name, and as its value (`item.value`) its region and its ping (`menu.valuename.ping`, %d: ms; `menu.valuename.noping` while it is not known). Beside it, relative to the row, `serverpicker.official` tags the game's own servers (shipped, or in the creator's signed list: their ranking is the game's) and `serverpicker.unofficial` the servers the player added (each has its own ranking). The game's servers come first, by ping, then the added ones, by name. The cursor starts on the current server. `serverpicker.info.text.<row>` (`official`, `unofficial`, `add`, `back`) is a line about the highlighted row.
 
@@ -120,10 +120,10 @@ The menu has one item per server, then `add` (ADD SERVER) and `back` (BACK); an 
 |---|---|
 | `menu.next.key`, `menu.previous.key` | Move through the rows. |
 | `menu.done.key` | On a server: play on it (another server becomes the chosen one; the current one stays chosen as it was, automatic included) and the mode starts. On `add`: text entry asks for the address (`textinput.text.serveraddress`), the server key (`textinput.text.serverkey`) and a name (`textinput.text.servername`, empty uses the address); a refusal shows in a message box. On `back`: back to the title menu. |
-| `remove.key` | On a server the player added: asks, then removes it. It is checked before `menu.done.key`; the default, `s` (start), is not among the default confirm keys. |
+| `remove.key` | On a server the player added: asks, then removes it. A key that is also one of `menu.done.key` confirms instead. The defaults are `s` (start) and `d`. |
 | `menu.cancel.key`, Esc | Back to the title menu, nothing started. |
 
-`-nakama-server` and a `-menu` path that ends on the item skip the popup. The ONLINE SERVER screen (`onlineserver`) shows the same OFFICIAL and UNOFFICIAL tags (drawn with `browser.list.phase`'s font, where lobby search shows a lobby's phase), ends with ADD SERVER and uses `serverpicker.remove.key` too.
+`-nakama-server` and a `-menu` path that ends on the item skip the popup. The ONLINE SERVER screen (`onlineserver`), whatever `serverpicker.popup` is, shows the same OFFICIAL and UNOFFICIAL tags (drawn with `browser.list.phase`'s font, where lobby search shows a lobby's phase), ends with ADD SERVER and uses `serverpicker.remove.key` too, without the keys that confirm there (`browser.menu.done.key`): by default start picks a server there and `d` removes one, as the details of a server the player added say.
 
 Before a ranked search on a server the player added, a message box asks once per server per run whether to go on (`serverpicker.ranked.unofficial.text`): its ranked sets count on that server's own ranking only. On such a server the RANKINGS screen shows `rankings.unofficial` (see [Rankings](#rankings)).
 
@@ -319,7 +319,7 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 | `serverpicker.menu` | menu | One item per server, then `add` and `back` (`itemname.add`, `itemname.back`; empty hides them). `item.value` shows the region and the ping; `valuename.ping` (%d: ms) and `valuename.noping` are the ping. Keys `next.key`, `previous.key`, `done.key`, `cancel.key`. |
 | `serverpicker.official`, `serverpicker.unofficial` | text | The tags of the game's own servers and of the servers the player added, relative to the row. Defaults `OFFICIAL` and `UNOFFICIAL`. |
 | `serverpicker.info.text.<row>` | text map | A line about the highlighted row: `official`, `unofficial`, `add`, `back`. |
-| `serverpicker.remove.key` | | Removes the highlighted server the player added, after a question (default `s`). Checked before `menu.done.key`. Also used by the ONLINE SERVER screen. |
+| `serverpicker.remove.key` | | Removes the highlighted server the player added, after a question (default `s, d`). A key that is also a confirm key confirms instead: one of `menu.done.key` here, of `browser.menu.done.key` on the ONLINE SERVER screen, which uses this key too. |
 | `serverpicker.cursor.move.snd`, `serverpicker.cursor.done.snd`, `serverpicker.cancel.snd` | sound | The popup's sounds. |
 | `serverpicker.ranked.unofficial.text` | | The yes/no message before a ranked search on a server the player added, once per server per run. |
 

@@ -244,6 +244,71 @@ check(#warnings == 1 and warnings[1]:find('Remove Zeta Cup?', 1, true) == 1, 're
 `)
 }
 
+// A remove key that is also a confirm key confirms. On the ONLINE SERVER
+// screen, whose confirm keys (browser.menu.done.key) include start, start
+// picks an added server and the other remove key removes it; the screen
+// says which key that is. The popup works the same way.
+func TestServerPickerRemoveKeyNotConfirm(t *testing.T) {
+	runServerPickerLua(t, `
+check(table.concat(servers.f_removeKeys({'s', 'd'}, {'a', 's'}), ',') == 'd', 'remove keys')
+check(#servers.f_removeKeys(nil, {'a'}) == 0 and #servers.f_removeKeys({'s'}, nil) == 1, 'missing keys')
+motif.lobby_info.serverpicker.remove.key = {'s', 'd'}
+local function box() return {visible = false, coords = {0, 0, 0, 0}} end
+motif.lobby_info.browser = {
+	title = text(''), count = text(''), account = text(''), panel = {},
+	list = {pos = {0, 0}, spacing = {0, 10}, visibleitems = 5, box = box(),
+		row = {box = box()}, active = {box = box()},
+		name = text(''), comment = text(''), players = text(''), phase = text(''),
+		next = {key = {'D'}}, previous = {key = {'U'}}, arrow = {up = {}, down = {}}},
+	detail = {pos = {0, 0}, box = box(), name = text(''), comment = text(''), code = text(''), host = text(''), rules = text('')},
+	menu = {done = {key = {'a', 's'}}, cancel = {key = {'m'}}},
+}
+motif.lobby_info.fadein = {}
+motif.lobby_info.fadeout = {}
+motif.lobby_info.cursor = {move = {snd = {-1, 0}}, done = {snd = {-1, 0}}}
+motif.lobby_info.cancel = {snd = {-1, 0}}
+motif.lobbybgdef = {bgclearcolor = {0, 0, 0}}
+fadeActive = function() return false end
+fadeInInit = function() end
+fadeOutInit = function() end
+fadeSkip = function() end
+bgReset = function() end
+main.f_animPosDraw = function() end
+function drawnWith(s)
+	for _, d in ipairs(drawn) do
+		if d:find(s, 1, true) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+-- Down to the added server, then start: it is picked, not removed.
+warnings = {}
+drawn = {}
+press({[13] = 'D', [14] = 's', [40] = 'm'})
+servers.f_screen()
+check(count('removeServer') == 0, 'start removed the server')
+check(count('selectServer') == 1 and calls[lastIndex('selectServer')].args[1] == 'added-0123456789', 'start did not pick the server')
+check(drawnWith('D: remove this server.'), 'no remove hint: ' .. table.concat(drawn, ' | '))
+-- Down to it again, then d: asked, then removed.
+selected = 'home'
+warnings = {}
+press({[13] = 'D', [14] = 'd', [40] = 'm'})
+servers.f_screen()
+check(count('removeServer') == 1 and count('selectServer') == 0, 'd did not remove the server')
+check(#warnings == 1 and warnings[1]:find('Remove Zeta Cup?', 1, true) == 1, 'remove question: ' .. tostring(warnings[1]))
+-- The popup with start among its confirm keys.
+added = {{id = 'added-0123456789', name = 'Zeta Cup', region = '', region_label = '', operator = '', ping_ms = -1,
+	source = 'added', official = false, host = 'zeta.example.org', port = 7350}}
+motif.lobby_info.serverpicker.menu.done.key = {'a', 's'}
+press({[13] = 'D', [14] = 's'})
+check(servers.f_popup() == true and count('removeServer') == 0 and count('selectServer') == 1, 'popup: start removed the server')
+selected = 'home'
+press({[13] = 'D', [14] = 'd', [40] = 'm'})
+check(servers.f_popup() == false and count('removeServer') == 1, 'popup: d did not remove the server')
+`)
+}
+
 // The ranked notice: only on a server the player added, once per server
 // per run after a yes; a no goes back.
 func TestServerPickerRankedNotice(t *testing.T) {
@@ -299,7 +364,7 @@ check(not seen('NO TIERS OR TITLES'), 'empty text with other lines')
 func TestServerPickerDocumented(t *testing.T) {
 	for path, wants := range map[string][]string{
 		"../nakama/README.md":           {"save/online_servers_added.json", "save/online_servers/", "nakama.addServer", "nakama.removeServer", "serverpicker.popup"},
-		"../nakama/lobby-screenpack.md": {"serverpicker.popup", "serverpicker.remove.key", "serverpicker.ranked.unofficial.text", "rankings.unofficial"},
+		"../nakama/lobby-screenpack.md": {"serverpicker.popup", "serverpicker.remove.key", "browser.menu.done.key", "serverpicker.ranked.unofficial.text", "rankings.unofficial"},
 		"../nakama/hosting.md":          {"save/online_servers/"},
 	} {
 		b, err := os.ReadFile(filepath.FromSlash(path))

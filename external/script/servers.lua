@@ -8,9 +8,10 @@
 -- The screen uses the lobby search screen's elements ([Lobby Info]
 -- browser.*, [LobbyBgDef]) and its keys: browser.list.next/previous move
 -- through the list, browser.menu.done picks, browser.menu.cancel goes back,
--- serverpicker.remove.key (checked first) removes a server the player
--- added. So every screenpack's own button setup works here too. The texts
--- below can be replaced by a screenpack's or a module's Lua.
+-- serverpicker.remove.key removes a server the player added (a remove key
+-- that is also a confirm key confirms: by default start confirms here and
+-- d removes). So every screenpack's own button setup works here too. The
+-- texts below can be replaced by a screenpack's or a module's Lua.
 --
 -- Official servers (shipped, or in the creator's signed list) rank players
 -- on the game's ranking. Unofficial ones, added by the player, each keep a
@@ -62,6 +63,9 @@ servers.text = {
 	unofficial = 'UNOFFICIAL',
 	add_failed = 'The server could not be added:\n%s',
 	remove_ask = 'Remove %s?\nIts address and key are forgotten.',
+	-- Under the details of a server the player added (%s: the remove
+	-- key, START for s).
+	remove_note = '%s: remove this server.',
 	remove_failed = 'The server could not be removed:\n%s',
 }
 
@@ -383,10 +387,37 @@ function servers.f_remove(s)
 	return true
 end
 
--- The remove key: serverpicker.remove.key.
-local function removeKeys()
+-- The keys of remove (a key list) that are not among done (the screen's
+-- confirm keys): a key that is both confirms.
+function servers.f_removeKeys(remove, done)
+	local isDone = {}
+	for _, k in ipairs(done or {}) do
+		isDone[k] = true
+	end
+	local out = {}
+	for _, k in ipairs(remove or {}) do
+		if not isDone[k] then
+			table.insert(out, k)
+		end
+	end
+	return out
+end
+
+-- The remove keys of a screen whose confirm keys are done:
+-- serverpicker.remove.key without them.
+local function removeKeys(done)
 	local sp = picker()
-	return sp ~= nil and sp.remove ~= nil and sp.remove.key or nil
+	return servers.f_removeKeys(sp ~= nil and sp.remove ~= nil and sp.remove.key or nil, done)
+end
+
+-- The note that tells the remove key (servers.text.remove_note), for keys
+-- from removeKeys; nil when there is none.
+local function removeNote(keys)
+	if keys == nil or keys[1] == nil then
+		return nil
+	end
+	local k = keys[1]
+	return fmt(servers.text.remove_note, k == 's' and 'START' or k:upper())
 end
 
 -- Acts on the row the player picked.
@@ -488,7 +519,12 @@ local function drawScreen(sl, rows, sel, top)
 		drawText(d.comment, row.comment, x, y, window)
 	end
 	local notes = {}
-	for _, note in ipairs(servers.f_notes(sl)) do
+	local all = servers.f_notes(sl)
+	local note = row ~= nil and row.server ~= nil and row.server.official == false and removeNote(removeKeys(bi.menu.done.key)) or nil
+	if note ~= nil then
+		table.insert(all, 1, note)
+	end
+	for _, note in ipairs(all) do
 		table.insert(notes, servers.f_wrap(note, servers.detailWidth))
 	end
 	drawText(d.rules, table.concat(notes, '\n\n'), x, y, window)
@@ -556,7 +592,7 @@ function servers.f_screen()
 					top = sel
 				end
 			end
-		elseif rows[sel] ~= nil and rows[sel].server ~= nil and rows[sel].server.official == false and pressed(removeKeys()) then
+		elseif rows[sel] ~= nil and rows[sel].server ~= nil and rows[sel].server.official == false and pressed(removeKeys(browserMenu.done.key)) then
 			snd(info().cursor.done.snd)
 			servers.f_remove(rows[sel].server)
 			sl = nakama.serverList()
@@ -725,7 +761,7 @@ function servers.f_popup()
 			snd(sp.cancel.snd)
 			resetKey()
 			return false
-		elseif row ~= nil and row.kind == 'server' and not row.official and pressed(removeKeys()) then
+		elseif row ~= nil and row.kind == 'server' and not row.official and pressed(removeKeys(menu.done.key)) then
 			snd(sp.cursor.done.snd)
 			servers.f_remove(row.server)
 			sl = nakama.serverList()

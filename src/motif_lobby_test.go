@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -788,8 +789,9 @@ func TestLobbyWatchFocusHDBZKeys(t *testing.T) {
 }
 
 // The server picker's defaults: off, so other games keep their menus; the
-// rows' tags, the items, the keys (remove.key not among done.key) and the
-// texts the scripts show; the rankings' unofficial line.
+// rows' tags, the items, the keys (remove.key not among done.key, and
+// one of them not among the ONLINE SERVER screen's) and the texts the
+// scripts show; the rankings' unofficial line.
 func TestServerPickerMotifDefaults(t *testing.T) {
 	li := defaultLobbyInfo(t)
 	sp := li.ServerPicker
@@ -819,6 +821,17 @@ func TestServerPickerMotifDefaults(t *testing.T) {
 				t.Errorf("remove key %q is also a confirm key", k)
 			}
 		}
+	}
+	// The ONLINE SERVER screen leaves out the remove keys that confirm
+	// there (browser.menu.done.key); one must be left.
+	left := 0
+	for _, k := range sp.Remove.Key {
+		if !slices.Contains(li.Browser.Menu.Done.Key, k) {
+			left++
+		}
+	}
+	if left == 0 {
+		t.Errorf("remove keys %v are all confirm keys of the ONLINE SERVER screen %v", sp.Remove.Key, li.Browser.Menu.Done.Key)
 	}
 	if !sp.Panel["a"].Visible || sp.Cancel.Snd[0] < 0 {
 		t.Errorf("panel %+v cancel %v", sp.Panel["a"], sp.Cancel.Snd)

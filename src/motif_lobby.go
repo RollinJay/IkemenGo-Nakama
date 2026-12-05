@@ -150,7 +150,9 @@ type LobbyServerPickerProperties struct {
 	// the highlighted row.
 	Info TextMapProperties `ini:"info"`
 	// Removes the highlighted server the player added (after a yes/no
-	// question); checked before menu.done.key.
+	// question). A key that is also one of the screen's confirm keys
+	// (menu.done.key here, browser.menu.done.key on the ONLINE SERVER
+	// screen) confirms instead.
 	Remove struct {
 		Key []string `ini:"key"`
 	} `ini:"remove"`
