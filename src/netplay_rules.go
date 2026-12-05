@@ -383,9 +383,10 @@ func (r NetplayMatchRules) fields() map[string]any {
 // the options from before are kept, once, and come back with
 // applyLocalMatchRules(nil). Applying other rules over rules starts again
 // from the kept options. The options file is not changed: Config.Save
-// writes the INI file, which applySyncSettings leaves alone, so a save
-// while the rules apply (the pause menu's key configuration) keeps the
-// player's own options. Refused during a netplay session, whose override
+// writes the INI file, which the rules leave alone (applySyncSettings and
+// normalize write only the player's own values into it), so a save while
+// the rules apply (the pause menu's key configuration) keeps the player's
+// own options. Refused during a netplay session, whose override
 // keeps options of its own. Reports whether the options changed.
 func (s *System) applyLocalMatchRules(rules *NetplayMatchRules) (bool, error) {
 	if s.netplayOverride.Active {
@@ -408,7 +409,8 @@ func (s *System) applyLocalMatchRules(rules *NetplayMatchRules) (bool, error) {
 	} else if err := applySyncSettings(&s.cfg, s.localRulesSaved, false); err != nil {
 		return false, err
 	}
-	rules.applyTo(&s.cfg)
-	s.cfg.normalize()
+	// Clamped here and not by normalize, which writes the options it
+	// clamps (game speed among them) into the INI file.
+	rules.clamped().applyTo(&s.cfg)
 	return true, nil
 }

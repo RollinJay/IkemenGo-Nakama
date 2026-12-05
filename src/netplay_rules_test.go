@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -507,5 +508,42 @@ func TestApplyLocalMatchRules(t *testing.T) {
 	}
 	if s.cfg.Options.Match.Wins != 2 {
 		t.Fatal("a refused apply changed the options")
+	}
+}
+
+// A game speed rule is not saved either: a save while it applies writes
+// the player's own GameSpeed and GameSpeedStep (normalize writes the
+// options it clamps into the INI file, so applying the rules must not
+// call it).
+func TestApplyLocalMatchRulesKeepsGameSpeedOutOfTheSave(t *testing.T) {
+	s := rulesTestSystem(2, 99, 100, false)
+	s.cfg.Options.GameSpeedStep = 3
+	s.cfg.normalize()
+	s.cfg.normalize()
+	rules := rulesFromMap(map[string]string{"game_speed": "-3"})
+	if _, err := s.applyLocalMatchRules(&rules); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.cfg.Options; o.GameSpeed != -3 || o.GameSpeedStep != defaultGameSpeedStep {
+		t.Fatalf("rules not applied: speed %d step %d", o.GameSpeed, o.GameSpeedStep)
+	}
+	path := t.TempDir() + "/config.ini"
+	if err := s.cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(saved)
+	if !regexp.MustCompile(`(?m)^\s*GameSpeed\s*=\s*0\s*$`).MatchString(text) ||
+		!regexp.MustCompile(`(?m)^\s*GameSpeedStep\s*=\s*3\s*$`).MatchString(text) {
+		t.Fatalf("the save wrote the game speed rule:\n%s", text)
+	}
+	if _, err := s.applyLocalMatchRules(nil); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.cfg.Options; o.GameSpeed != 0 || o.GameSpeedStep != 3 {
+		t.Fatalf("not restored: speed %d step %d", o.GameSpeed, o.GameSpeedStep)
 	}
 }

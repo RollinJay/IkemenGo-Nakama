@@ -1677,9 +1677,12 @@ end
 -- leave the select screen ('decided', 'aborted' or 'paused'). The event's
 -- rules apply only meanwhile: they are taken back on every way out, errors
 -- included, and nothing saves the options while they apply (Config.Save
--- writes the options file, which the rules never touch).
+-- writes the options file, which the rules never touch). T.playing is true
+-- meanwhile: the select screen's pop-up stays shut, so that its Game
+-- Settings can neither change the rules mid-set nor save them.
 function T.f_playSet(call, ls)
 	ls.aborted = false
+	T.playing = true
 	local ok, err = pcall(function()
 		if applyLocalMatchRules ~= nil and type(call.rules) == 'table' then
 			local applied, why = pcall(applyLocalMatchRules, call.rules)
@@ -1699,6 +1702,7 @@ function T.f_playSet(call, ls)
 			print('Tournament: the options were not restored: ' .. tostring(why))
 		end
 	end
+	T.playing = false
 	if nakama ~= nil and nakama.setMatchNames ~= nil then
 		pcall(nakama.setMatchNames)
 	end

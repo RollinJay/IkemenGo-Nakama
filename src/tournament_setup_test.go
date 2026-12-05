@@ -141,6 +141,32 @@ func TestTournamentRulesRestoredOnEveryPath(t *testing.T) {
 	`)
 }
 
+// T.playing is true only while a set is played (the select screen's pop-up,
+// whose Game Settings would change and save the rules, stays shut), and is
+// false again on every way out, errors included.
+func TestTournamentPlayingOnlyDuringSet(t *testing.T) {
+	runTournamentSetupLua(t, `
+		seenPlaying = nil
+		selectMode = function()
+			seenPlaying = T.playing
+			T.f_afterGame(1)
+		end
+		local ls = T.newLocalSet('t1', call, false)
+		T.localSet = ls
+		check(not T.playing, 'playing before a set')
+		T.f_playSet(call, ls)
+		check(seenPlaying == true, 'not playing during the set')
+		check(not T.playing, 'playing after the set')
+		selectMode = function()
+			seenPlaying = T.playing
+			error('the fight failed')
+		end
+		seenPlaying = nil
+		check(not pcall(T.f_playSet, call, ls), 'error not passed on')
+		check(seenPlaying == true and not T.playing, 'playing after an error')
+	`)
+}
+
 // The result screen reads P1 and P2 on their own controllers; the extra key
 // on either asks to dispute; cancel never confirms.
 func TestTournamentResultInput(t *testing.T) {
