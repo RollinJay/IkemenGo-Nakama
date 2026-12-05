@@ -542,3 +542,32 @@ check(not text:find('"entrants":{}', 1, true), "an empty list left as {}")
 check(text:find('"rules":{}', 1, true), "rules: %s", text)
 `)
 }
+
+// A sign-up an organiser links to another account is no longer that
+// account's own: the new player cannot remove it (an edit, or a request's
+// link onto it).
+func TestTournamentRPCRelinkedSignup(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local id = ok("alice", "create", { name = "Cup", options = { signup = "open" } }).id
+local ann = ok("ann", "join", { id = id, name = "Ann" }).you
+ok("alice", "update", { id = id, edit = { { id = ann, user_id = "bob" } } })
+denied(7, "ask an organiser", "bob", "leave", { id = id })
+check(entrant_of(ok("alice", "get", { id = id }), "Ann") ~= nil, "the entrant was removed")
+-- Linked again to the same account it keeps nothing it did not have.
+ok("alice", "update", { id = id, edit = { { id = ann, user_id = "bob" } } })
+denied(7, "ask an organiser", "bob", "leave", { id = id })
+
+-- A request's link onto someone's own sign-up.
+local cy = ok("cy", "join", { id = id, name = "Cy" }).you
+ok("alice", "update", { id = id, options = { signup = "request" } })
+ok("alice", "update", { id = id, edit = { { id = cy, user_id = false } } })
+check(ok("dee", "join", { id = id, name = "Dee" }).result == "requested", "dee requested")
+ok("alice", "update", { id = id, requests = { { user_id = "dee", action = "link", entrant = cy } } })
+denied(7, "ask an organiser", "dee", "leave", { id = id })
+-- A player's own sign-up stays theirs.
+ok("alice", "update", { id = id, options = { signup = "open" } })
+ok("eve", "join", { id = id, name = "Eve" })
+check(ok("eve", "leave", { id = id }).result == "left", "eve leaves")
+`)
+}

@@ -883,6 +883,7 @@ function M.edit_entrant(t, id, fields)
     if c.user_id and user_taken(t, c.user_id, id) then
         return invalid("another entrant is already linked to that user")
     end
+    local relinked = c.user_id ~= nil and c.user_id ~= e.user_id
     for k, v in pairs(c) do
         e[k] = v
     end
@@ -894,6 +895,11 @@ function M.edit_entrant(t, id, fields)
         e.checked_in = nil
         e.profile_tag = nil
         e.profile_team = nil
+    end
+    if relinked then
+        -- self (the server's mark of a player's own sign-up, which they
+        -- may leave) was the old account's.
+        e.self = nil
     end
     if t.state == "open" then
         changed(t)
