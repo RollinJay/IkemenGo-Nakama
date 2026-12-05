@@ -1041,7 +1041,7 @@ function V.organiser_view(t, v, now, online)
         if s.status == "ready" and s.disputed then
             attention[#attention + 1] = {
                 kind = "disputed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
-                by = type(s.dispute) == "table" and "setup" or "players", claims = side_claims(s), dispute = core.copy(s.dispute),
+                by = type(s.dispute) == "table" and s.dispute.by or "players", claims = side_claims(s), dispute = core.copy(s.dispute),
             }
         elseif s.status == "ready" and has_claims(s) and not V.call_for_set(v, s.id) then
             -- One player's claim keeps the set out of the queue until the

@@ -373,6 +373,16 @@ local function ensure(t)
     t.checkin = type(t.checkin) == "table" and t.checkin or {}
     t.options = type(t.options) == "table" and t.options or {}
     t.options.separation = type(t.options.separation) == "table" and t.options.separation or {}
+    -- Phase 3's options, for a record made before them.
+    if t.options.test_ai == nil then
+        t.options.test_ai = false
+    end
+    if t.options.auto_no_show == nil then
+        t.options.auto_no_show = false
+    end
+    if t.options.confirm_seconds == nil then
+        t.options.confirm_seconds = M.CONFIRM_SECONDS
+    end
     t.rules = type(t.rules) == "table" and t.rules or {}
     t.requests = type(t.requests) == "table" and t.requests or {}
     -- A record from before set generations (or one such code changed
@@ -458,10 +468,14 @@ local OPTION_KEYS = {
     grand_final_reset = true, pools = true, pool_size = true, advance = true, bracket = true,
     swiss_rounds = true, redraw = true, best_of = true, separation = true, seed = true,
     signup = true, pools_best_of = true, top_size = true, top_best_of = true,
+    gf_best_of = true, hide_opponents = true, test_ai = true, confirm_seconds = true, auto_no_show = true,
 }
 -- The self sign-up modes: closed (organisers enter everyone), request
 -- (players ask, organisers add them), open (players join at once).
 M.SIGNUP = { closed = true, request = true, open = true }
+-- How long one player's claim of an online set waits for the other's
+-- before it counts (auto_confirm_single), by default; 0 turns it off.
+M.CONFIRM_SECONDS = 180
 -- The sizes of the top cut (0: none).
 M.TOP_SIZES = { [0] = true, [4] = true, [8] = true, [16] = true, [32] = true, [64] = true }
 local SEPARATION_KEYS = {
@@ -585,6 +599,35 @@ function M.normalize_options(format, options)
     end
     if o.top_best_of and o.top_size == 0 then
         return invalid("top_best_of needs top_size")
+    end
+    o.gf_best_of, err = whole(options.gf_best_of, "gf_best_of", 1, 99)
+    if err then
+        return invalid(err)
+    end
+    if o.gf_best_of and o.gf_best_of % 2 == 0 then
+        return invalid("gf_best_of must be odd")
+    end
+    -- Single and double elimination, and the bracket after pools. Only a
+    -- double-elimination bracket has grand finals (GF1, GF2).
+    if o.gf_best_of and format == "swiss" then
+        return invalid("gf_best_of needs a bracket")
+    end
+    for _, k in ipairs({ "hide_opponents", "test_ai", "auto_no_show" }) do
+        if options[k] ~= nil and type(options[k]) ~= "boolean" then
+            return invalid(k .. " must be true or false")
+        end
+    end
+    -- hide_opponents stays nil when not given: it then follows redraw.
+    o.hide_opponents = options.hide_opponents
+    o.test_ai = options.test_ai == true
+    o.auto_no_show = options.auto_no_show == true
+    if options.confirm_seconds == nil then
+        o.confirm_seconds = M.CONFIRM_SECONDS
+    else
+        o.confirm_seconds, err = whole(options.confirm_seconds, "confirm_seconds", 0, 3600)
+        if err or o.confirm_seconds == nil or (o.confirm_seconds > 0 and o.confirm_seconds < 30) then
+            return invalid("confirm_seconds must be 0 (off) or from 30 to 3600")
+        end
     end
     if options.seed ~= nil then
         if type(options.seed) == "number" then
@@ -2185,6 +2228,8 @@ local reset_set
 -- a setup's dispute): the one way they go.
 local function clear_claims(s)
     s.claims, s.disputed, s.dispute = nil, nil, nil
+    -- The live score of the set's call goes with them.
+    s.games = nil
 end
 
 -- ready_gen makes a set ready with a new generation: every call, ready and
@@ -3533,8 +3578,10 @@ end
 -- claim records a player's claim of a set's result ({winner, scores}).
 -- When both players' claims agree (the same winner, and the same scores
 -- where both gave them) the result is recorded. Returns "recorded",
--- "waiting" or "disputed".
-function M.claim(t, set_id, entrant_id, result)
+-- "waiting" or "disputed". now (seconds) is kept as the claim's at.
+-- Claims that disagree mark the set disputed by the players, bound to
+-- its generation, so the venue ends its call with reason disputed.
+function M.claim(t, set_id, entrant_id, result, now)
     ensure(t)
     if t.state ~= "running" then
         return state_err("the tournament is not running")
@@ -3560,7 +3607,7 @@ function M.claim(t, set_id, entrant_id, result)
         return invalid(msg)
     end
     s.claims = type(s.claims) == "table" and s.claims or {}
-    s.claims[entrant_id] = { winner = r.winner, scores = r.scores }
+    s.claims[entrant_id] = { winner = r.winner, scores = r.scores, at = now }
     local other = entrant_id == s.a and s.b or s.a
     local oc = s.claims[other]
     if not oc then
@@ -3571,6 +3618,7 @@ function M.claim(t, set_id, entrant_id, result)
         (mine.scores[1] == oc.scores[1] and mine.scores[2] == oc.scores[2]))
     if not agree then
         s.disputed = true
+        s.dispute = { by = "players", gen = s.gen }
         return "disputed"
     end
     finish(t, s, mine.winner, mine.winner == s.a and s.b or s.a, "played", false, mine.scores or oc.scores)
@@ -3580,8 +3628,10 @@ function M.claim(t, set_id, entrant_id, result)
     return "recorded"
 end
 
--- confirm records the players' claim (one claim, or two that agree).
-function M.confirm(t, set_id)
+-- confirm records the players' claim (one claim, or two that agree). by
+-- is who confirms it: "organiser" (the default) or "auto" (the server,
+-- once auto_confirm_single's window is over).
+function M.confirm(t, set_id, by)
     ensure(t)
     local s = find_set(t, set_id)
     if not s then
@@ -3603,13 +3653,15 @@ function M.confirm(t, set_id)
         return state_err(string.format("the claims of set %s disagree: report its result", s.id))
     end
     local c = claims[1]
-    return M.report(t, set_id, { winner = c.winner, scores = c.scores or (claims[2] and claims[2].scores) }, "organiser")
+    return M.report(t, set_id, { winner = c.winner, scores = c.scores or (claims[2] and claims[2].scores) }, by or "organiser")
 end
 
--- flag_dispute marks a ready set disputed by a setup: d is {setup, winner
--- ("a" or "b"), scores (nil or {a's games, b's games})}, what the setup's
--- players saw. The set stays ready (and out of the venue's queue) until an
--- organiser reports it; the dispute is bound to the set's generation.
+-- flag_dispute marks a ready set disputed: d is {by, setup, entrant,
+-- winner ("a" or "b"), scores (nil or {a's games, b's games})}. by is
+-- "setup" (the default: a setup's players saw this) or "player" (a
+-- player of an online set: REPORT A PROBLEM; entrant is theirs). The set
+-- stays ready (and out of the venue's queue) until an organiser reports
+-- it; the dispute is bound to the set's generation.
 function M.flag_dispute(t, set_id, d)
     ensure(t)
     local s = find_set(t, set_id)
@@ -3621,6 +3673,13 @@ function M.flag_dispute(t, set_id, d)
     end
     if type(d) ~= "table" or (d.winner ~= "a" and d.winner ~= "b") then
         return invalid("a dispute names the winner the setup saw: a or b")
+    end
+    local by = d.by or "setup"
+    if by ~= "setup" and by ~= "player" then
+        return invalid("a dispute is by a setup or a player")
+    end
+    if by == "player" and d.entrant ~= s.a and d.entrant ~= s.b then
+        return invalid("only the set's players can dispute its result")
     end
     local scores
     if d.scores ~= nil then
@@ -3635,7 +3694,11 @@ function M.flag_dispute(t, set_id, d)
         scores = { sa, sb }
     end
     s.disputed = true
-    s.dispute = { by = "setup", setup = d.setup, gen = s.gen, winner = d.winner, scores = scores }
+    if by == "player" then
+        s.dispute = { by = "player", entrant = d.entrant, gen = s.gen, winner = d.winner, scores = scores }
+    else
+        s.dispute = { by = "setup", setup = d.setup, gen = s.gen, winner = d.winner, scores = scores }
+    end
     return s
 end
 
@@ -3735,11 +3798,15 @@ end
 -- ---------------------------------------------------------------------------
 -- Best-of per stage, round names and a player's status
 
--- set_best_of: the best-of of set s: top_best_of for the top cut,
--- pools_best_of in pools, else best_of (nil: no fixed score). Options
--- cannot change once the tournament runs, so nothing needs freezing.
+-- set_best_of: the best-of of set s: gf_best_of for the grand finals,
+-- top_best_of for the top cut, pools_best_of in pools, else best_of (nil:
+-- no fixed score). Options cannot change once the tournament runs, so
+-- nothing needs freezing.
 function M.set_best_of(t, s)
     local o = t.options or {}
+    if s.bracket == "GF" and o.gf_best_of then
+        return o.gf_best_of
+    end
     if s.top and o.top_best_of then
         return o.top_best_of
     end
@@ -4018,13 +4085,35 @@ end
 -- ---------------------------------------------------------------------------
 -- The view a client gets
 
+-- hides: whether players do not see the opponents of a redraw group's
+-- sets before the call (hide_opponents; by default as redraw).
+function M.hides(t)
+    local o = t.options or {}
+    if o.hide_opponents ~= nil then
+        return o.hide_opponents == true
+    end
+    return o.redraw == true
+end
+
+-- hidden: whether a player does not see set s's players: hide_opponents
+-- is on, s is in a redraw group, it is ready or pending, and it is not
+-- called (called: a set of the called set ids, or nil).
+function M.hidden(t, s, called)
+    return M.hides(t) and s.group ~= nil and (s.status == "ready" or s.status == "pending")
+        and not (called and called[s.id])
+end
+
 -- view: the tournament for a client. organiser adds the keep-apart pairs,
 -- the players' claims, the separation reports, the sign-up requests and the
 -- user ids entrants are linked to (others see only whether an entrant is
 -- linked, and not which setup disputed a set). Every set carries its
--- best_of and round_info ({key, n}, as round_info names it).
-function M.view(t, organiser)
+-- best_of and round_info ({key, n}, as round_info names it). opts.called
+-- is a set of the venue's called set ids: with hide_opponents, others see
+-- no players in a redraw group's set until it is called or done (a, b nil
+-- and hidden = true).
+function M.view(t, organiser, opts)
     ensure(t)
+    local called = type(opts) == "table" and opts.called or nil
     local v = {
         id = t.id, name = t.name, game = t.game, format = t.format, options = copy(t.options),
         rules_text = t.rules_text, state = t.state, phase = t.phase, creator = t.creator,
@@ -4056,6 +4145,10 @@ function M.view(t, organiser)
             x.claim_count = n > 0 and n or nil
             if x.dispute then
                 x.dispute.setup = nil
+            end
+            if M.hidden(t, s, called) then
+                x.a, x.b, x.a_dead, x.b_dead, x.hidden = nil, nil, nil, nil, true
+                x.dispute, x.claim_count = nil, nil
             end
         end
         v.sets[#v.sets + 1] = x
