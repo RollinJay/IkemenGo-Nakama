@@ -14,8 +14,10 @@ package main
 //
 // An IANA name maps by regionForZone, else by its standard UTC offset
 // (regionForOffset). A Windows key maps by regionForWindowsKey, else by
-// time.Local's standard offset (right on Windows). UTC, GMT and Etc/*
-// give no guess: a device whose clock is set to UTC must not move anyone.
+// time.Local's standard offset (right on Windows). No IANA name at all
+// maps by time.Local's standard offset too, unless time.Local is UTC all
+// year. UTC, GMT and Etc/* give no guess: a device whose clock is set to
+// UTC must not move anyone.
 
 import (
 	"log"
@@ -56,7 +58,7 @@ func init() {
 		"America/Nipigon", "America/Thunder_Bay", "America/Menominee", "America/Indianapolis", "America/Louisville",
 		"America/Fort_Wayne", "America/Knox_IN",
 		"America/Halifax", "America/Glace_Bay", "America/Moncton", "America/Goose_Bay", "America/St_Johns",
-		"America/Miquelon", "Atlantic/Bermuda",
+		"America/Miquelon", "Atlantic/Bermuda", "America/Thule",
 		"US/Central", "US/Eastern", "US/East-Indiana", "US/Indiana-Starke", "US/Michigan",
 		"Canada/Central", "Canada/Eastern", "Canada/Saskatchewan", "Canada/Atlantic", "Canada/Newfoundland",
 		"CST6CDT", "EST5EDT", "EST")
@@ -84,8 +86,12 @@ func init() {
 		"America/Noronha", "America/Eirunepe", "America/Cayenne", "America/Paramaribo", "America/Guyana",
 		"Atlantic/Stanley", "Atlantic/South_Georgia", "Pacific/Easter", "Pacific/Galapagos",
 		"Chile/Continental", "Chile/EasterIsland")
-	// Europe outside Europe/* (Europe/* is a prefix).
+	// Europe outside Europe/* (Europe/* is a prefix), Russia from the Urals
+	// to Krasnoyarsk (its routes run through Moscow) and Greenland (through
+	// Iceland and Denmark).
 	add("eu",
+		"Asia/Yekaterinburg", "Asia/Omsk", "Asia/Novosibirsk", "Asia/Barnaul", "Asia/Tomsk", "Asia/Novokuznetsk",
+		"Asia/Krasnoyarsk", "America/Nuuk", "America/Godthab", "America/Scoresbysund", "America/Danmarkshavn",
 		"Atlantic/Azores", "Atlantic/Madeira", "Atlantic/Canary", "Atlantic/Faroe", "Atlantic/Faeroe",
 		"Atlantic/Reykjavik", "Asia/Istanbul", "Turkey", "Iceland", "Portugal", "Poland", "Eire", "GB", "GB-Eire",
 		"WET", "CET", "MET", "EET")
@@ -117,6 +123,8 @@ func init() {
 		"Asia/Hong_Kong", "Asia/Macau", "Asia/Macao", "Asia/Taipei", "Asia/Tokyo", "Asia/Seoul", "Asia/Pyongyang",
 		"Asia/Ulaanbaatar", "Asia/Ulan_Bator", "Asia/Hovd", "Asia/Choibalsan", "Asia/Vladivostok", "Asia/Sakhalin",
 		"Asia/Yakutsk", "Asia/Khandyga", "Asia/Chita", "Asia/Irkutsk",
+		"Asia/Magadan", "Asia/Srednekolymsk", "Asia/Kamchatka", "Asia/Anadyr", "Asia/Ust-Nera",
+		"Pacific/Guam", "Pacific/Saipan",
 		"PRC", "ROC", "ROK", "Japan", "Hongkong")
 	add("oce", "NZ", "NZ-CHAT")
 }
@@ -198,10 +206,16 @@ func regionForOffset(std int) string {
 // standardOffset is loc's offset outside daylight saving time in now's
 // year: the smaller of its January and July offsets.
 func standardOffset(loc *time.Location, now time.Time) int {
-	y := now.In(loc).Year()
-	_, jan := time.Date(y, time.January, 1, 12, 0, 0, 0, loc).Zone()
-	_, jul := time.Date(y, time.July, 1, 12, 0, 0, 0, loc).Zone()
+	jan, jul := zoneOffsets(loc, now)
 	return min(jan, jul)
+}
+
+// zoneOffsets are loc's January and July offsets in now's year.
+func zoneOffsets(loc *time.Location, now time.Time) (jan, jul int) {
+	y := now.In(loc).Year()
+	_, jan = time.Date(y, time.January, 1, 12, 0, 0, 0, loc).Zone()
+	_, jul = time.Date(y, time.July, 1, 12, 0, 0, 0, loc).Zone()
+	return jan, jul
 }
 
 // regionWindowsKeys maps Windows time zone keys (the registry's
@@ -224,6 +238,12 @@ var regionWindowsKeys = map[string]string{
 	"E. South America Standard Time": "sa", "SA Eastern Standard Time": "sa", "Argentina Standard Time": "sa",
 	"Montevideo Standard Time": "sa", "Magallanes Standard Time": "sa", "Bahia Standard Time": "sa",
 	"Tocantins Standard Time": "sa", "Easter Island Standard Time": "sa",
+
+	"Ekaterinburg Standard Time": "eu", "N. Central Asia Standard Time": "eu", "Novosibirsk Standard Time": "eu",
+	"Altai Standard Time": "eu", "Tomsk Standard Time": "eu", "North Asia Standard Time": "eu",
+	"Greenland Standard Time": "eu",
+	"Magadan Standard Time":   "asia", "Russia Time Zone 10": "asia", "Russia Time Zone 11": "asia",
+	"Sakhalin Standard Time": "asia",
 
 	"GMT Standard Time": "eu", "Greenwich Standard Time": "eu", "W. Europe Standard Time": "eu",
 	"Central Europe Standard Time": "eu", "Romance Standard Time": "eu", "Central European Standard Time": "eu",
@@ -301,8 +321,10 @@ func readZone(env func(string) (string, bool), readFile func(string) ([]byte, er
 }
 
 // regionGuessFor is the region of a zone: zone is a Windows key when
-// windows, else an IANA name. local is the zone time.Local is in (used
-// for an unknown Windows key only), now the clock.
+// windows, else an IANA name. local is the zone time.Local is in, used for
+// an unknown Windows key and for no IANA name at all (TZ unset, no
+// /etc/timezone, /etc/localtime a copied file rather than a link) unless
+// it is UTC all year, now the clock.
 func regionGuessFor(zone string, windows bool, local *time.Location, now time.Time) string {
 	zone = strings.TrimSpace(zone)
 	if windows {
@@ -311,6 +333,12 @@ func regionGuessFor(zone string, windows bool, local *time.Location, now time.Ti
 		}
 		if r := regionForWindowsKey(zone); r != "" {
 			return r
+		}
+		return regionForOffset(standardOffset(local, now))
+	}
+	if zone == "" {
+		if jan, jul := zoneOffsets(local, now); jan == 0 && jul == 0 {
+			return "" // a clock set to UTC (and Android's time.Local)
 		}
 		return regionForOffset(standardOffset(local, now))
 	}

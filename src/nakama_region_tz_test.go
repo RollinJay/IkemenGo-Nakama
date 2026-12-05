@@ -84,7 +84,29 @@ func TestRegionForZone(t *testing.T) {
 		"Universal":                      "",
 		"":                               "",
 		"Mars/Olympus_Mons":              "",
-		"Asia/Yekaterinburg":             "",
+		// Russia east of the Urals: Siberia's routes run through Moscow
+		// (eu), the Far East's beside Vladivostok (asia); Greenland
+		// through Iceland and Denmark, Thule is a US base; Guam and the
+		// Northern Marianas by Japan.
+		"Asia/Yekaterinburg":   "eu",
+		"Asia/Omsk":            "eu",
+		"Asia/Novosibirsk":     "eu",
+		"Asia/Barnaul":         "eu",
+		"Asia/Tomsk":           "eu",
+		"Asia/Novokuznetsk":    "eu",
+		"Asia/Krasnoyarsk":     "eu",
+		"Asia/Magadan":         "asia",
+		"Asia/Srednekolymsk":   "asia",
+		"Asia/Kamchatka":       "asia",
+		"Asia/Anadyr":          "asia",
+		"Asia/Ust-Nera":        "asia",
+		"America/Nuuk":         "eu",
+		"America/Godthab":      "eu",
+		"America/Scoresbysund": "eu",
+		"America/Danmarkshavn": "eu",
+		"America/Thule":        "us-east",
+		"Pacific/Guam":         "asia",
+		"Pacific/Saipan":       "asia",
 	} {
 		if got := regionForZone(zone); got != want {
 			t.Errorf("regionForZone(%q) = %q, want %q", zone, got, want)
@@ -140,7 +162,7 @@ func TestRegionForOffset(t *testing.T) {
 		{"Australia/Adelaide", 9.5, "oce"},
 		{"Pacific/Auckland", 12, "oce"},
 		{"Asia/Kolkata", 5.5, "sas"},
-		{"Asia/Yekaterinburg", 5, "sas"},
+		{"Asia/Tashkent", 5, "sas"},
 	} {
 		loc, err := time.LoadLocation(c.zone)
 		if err != nil {
@@ -154,8 +176,35 @@ func TestRegionForOffset(t *testing.T) {
 		}
 	}
 	// A loadable name missing from the tables falls back to its offset.
-	if got := regionGuessFor("Asia/Yekaterinburg", false, time.UTC, now); got != "sas" {
-		t.Errorf("Yekaterinburg: %q", got)
+	if got := regionGuessFor("Asia/Qatar_Test_Missing", false, time.UTC, now); got != "" {
+		t.Errorf("unloadable name guessed %q", got)
+	}
+	if _, err := time.LoadLocation("Indian/Kerguelen"); err == nil {
+		if got := regionGuessFor("Indian/Kerguelen", false, time.UTC, now); got != "sas" {
+			t.Errorf("Kerguelen by its offset: %q", got)
+		}
+	}
+	// No zone name (TZ unset, no /etc/timezone, /etc/localtime a copied
+	// file): time.Local's offset, unless it is UTC all year (a clock set to
+	// UTC, or Android's time.Local) and says nothing.
+	if got := regionGuessFor("", false, time.FixedZone("x", 9*3600), now); got != "asia" {
+		t.Errorf("no name, +9: %q", got)
+	}
+	if ny, err := time.LoadLocation("America/New_York"); err == nil {
+		if got := regionGuessFor("", false, ny, now); got != "us-east" {
+			t.Errorf("no name, New York's rules: %q", got)
+		}
+	}
+	if london, err := time.LoadLocation("Europe/London"); err == nil {
+		if got := regionGuessFor("", false, london, now); got != "eu" {
+			t.Errorf("no name, London's rules: %q", got)
+		}
+	}
+	if got := regionGuessFor("", false, time.UTC, now); got != "" {
+		t.Errorf("no name, UTC guessed %q", got)
+	}
+	if got := regionGuessFor("", false, time.FixedZone("Local", 0), now); got != "" {
+		t.Errorf("no name, offset 0 all year guessed %q", got)
 	}
 	if got := regionGuessFor("Etc/GMT-9", false, time.UTC, now); got != "" {
 		t.Errorf("Etc/GMT-9 guessed %q", got)
@@ -197,6 +246,17 @@ func TestRegionForWindowsKey(t *testing.T) {
 		"UTC-02":                         "",
 		"UTC+12":                         "",
 		"Mars Standard Time":             "",
+		"Ekaterinburg Standard Time":     "eu",
+		"N. Central Asia Standard Time":  "eu",
+		"North Asia Standard Time":       "eu",
+		"Altai Standard Time":            "eu",
+		"Tomsk Standard Time":            "eu",
+		"Novosibirsk Standard Time":      "eu",
+		"Magadan Standard Time":          "asia",
+		"Russia Time Zone 10":            "asia",
+		"Russia Time Zone 11":            "asia",
+		"Sakhalin Standard Time":         "asia",
+		"Greenland Standard Time":        "eu",
 	} {
 		if got := regionForWindowsKey(key); got != want {
 			t.Errorf("regionForWindowsKey(%q) = %q, want %q", key, got, want)
