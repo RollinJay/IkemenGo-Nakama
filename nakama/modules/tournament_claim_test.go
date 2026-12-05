@@ -352,3 +352,32 @@ check(venue_record(id).ended.s2.reason == "changed", "ended %s", nk.json_encode(
 check(find(ok("alice", "get", { id = id }).sets, function(x) return x.id == other.id end).status == "ready", "recorded")
 `)
 }
+
+// A set lasts longer than the presence window (a game cannot poll while
+// it plays): the desk does not call a playing setup offline, and its
+// report gets the next call in the same write.
+func TestTournamentClaimLongSet(t *testing.T) {
+	h := tournamentClaimHarness(t)
+	h.run(t, `
+local id = event(4)
+setups(id, 1)
+ok("alice", "start", { id = id })
+local c = call_of(id, "s1")
+ok("m1", "ready", { id = id, set = c.set, gen = c.gen, a_here = true, b_here = true, playing = true })
+now_ms = now_ms + 300000
+local o = ok("alice", "floor", { id = id })
+check(find(o.attention, function(a) return a.kind == "offline" end) == nil, "playing setup offline: %s",
+    nk.json_encode(o.attention))
+local r = claim_ok("m1", id, c, { winner = "a", scores = { 2, 1 } })
+check(r.result == "recorded", "claim %s", nk.json_encode(r))
+local next_call = call_of(id, "s1")
+check(next_call ~= nil and next_call.set ~= c.set, "no next call in the claim's write: %s",
+    nk.json_encode(venue_record(id).calls))
+-- The same for a ready: the setup is online again before the calls go out.
+now_ms = now_ms + 300000
+ok("alice", "call", { id = id, action = "uncall", set = next_call.set, hold = false })
+check(call_of(id, "s1") == nil, "an offline setup got a call")
+r = ok("m1", "ready", { id = id, set = next_call.set, gen = next_call.gen, a_here = true })
+check(r.result == "superseded" and call_of(id, "s1") ~= nil, "no call in the ready's write: %s", nk.json_encode(r))
+`)
+}

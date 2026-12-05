@@ -1644,6 +1644,8 @@ function M.ready(context, data, s, user_id)
     end
     local t, result, v = M.update_both(data.id, function(t, v)
         local setup = need_ready_setup(v, user_id)
+        -- Online before this write's calls go out.
+        seen(t.id, setup.id, s.seen_seconds)
         local c = venue.call_for_set(v, data.set)
         if not c or c.gen ~= data.gen or c.setup ~= setup.id then
             return { result = "superseded", reason = over_reason(v, setup, data.set, data.gen), setup = setup.id }, false, false
@@ -1667,7 +1669,6 @@ function M.ready(context, data, s, user_id)
         end
         return { result = "ok", setup = setup.id }, false, changed
     end)
-    seen(t.id, result.setup, s.seen_seconds)
     local out = { result = result.result, reason = result.reason, set = data.set, gen = data.gen }
     if result.result == "ok" then
         local view = venue.setup_view(t, v, venue.find_setup(v, result.setup), now())
@@ -1718,6 +1719,12 @@ function M.claim(context, data, s, user_id)
         local set = core.find_set(t, data.set)
         local setup = v and venue.setup_of(v, user_id)
         local sid = setup and setup.id or nil
+        if setup then
+            -- Online before this write's calls go out: a set often lasts
+            -- longer than the presence window, as a game cannot poll while
+            -- it plays.
+            seen(t.id, sid, s.seen_seconds)
+        end
         if not set then
             return { result = "superseded", reason = "changed", setup = sid }, false, false
         end
@@ -1772,9 +1779,6 @@ function M.claim(context, data, s, user_id)
         end
         fail("Only the setup holding this set's call, or its players, can claim its result", PERMISSION_DENIED)
     end)
-    if result.setup then
-        seen(t.id, result.setup, s.seen_seconds)
-    end
     return {
         result = result.result, already = result.already, reason = result.reason, winner = result.winner,
         scores = result.scores, set = data.set, gen = gen,

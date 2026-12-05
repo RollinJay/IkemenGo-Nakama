@@ -1062,7 +1062,9 @@ function V.organiser_view(t, v, now, online)
                 kind = "late", set = c.set, setup = setup_ref(by_id, c.setup), missing = missing_sides, waited = waited(c, now),
             }
         end
-        if not online[c.setup] then
+        -- A game cannot poll while its set plays: only a setup with a set
+        -- still to start is missed.
+        if not online[c.setup] and c.state ~= "playing" then
             attention[#attention + 1] = { kind = "offline", set = c.set, setup = setup_ref(by_id, c.setup) }
         end
     end
