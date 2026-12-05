@@ -1105,7 +1105,8 @@ function M.set_options(t, format, options)
 end
 
 -- checkin checks an entrant in, with the player's profile tag and team
--- (kept apart from the organiser's, which win).
+-- (kept apart from the organiser's, which win). A tag or team left out
+-- (nil) keeps the one given before; "" clears it.
 function M.checkin(t, id, profile)
     ensure(t)
     local e = entrant(t, id)
@@ -1130,8 +1131,12 @@ function M.checkin(t, id, profile)
     end
     local old_team = team_of(e)
     e.checked_in = true
-    e.profile_tag = tag ~= "" and tag or nil
-    e.profile_team = team ~= "" and team or nil
+    if profile.tag ~= nil then
+        e.profile_tag = tag ~= "" and tag or nil
+    end
+    if profile.team ~= nil then
+        e.profile_team = team ~= "" and team or nil
+    end
     -- A new profile team can change the separation; the bracket is placed
     -- again unless the organiser has moved players by hand.
     if team_of(e) ~= old_team and (not t.draft or (t.draft.moves or 0) == 0) then

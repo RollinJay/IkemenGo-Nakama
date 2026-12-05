@@ -1765,7 +1765,7 @@ Separation rules keep players apart until a set number of players is left (for e
 
 The bracket starts from standard seeding, then swaps players within the same seed tier (1, 2, 3–4, 5–8, 9–16, ...) until every rule holds, which moves seeds as little as possible. When the rules cannot all hold, the lowest-priority rule still broken is relaxed, and the view tells the organiser which, with the pairs that break it (`relaxed`). A rule with more pairs than the server looks at in one request (20,000) is relaxed at once, with `too_many`. In pools, every rule keeps its players in different pools. In Swiss, keep-apart pairs, teams and regions are kept from meeting when the pairing allows it, after rematches. A team or region with more than half the players gives way at once, and so does a rule the pairing cannot make hold within the work the server does for one round.
 
-The team used is the organiser's entry for the entrant; without one, the team the player gave at check-in. The same goes for the tag.
+The team used is the organiser's entry for the entrant; without one, the team the player gave at check-in. The same goes for the tag. A check-in without a `tag` or `team` (an organiser's, for example) keeps the one the player gave before; `""` clears it.
 
 Until the tournament starts, the organiser can swap players by hand (`swap`); the view reports any rule a swap breaks (`draft.broken`). A change to the entrants or the rules places the bracket again and drops the hand moves (the answer's `notes` says so).
 

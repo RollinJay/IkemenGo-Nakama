@@ -127,6 +127,9 @@ check(entrant_of(pv, "Bob").checked_in and entrant_of(pv, "Bob").tag == "BB" and
     "bob's check-in")
 ok("carol", "checkin", { id = id })
 ok("dan", "checkin", { id = id })
+-- An organiser checking Bob in again keeps the team he gave.
+v = ok("alice", "checkin", { id = id, entrant = entrant_of(pv, "Bob").id })
+check(entrant_of(v, "Bob").team == "Crew", "organiser check-in lost bob's team")
 -- A player cannot check in someone else; an organiser can.
 denied(7, "organisers", "dan", "checkin", { id = id, entrant = entrant_of(pv, "Eve").id })
 denied(7, "organisers", "bob", "start", { id = id })

@@ -985,6 +985,13 @@ must(core.checkin(t, "e1", { tag = "PRO", team = "Mine" }))
 must(core.checkin(t, "e2", { team = "Crew" }))
 must(core.checkin(t, "e3"))
 refused("no entrant", core.checkin(t, "e9"))
+-- Checked in again without a team (an organiser's check-in): the team the
+-- player gave stays; "" clears it.
+must(core.checkin(t, "e2"))
+check(core.team_of(core.find_entrant(t, "e2")) == "Crew", "profile team lost")
+must(core.checkin(t, "e3", { team = "Gone" }))
+must(core.checkin(t, "e3", { team = "" }))
+check(core.team_of(core.find_entrant(t, "e3")) == "", "profile team not cleared")
 local e1 = core.find_entrant(t, "e1")
 check(core.team_of(e1) == "Org" and core.tag_of(e1) == "PRO", "organiser's team wins: %s %s", core.team_of(e1), core.tag_of(e1))
 check(core.team_of(core.find_entrant(t, "e2")) == "Crew", "profile team")
