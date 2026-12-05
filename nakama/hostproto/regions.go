@@ -95,6 +95,31 @@ func NearbyRegions(id string) []string {
 	return out
 }
 
+// NearbyByPreference lists the same regions as NearbyRegions, in the
+// order to fall back to: id's own neighbours as written first, then the
+// regions that list id. Empty for a custom id.
+func NearbyByPreference(id string) []string {
+	self, ok := RegionByID(id)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{id: true}
+	var out []string
+	for _, n := range self.Neighbours {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	for _, n := range NearbyRegions(id) {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // RegionKey turns a region id into a property-safe key ("us-west" ->
 // "us_west"). Region ids match ^[a-z0-9-]+$ and never hold "_", so the mapping
 // is one-to-one.

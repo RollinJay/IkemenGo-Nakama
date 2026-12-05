@@ -345,8 +345,9 @@ func slHomeRow(id, region, label string) NakamaServerProfile {
 
 // Without a directory (no list, no pings) the shipped default's server
 // is used from the time zone's region row, else the first nearby one
-// (hostproto.NearbyRegions order, which is the table's), else the default
-// row; the same at every start.
+// (hostproto.NearbyByPreference order: the region's own neighbours as
+// written, then the regions that list it), else the default row; the same
+// at every start.
 func TestServerRegionGuessNoDirectory(t *testing.T) {
 	slWithSys(t, t.TempDir(), map[string]string{})
 	raw := slProfilesJSON(t, nil, slHome(), slHomeRow("home-eu", "eu", "Europe Central"), slHomeRow("home-sea", "sea", ""))
@@ -356,9 +357,9 @@ func TestServerRegionGuessNoDirectory(t *testing.T) {
 		"eu":      "home-eu",
 		"af":      "home-eu",  // af's nearby: eu, me
 		"sas":     "home-sea", // sas's nearby: me, sea
-		"asia":    "home",     // asia's nearby in table order: us-west, sea, oce
-		"oce":     "home",     // oce's nearby in table order: us-west, sea, asia
-		"me":      "home-eu",  // me's nearby in table order: eu, af, sas
+		"asia":    "home-sea", // asia's neighbours: sea, oce, us-west
+		"oce":     "home-sea", // oce's neighbours: sea, us-west, asia
+		"me":      "home-eu",  // me's neighbours: eu, sas, af
 		"sa":      "home",     // sa's nearby: latam, us-east: no row
 	} {
 		withRegionGuess(t, guess)
@@ -526,5 +527,22 @@ func TestServerRegionGuessPick(t *testing.T) {
 	}
 	if !strings.Contains(regionLabelOf("eu", ""), "Europe") {
 		t.Fatal("eu label")
+	}
+}
+
+// With no row of the guessed region, the automatic choice falls back in
+// that region's own neighbour order: East Asia goes to Southeast Asia
+// before NA West, even though NA West comes first in the table.
+func TestServerRegionGuessFallbackOrder(t *testing.T) {
+	row := func(id, region string) serverCandidate {
+		return serverCandidate{Profile: NakamaServerProfile{ID: id, Host: "one.ikemen.test", Port: 7350, Region: region}, Source: serverSourceShipped}
+	}
+	cands := []serverCandidate{row("home", "us-west"), row("home-eu", "eu"), row("home-sea", "sea"), row("home-oce", "oce")}
+	for guess, want := range map[string]string{"asia": "home-sea", "sas": "home-sea", "me": "home-eu", "latam": "home", "sea": "home-sea"} {
+		g := guess
+		d := &serverDirectory{regionGuess: func() string { return g }}
+		if got := d.preferRegionLocked(cands, cands[0]).Profile.ID; got != want {
+			t.Errorf("guess %s: picked %s, want %s", guess, got, want)
+		}
 	}
 }

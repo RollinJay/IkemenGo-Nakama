@@ -708,7 +708,7 @@ func serverRows(cands []serverCandidate, c serverCandidate) []serverCandidate {
 
 // preferRegionLocked is the region row of c's server to use for an
 // automatic choice: the row of the time zone's region, else the first
-// row in that region's NearbyRegions order, else c. A server without
+// row in that region's NearbyByPreference order, else c. A server without
 // region rows, an added server or no guess is c. d.mu is held.
 func (d *serverDirectory) preferRegionLocked(cands []serverCandidate, c serverCandidate) serverCandidate {
 	if c.Source == serverSourceAdded {
@@ -722,7 +722,7 @@ func (d *serverDirectory) preferRegionLocked(cands []serverCandidate, c serverCa
 	if len(rows) < 2 {
 		return c
 	}
-	for _, want := range append([]string{guess}, hostproto.NearbyRegions(guess)...) {
+	for _, want := range append([]string{guess}, hostproto.NearbyByPreference(guess)...) {
 		for _, r := range rows {
 			if r.Profile.Region == want {
 				return r

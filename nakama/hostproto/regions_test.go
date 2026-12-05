@@ -124,3 +124,32 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+func TestNearbyByPreference(t *testing.T) {
+	for _, r := range Regions {
+		pref := NearbyByPreference(r.ID)
+		near := NearbyRegions(r.ID)
+		if len(pref) != len(near) {
+			t.Errorf("NearbyByPreference(%s) = %v, NearbyRegions = %v", r.ID, pref, near)
+		}
+		for i, n := range r.Neighbours {
+			if i >= len(pref) || pref[i] != n {
+				t.Errorf("NearbyByPreference(%s) = %v: neighbour %d should be %s", r.ID, pref, i, n)
+			}
+		}
+		for _, n := range near {
+			if !contains(pref, n) {
+				t.Errorf("NearbyByPreference(%s) misses %s", r.ID, n)
+			}
+		}
+	}
+	if got := strings.Join(NearbyByPreference("asia"), ","); got != "sea,oce,us-west" {
+		t.Errorf("NearbyByPreference(asia) = %s", got)
+	}
+	if got := strings.Join(NearbyByPreference("us-east"), ","); got != "us-west,latam,eu,sa" {
+		t.Errorf("NearbyByPreference(us-east) = %s", got)
+	}
+	if NearbyByPreference("custom") != nil {
+		t.Error("a custom id has no nearby regions")
+	}
+}
