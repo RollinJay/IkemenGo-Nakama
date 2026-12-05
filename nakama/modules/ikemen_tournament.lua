@@ -49,10 +49,13 @@
 --   IKEMEN_TOURNAMENT_PER_MINUTE   changes per player and minute (30; 0:
 --                                  no limit)
 --   IKEMEN_TOURNAMENT_READS_PER_MINUTE  reads per player and minute (60)
+--   IKEMEN_TOURNAMENT_REQUESTS     sign-up requests a tournament keeps (64;
+--                                  0 to 1024)
 
 local nk = require("nakama")
 local limits = require("ikemen_limits")
 local core = require("ikemen_tournament_core")
+local match_rules = require("ikemen_match_rules")
 
 local M = {}
 
@@ -167,6 +170,7 @@ function M.settings(context)
         request_bytes = number_setting(context, "IKEMEN_TOURNAMENT_REQUEST_BYTES", 128 * 1024, 1024, 2 * 1024 * 1024),
         per_minute = number_setting(context, "IKEMEN_TOURNAMENT_PER_MINUTE", 30, 0, 100000),
         reads_per_minute = number_setting(context, "IKEMEN_TOURNAMENT_READS_PER_MINUTE", 60, 0, 100000),
+        requests = number_setting(context, "IKEMEN_TOURNAMENT_REQUESTS", 64, 0, 1024),
     }
 end
 
@@ -187,7 +191,7 @@ end
 
 -- The answers' lists, which Nakama would encode as {} when empty.
 local LISTS = { "entrants", "sets", "standings", "tournaments", "admins", "keep_apart", "broken", "relaxed", "pairs",
-    "pools", "seeds", "order", "slots", "notes", "redrawn" }
+    "pools", "seeds", "order", "slots", "notes", "redrawn", "requests" }
 
 local function encode(out)
     local text = nk.json_encode(out)
@@ -220,11 +224,19 @@ local function read(id)
     return core.ensure(records[1].value), records[1].version
 end
 
+-- summary: the index row of t. members (the linked user ids) lets the list
+-- find a player's tournaments; the list never answers it.
 local function summary(t)
+    local members = {}
+    for _, e in ipairs(t.entrants) do
+        if e.user_id ~= nil and e.user_id ~= "" then
+            members[#members + 1] = e.user_id
+        end
+    end
     return {
         id = t.id, name = t.name, game = t.game, format = t.format, state = t.state, phase = t.phase,
         creator = t.creator, admins = t.admins, entrants = #t.entrants, created = t.created,
-        started = t.started, finished = t.finished, updated = t.updated,
+        started = t.started, finished = t.finished, updated = t.updated, members = members,
     }
 end
 
@@ -323,13 +335,71 @@ local function clean_admins(list, creator)
 end
 
 -- ---------------------------------------------------------------------------
+-- The event's match rules
+
+-- The match rule fields (the lobby's), and the set fields, which are the
+-- tournament's options or come later.
+local RULE_FIELDS = {}
+for _, f in ipairs(match_rules.FIELDS) do
+    RULE_FIELDS[f.name] = true
+end
+local SET_RULES = {
+    best_of = "best_of is an option of the tournament (options.best_of, pools_best_of and top_best_of)",
+    switch_sides = "switch_sides on setups comes in phase 3",
+    winner_keeps_selection = "winner_keeps_selection on setups comes in phase 3",
+}
+
+-- clean_rules checks the event's match rules: the lobby's match fields,
+-- clamped to their ranges (match_rules.normalize_lobby); set fields,
+-- unknown fields and values that are no value of their field are refused.
+local function clean_rules(input)
+    if type(input) ~= "table" then
+        fail("rules must be an object of match rules")
+    end
+    for k in pairs(input) do
+        if type(k) ~= "string" then
+            fail("rules must be an object of match rules")
+        end
+        if SET_RULES[k] then
+            fail(SET_RULES[k])
+        end
+        if k ~= "v" and not RULE_FIELDS[k] then
+            fail("unknown rule " .. k)
+        end
+    end
+    local out = match_rules.normalize_lobby(input) or {}
+    for k in pairs(input) do
+        if k ~= "v" and out[k] == nil then
+            fail(string.format("rules.%s is not a value of that rule", k))
+        end
+    end
+    return out
+end
+
+-- ---------------------------------------------------------------------------
 -- The view a caller gets
+
+-- The caller's own sign-up request (and its place in t.requests), or nil.
+local function own_request(t, user_id)
+    if user_id == "" then
+        return nil
+    end
+    for i, r in ipairs(t.requests) do
+        if r.user_id == user_id then
+            return r, i
+        end
+    end
+    return nil
+end
 
 local function view(t, user_id, extra)
     local organiser = is_organiser(t, user_id)
     local v = core.view(t, organiser)
     local e = linked_entrant(t, user_id)
     v.you = e and e.id or nil
+    if not organiser and own_request(t, user_id) then
+        v.requested = true
+    end
     for k, x in pairs(extra or {}) do
         v[k] = x
     end
@@ -398,8 +468,8 @@ local function rpc(fn, write)
     end
 end
 
--- create {name, game, format, options, rules_text, admins, entrants} ->
--- the tournament's view.
+-- create {name, game, format, options, rules_text, rules, admins, entrants}
+-- -> the tournament's view.
 function M.create(context, data, s, user_id)
     if not M.may_create(context, user_id) then
         fail(M.CREATE_DENIED, PERMISSION_DENIED)
@@ -410,6 +480,9 @@ function M.create(context, data, s, user_id)
     }))
     if data.admins ~= nil then
         t.admins = clean_admins(data.admins, user_id)
+    end
+    if data.rules ~= nil then
+        t.rules = clean_rules(data.rules)
     end
     if data.entrants ~= nil then
         if type(data.entrants) ~= "table" then
@@ -454,15 +527,23 @@ function M.create(context, data, s, user_id)
     fail("Too many tournaments are being created at once; try again", ABORTED)
 end
 
--- get {id} -> the tournament's view (organisers see more).
+-- get {id, since} -> the tournament's view (organisers see more), with
+-- since (the stored version); {unchanged, since} when since is still the
+-- stored version.
 function M.get(context, data, s, user_id)
-    local t = read(data.id)
-    return view(t, user_id)
+    local t, version = read(data.id)
+    if data.since ~= nil and data.since == version then
+        return { unchanged = true, since = version }
+    end
+    return view(t, user_id, { since = version })
 end
 
 local STATES = { open = true, running = true, finished = true, all = true }
 
--- list {state, limit, cursor, organiser} -> {tournaments, cursor}
+-- list {state, limit, cursor, organiser, mine} -> {tournaments, cursor}.
+-- organiser keeps the caller's tournaments as an organiser; mine, those
+-- they organise or are an entrant of. Each row's you is "organiser",
+-- "entrant" or nil.
 function M.list(context, data, s, user_id)
     local state = data.state or "all"
     if type(state) ~= "string" or not STATES[state] then
@@ -477,7 +558,8 @@ function M.list(context, data, s, user_id)
     if type(cursor) ~= "string" or #cursor > 1024 then
         fail("cursor must be the cursor of the previous page")
     end
-    local mine = data.organiser == true
+    local organised = data.organiser == true
+    local mine = data.mine == true
     local out = {}
     for _ = 1, LIST_PAGES do
         local objects_, next_cursor = nk.storage_list(M.SYSTEM_USER, M.INDEX, limit - #out, cursor)
@@ -487,11 +569,20 @@ function M.list(context, data, s, user_id)
                 and (state == "all" or v.state == state) then
                 local organiser = is_organiser({ creator = v.creator, admins = type(v.admins) == "table" and v.admins or {} },
                     user_id)
-                if not mine or organiser then
+                local member = false
+                if user_id ~= "" and type(v.members) == "table" then
+                    for _, m in ipairs(v.members) do
+                        if m == user_id then
+                            member = true
+                        end
+                    end
+                end
+                local you = organiser and "organiser" or (member and "entrant" or nil)
+                if (not organised or organiser) and (not mine or you ~= nil) then
                     out[#out + 1] = {
                         id = v.id, name = v.name, game = v.game, format = v.format, state = v.state, phase = v.phase,
                         entrants = v.entrants, created = v.created, started = v.started, finished = v.finished,
-                        updated = v.updated, organiser = organiser,
+                        updated = v.updated, organiser = organiser, you = you,
                     }
                 end
             end
@@ -536,12 +627,76 @@ local CHECKIN = { open = true, close = true, off = true }
 local UPDATE_KEYS = {
     id = true, name = true, game = true, rules_text = true, format = true, options = true, admins = true,
     add = true, remove = true, edit = true, import = true, replace = true, keep_apart = true, checkin = true,
-    use_ratings = true, swap = true,
+    use_ratings = true, swap = true, rules = true, requests = true,
 }
 
+local REQUEST_ACTION_KEYS = { user_id = true, action = true, entrant = true }
+
+-- make_own gives an entrant a signed-up player's tag and team (as their
+-- profile's: the organiser's entries win) and checks them in when check-in
+-- is open: a player who joins while it is open is there.
+local function make_own(t, e, tag, team)
+    e.profile_tag = (tag ~= nil and tag ~= "") and tag or nil
+    e.profile_team = (team ~= nil and team ~= "") and team or nil
+    if t.checkin.open then
+        must(core.checkin(t, e.id, {}))
+    end
+end
+
+-- handle_requests adds, links or refuses sign-up requests (organisers).
+local function handle_requests(t, list)
+    if t.state ~= "open" then
+        fail("sign-up requests are handled only before the tournament starts", FAILED_PRECONDITION)
+    end
+    if type(list) ~= "table" then
+        fail("requests must be a list of {user_id, action, entrant}")
+    end
+    for i, item in ipairs(list) do
+        if type(item) ~= "table" then
+            fail(string.format("requests %d is not an object", i))
+        end
+        for k in pairs(item) do
+            if type(k) ~= "string" or not REQUEST_ACTION_KEYS[k] then
+                fail(string.format("requests %d: unknown field %s", i, tostring(k)))
+            end
+        end
+        if type(item.user_id) ~= "string" then
+            fail(string.format("requests %d: user_id is missing", i))
+        end
+        local req, at = own_request(t, item.user_id)
+        if not req then
+            fail(string.format("requests %d: that user has no request", i), NOT_FOUND)
+        end
+        if item.action == "add" then
+            local e, msg, kind = core.add_entrant(t, { name = req.name, user_id = req.user_id })
+            if not e then
+                must(nil, string.format("requests %d: %s", i, msg), kind)
+            end
+            -- The player signed up: their own entry, which they may leave.
+            e.self = true
+            make_own(t, e, req.tag, req.team)
+        elseif item.action == "link" then
+            local id = item.entrant or req.entrant
+            if type(id) ~= "string" then
+                fail(string.format("requests %d: link needs the entrant to link", i))
+            end
+            local e, msg, kind = core.edit_entrant(t, id, { user_id = req.user_id })
+            if not e then
+                must(nil, string.format("requests %d: %s", i, msg), kind)
+            end
+            make_own(t, e, req.tag, req.team)
+        elseif item.action ~= "refuse" then
+            fail(string.format("requests %d: action must be add, link or refuse", i))
+        end
+        table.remove(t.requests, at)
+    end
+end
+
 -- update {id, name, game, rules_text, format, options, admins, add, remove,
--- edit, import, replace, keep_apart, checkin, use_ratings, swap} -> the
--- view, with notes. Every change of one call is made, or none.
+-- edit, import, replace, keep_apart, checkin, use_ratings, swap, rules,
+-- requests} -> the view, with notes. Every change of one call is made, or
+-- none. rules (the event's match rules) change in any state; requests
+-- ({user_id, action = add, link or refuse, entrant}) only while open.
 function M.update_rpc(context, data, s, user_id)
     for k in pairs(data) do
         if type(k) ~= "string" or not UPDATE_KEYS[k] then
@@ -563,6 +718,9 @@ function M.update_rpc(context, data, s, user_id)
                 fail("the game can change only before the tournament starts", FAILED_PRECONDITION)
             end
             t.game = must(core.text_field(data.game, "game", core.GAME_CHARS))
+        end
+        if data.rules ~= nil then
+            t.rules = clean_rules(data.rules)
         end
         if data.format ~= nil or data.options ~= nil then
             must(core.set_options(t, data.format, data.options or t.options))
@@ -615,6 +773,9 @@ function M.update_rpc(context, data, s, user_id)
             notes[#notes + 1] = string.format("%d entrant(s) imported", n)
         elseif data.replace ~= nil then
             fail("replace goes with import")
+        end
+        if data.requests ~= nil then
+            handle_requests(t, data.requests)
         end
         if data.keep_apart ~= nil then
             must(core.set_keep_apart(t, data.keep_apart))
@@ -783,6 +944,147 @@ function M.redraw(context, data, s, user_id)
     return view(t, user_id, { redrawn = redrawn })
 end
 
+-- The name of an account: its display name, else its username ("" when
+-- it has neither or cannot be read).
+local function account_name(user_id)
+    local ok, users = pcall(nk.users_get_id, { user_id })
+    if ok and type(users) == "table" and type(users[1]) == "table" then
+        local u = users[1]
+        if type(u.display_name) == "string" and u.display_name ~= "" then
+            return u.display_name
+        end
+        if type(u.username) == "string" then
+            return u.username
+        end
+    end
+    return ""
+end
+
+local JOIN_KEYS = { id = true, name = true, tag = true, team = true }
+
+local function check_keys(data, allowed)
+    for k in pairs(data) do
+        if type(k) ~= "string" or not allowed[k] then
+            fail("unknown field " .. tostring(k))
+        end
+    end
+end
+
+-- check_join raises why nobody can sign up to t now, if anything.
+local function check_join(t)
+    if t.state ~= "open" then
+        fail("The tournament has started", FAILED_PRECONDITION)
+    end
+    if (t.options.signup or "closed") == "closed" then
+        fail("Sign-up is closed: ask an organiser", FAILED_PRECONDITION)
+    end
+end
+
+-- join {id, name, tag, team} -> {result = "joined", you} | {result =
+-- "requested"} | {result = "already", you}. A player signs up: in open
+-- mode they join at once (and are checked in while check-in is open); in
+-- request mode, or when an entrant has their name, an organiser decides
+-- (update requests). name defaults to the account's display name, then
+-- its username.
+function M.join(context, data, s, user_id)
+    check_keys(data, JOIN_KEYS)
+    if user_id == "" then
+        fail("the http_key has no account to sign up: organisers add entrants with ikemen_tournament_update")
+    end
+    local tag = must(core.text_field(data.tag, "tag", core.TAG_CHARS))
+    local team = must(core.text_field(data.team, "team", core.TEAM_CHARS))
+    -- The refusals that need no write (and an entrant already linked).
+    local first = read(data.id)
+    check_join(first)
+    local linked = linked_entrant(first, user_id)
+    if linked then
+        return { result = "already", you = linked.id }
+    end
+    local raw = data.name
+    if raw == nil or raw == "" then
+        raw = account_name(user_id)
+        if raw == "" then
+            fail("name is missing, and the account has no name to use")
+        end
+    end
+    local name = must(core.text_field(raw, "name", core.NAME_CHARS, true))
+    local _, result = M.update(data.id, function(t)
+        check_join(t)
+        local e = linked_entrant(t, user_id)
+        if e then
+            return { result = "already", you = e.id }
+        end
+        if #t.entrants >= t.max_entrants then
+            fail("The tournament is full", RESOURCE_EXHAUSTED)
+        end
+        local taken = core.name_taken(t, name)
+        local req, at = own_request(t, user_id)
+        if t.options.signup == "open" and not taken then
+            e = must(core.add_entrant(t, { name = name, user_id = user_id }))
+            e.self = true
+            make_own(t, e, tag, team)
+            if req then
+                table.remove(t.requests, at)
+            end
+            core.refresh(t)
+            return { result = "joined", you = e.id }
+        end
+        local holder
+        if taken then
+            for _, x in ipairs(t.entrants) do
+                if string.lower(x.name) == string.lower(name) then
+                    holder = x.id
+                end
+            end
+        end
+        if not req then
+            if #t.requests >= s.requests then
+                fail("The sign-up list is full: ask an organiser", RESOURCE_EXHAUSTED)
+            end
+            req = { user_id = user_id }
+            t.requests[#t.requests + 1] = req
+        end
+        req.name, req.tag, req.team, req.at, req.entrant = name, tag, team, now(), holder
+        return { result = "requested" }
+    end)
+    if result.result == "joined" or result.result == "requested" then
+        nk.logger_info(string.format("ikemen tournament: %s: %s %s", tostring(data.id), user_id, result.result))
+    end
+    return result
+end
+
+-- leave {id} -> {result = "left"} | {result = "withdrawn"}: a player
+-- leaves their own sign-up (an entrant they made themselves) or withdraws
+-- their request, while the tournament is open. An entrant an organiser
+-- entered stays: the organiser removes it.
+function M.leave(context, data, s, user_id)
+    check_keys(data, { id = true })
+    if user_id == "" then
+        fail("the http_key has no account: organisers remove entrants with ikemen_tournament_update")
+    end
+    local _, result = M.update(data.id, function(t)
+        if t.state ~= "open" then
+            fail("The tournament has started: ask an organiser", FAILED_PRECONDITION)
+        end
+        local e = linked_entrant(t, user_id)
+        if e then
+            if not e.self then
+                fail("An organiser entered you: ask an organiser", PERMISSION_DENIED)
+            end
+            must(core.remove_entrant(t, e.id))
+            core.refresh(t)
+            return { result = "left" }
+        end
+        local _, at = own_request(t, user_id)
+        if at then
+            table.remove(t.requests, at)
+            return { result = "withdrawn" }
+        end
+        fail("You are not in this tournament", NOT_FOUND)
+    end)
+    return result
+end
+
 -- export {id, format} -> {json} (format "json", the default: the export
 -- table) or {entrants, sets, standings} (format "csv": three CSV texts).
 -- No user IDs.
@@ -820,9 +1122,12 @@ M.rpcs = {
     ikemen_tournament_redraw = rpc(M.redraw, true),
     ikemen_tournament_export = rpc(M.export, false),
     ikemen_tournament_delete = rpc(M.delete, true),
+    ikemen_tournament_join = rpc(M.join, true),
+    ikemen_tournament_leave = rpc(M.leave, true),
 }
 
-for _, id in ipairs({ "create", "get", "list", "update", "checkin", "start", "report", "dq", "redraw", "export", "delete" }) do
+for _, id in ipairs({ "create", "get", "list", "update", "checkin", "start", "report", "dq", "redraw", "export", "delete",
+    "join", "leave" }) do
     nk.register_rpc(M.rpcs["ikemen_tournament_" .. id], "ikemen_tournament_" .. id)
 end
 
