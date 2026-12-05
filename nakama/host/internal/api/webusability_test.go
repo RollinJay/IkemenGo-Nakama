@@ -263,7 +263,7 @@ func TestReadmeListsEveryModule(t *testing.T) {
 	if len(mods) == 0 {
 		t.Fatal("no modules found")
 	}
-	words := map[int]string{13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen"}
+	words := map[int]string{13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen"}
 	if w := words[len(mods)]; w == "" || !strings.Contains(section, "("+w+" files)") {
 		t.Errorf("README.md does not give the module count (%d)", len(mods))
 	}
