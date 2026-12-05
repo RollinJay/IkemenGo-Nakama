@@ -106,13 +106,15 @@ local MODES = {
     list = "list",
 }
 
-local warned = {}
-
+-- One log line per value, remembered in the node's local cache: not in a
+-- module-level table, which Nakama shares between its Lua runtimes (two
+-- writes to one table at once crash the server).
 local function warn_once(key, text)
-    if warned[key] then
+    local name = "ikemen_tournament_warned:" .. key
+    if limits.cache_get(name) ~= nil then
         return
     end
-    warned[key] = true
+    limits.cache_put(name, true, 0)
     nk.logger_warn(text)
 end
 
