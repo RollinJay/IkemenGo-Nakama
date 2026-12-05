@@ -2105,6 +2105,8 @@ local function finish(t, s, winner, loser, kind, auto, scores)
     s.kind = kind
     s.auto = auto or nil
     s.scores = scores
+    -- The result replaces the players' claims.
+    s.claims, s.disputed = nil, nil
     if s.next then
         fill(find_set(t, s.next), s.next_slot, winner or false)
     end
@@ -2245,6 +2247,8 @@ local function find_blocker(t, s, seen)
     return nil
 end
 
+-- clear_slot empties a slot; the set's claims go too (they were made
+-- against the player who leaves).
 local function clear_slot(t, s, slot)
     if s.status == "done" or s.status == "dead" then
         reset_set(t, s)
@@ -2253,6 +2257,7 @@ local function clear_slot(t, s, slot)
     end
     s[slot] = nil
     s[slot .. "_dead"] = nil
+    s.claims, s.disputed = nil, nil
 end
 
 -- undraw takes back the draw of group g and puts the feeders' results back
@@ -2269,6 +2274,7 @@ local function undraw(t, g)
             gs[slot] = nil
             gs[slot .. "_dead"] = nil
         end
+        gs.claims, gs.disputed = nil, nil
     end
     for _, f in ipairs(group_feeders(t, g)) do
         local target = find_set(t, f.next)
@@ -2308,6 +2314,7 @@ reset_set = function(t, s)
         end
         rn.status = "pending"
         rn.a, rn.b, rn.a_dead, rn.b_dead = nil, nil, nil, nil
+        rn.claims, rn.disputed = nil, nil
     end
 end
 

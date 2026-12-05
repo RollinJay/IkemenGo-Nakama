@@ -721,6 +721,76 @@ refused("out already", core.dq(p, victim))
 `)
 }
 
+// Claims belong to a set's players while it waits for a result: when its
+// players change (an undo, a redraw, a grand final taken back) or the
+// server records a result, the claims go.
+func TestTournamentStaleClaims(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- W2-1 is e1 against W1-2's winner; e1 claims; W1-2 is undone and given
+-- to the other player: the claim made against someone else goes.
+local t = make("single", 4)
+must(core.start(t))
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+local w21 = core.find_set(t, "W2-1")
+local e1, first = w21.a, w21.b
+check(must(core.claim(t, "W2-1", e1, { winner = e1 })) == "waiting", "claim")
+must(core.undo(t, "W1-2"))
+t = stored(t)
+check(core.find_set(t, "W2-1").claims == nil, "the claim survived the undo")
+must(core.report(t, "W1-2", { winner = "b" }))
+w21 = core.find_set(t, "W2-1")
+check(w21.status == "ready" and w21.b ~= first and w21.claims == nil, "W2-1 %s %s", w21.status, tostring(w21.b))
+refused("no claim to confirm", core.confirm(t, "W2-1"))
+check(t.state == "running", "state %s", t.state)
+
+-- A redraw takes the drawn round's claims with it.
+local r = make("single", 8, { redraw = true, seed = 3 })
+must(core.start(r))
+for _ = 1, 4 do
+    local s = ready(r)[1]
+    must(core.report(r, s.id, { winner = s.a }))
+end
+local s = ready(r)[1]
+check(s.round == 2, "round %d", s.round)
+must(core.claim(r, s.id, s.a, { winner = s.a }))
+must(core.claim(r, s.id, s.b, { winner = s.b }))
+check(core.find_set(r, s.id).disputed, "not disputed")
+must(core.redraw(r))
+r = stored(r)
+for _, x in ipairs(r.sets) do
+    check(x.claims == nil and not x.disputed, "%s keeps claims after the redraw", x.id)
+end
+
+-- A grand-final reset taken back drops the reset's claims.
+local d = make("double", 4)
+must(core.start(d))
+d = play(d, function(t, s)
+    if s.bracket == "GF" then return s.b end
+    return seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b
+end)
+-- play ends only when finished: undo GF2 and claim it again.
+must(core.undo(d, "GF2"))
+local gf2 = core.find_set(d, "GF2")
+must(core.claim(d, "GF2", gf2.a, { winner = gf2.a }))
+must(core.undo(d, "GF1"))
+d = stored(d)
+gf2 = core.find_set(d, "GF2")
+check(gf2.claims == nil and gf2.a == nil, "GF2 claims %s", tostring(gf2.claims))
+must(core.report(d, "GF1", { winner = "b" }))
+check(core.find_set(d, "GF2").claims == nil, "the old GF2 claim came back")
+
+-- A disqualification records the forfeit, and the claims go.
+local q = make("single", 4)
+must(core.start(q))
+local q1 = core.find_set(q, "W1-1")
+must(core.claim(q, "W1-1", q1.a, { winner = q1.a }))
+must(core.dq(q, q1.b))
+check(q1.status == "done" and q1.claims == nil, "claims on a forfeit")
+`)
+}
+
 // Standings: wins, then head to head, then game difference (pools) or
 // Buchholz (Swiss), then seed.
 func TestTournamentStandings(t *testing.T) {
