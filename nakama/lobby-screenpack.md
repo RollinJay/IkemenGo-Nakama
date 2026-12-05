@@ -564,10 +564,12 @@ Names shared by the screens:
 | `tournament.call.selecttitle` | | `tournament.call.selecttitle.text`: the character select title during a set (%s, %d, %d: set and score). |
 | `tournament.call.ended` | text map | Why the last call ended (%s: the set): `recorded`, `organiser`, `disputed`, `uncalled`, `removed`, `changed`. |
 | `tournament.result.panel.<name>` | box | Boxes behind the result screen. |
+| `tournament.result.hold` | number | Frames a player must hold a done key to confirm (default 60, one second). A key already down when the screen opens counts only after it is let go, so a player mashing through the end of the fight never confirms by accident. 0 confirms on a press. |
 | `tournament.result.title` | text | The winner and the score (%s, %d, %d). |
 | `tournament.result.p1`, `tournament.result.p2` | text | The players (%s). |
-| `tournament.result.p1state`, `tournament.result.p2state` | text | Each player's confirm, with `tournament.result.state.text.waiting` and `.confirmed`. |
-| `tournament.result.state` | text map | `waiting`, `confirmed`. |
+| `tournament.result.p1state`, `tournament.result.p2state` | text | Each player's confirm, with `tournament.result.state.text.waiting`, `.holding` (while the key is held; empty keeps `.waiting`) and `.confirmed`. |
+| `tournament.result.state` | text map | `waiting`, `holding`, `confirmed`. |
+| `tournament.result.p1bar`, `tournament.result.p2bar` | box | Meters that fill while each player holds a done key, full once confirmed. `coords` is the full bar; it fills from x1 towards x2. Not drawn when `hold` is 0. |
 | `tournament.result.hint` | text | A line about the keys; after both confirmed, it shows `tournament.result.sent.text`, then `tournament.result.recorded.text`, `tournament.result.disputed.text`, `tournament.result.saved.text` (no answer yet: it will be sent), or `tournament.result.refused.text` (the server refused it: it is not sent again, the organiser decides). |
 | `tournament.result.sent`, `tournament.result.saved`, `tournament.result.refused`, `tournament.result.recorded`, `tournament.result.disputed` | | Their `.text`, drawn with `tournament.result.hint`. |
 

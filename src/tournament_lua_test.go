@@ -63,6 +63,17 @@ getInput = function(pn, keys)
 	end
 	return false
 end
+-- held['<pn>:<key>'] = true keeps key down on controller pn until it is
+-- cleared (getInputTime answers 1 while it is down, 0 otherwise).
+held = {}
+getInputTime = function(pn, keys)
+	for _, key in ipairs(keys or {}) do
+		if held[tostring(pn) .. ':' .. key] then
+			return 1
+		end
+	end
+	return 0
+end
 -- The engine's drawing and frames: refresh advances the clock a frame and
 -- runs onFrame[frame] (frames counted from 1).
 frameNo = 0

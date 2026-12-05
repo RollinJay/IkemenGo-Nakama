@@ -206,6 +206,71 @@ func TestTournamentResultInput(t *testing.T) {
 	`)
 }
 
+// Holding to confirm: a done key must be held for the hold frames, a key
+// already down when the screen opens counts only after it is let go, and
+// letting go early starts the count again.
+func TestTournamentResultHold(t *testing.T) {
+	runTournamentSetupLua(t, `
+		local keys = motif.lobby_info.tournament.menu
+		check(T.resultHold() == 60, 'default hold ' .. tostring(T.resultHold()))
+		local st = {p1 = false, p2 = false}
+		-- P1 mashed into the screen and keeps the key down: never confirms.
+		held['1:x'] = true
+		for i = 1, 200 do
+			check(T.resultInput(st, keys, 10) == nil, 'held from the fight')
+		end
+		check(not st.p1, 'held from the fight confirmed')
+		-- Let go, then hold 9 frames: not yet.
+		held = {}
+		T.resultInput(st, keys, 10)
+		held['1:x'] = true
+		for i = 1, 9 do
+			T.resultInput(st, keys, 10)
+		end
+		check(not st.p1 and st.held[1] == 9, 'confirmed early')
+		-- Letting go starts again.
+		held = {}
+		T.resultInput(st, keys, 10)
+		check(st.held[1] == 0, 'count kept after letting go')
+		held['1:x'] = true
+		for i = 1, 10 do
+			T.resultInput(st, keys, 10)
+		end
+		check(st.p1 and not st.p2, 'P1 hold did not confirm')
+		-- Taps (press, let go) never add up.
+		held = {}
+		for i = 1, 30 do
+			held['2:a'] = (i % 2 == 1) or nil
+			check(T.resultInput(st, keys, 10) == nil, 'taps reported')
+		end
+		check(not st.p2, 'taps confirmed P2')
+		-- P2's hold reports; P1's key does not count for P2.
+		held = {['1:x'] = true}
+		T.resultInput(st, keys, 10)
+		check(st.held[2] == 0, 'P1 key counted for P2')
+		held = {['2:a'] = true}
+		local d
+		for i = 1, 10 do
+			d = T.resultInput(st, keys, 10)
+		end
+		check(d == 'report' and st.p2, 'P2 hold did not report')
+		-- The extra key still disputes on a press.
+		st = {p1 = false, p2 = false}
+		held = {}
+		inputs['1:s'] = true
+		check(T.resultInput(st, keys, 10) == 'dispute', 'extra did not dispute')
+		-- Cancel keys held never confirm.
+		st = {p1 = false, p2 = false}
+		held = {}
+		T.resultInput(st, keys, 10)
+		held = {['1:m'] = true}
+		for i = 1, 30 do
+			T.resultInput(st, keys, 10)
+		end
+		check(not st.p1, 'cancel held confirmed')
+	`)
+}
+
 // HDBZ's keys: punches and Start (x, y, z, m) confirm, kicks (a, b, c) go
 // back, s (Taunt) is the extra key.
 func TestTournamentHDBZKeys(t *testing.T) {
@@ -236,18 +301,31 @@ func TestTournamentResultScreen(t *testing.T) {
 		ls.winnerSide = 1
 		ls.decided = true
 		frameNo = 0
+		-- Taps do nothing; both players hold confirm for a second.
+		local seen = {}
 		onFrame = {
 			[13] = function() inputs['1:x'] = true end,
 			[14] = function() inputs['1:y'] = true end,
 			[15] = function() inputs['2:y'] = true end,
+			[20] = function() held['1:x'] = true end,
+			[40] = function() held['2:y'] = true end,
 		}
+		local queue = T.f_queueReport
+		T.f_queueReport = function(r)
+			seen.at = frameNo
+			return queue(r)
+		end
 		check(T.f_resultScreen(ls, nil) == 'report', 'not reported')
+		T.f_queueReport = queue
+		check(seen.at ~= nil and seen.at >= 100, 'reported before both held a second: ' .. tostring(seen.at))
+		held = {}
 		local claim = rpcs[#rpcs]
 		check(claim.id == 'ikemen_tournament_claim', 'no claim sent')
 		check(claim.payload.winner == 'b' and claim.payload.scores[1] == 1 and claim.payload.scores[2] == 2 and claim.payload.gen == 4, 'claim mapped through the swap')
 		check(claim.payload.disputed == nil, 'claim disputed')
 		check(#T.pending == 0, 'answered report still pending')
 		-- Disputed: extra on P2, then YES (the cursor starts on NO).
+		motif.lobby_info.tournament.result.hold = 0
 		inputs = {}
 		frameNo = 0
 		onFrame = {
@@ -274,6 +352,8 @@ func TestTournamentResultScreen(t *testing.T) {
 // registration).
 func TestTournamentSetupModeFlow(t *testing.T) {
 	runTournamentSetupLua(t, `
+		-- Press confirms here (hold = 0); holding has its own tests.
+		motif.lobby_info.tournament.result.hold = 0
 		local called = {set = 'W1-1', gen = 4, best_of = 3, a = {name = 'ANNA'}, b = {name = 'BEN'}, rules = {rounds = 2}, state = 'called', waited = 30}
 		local playing = {set = 'W1-1', gen = 4, best_of = 3, a = {name = 'ANNA'}, b = {name = 'BEN'}, rules = {rounds = 2}, state = 'playing'}
 		local claimed = false
@@ -429,7 +509,7 @@ const tournamentLaggedFlow = `
 func TestTournamentSetupStaleFloorAfterSet(t *testing.T) {
 	for _, lag := range []string{"1", "13", "30"} {
 		t.Run("lag"+lag, func(t *testing.T) {
-			runTournamentSetupLua(t, "lag = "+lag+"\n"+tournamentLaggedFlow+`
+			runTournamentSetupLua(t, "motif.lobby_info.tournament.result.hold = 0\nlag = "+lag+"\n"+tournamentLaggedFlow+`
 				local claims = 0
 				for _, r in ipairs(rpcs) do
 					if r.id == 'ikemen_tournament_claim' then
@@ -446,6 +526,8 @@ func TestTournamentSetupStaleFloorAfterSet(t *testing.T) {
 // saved; the setup does not start the set again on its own.
 func TestTournamentSetupOfflineSetNotReplayed(t *testing.T) {
 	runTournamentSetupLua(t, `
+		-- Press confirms here (hold = 0); holding has its own tests.
+		motif.lobby_info.tournament.result.hold = 0
 		lag = 1
 		offline = false
 		online.f_status = function() return {connected = not offline} end
@@ -505,6 +587,8 @@ const tournamentOfflineFlow = `
 // it is not saved to be sent later.
 func TestTournamentResultScreenRefused(t *testing.T) {
 	runTournamentSetupLua(t, `
+		-- Press confirms here (hold = 0); holding has its own tests.
+		motif.lobby_info.tournament.result.hold = 0
 		local r = motif.lobby_info.tournament.result
 		r.saved = {text = 'SAVED, WILL SEND'}
 		r.refused = {text = 'NOT RECORDED, ASK THE ORGANISER'}

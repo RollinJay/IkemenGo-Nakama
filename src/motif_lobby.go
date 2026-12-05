@@ -647,21 +647,29 @@ type LobbyTournamentProperties struct {
 		// text.<reason>: why the last call ended (%s: the set).
 		Ended TextMapProperties `ini:"ended"`
 	} `ini:"call"`
-	// The result screen: both players confirm on their own controllers.
+	// The result screen: both players confirm on their own controllers,
+	// by holding a done key for hold frames (0: a press confirms). A key
+	// already down when the screen opens counts only after it is let go,
+	// so mashing through the end of the fight never confirms.
 	Result struct {
-		Panel    map[string]*LobbyBoxProperties `ini:"panel"`
-		Title    TextProperties                 `ini:"title"` // %s, %d, %d
-		P1       TextProperties                 `ini:"p1"`    // %s
-		P2       TextProperties                 `ini:"p2"`    // %s
-		P1state  TextProperties                 `ini:"p1state"`
-		P2state  TextProperties                 `ini:"p2state"`
-		State    LobbyTextMap                   `ini:"state"` // text.waiting, text.confirmed
-		Hint     TextProperties                 `ini:"hint"`
-		Sent     LobbyTextOnly                  `ini:"sent"` // drawn with hint
-		Saved    LobbyTextOnly                  `ini:"saved"`
-		Refused  LobbyTextOnly                  `ini:"refused"`
-		Recorded LobbyTextOnly                  `ini:"recorded"`
-		Disputed LobbyTextOnly                  `ini:"disputed"`
+		Panel   map[string]*LobbyBoxProperties `ini:"panel"`
+		Hold    int32                          `ini:"hold" default:"60"`
+		Title   TextProperties                 `ini:"title"` // %s, %d, %d
+		P1      TextProperties                 `ini:"p1"`    // %s
+		P2      TextProperties                 `ini:"p2"`    // %s
+		P1state TextProperties                 `ini:"p1state"`
+		P2state TextProperties                 `ini:"p2state"`
+		State   LobbyTextMap                   `ini:"state"` // text.waiting, text.holding, text.confirmed
+		// Bars that fill while each player holds a done key (coords: the
+		// full bar; it fills from x1 towards x2).
+		P1bar    LobbyBoxProperties `ini:"p1bar"`
+		P2bar    LobbyBoxProperties `ini:"p2bar"`
+		Hint     TextProperties     `ini:"hint"`
+		Sent     LobbyTextOnly      `ini:"sent"` // drawn with hint
+		Saved    LobbyTextOnly      `ini:"saved"`
+		Refused  LobbyTextOnly      `ini:"refused"`
+		Recorded LobbyTextOnly      `ini:"recorded"`
+		Disputed LobbyTextOnly      `ini:"disputed"`
 	} `ini:"result"`
 
 	// The venue board.

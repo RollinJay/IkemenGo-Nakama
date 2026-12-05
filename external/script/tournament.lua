@@ -1827,18 +1827,51 @@ local function extraOnEither(keys)
 	return pressedKeys(keys.extra.key, 1) or pressedKeys(keys.extra.key, 2)
 end
 
+-- Whether a done key is down on controller pn (any hold time).
+local function doneDown(keys, pn)
+	return hasKeys(keys) and (tonumber(getInputTime(pn, keys)) or 0) > 0
+end
+
+-- Frames a done key must be held on the result screen
+-- (tournament.result.hold; 0: a press confirms).
+function T.resultHold()
+	local r = ti().result or {}
+	return math.max(math.floor(tonumber(r.hold) or 60), 0)
+end
+
 -- One frame of the result screen's input: confirms on each controller
 -- (state.p1, state.p2; a confirm stays confirmed) and the extra key on
 -- either. Cancel keys do nothing here. Returns T.decide's answer.
-function T.resultInput(state, keys)
+--
+-- With hold > 0 a player confirms by holding a done key for hold frames
+-- in a row (state.held[pn] counts them). A key must be seen up on this
+-- screen first (state.armed[pn]), so a button still held or mashed from
+-- the fight never confirms by itself.
+function T.resultInput(state, keys, hold)
+	hold = tonumber(hold) or 0
 	if extraOnEither(keys) then
 		return T.decide(state.p1, state.p2, true)
 	end
-	if pressedKeys(keys.done.key, 1) then
-		state.p1 = true
-	end
-	if pressedKeys(keys.done.key, 2) then
-		state.p2 = true
+	state.held = state.held or {0, 0}
+	state.armed = state.armed or {false, false}
+	for pn = 1, 2 do
+		local k = 'p' .. pn
+		if not state[k] then
+			if hold <= 0 then
+				if pressedKeys(keys.done.key, pn) then
+					state[k] = true
+				end
+			elseif not doneDown(keys.done.key, pn) then
+				state.armed[pn] = true
+				state.held[pn] = 0
+			elseif state.armed[pn] then
+				state.held[pn] = state.held[pn] + 1
+				if state.held[pn] >= hold then
+					state[k] = true
+					state.held[pn] = 0
+				end
+			end
+		end
 	end
 	return T.decide(state.p1, state.p2, false)
 end
@@ -1874,6 +1907,18 @@ function T.hereFlags(here, swapped)
 	return here[1] == true, here[2] == true
 end
 
+-- Draws box filled from its x1 towards x2 by fill (0-1); nothing at 0.
+function T.drawFill(box, fill)
+	if type(box) ~= 'table' or not box.visible or box.RectData == nil or fill <= 0 then
+		return
+	end
+	local c = box.coords
+	local x2 = c[1] + (c[3] - c[1]) * math.min(fill, 1)
+	rectSetWindow(box.RectData, c[1], c[2], x2 + 1, c[4] + 1)
+	rectUpdate(box.RectData)
+	rectDraw(box.RectData)
+end
+
 local function drawSetupHeader(setup)
 	local c = ti().call
 	ui.drawPanels(c.panel)
@@ -1892,17 +1937,32 @@ end
 function T.f_resultScreen(ls, poll)
 	local r = ti().result
 	local keys = setupKeys()
-	local state = {p1 = false, p2 = false}
+	local hold = T.resultHold()
+	local state = {p1 = false, p2 = false, held = {0, 0}, armed = {false, false}}
 	local winnerName = ls.names[ls.winnerSide] or ''
 	local w, l = ls.wins[ls.winnerSide], ls.wins[3 - ls.winnerSide]
+	local function stateText(pn)
+		local st = r.state.text or {}
+		if state['p' .. pn] then
+			return st.confirmed
+		elseif state.held[pn] > 0 and st.holding ~= nil and st.holding ~= '' then
+			return st.holding
+		end
+		return st.waiting
+	end
 	local function draw(line)
 		ui.drawPanels(r.panel)
 		ui.drawText(r.title, fmt(r.title.text, winnerName, w, l))
 		ui.drawText(r.p1, fmt(r.p1.text, ls.names[1] or ''))
 		ui.drawText(r.p2, fmt(r.p2.text, ls.names[2] or ''))
-		local st = r.state.text or {}
-		ui.drawText(r.p1state, state.p1 and st.confirmed or st.waiting)
-		ui.drawText(r.p2state, state.p2 and st.confirmed or st.waiting)
+		ui.drawText(r.p1state, stateText(1))
+		ui.drawText(r.p2state, stateText(2))
+		if hold > 0 then
+			for pn, bar in ipairs({r.p1bar, r.p2bar}) do
+				local fill = state['p' .. pn] and 1 or state.held[pn] / hold
+				T.drawFill(bar, fill)
+			end
+		end
 		ui.drawText(r.hint, line or r.hint.text)
 	end
 	local guard = T.inputGuardFrames
@@ -1918,12 +1978,14 @@ function T.f_resultScreen(ls, poll)
 		if guard > 0 then
 			guard = guard - 1
 		else
-			local d = T.resultInput(state, keys)
+			local d = T.resultInput(state, keys, hold)
 			if d == 'dispute' then
 				ui.snd(info().cursor.done.snd)
 				if T.f_ask('dispute', nil, function() draw() end) == 'yes' then
 					decision = 'dispute'
 				end
+				-- The key that answered the question must be let go first.
+				state.held, state.armed = {0, 0}, {false, false}
 				guard = T.inputGuardFrames
 			elseif d == 'report' then
 				ui.snd(info().cursor.done.snd)
