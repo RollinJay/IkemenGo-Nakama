@@ -409,7 +409,7 @@ func (a *app) interview(flow string, ans *api.Answers) error {
 		}
 		str(&ans.Operator, "Your public name, shown to players and the creator", "")
 		if ans.JoinMode == api.JoinModeHostCode {
-			str(&ans.Region, "Region id (us-west, us-east, eu, sa, asia, oce or your own, if the host code allows it)", "")
+			str(&ans.Region, "Region id ("+regionIDList()+" or your own, if the host code allows it)", "")
 		} else {
 			str(&ans.Region, "Region id (leave empty for the invite's)", "")
 		}
@@ -428,7 +428,7 @@ func (a *app) interview(flow string, ans *api.Answers) error {
 		str(&ans.Build, "Build (change it whenever the game's content or engine changes)", "")
 		str(&ans.Title, "Title (shown to players)", "")
 		str(&ans.CreatorName, "Your public name", "")
-		str(&ans.Region, "Your server's region (us-west, us-east, eu, sa, asia, oce or your own)", "us-west")
+		str(&ans.Region, "Your server's region ("+regionIDList()+" or your own)", "us-west")
 	}
 	if flow == api.FlowCreator {
 		a.askPublic(ans, &err)

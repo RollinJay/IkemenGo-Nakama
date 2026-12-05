@@ -459,8 +459,9 @@ end
 -- Once, when the server starts: the settings in effect, or why the value
 -- given is not valid. Nakama runs only the first function a server's modules
 -- give nk.run_once, at once, so this one also logs the ranked rules
--- (ikemen_match_rules.lua, which needs no other module), when that module
--- is there. It keeps its context in M.startup_context for the rating module,
+-- (ikemen_match_rules.lua, which needs no other module) and the region
+-- settings (ikemen_regions.lua, which needs only ikemen_limits), when those
+-- modules are there. It keeps its context in M.startup_context for the rating module,
 -- which needs this one and so cannot be loaded from here: it logs the
 -- ranking settings (ikemen_ranking.lua) with that context when it loads (in
 -- the Lua runtime that ran this; the others have no startup_context).
@@ -477,6 +478,10 @@ nk.run_once(function(context)
     local rules_ok, rules = pcall(require, "ikemen_match_rules")
     if rules_ok and type(rules) == "table" and rules.log_settings ~= nil then
         rules.log_settings(context)
+    end
+    local regions_ok, regions = pcall(require, "ikemen_regions")
+    if regions_ok and type(regions) == "table" and regions.log_settings ~= nil then
+        regions.log_settings(context)
     end
     local text = ((context and context.env) or {}).IKEMEN_LEVELS
     local s, err, problems = M.parse(text)

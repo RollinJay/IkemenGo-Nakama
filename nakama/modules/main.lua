@@ -33,6 +33,10 @@ require("ikemen_storage_guard")
 -- ikemen_test_ai (which accounts may use test AI in online tests, and its
 -- RPC) is used by the matchmaker and the lobby module.
 require("ikemen_test_ai")
+-- ikemen_regions (region priority: the region terms of matchmaker tickets,
+-- the server runner's IKEMEN_REGION_MATCHING and its RPC) is used by the
+-- matchmaker.
+require("ikemen_regions")
 require("ikemen_matchmaker")
 require("ikemen_rating")
 require("ikemen_moderation")

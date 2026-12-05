@@ -8,10 +8,12 @@
 #                        [--region R] [--port N] [--database-port N]
 #
 # <id> is lowercase letters, digits and dashes, such as mygame or mygame-eu;
-# it names the server's service (<id>-server) and its folder in config/. The
-# API port is the first of 7350, 7360, 7370... no server here uses, unless
-# --port gives one; the console listens on the next port. A server that
-# "./server.sh add" made already joins as it is (its ports stay).
+# it names the server's service (<id>-server) and its folder in config/.
+# --region is a region id: us-west (the default), us-east, latam, sa, eu, me,
+# af, sas, sea, asia, oce, or your own. The API port is the first of 7350,
+# 7360, 7370... no server here uses, unless --port gives one; the console
+# listens on the next port. A server that "./server.sh add" made already
+# joins as it is (its ports stay).
 #
 # The settings go into servers/<id>.env; set-public-host.sh uses them. The
 # first server's id also becomes KIT_ID in settings.env, the name of the
@@ -22,6 +24,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 
 usage() {
 	echo "usage: $0 <id> [--title T] [--game-dir DIR] [--game G] [--build B] [--region R] [--port N] [--database-port N]" >&2
+	echo "  regions: us-west (default), us-east, latam, sa, eu, me, af, sas, sea, asia, oce, or your own" >&2
 	exit 2
 }
 id=$1

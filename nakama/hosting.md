@@ -10,6 +10,8 @@ The server keeps the accounts, online names, matchmaking, lobbies, chat, ratings
 
 **Regions.** Players far from your server can ask a friend to run one near them. Each regional server is a full, separate server with your game's exact settings: its own accounts and its own ladder. You approve every regional host, and your game downloads a list of approved servers that only you can sign. The game side of this (the server menu, the automatic choice, what players are asked) is in [Regional servers: the signed server list](README.md#regional-servers-the-signed-server-list).
 
+**Regional hosts or region rows.** A regional host's server is another server, with its own accounts and ladder, near players who are far from yours. One server can also serve players of several regions on the same accounts and ladder: give it a row per region in `data/online/servers.json` (the same address and key, another `region`; see [Region rows of one server](README.md#regional-servers-the-signed-server-list)). Either way, quick match and ranked searches look in the player's region first, then nearby regions, then worldwide, unless the player chooses OPEN. How long each stage lasts, and whether players may choose OPEN, is the server's `IKEMEN_REGION_MATCHING` setting (see [Region priority](README.md#region-priority)); IKEMEN Server Host has no page for it yet, and the defaults (20 seconds of own region, 20 more with nearby regions) suit most servers.
+
 **Tournaments and LAN parties.** A server you run for one event does not need to be in your list. Give the players its address and server key, which they type in ADD SERVER, or a profiles file (the shape of `data/online/servers.json`) to put in their game's `save/online_servers/` folder. The game shows such a server as UNOFFICIAL: its ladder is its own, not the game's, and the game signs in there with a device ID made for that server only (see [Official and unofficial servers](README.md#regional-servers-the-signed-server-list)).
 
 Contents:
@@ -232,7 +234,7 @@ On the first page, choose **Make a server for my game**. The wizard saves after 
    - **Game id** (lowercase letters, digits and `_`): your game's name for ratings and leaderboards. Keep it for the game's whole life: changing it starts every rating over.
    - **Build** (letters, digits, `.`, `_` and `-`): only copies of the same build are matched or join the same lobby. Change it whenever two versions could not play each other: new characters, stages or screenpack, `save/config.ini`'s `[Common]` section, the scripts, or the engine.
    - **Title**: the game's name as players see it. **Your name as the game's creator**: shown to regional hosts and in the server menu.
-   - **Your server's region**: US West, US East, Europe, South America, Asia, Oceania, or **Other (type it)** with a **Region id** and **Region name**. The **Server id** is filled in as `<game>-<region>`.
+   - **Your server's region**: NA West (`us-west`), NA East (`us-east`), Central America (`latam`), South America (`sa`), Europe (`eu`), Middle East (`me`), Africa (`af`), South Asia (`sas`), Southeast Asia (`sea`), East Asia (`asia`), Oceania (`oce`), or **Other (type it)** with a **Region id** and **Region name**. The **Server id** is filled in as `<game>-<region>`. The region is where your server's players search first (see [Region priority](README.md#region-priority)); a region outside the list has no nearby regions.
 5. **Ranking.** How ranked sets change ratings (the **Ranking style**), the numbers, levels, ranks and titles players see, and the **Ranked match rules** of every ranked set ([Set up your ranking](#set-up-your-ranking)). **Check** shows what the server will log; like every **Check** button in the wizard, it changes nothing. You can change all of this later.
 6. **Public name (HTTPS).** **How players find your server**:
    - **Free DuckDNS name** (recommended): go to www.duckdns.org, sign in (with a Google, GitHub or other account), type a name in "sub domain" and press "add domain". Paste the "token" shown at the top of that page into **DuckDNS token**, and type the name, without `.duckdns.org`, into **Your DuckDNS name**. **Put this server under a sub-name** lets one DuckDNS name serve several servers. The page shows **Players will connect to:** the full name. The token stays in a protected file on this computer and is only ever sent to DuckDNS.
@@ -707,7 +709,7 @@ A creator, with a DuckDNS name:
   "programs": "download",
   "game_dir": "/home/me/Games/MyGame",
   "game": "mygame", "build": "MyGameOnline1", "title": "My Game Online", "creator_name": "Me",
-  "server_id": "mygame-us-west", "region": "us-west", "region_label": "US West",
+  "server_id": "mygame-us-west", "region": "us-west", "region_label": "NA West",
   "ranking": {"default": {"preset": "elo_upset_rule"}},
   "ranked_rules": {"default": {"best_of": 3}},
   "public": {"kind": "duckdns", "name": "mygame", "token_file": "/home/me/duckdns.token"},

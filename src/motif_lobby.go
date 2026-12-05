@@ -96,7 +96,8 @@ type LobbySettingsProperties struct {
 
 // LobbyMatchSettingsProperties is the match settings screen shown before
 // hosting a P2P game (serverhost), before a quick match search (onlinematch)
-// and, with only its matching item, before a ranked search (onlineranked):
+// and, with only its matching and region items, before a ranked search
+// (onlineranked):
 // external/script/lobby.lua, lobby.f_matchSettings. It is
 // drawn in the lobby settings' style (settings.panel, settings.title's font,
 // settings.menu's fonts, positions, cursor and keys, settings.info's font);
@@ -107,12 +108,16 @@ type LobbyMatchSettingsProperties struct {
 		Text map[string]string `ini:"text"`
 	} `ini:"title"`
 	// Menu items: matching (the ranked screen's only rule: valuename.matchnear
-	// or valuename.matchopen), rounds, time, life, speed, draws, autoguard,
-	// guardbreak, dizzy, redlife, confirm, back. Order and hiding follow the
-	// INI; an empty itemname.confirm turns the screen off (hosting and
-	// searching start at once, with the host's options and Any rules, as
-	// before; ranked searches near the player's level), an empty
-	// itemname.matching the ranked screen alone.
+	// or valuename.matchopen), region (quick match and ranked searches:
+	// valuename.regionpriority, MY REGION FIRST, or valuename.regionopen,
+	// worldwide from the start; never on the host's screen), rounds, time,
+	// life, speed, draws, autoguard, guardbreak, dizzy, redlife, confirm,
+	// back. Order and hiding follow the INI; a hidden region item searches
+	// MY REGION FIRST whatever was saved. An empty itemname.confirm turns
+	// the screen off (hosting and searching start at once, with the host's
+	// options and Any rules, as before; ranked searches near the player's
+	// level, every search MY REGION FIRST), empty itemname.matching and
+	// itemname.region the ranked screen alone.
 	Menu struct {
 		Itemname map[string]string `ini:"itemname"`
 	} `ini:"menu"`
