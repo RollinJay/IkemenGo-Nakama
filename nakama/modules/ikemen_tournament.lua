@@ -1237,9 +1237,67 @@ end
 -- ---------------------------------------------------------------------------
 -- The venue: setups, calls and the floor
 
--- Notifications are only nudges ("poll now"); phase 2's come in with the
--- setups' reports.
+-- Notifications: only nudges ("poll now": a client cannot list the ones
+-- it missed, so the floor is the truth), sent once a change is written,
+-- with ids and small fields and never a user id. 4115-4119 are kept for
+-- phase 3.
+M.NOTIFY = {
+    call = { code = 4110, subject = "ikemen_tournament_call" },
+    called = { code = 4111, subject = "ikemen_tournament_called" },
+    ended = { code = 4112, subject = "ikemen_tournament_ended" },
+    disputed = { code = 4113, subject = "ikemen_tournament_disputed" },
+    setup = { code = 4114, subject = "ikemen_tournament_setup" },
+}
+
+local function notify(user_id, what, content)
+    if type(user_id) ~= "string" or user_id == "" then
+        return
+    end
+    local n = M.NOTIFY[what]
+    local ok, err = pcall(nk.notification_send, user_id, n.subject, content, n.code, nil, false)
+    if not ok then
+        nk.logger_error(string.format("ikemen tournament: cannot send %s to %s: %s", n.subject, user_id, tostring(err)))
+    end
+end
+
+-- The organisers to tell: the creator and the admins (at most 17).
+local function organisers(t)
+    local out = {}
+    if t.creator ~= nil and t.creator ~= "" then
+        out[#out + 1] = t.creator
+    end
+    for _, a in ipairs(t.admins) do
+        if #out < core.MAX_ADMINS + 1 then
+            out[#out + 1] = a
+        end
+    end
+    return out
+end
+
 send_notifications = function(t, v, events)
+    for _, e in ipairs(events) do
+        if e.kind == "call" then
+            notify(e.user_id, "call", { id = t.id, set = e.set, gen = e.gen })
+            for _, pair in ipairs({ { e.a, e.b }, { e.b, e.a } }) do
+                local p = pair[1] and core.find_entrant(t, pair[1])
+                local o = pair[2] and core.find_entrant(t, pair[2])
+                if p and p.user_id ~= "" then
+                    notify(p.user_id, "called", { id = t.id, set = e.set, setup = { number = e.number, name = e.name },
+                        opponent = o and o.name or nil })
+                end
+            end
+        elseif e.kind == "ended" then
+            notify(e.user_id, "ended", { id = t.id, set = e.set, gen = e.gen, reason = e.reason })
+        elseif e.kind == "disputed" then
+            for _, u in ipairs(organisers(t)) do
+                notify(u, "disputed", { id = t.id, set = e.set })
+            end
+        elseif e.kind == "setup" then
+            for _, u in ipairs(organisers(t)) do
+                notify(u, "setup", { id = t.id, setup = e.setup, check = e.check })
+            end
+        end
+    end
 end
 
 -- The floor's answer for as ("setup", "player", "board" or "organiser"):
@@ -1503,6 +1561,190 @@ function M.call(context, data, s, user_id)
     return floor_view(t, v, "organiser", user_id)
 end
 
+local READY_KEYS = { id = true, set = true, gen = true, a_here = true, b_here = true, playing = true }
+
+-- The caller's ready setup, or a refusal.
+local function need_ready_setup(v, user_id)
+    local setup = v and venue.setup_of(v, user_id)
+    if not setup or setup.state ~= "ready" then
+        fail("Only an approved setup of this tournament can do that", PERMISSION_DENIED)
+    end
+    return setup
+end
+
+-- Why a setup's call of (set, gen) is over: its ended reason, or changed.
+local function over_reason(v, setup, set, gen)
+    local e = v.ended[setup.id]
+    if type(e) == "table" and e.set == set and e.gen == gen then
+        return e.reason
+    end
+    return "changed"
+end
+
+local function check_set_gen(data)
+    if type(data.set) ~= "string" or data.set == "" or #data.set > 32 then
+        fail("set must be a set id")
+    end
+    if type(data.gen) ~= "number" or core.whole(data.gen, "gen", 1, 2 ^ 53) == nil then
+        fail("gen must be a whole number, at least 1")
+    end
+end
+
+-- ready {id, set, gen, a_here, b_here, playing}: the setup holding the
+-- call of (set, gen) marks its players here (a_here, b_here, while
+-- called) and starts the set (playing: both must be here). Answers
+-- {result = "ok", call} or, when that call is over, {result =
+-- "superseded", reason} (a final answer, not an error).
+function M.ready(context, data, s, user_id)
+    check_keys(data, READY_KEYS)
+    check_set_gen(data)
+    for _, k in ipairs({ "a_here", "b_here", "playing" }) do
+        if data[k] ~= nil and type(data[k]) ~= "boolean" then
+            fail(k .. " must be true or false")
+        end
+    end
+    if user_id == "" then
+        fail("Only an approved setup of this tournament can do that", PERMISSION_DENIED)
+    end
+    local t, result, v = M.update_both(data.id, function(t, v)
+        local setup = need_ready_setup(v, user_id)
+        local c = venue.call_for_set(v, data.set)
+        if not c or c.gen ~= data.gen or c.setup ~= setup.id then
+            return { result = "superseded", reason = over_reason(v, setup, data.set, data.gen), setup = setup.id }, false, false
+        end
+        local changed = false
+        if c.state == "called" then
+            for _, k in ipairs({ "a_here", "b_here" }) do
+                if data[k] ~= nil and c[k] ~= data[k] then
+                    c[k] = data[k]
+                    changed = true
+                end
+            end
+            if data.playing == true then
+                if not (c.a_here and c.b_here) then
+                    fail("Both players must be here first", FAILED_PRECONDITION)
+                end
+                c.state = "playing"
+                c.started = now()
+                changed = true
+            end
+        end
+        return { result = "ok", setup = setup.id }, false, changed
+    end)
+    seen(t.id, result.setup, s.seen_seconds)
+    local out = { result = result.result, reason = result.reason, set = data.set, gen = data.gen }
+    if result.result == "ok" then
+        local view = venue.setup_view(t, v, venue.find_setup(v, result.setup), now())
+        out.call = view.call
+    end
+    return out
+end
+
+local CLAIM_KEYS = { id = true, set = true, gen = true, winner = true, scores = true, disputed = true }
+
+local function same_scores(a, b)
+    if a == nil then
+        return true
+    end
+    return type(b) == "table" and a[1] == b[1] and a[2] == b[2]
+end
+
+-- claim {id, set, gen, winner ("a" | "b"), scores, disputed}: the setup
+-- that holds the call of (set, gen) reports its result (it counts at once)
+-- or disputes it (the organisers decide); a set's players may claim it
+-- (phase 3's path: both claims must agree). Idempotent: a repeat answers
+-- what the first did; a claim of a call that is over answers superseded
+-- (with the reason, and the result recorded when there is one). Every
+-- answer is {result, set, gen, ...}, without a view.
+function M.claim(context, data, s, user_id)
+    check_keys(data, CLAIM_KEYS)
+    check_set_gen(data)
+    if data.winner ~= "a" and data.winner ~= "b" then
+        fail("winner must be a or b")
+    end
+    local scores
+    if data.scores ~= nil then
+        local sc = data.scores
+        if type(sc) ~= "table" or #sc ~= 2 or core.whole(sc[1], "a score", 0, core.SCORE_MAX) == nil
+            or core.whole(sc[2], "a score", 0, core.SCORE_MAX) == nil then
+            fail("scores must be two whole numbers: the games of a, then of b")
+        end
+        scores = { sc[1], sc[2] }
+    end
+    if data.disputed ~= nil and type(data.disputed) ~= "boolean" then
+        fail("disputed must be true or false")
+    end
+    if user_id == "" then
+        fail("organisers use ikemen_tournament_report", PERMISSION_DENIED)
+    end
+    local gen = data.gen
+    local t, result = M.update_both(data.id, function(t, v)
+        local set = core.find_set(t, data.set)
+        local setup = v and venue.setup_of(v, user_id)
+        local sid = setup and setup.id or nil
+        if not set then
+            return { result = "superseded", reason = "changed", setup = sid }, false, false
+        end
+        if set.status == "done" and set.done_gen == gen then
+            local side = set.winner == set.a and "a" or "b"
+            if side == data.winner and same_scores(scores, set.scores) then
+                return { result = "recorded", already = true, setup = sid }, false, false
+            end
+            return { result = "superseded", reason = "recorded", winner = side, scores = set.scores, setup = sid }, false, false
+        end
+        if set.disputed and type(set.dispute) == "table" and set.dispute.gen == gen and sid ~= nil
+            and set.dispute.setup == sid then
+            return { result = "disputed", already = true, setup = sid }, false, false
+        end
+        if set.gen ~= gen or set.status ~= "ready" then
+            return { result = "superseded", reason = "changed", setup = sid }, false, false
+        end
+        if t.state ~= "running" then
+            fail("The tournament is not running", FAILED_PRECONDITION)
+        end
+        if setup and setup.state == "ready" then
+            local c = venue.call_for_set(v, set.id)
+            if c and c.gen == gen and c.setup == sid then
+                local what
+                if data.disputed then
+                    must(core.flag_dispute(t, set.id, { setup = sid, winner = data.winner, scores = scores }))
+                    what = "disputed"
+                else
+                    must(core.report(t, set.id, { winner = data.winner, scores = scores }, "setup"))
+                    what = "recorded"
+                end
+                nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d %s by setup %d %s (%s): %s %s",
+                    t.id, set.id, gen, what, setup.number, setup.name, user_id, data.winner,
+                    scores and (scores[1] .. "-" .. scores[2]) or "no score"))
+                return { result = what, setup = sid }, true
+            end
+        end
+        if setup then
+            return { result = "superseded", reason = "uncalled", setup = sid }, false, false
+        end
+        local e = linked_entrant(t, user_id)
+        if e and (set.a == e.id or set.b == e.id) then
+            if data.disputed then
+                fail("players claim a result; organisers settle disputes")
+            end
+            local winner = data.winner == "a" and set.a or set.b
+            local mine = type(set.claims) == "table" and set.claims[e.id]
+            if mine and mine.winner == winner and same_scores(scores, mine.scores) and same_scores(mine.scores, scores) then
+                return { result = "waiting", already = true }, false, false
+            end
+            return { result = must(core.claim(t, set.id, e.id, { winner = winner, scores = scores })) }, true
+        end
+        fail("Only the setup holding this set's call, or its players, can claim its result", PERMISSION_DENIED)
+    end)
+    if result.setup then
+        seen(t.id, result.setup, s.seen_seconds)
+    end
+    return {
+        result = result.result, already = result.already, reason = result.reason, winner = result.winner,
+        scores = result.scores, set = data.set, gen = gen,
+    }
+end
+
 local FLOOR_AS = { setup = true, player = true, board = true, organiser = true }
 
 -- floor {id, as, since}: what a setup, a player, the venue board or an
@@ -1589,10 +1831,12 @@ M.rpcs = {
     ikemen_tournament_setup = rpc(M.setup, "write"),
     ikemen_tournament_call = rpc(M.call, "write"),
     ikemen_tournament_floor = rpc(M.floor, "poll"),
+    ikemen_tournament_ready = rpc(M.ready, "write"),
+    ikemen_tournament_claim = rpc(M.claim, "write"),
 }
 
 for _, id in ipairs({ "create", "get", "list", "update", "checkin", "start", "report", "dq", "redraw", "export", "delete",
-    "join", "leave", "setup", "call", "floor" }) do
+    "join", "leave", "setup", "call", "floor", "ready", "claim" }) do
     nk.register_rpc(M.rpcs["ikemen_tournament_" .. id], "ikemen_tournament_" .. id)
 end
 

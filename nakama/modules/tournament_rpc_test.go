@@ -51,6 +51,12 @@ nk.storage_delete = function(ids)
     return delete(ids)
 end
 
+-- Notifications sent: {user, subject, content, code, persistent}.
+sent_notes = {}
+nk.notification_send = function(user, subject, content, code, sender, persistent)
+    sent_notes[#sent_notes + 1] = { user = user, subject = subject, content = content, code = code, persistent = persistent }
+end
+
 tournament = require("ikemen_tournament")
 ENV = { IKEMEN_TOURNAMENT_PER_MINUTE = "0", IKEMEN_TOURNAMENT_READS_PER_MINUTE = "0" }
 
