@@ -883,11 +883,13 @@ function V.uncall(t, v, set_id, now, hold)
 end
 
 -- back_to_called puts an online call back to called: nobody here, no
--- session, the no-show timer from now. failed counts an attempt.
+-- session (nor its failure reports), the no-show timer from now. failed
+-- counts an attempt.
 function V.back_to_called(call, now, failed)
     call.state = "called"
     call.a_here, call.b_here = false, false
     call.session, call.session_at, call.started = nil, nil, nil
+    call.failed = nil
     call.since = now
     call.late_told = nil
     if failed then

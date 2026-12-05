@@ -3219,7 +3219,9 @@ end
 -- opens the P2P session and plays the set. you is the floor's you (this
 -- player's name). drawBehind draws the event screen while it waits.
 -- Returns 'played', or the reason it did not start (sent to the server
--- as ready {failed}, so that the call goes back to called), or 'service'.
+-- as ready {failed, session}: the call goes back to called once both
+-- games said so, or the session is gone), or 'service'. The session's id
+-- goes with it, so a late report cannot end a later attempt.
 function T.f_playOnline(id, call, you, drawBehind)
 	drawBehind = drawBehind or function() end
 	local function draw()
@@ -3234,7 +3236,7 @@ function T.f_playOnline(id, call, you, drawBehind)
 		online.f_clearMatchNames()
 		replay.context = nil
 		T.onlineJoining = nil
-		T.request('onlinefailed', 'ready', {id = id, set = call.set, gen = call.gen, failed = reason})
+		T.request('onlinefailed', 'ready', {id = id, set = call.set, gen = call.gen, failed = reason, session = call.session})
 		print('Tournament set ' .. tostring(call.set) .. ': the session did not start (' .. reason .. ')')
 		return reason
 	end
@@ -3333,7 +3335,8 @@ function T.f_playOnline(id, call, you, drawBehind)
 		error(err, 0)
 	end
 	if not synced then
-		T.request('onlinefailed', 'ready', {id = id, set = call.set, gen = call.gen, failed = 'session_failed'})
+		T.request('onlinefailed', 'ready', {id = id, set = call.set, gen = call.gen, failed = 'session_failed',
+			session = call.session})
 		return 'session_failed'
 	end
 	return 'played'

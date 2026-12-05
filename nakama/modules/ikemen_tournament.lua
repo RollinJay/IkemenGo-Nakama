@@ -1860,10 +1860,10 @@ end
 
 local READY_KEYS = {
     id = true, set = true, gen = true, a_here = true, b_here = true, playing = true, here = true, test_ai = true,
-    failed = true, score = true,
+    failed = true, session = true, score = true,
 }
 local SETUP_READY_KEYS = { a_here = true, b_here = true, playing = true }
-local PLAYER_READY_KEYS = { here = true, test_ai = true, failed = true }
+local PLAYER_READY_KEYS = { here = true, test_ai = true, failed = true, session = true }
 -- Why an online set's session did not come up (the games' words).
 local FAILED = { p2p = true, p2p_old = true, session_failed = true, cancel = true }
 
@@ -2006,14 +2006,27 @@ local function ready_player(context, t, v, e, data, score, user_id)
             changed = true
         end
     end
-    if data.failed ~= nil and c.state == "playing" then
+    -- A failed session: only the session in place now (a late report of
+    -- an earlier attempt changes nothing), and only once both players
+    -- said so, or the session is gone. One player alone cannot end a
+    -- session the other is still playing in.
+    if data.failed ~= nil and c.state == "playing" and c.session ~= nil and data.session == c.session then
         local set = core.find_set(t, c.set)
         local claimed = set and type(set.claims) == "table" and next(set.claims) ~= nil
         if not claimed then
-            venue.back_to_called(c, now(), true)
-            changed = true
-            nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: session failed (%s), attempt %d", t.id,
-                c.set, c.gen, data.failed, c.attempts))
+            local failed = type(c.failed) == "table" and c.failed.session == c.session and c.failed
+                or { session = c.session }
+            if failed[side] ~= true then
+                failed[side] = true
+                c.failed = failed
+                changed = true
+            end
+            if (failed.a and failed.b) or not session_alive(c.session) then
+                venue.back_to_called(c, now(), true)
+                changed = true
+                nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: session failed (%s), attempt %d", t.id,
+                    c.set, c.gen, data.failed, c.attempts))
+            end
         end
     end
     if set_score(t, c, score) then
@@ -2024,14 +2037,15 @@ local function ready_player(context, t, v, e, data, score, user_id)
 end
 
 -- ready {id, set, gen, a_here, b_here, playing, here, test_ai, failed,
--- score}. A setup holding the call of (set, gen) marks its players here
+-- session, score}. A setup holding the call of (set, gen) marks its players here
 -- (a_here, b_here, while called), starts the set (playing: both must be
 -- here) and sends the live score (score: {a's games, b's games}). A
 -- player of the online call of (set, gen) says they are ready (here),
 -- with the test AI level their game will use (test_ai: only when the
 -- tournament and the server allow it), that the session failed (failed:
--- p2p, p2p_old, session_failed or cancel; the call goes back to called)
--- and the live score. Once both players are ready the server makes the
+-- p2p, p2p_old, session_failed or cancel, with session: its id; the call
+-- goes back to called once both players said so for the call's current
+-- session, or that session is gone) and the live score. Once both players are ready the server makes the
 -- set's session (ikemen_session, mode "tournament"). Answers {result =
 -- "ok", call} or, when that call is over, {result = "superseded", reason}
 -- (a final answer, not an error).
@@ -2045,6 +2059,12 @@ function M.ready(context, data, s, user_id)
     end
     if data.failed ~= nil and (type(data.failed) ~= "string" or not FAILED[data.failed]) then
         fail("failed must be p2p, p2p_old, session_failed or cancel")
+    end
+    if (data.failed ~= nil) ~= (data.session ~= nil) then
+        fail("failed and session go together: session is the id of the session that failed")
+    end
+    if data.session ~= nil and (type(data.session) ~= "string" or data.session == "" or #data.session > 128) then
+        fail("session must be the id of the session that failed")
     end
     local score = clean_score(data.score)
     if user_id == "" then

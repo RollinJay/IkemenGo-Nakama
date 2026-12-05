@@ -102,8 +102,8 @@ func TestTournamentOnlineJoinOrder(t *testing.T) {
 	`)
 }
 
-// A session that does not open sends ready {failed} with the reason (an
-// unknown reason as p2p), leaves the session and plays nothing; so does
+// A session that does not open sends ready {failed, session} with the
+// reason (an unknown reason as p2p) and the session's id, leaves the session and plays nothing; so does
 // a join that never lands, and a set the engine refuses to begin.
 func TestTournamentOnlineFailedOpen(t *testing.T) {
 	runTournamentOnlineLua(t, `
@@ -113,6 +113,7 @@ func TestTournamentOnlineFailedOpen(t *testing.T) {
 		local sent = readyRPCs()
 		check(#sent == 1 and sent[1].failed == 'p2p_old' and sent[1].id == 't1' and sent[1].set == 'W1-1' and sent[1].gen == 3,
 			'failed not sent')
+		check(sent[1].session == call.session and sent[1].session ~= nil, 'session not sent: ' .. tostring(sent[1].session))
 		check(sent[1].here == nil, 'here sent with failed')
 		check(table.concat(steps, ' ') == 'joinMatch setPairing beginSet openSession exitNetPlay leave', 'steps: ' .. table.concat(steps, ' '))
 		openResult = {false, 'ended'}
@@ -138,7 +139,7 @@ func TestTournamentOnlineFailedOpen(t *testing.T) {
 		synced = false
 		steps = {}
 		check(T.f_playOnline('t1', call, {}) == 'session_failed', 'not synced')
-		check(readyRPCs()[6].failed == 'session_failed', 'not synced not sent')
+		check(readyRPCs()[6].failed == 'session_failed' and readyRPCs()[6].session == call.session, 'not synced not sent')
 		check(not table.concat(steps, ' '):find('selectMode'), 'played without a session')
 	`)
 }

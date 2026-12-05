@@ -562,18 +562,46 @@ local board = ok("zed", "floor", { id = id, as = "board" })
 check(find(board.on_setups, function(x) return x.set == c.set end).games[1] == 1, "board games")
 denied(3, "score must be", ua, "ready", { id = id, set = c.set, gen = c.gen, score = { 1 } })
 
--- failed: back to called, an attempt, no session; a new session after.
-ok(ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p" })
+-- failed names the session it is about.
+denied(3, "failed and session go together", ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p" })
+denied(3, "failed and session go together", ua, "ready", { id = id, set = c.set, gen = c.gen, session = c.session })
+denied(3, "session must be the id", ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = 5 })
+local first = c.session
+-- Another session's report changes nothing.
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = "match-old" })
+check(online_call(id, "W1-1").state == "playing" and online_call(id, "W1-1").failed == nil, "another session's failure")
+-- One player alone, the session still running: the call keeps playing
+-- (READY does nothing while it plays), and its session's evidence still counts.
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "cancel", session = first })
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, here = true })
 c = online_call(id, "W1-1")
-check(c.state == "called" and c.attempts == 1 and c.session == nil and not c.a_here and not c.b_here, "failed %s",
+check(c.state == "playing" and c.session == first and c.attempts == 0 and c.failed.a and not c.failed.b, "one failure %s",
     nk.json_encode(c))
+-- Both players: back to called, an attempt, no session; a new session after.
+ok(ub, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = first })
+c = online_call(id, "W1-1")
+check(c.state == "called" and c.attempts == 1 and c.session == nil and c.failed == nil and not c.a_here and not c.b_here,
+    "failed %s", nk.json_encode(c))
 both_ready(id, c)
-check(online_call(id, "W1-1").session ~= nil, "second session stored")
+local second = online_call(id, "W1-1").session
+check(second ~= nil and second ~= first, "second session stored")
+-- A late report about the first session leaves the second alone.
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = first })
+ok(ub, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = first })
+check(online_call(id, "W1-1").state == "playing" and online_call(id, "W1-1").session == second, "a late report %s",
+    nk.json_encode(online_call(id, "W1-1")))
+-- One report is enough once the session is gone.
+running[second] = nil
+now_ms = now_ms + 6000
+ok(ub, "ready", { id = id, set = c.set, gen = c.gen, failed = "session_failed", session = second })
+check(online_call(id, "W1-1").state == "called" and online_call(id, "W1-1").attempts == 2, "gone session %s",
+    nk.json_encode(online_call(id, "W1-1")))
 -- Three failures: the desk is asked.
-for _ = 1, 2 do
-    ok(ub, "ready", { id = id, set = c.set, gen = c.gen, failed = "session_failed" })
-    if online_call(id, "W1-1").attempts < 3 then both_ready(id, c) end
-end
+both_ready(id, c)
+local third = online_call(id, "W1-1").session
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = third })
+ok(ub, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p", session = third })
+check(online_call(id, "W1-1").attempts == 3, "three attempts")
 local o = ok("alice", "floor", { id = id })
 check(find(o.attention, function(a) return a.kind == "noconnect" and a.set == c.set end), "noconnect %s",
     nk.json_encode(o.attention))
