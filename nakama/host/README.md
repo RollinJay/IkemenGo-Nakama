@@ -76,6 +76,8 @@ ikemen-host hostcode list | cancel <id>
 ikemen-host requests list | check <id> | accept <id> [--allow-name] | decline <id> [--reason r]
 ```
 
+`--region` takes a region id of the table in `nakama/hostproto/regions.go`: `us-west`, `us-east`, `latam`, `sa`, `eu`, `me`, `af`, `sas`, `sea`, `asia`, `oce`, or another id with its own label (`id:label`).
+
 `hostcode new` prints the code alone on standard output, and the message to send and the details on standard error. `requests check` exits with 1 when the host can't be added. Logs name a code by its id (`hc_…`), never the code.
 
 ## Tests
