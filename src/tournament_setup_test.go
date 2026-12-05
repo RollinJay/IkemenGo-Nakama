@@ -530,3 +530,54 @@ func TestTournamentResultScreenRefused(t *testing.T) {
 		check(drawn['NOT RECORDED, ASK THE ORGANISER'] and not drawn['SAVED, WILL SEND'], 'refusal shown as saved')
 	`)
 }
+
+// The paused screen's extra key asks before it sends the set to the
+// organiser: NO stays on the screen, YES sends it disputed.
+func TestTournamentPausedScreenAsksBeforeSending(t *testing.T) {
+	runTournamentSetupLua(t, `
+		local asked = {}
+		local ask = T.f_ask
+		T.f_ask = function(key, ...)
+			table.insert(asked, key)
+			return ask(key, ...)
+		end
+		local ls = T.newLocalSet('t1', call, false)
+		ls.wins = {1, 0}
+		-- Extra on P2, NO (the cursor starts there), then confirm: resumed.
+		frameNo = 0
+		onFrame = {
+			[13] = function() inputs['2:s'] = true end,
+			[30] = function() inputs['-1:a'] = true end,
+			[50] = function() inputs['1:x'] = true end,
+		}
+		check(T.f_pausedScreen(ls, nil, nil) == 'resume', 'NO did not stay')
+		check(asked[1] == 'sendset' and #(T.pending or {}) == 0, 'sent without asking')
+		-- Extra on P1, then YES.
+		inputs = {}
+		frameNo = 0
+		onFrame = {
+			[13] = function() inputs['1:s'] = true end,
+			[30] = function() inputs['-1:U'] = true end,
+			[31] = function() inputs['-1:a'] = true end,
+		}
+		check(T.f_pausedScreen(ls, nil, nil) == 'sent', 'YES did not send')
+		local claim = rpcs[#rpcs]
+		check(claim.id == 'ikemen_tournament_claim' and claim.payload.disputed == true and claim.payload.winner == 'a', 'claim')
+	`)
+}
+
+// The poll after each game shows the plain loading status, not the joining
+// one.
+func TestTournamentAfterGameStatus(t *testing.T) {
+	runTournamentSetupLua(t, `
+		local keys = {}
+		local waitFor = lobby.ui.waitFor
+		lobby.ui.waitFor = function(key, ...)
+			table.insert(keys, key)
+			return waitFor(key, ...)
+		end
+		T.localSet = T.newLocalSet('t1', call, false)
+		T.f_afterGame(1)
+		check(keys[1] == 'tournament', 'status: ' .. tostring(keys[1]))
+	`)
+}

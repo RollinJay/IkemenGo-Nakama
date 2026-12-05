@@ -1719,7 +1719,7 @@ function T.f_afterGame(winner)
 	end
 	T.f_recordGame(winner)
 	if not ls.decided and status().connected then
-		local answer, _, code = T.call('floor', {id = ls.id, as = 'setup'}, nil, 'tournamentsetup')
+		local answer, _, code = T.call('floor', {id = ls.id, as = 'setup'}, nil, 'tournament')
 		if answer ~= nil then
 			local c = answer.call
 			if type(c) ~= 'table' or c.set ~= ls.set or tonumber(c.gen) ~= ls.gen then
@@ -1954,9 +1954,9 @@ function T.f_resultScreen(ls, poll)
 end
 
 -- The paused set: the players left the select screen before the set was
--- decided. Confirm goes on; the extra key sends the set to the organiser
--- as a disputed claim with the leader as the winner (not with a level
--- score); cancel leaves setup mode (the score is kept for when it comes
+-- decided. Confirm goes on; the extra key asks whether to send the set to
+-- the organiser as a disputed claim with the leader as the winner (not
+-- with a level score); cancel leaves setup mode (the score is kept for when it comes
 -- back). Returns 'resume', 'sent', 'leave' or 'ended' (poll shows the call
 -- gone).
 function T.f_pausedScreen(ls, poll, setup)
@@ -1989,11 +1989,14 @@ function T.f_pausedScreen(ls, poll, setup)
 		elseif extraOnEither(keys) then
 			if not level then
 				ui.snd(info().cursor.done.snd)
-				local side = ls.wins[1] > ls.wins[2] and 1 or 2
-				local winner, scores = T.mapResult(side, ls.wins, ls.swapped)
-				T.f_queueReport({id = ls.id, set = ls.set, gen = ls.gen, winner = winner, scores = scores, disputed = true})
-				T.f_flushReports()
-				return 'sent'
+				if T.f_ask('sendset', nil, draw) == 'yes' then
+					local side = ls.wins[1] > ls.wins[2] and 1 or 2
+					local winner, scores = T.mapResult(side, ls.wins, ls.swapped)
+					T.f_queueReport({id = ls.id, set = ls.set, gen = ls.gen, winner = winner, scores = scores, disputed = true})
+					T.f_flushReports()
+					return 'sent'
+				end
+				guard = T.inputGuardFrames
 			end
 		elseif pressedKeys(keys.done.key, 1) or pressedKeys(keys.done.key, 2) then
 			ui.snd(info().cursor.done.snd)
