@@ -60,7 +60,7 @@ func TestTournamentScreensDocumented(t *testing.T) {
 		t.Fatalf("only %d tournament elements in the default screenpack", len(seen))
 	}
 	for _, want := range []string{"onlinetournaments", "tournament.pollSeconds", "tournament.prefsPath", "tournament.pendingPath",
-		"tournament.f_setupMatch", "status.text.tournamentsend", "textinput.text.setupname", "message.tournamentoff"} {
+		"tournament.f_setupMatch", "status.text.tournamentsend", "textinput.text.setupname", "textinput.text.setupjoin", "message.tournamentoff"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("lobby-screenpack.md does not mention %s", want)
 		}

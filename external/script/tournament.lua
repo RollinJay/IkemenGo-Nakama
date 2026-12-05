@@ -28,7 +28,8 @@
 local T = {}
 
 -- Where this machine's choices are kept: {server, last_id, setup =
--- {server, id}} (a setup that boots into setup mode with -menu).
+-- {server, id}} (a setup that boots into setup mode with -menu),
+-- setupname (the name USE AS SETUP last joined with).
 T.prefsPath = 'save/tournament.json'
 -- Setup reports not answered yet (T.f_queueReport).
 T.pendingPath = 'save/tournament_pending.json'
@@ -1313,7 +1314,7 @@ function T.f_event(id)
 				T.f_rules(view)
 			elseif name == 'setup' then
 				if T.f_ask('setup', nil, draw) == 'yes' then
-					T.f_setupMode(id)
+					T.f_useAsSetup(id)
 				end
 			elseif name == 'board' then
 				T.f_board(id)
@@ -2088,10 +2089,37 @@ function T.f_pausedScreen(ls, poll, setup)
 	end
 end
 
+-- Whether this machine's prefs say it is a setup of tournament id on the
+-- connected server.
+function T.isSetupOf(id)
+	local p = T.f_prefs().setup
+	return type(p) == 'table' and p.id ~= nil and tostring(p.id) == tostring(id)
+		and tostring(p.server or '') == T.serverKey()
+end
+
+-- USE AS SETUP: a machine that is not a setup of id yet names the setup
+-- first (textinput.text.setupjoin, starting from the name it joined with
+-- last); cancel goes back without joining, and an empty name leaves the
+-- name to the server (the account name).
+function T.f_useAsSetup(id)
+	local name = nil
+	if not T.isSetupOf(id) then
+		local last = T.f_prefs().setupname
+		name = lobby.f_input('setupjoin', type(last) == 'string' and last or '', 24)
+		if name == nil then
+			return
+		end
+		name = tostring(name):match('^%s*(.-)%s*$')
+	end
+	T.f_setupMode(id, name)
+end
+
 -- Setup mode for tournament id: joins as a setup (S0), waits for a call
 -- (S1), shows the call until both players are here (S2), plays the set
--- (S3) and reports it (S4).
-function T.f_setupMode(id)
+-- (S3) and reports it (S4). name, when given, is the setup's name for the
+-- join ('': the server's default); a machine that is a setup already
+-- joins without one.
+function T.f_setupMode(id, name)
 	local keys = setupKeys()
 	local c = ti().call
 	local st = {floor = nil, callKey = nil, here = {false, false}, swapped = false, endedKey = nil, ended = nil,
@@ -2148,7 +2176,11 @@ function T.f_setupMode(id)
 			ui.drawText(c.ended, fmt((c.ended.text or {})[st.ended.reason or ''] or '', st.ended.set or ''))
 		end
 	end
-	local answer, err, code = T.call('setup', {id = id, action = 'join'}, drawCurrent, 'tournamentsetup')
+	local join = {id = id, action = 'join'}
+	if type(name) == 'string' and name ~= '' then
+		join.name = name
+	end
+	local answer, err, code = T.call('setup', join, drawCurrent, 'tournamentsetup')
 	if answer == nil then
 		if err ~= 'cancel' then
 			warn(serverError(err, code))
@@ -2157,6 +2189,9 @@ function T.f_setupMode(id)
 	end
 	local pr = T.f_prefs()
 	pr.setup = {server = T.serverKey(), id = id}
+	if type(name) == 'string' then
+		pr.setupname = name
+	end
 	T.f_savePrefs()
 	st.floor = answer
 	fp = T.newPoller('floor', {id = id, as = 'setup'}, T.pollSeconds.setup, id)

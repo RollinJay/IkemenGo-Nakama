@@ -114,7 +114,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 			t.Errorf("status.text.%s is missing", key)
 		}
 	}
-	for _, key := range []string{"entrant", "setupname", "tournamentname"} {
+	for _, key := range []string{"entrant", "setupname", "setupjoin", "tournamentname"} {
 		if li.TextInput.Text[key] == "" {
 			t.Errorf("textinput.text.%s is missing", key)
 		}

@@ -665,3 +665,118 @@ func TestTournamentAfterGameStatus(t *testing.T) {
 		check(keys[1] == 'tournament', 'status: ' .. tostring(keys[1]))
 	`)
 }
+
+// tournamentSetupJoinStubs stands in for the keyboard prompt (asked
+// records each lobby.f_input call; typed is what it answers, nil for
+// cancel) and the warning box (warned), and answers the join with an idle
+// floor (or joinRefused). leaveSetupMode() leaves setup mode with YES.
+const tournamentSetupJoinStubs = `
+asked = {}
+typed = nil
+lobby.f_input = function(key, default, limit)
+	table.insert(asked, {key = key, default = default, limit = limit})
+	return typed
+end
+warned = {}
+lobby.ui.warn = function(text) table.insert(warned, text) end
+joinRefused = nil
+autoReply = function(id, p)
+	if id == 'ikemen_tournament_setup' and joinRefused ~= nil then
+		return nil, joinRefused, 3
+	end
+	return {setup = {id = 's1', state = 'ready', number = 1, name = p.name or ''}}
+end
+function leaveSetupMode()
+	local steps = {'-1:m', '-1:U', '-1:U', '-1:a'}
+	local step = 0
+	frameNo = 0
+	tick = function()
+		if frameNo % 15 == 0 and step < #steps then
+			step = step + 1
+			inputs[steps[step]] = true
+		end
+	end
+end
+function joins()
+	local out = {}
+	for _, r in ipairs(rpcs) do
+		if r.id == 'ikemen_tournament_setup' and r.payload.action == 'join' then
+			table.insert(out, r.payload)
+		end
+	end
+	return out
+end
+`
+
+// USE AS SETUP names the setup first: the name goes in the join and is
+// remembered; the next time this machine is a setup of the event already
+// and is not asked again, and another event starts from the saved name.
+func TestTournamentUseAsSetupAsksName(t *testing.T) {
+	runTournamentSetupLua(t, tournamentSetupJoinStubs+`
+		typed = '  ARCADE 1 '
+		leaveSetupMode()
+		T.f_useAsSetup('t1')
+		tick = nil
+		check(#asked == 1 and asked[1].key == 'setupjoin' and asked[1].default == '' and asked[1].limit == 24, 'no prompt')
+		local j = joins()
+		check(#j == 1 and j[1].name == 'ARCADE 1' and j[1].id == 't1', 'name not sent: ' .. tostring(j[1] and j[1].name))
+		check(files[T.prefsPath].setupname == 'ARCADE 1' and files[T.prefsPath].setup.id == 't1', 'name not remembered')
+		-- Again on the same event: no prompt, no name (the join is the
+		-- same setup).
+		leaveSetupMode()
+		T.f_useAsSetup('t1')
+		tick = nil
+		j = joins()
+		check(#asked == 1 and #j == 2 and j[2].name == nil, 'asked again')
+		-- Another event: asked, starting from the saved name.
+		typed = nil
+		T.f_useAsSetup('t2')
+		check(#asked == 2 and asked[2].default == 'ARCADE 1', 'default: ' .. tostring(asked[2].default))
+		check(#joins() == 2, 'cancel joined')
+	`)
+}
+
+// Cancel joins nothing; an empty name leaves the name to the server.
+func TestTournamentUseAsSetupCancelAndEmpty(t *testing.T) {
+	runTournamentSetupLua(t, tournamentSetupJoinStubs+`
+		typed = nil
+		T.f_useAsSetup('t1')
+		check(#asked == 1 and #rpcs == 0, 'cancel sent ' .. #rpcs)
+		check(files[T.prefsPath] == nil or files[T.prefsPath].setup == nil, 'cancel remembered a setup')
+		typed = '   '
+		leaveSetupMode()
+		T.f_useAsSetup('t1')
+		tick = nil
+		local j = joins()
+		check(#j == 1 and j[1].name == nil, 'empty name sent')
+		check(files[T.prefsPath].setupname == '', 'empty name not remembered')
+	`)
+}
+
+// A machine whose prefs say it is a setup of the event on another server
+// is asked; a refused name shows the server's message and joins nothing.
+func TestTournamentUseAsSetupRefusedName(t *testing.T) {
+	runTournamentSetupLua(t, tournamentSetupJoinStubs+`
+		files[T.prefsPath] = {setup = {server = 'other', id = 't1'}, setupname = 'OLD'}
+		typed = 'BAD{NAME'
+		joinRefused = 'name has characters the game cannot show'
+		T.f_useAsSetup('t1')
+		check(#asked == 1 and asked[1].default == 'OLD', 'not asked on another server')
+		check(joins()[1].name == 'BAD{NAME', 'name not sent')
+		check(warned[1] == 'name has characters the game cannot show', 'warned: ' .. tostring(warned[1]))
+		check(files[T.prefsPath].setup.server == 'other' and files[T.prefsPath].setupname == 'OLD', 'refused join remembered')
+	`)
+}
+
+// Booting into setup mode from the prefs asks no name.
+func TestTournamentSetupBootAsksNoName(t *testing.T) {
+	runTournamentSetupLua(t, tournamentSetupJoinStubs+`
+		files[T.prefsPath] = {setup = {server = '', id = 't1'}, setupname = 'ARCADE 1'}
+		online.f_ensureConnected = function() return true end
+		leaveSetupMode()
+		T.f_run(true)
+		tick = nil
+		local j = joins()
+		check(#asked == 0 and #j == 1 and j[1].name == nil, 'boot asked a name')
+	`)
+}
