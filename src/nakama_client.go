@@ -35,17 +35,20 @@ import (
 const defaultNakamaRequestTTL = 10 * time.Second
 
 type NakamaConfig struct {
-	Host       string
-	Port       int
-	ServerKey  string
-	UseTLS     bool
-	Status     bool
-	DeviceID   string
-	Username   string
-	Game       string
-	GameBuild  string
-	Region     string
-	RequestTTL time.Duration
+	Host      string
+	Port      int
+	ServerKey string
+	UseTLS    bool
+	Status    bool
+	DeviceID  string
+	Username  string
+	Game      string
+	GameBuild string
+	Region    string
+	// RegionLabel is the region's name from the server profile, "" when it
+	// gives none (Status then uses the region table's).
+	RegionLabel string
+	RequestTTL  time.Duration
 	// DeviceIDScope chooses the device id when DeviceID is empty
 	// (nakamaDeviceIDFor): "" or "install" is the install's id, "server" one
 	// derived for Host and Port; any other value is refused.
@@ -481,6 +484,33 @@ func NewNakamaClient(cfg NakamaConfig) *NakamaClient {
 	n := &NakamaClient{cfg: cfg, closed: make(chan struct{})}
 	n.watchP2P = newNakamaWatchP2P(n)
 	return n
+}
+
+// SetRegion changes the region of a connected client: another region of
+// the same server (the same account). The next search uses it.
+func (n *NakamaClient) SetRegion(region, label string) {
+	n.mu.Lock()
+	n.cfg.Region, n.cfg.RegionLabel = region, label
+	n.mu.Unlock()
+}
+
+// hostPort is the server the client connects to.
+func (n *NakamaClient) hostPort() (string, int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.cfg.Host, n.cfg.Port
+}
+
+// regionLabelOf is a region's name: label when given, else the region
+// table's, else the id.
+func regionLabelOf(region, label string) string {
+	if label != "" {
+		return label
+	}
+	if l := hostproto.RegionLabel(region); l != "" {
+		return l
+	}
+	return region
 }
 
 func (n *NakamaClient) SetSTUNServers(servers []string) {
@@ -1002,6 +1032,9 @@ type NakamaStatus struct {
 	// until one has completed.
 	RTT    time.Duration
 	Region string
+	// RegionLabel is the region's name: the profile's, else the region
+	// table's (hostproto.RegionLabel), else the id.
+	RegionLabel string
 	// Game and GameBuild identify this client's content; lobbies of other
 	// content refuse to let it join.
 	Game      string
@@ -1040,6 +1073,7 @@ func (n *NakamaClient) Status() NakamaStatus {
 	st.LastError = n.lastError
 	st.RTT = n.rtt
 	st.Region = n.cfg.Region
+	st.RegionLabel = regionLabelOf(n.cfg.Region, n.cfg.RegionLabel)
 	st.Game = n.cfg.Game
 	st.GameBuild = n.cfg.GameBuild
 	st.Connection = n.connection

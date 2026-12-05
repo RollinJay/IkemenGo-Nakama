@@ -175,7 +175,12 @@ func nakamaScriptInit(l *lua.LState) {
 			cfg.Username = luaStringField(t, "username", cfg.Username)
 			cfg.Game = luaStringField(t, "game", cfg.Game)
 			cfg.GameBuild = luaStringField(t, "build", cfg.GameBuild)
-			cfg.Region = luaStringField(t, "region", cfg.Region)
+			if region := luaStringField(t, "region", cfg.Region); region != cfg.Region {
+				// Another region than the profile's: its label is the table's.
+				cfg.Region, cfg.RegionLabel = region, luaStringField(t, "region_label", "")
+			} else {
+				cfg.RegionLabel = luaStringField(t, "region_label", cfg.RegionLabel)
+			}
 			if timeout := luaIntField(t, "timeout_ms", int(cfg.RequestTTL/time.Millisecond)); timeout > 0 {
 				cfg.RequestTTL = time.Duration(timeout) * time.Millisecond
 			}
@@ -257,9 +262,16 @@ func nakamaScriptInit(l *lua.LState) {
 		// matching is a ranked search's scope: 'near' (players near this
 		// player's level) or 'open' (any ranked player); the server decides
 		// what each means (nakama/modules/ikemen_matchmaker.lua).
+		// region_search is the REGION choice of either mode: 'priority' (MY
+		// REGION FIRST: own region, then nearby, then worldwide; the
+		// default) or 'open' (worldwide from the start). nakama_search.go.
 		var quickRules NetplayMatchRules
 		scope := ""
+		regionSearch := ""
 		if opts, ok := l.Get(2).(*lua.LTable); ok {
+			if s, ok := opts.RawGetString("region_search").(lua.LString); ok && strings.EqualFold(strings.TrimSpace(string(s)), "open") {
+				regionSearch = "open"
+			}
 			if t, ok := opts.RawGetString("rules").(*lua.LTable); ok && mode != "ranked" {
 				quickRules = netplayMatchRulesFromLua(t)
 			}
@@ -285,6 +297,7 @@ func nakamaScriptInit(l *lua.LState) {
 			RankedWinnerKeepsSelection: false,
 			QuickMatchRules:            quickRules,
 			RankedScope:                scope,
+			RegionSearch:               regionSearch,
 		}
 		if err := sys.nakama.Matchmake(req); err != nil {
 			l.RaiseError(err.Error())
@@ -446,6 +459,15 @@ func nakamaScriptInit(l *lua.LState) {
 		}
 		t.RawSetString("rtt_ms", lua.LNumber(rtt))
 		t.RawSetString("region", lua.LString(st.Region))
+		// region_label: the region's name (the server profile's, else the
+		// region table's, else the id). search_stage: the region stage of
+		// the search ('own', 'near', 'world'; '' without one, or on a
+		// server without region priority). search_forced: 'only' (the
+		// server makes every search worldwide) or 'off' (OPEN runs as MY
+		// REGION FIRST), else ''.
+		t.RawSetString("region_label", lua.LString(st.RegionLabel))
+		t.RawSetString("search_stage", lua.LString(st.SearchStage))
+		t.RawSetString("search_forced", lua.LString(st.SearchForced))
 		t.RawSetString("game", lua.LString(st.Game))
 		t.RawSetString("build", lua.LString(st.GameBuild))
 		// connection: wired, wifi, mobile or "" (unknown).
@@ -1536,12 +1558,17 @@ func nakamaServerListInit(l *lua.LState, api *lua.LTable, callbacks *nakamaLuaHa
 			return 2
 		}
 		// A connection to another server than the one now chosen ends: the
-		// next nakama.connect() uses the new one.
+		// next nakama.connect() uses the new one. Another region of the same
+		// server (the same host and port: the same account) keeps the
+		// connection and takes the new region.
 		if sys.nakama != nil && sys.nakama.IsConnected() {
 			p, err := d.chosen()
 			cfg := p.clientConfig()
-			if err != nil || id == serverModeAuto || !strings.EqualFold(cfg.Host, sys.nakama.cfg.Host) || cfg.Port != sys.nakama.cfg.Port {
+			host, port := sys.nakama.hostPort()
+			if err != nil || id == serverModeAuto || !strings.EqualFold(cfg.Host, host) || cfg.Port != port {
 				sys.nakama.Disconnect()
+			} else {
+				sys.nakama.SetRegion(cfg.Region, cfg.RegionLabel)
 			}
 		}
 		l.Push(lua.LTrue)
