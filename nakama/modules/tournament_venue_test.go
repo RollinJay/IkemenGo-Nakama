@@ -448,3 +448,30 @@ cost("manual call", function() must(V.manual_call(t, v, V.queue(t, v)[1].set, fr
 for name, f in pairs(real) do core[name] = f end
 `)
 }
+
+// A player's own setup is never given that player's set: not by the
+// organiser's call, and a call whose setup becomes a player's (a new link
+// while it runs) ends "changed".
+func TestTournamentVenueOwnSetup(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, `
+local t = make("single", 8)
+local w11, w12 = core.find_set(t, "W1-1"), core.find_set(t, "W1-2")
+local p1 = core.find_entrant(t, w11.a)
+local v = V.new("t1")
+must(V.add_setup(v, p1.user_id, "", 64, true, 0))
+must(V.add_setup(v, "m2", "", 64, true, 0))
+local _, msg, kind = V.manual_call(t, v, "W1-1", "s1", 0)
+check(msg == "SETUP 1 is " .. p1.name .. "'s machine" and kind == "state", "own set called: %s", tostring(msg))
+must(V.manual_call(t, v, "W1-2", "s1", 0))
+must(V.manual_call(t, v, "W1-1", "s2", 0))
+-- The organiser links m2's account to W1-1's b: s2's call ends.
+must(core.edit_entrant(t, w11.b, { user_id = "m2" }))
+local ev = V.reconcile(t, v, 1)
+check(kinds(ev) == "ended:changed" and calls(v) == "s1=W1-2" and v.ended.s2.reason == "changed", "relinked %s %s",
+    kinds(ev), calls(v))
+-- And assign does not give it back.
+V.assign(t, v, 2, all_online(v))
+check(calls(v) == "s1=W1-2,s2=W1-3", "assign %s", calls(v))
+`)
+}

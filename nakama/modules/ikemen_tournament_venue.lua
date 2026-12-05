@@ -167,6 +167,22 @@ local function lookups(t)
     return { sets = sets, entrants = entrants, round = core.round_namer(t) }
 end
 
+-- owner: the player of entrant ids a or b whose account is setup's, or
+-- nil: a player's own setup is never given their set.
+local function owner(L, setup, a, b)
+    local u = setup and setup.user_id
+    if u == nil or u == "" then
+        return nil
+    end
+    for _, id in ipairs({ a or false, b or false }) do
+        local e = id and L.entrants[id]
+        if e and e.user_id == u then
+            return e
+        end
+    end
+    return nil
+end
+
 -- setups_by_id: v's setups by id.
 local function setups_by_id(v)
     local out = {}
@@ -583,8 +599,8 @@ end
 
 -- manual_call calls set_id to setup sid (the organiser's): the set must be
 -- one the queue could take (holds and the order do not matter), and the
--- setup ready without a call (offline or paused is fine). Returns the call
--- and its events.
+-- setup ready without a call (offline or paused is fine) and not one of
+-- the set's players' own. Returns the call and its events.
 function V.manual_call(t, v, set_id, sid, now)
     local L = lookups(t)
     local s = L.sets[set_id]
@@ -603,6 +619,10 @@ function V.manual_call(t, v, set_id, sid, now)
     end
     if setup.state ~= "ready" then
         return state_err(string.format("%s is not approved", setup_label(setup)))
+    end
+    local own = owner(L, setup, s.a, s.b)
+    if own then
+        return state_err(string.format("%s is %s's machine", setup_label(setup), own.name))
     end
     if V.call_for_setup(v, sid) then
         return state_err(string.format("%s has a set", setup_label(setup)))
@@ -665,7 +685,8 @@ local function result_of(L, s, call, now)
     }
 end
 
--- reconcile ends the calls whose set or setup changed, drops stale holds
+-- reconcile ends the calls whose set or setup changed (or whose setup is
+-- now a player's of the set: an organiser linked it), drops stale holds
 -- and marks, and returns the events: {kind = "ended", setup, user_id, set,
 -- gen, reason}, {kind = "result", set, ...} and {kind = "disputed", set}.
 function V.reconcile(t, v, now)
@@ -678,7 +699,7 @@ function V.reconcile(t, v, now)
         local s = L.sets[call.set]
         local setup = by_id[call.setup]
         local drop = s == nil or s.gen ~= call.gen or s.status ~= "ready" or s.disputed or setup == nil
-            or setup.state ~= "ready"
+            or setup.state ~= "ready" or owner(L, setup, call.a, call.b) ~= nil
         if drop then
             local reason = "changed"
             local done = s ~= nil and s.status == "done" and s.done_gen == call.gen

@@ -322,3 +322,33 @@ func TestTournamentPhase2Documented(t *testing.T) {
 		t.Error("the docs still say there is no in-game screen")
 	}
 }
+
+// A player's own setup: the organiser cannot call the player's set to it,
+// and a setup whose account an organiser links to a player while it holds
+// that player's call loses the call, so its report never counts alone.
+func TestTournamentClaimOwnSetup(t *testing.T) {
+	h := tournamentClaimHarness(t)
+	h.run(t, `
+local id = event(4, { best_of = 3 })
+ok("alice", "call", { id = id, action = "settings", settings = { auto_call = false } })
+local j = ok("u1", "setup", { id = id, action = "join" })
+ok("alice", "setup", { id = id, action = "approve", setup = j.setup.id })
+setups(id, 1)
+ok("alice", "start", { id = id })
+local view = ok("alice", "get", { id = id })
+local mine = find(view.sets, function(x) return x.status == "ready" and (x.a == "e1" or x.b == "e1") end)
+local other = find(view.sets, function(x) return x.status == "ready" and x.id ~= mine.id end)
+denied(9, "is P1's machine", "alice", "call", { id = id, action = "call", set = mine.id, setup = j.setup.id })
+-- m1's setup holds a set; then its account is linked to a player of it.
+ok("alice", "call", { id = id, action = "call", set = other.id, setup = "s2" })
+local c = call_of(id, "s2")
+local edited = other.a
+ok("alice", "update", { id = id, edit = { { id = edited, user_id = "m1" } } })
+check(call_of(id, "s2") == nil, "the call survived the link")
+-- Row 8: a setup without that call.
+local r = claim_ok("m1", id, c, { winner = "a", scores = { 2, 0 } })
+check(r.result == "superseded" and r.reason == "uncalled", "claim %s", nk.json_encode(r))
+check(venue_record(id).ended.s2.reason == "changed", "ended %s", nk.json_encode(venue_record(id).ended))
+check(find(ok("alice", "get", { id = id }).sets, function(x) return x.id == other.id end).status == "ready", "recorded")
+`)
+}

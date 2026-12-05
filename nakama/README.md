@@ -1928,7 +1928,7 @@ Venue sets never use ranked play: no `ikemen_submit_result`, no ranked set and n
 | Players | `join`, `leave` (their own sign-up, while open), check-in, `floor` as `player`, phase-1 claims, and `claim` for their own sets. |
 | Any signed-in account | `list`, `get`, `floor` as `board`, `setup {action: "join"}` (pending until approved, unless the organiser picked `setup_mode: "open"`). |
 
-A setup whose account is linked to an entrant is allowed, but it is never given that entrant's sets, and the organiser desk flags it (`is_player`).
+A setup whose account is linked to an entrant is allowed, but it is never given that entrant's sets, and the organiser desk flags it (`is_player`). The organiser's own `call` of such a set to it is refused (`SETUP 3 is Ann's machine`), and a call whose setup becomes a player's of its set (an organiser links the account while the set waits or plays) ends with the reason `changed`.
 
 ### Best-of per stage and the event's match rules
 
