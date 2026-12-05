@@ -576,13 +576,15 @@ func (d *serverDirectory) candidatesLocked() []serverCandidate {
 		return out
 	}
 	// The official addresses: every shipped profile's (of any game or
-	// build) and the list entries offered.
+	// build) and every entry of the usable list, paused ones included.
 	official := map[string]bool{}
 	for _, p := range d.profiles.Servers {
 		official[hostPortKey(p.Host, p.Port)] = true
 	}
-	for _, c := range out {
-		official[hostPortKey(c.Profile.Host, c.Profile.Port)] = true
+	if _, ok := d.listUsableLocked(); ok {
+		for _, e := range d.list.Servers {
+			official[hostPortKey(e.Host, e.Port)] = true
+		}
 	}
 	for _, a := range d.added {
 		if findCandidateIndex(out, a.ID) >= 0 || official[hostPortKey(a.Host, a.Port)] {

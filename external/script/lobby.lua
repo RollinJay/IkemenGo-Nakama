@@ -4417,7 +4417,6 @@ lobby.menuHelpers = {
 	draw = menuDraw,
 	drawText = drawText,
 	drawPanels = drawPanels,
-	warn = warn,
 }
 
 -- The room's internals, for the unit tests (src/motif_lobby_test.go).
