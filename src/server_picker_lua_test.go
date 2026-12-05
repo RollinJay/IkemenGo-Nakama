@@ -69,7 +69,7 @@ main.f_menuCommonCalc = function(t, item, cursorPosY, moveTxt, sec)
 end
 menuDrawn = nil
 main.f_menuCommonDraw = function(t, item) menuDrawn = {t = t, item = item} end
-local function text(s) return {text = s, TextSpriteData = {}} end
+function text(s) return {text = s, TextSpriteData = {}} end
 motif.lobby_info.serverpicker = {
 	popup = false,
 	panel = {},
@@ -277,6 +277,20 @@ local lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'
 check(#lines == 1 and lines[1].kind == 'system', 'page on an official server')
 lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, 'Zeta Cup')
 check(#lines == 2 and lines[1].kind == 'unofficial' and lines[1].args[1] == 'Zeta Cup', 'page on an unofficial server')
+-- A server with no placement, tiers or titles: the page shows the
+-- unofficial line and the empty text, as an official server shows the
+-- empty text.
+ri.info = {pos = {16, 56}, spacing = {0, 10}, visibleitems = 16, panel = {},
+	title = text('HOW RANKING WORKS'), empty = text('NO TIERS OR TITLES'), unofficial = text('')}
+drawn = {}
+I.drawRankingInfo(ri, lobby.f_rankingInfoForServer({}, nil), 1)
+check(seen('NO TIERS OR TITLES'), 'empty text on an official server')
+drawn = {}
+I.drawRankingInfo(ri, lobby.f_rankingInfoForServer({}, 'Zeta Cup'), 1)
+check(seen("UNOFFICIAL: Zeta Cup's own ranking") and seen('NO TIERS OR TITLES'), 'empty page on an unofficial server: ' .. table.concat(drawn, ' | '))
+drawn = {}
+I.drawRankingInfo(ri, lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, 'Zeta Cup'), 1)
+check(not seen('NO TIERS OR TITLES'), 'empty text with other lines')
 `)
 }
 

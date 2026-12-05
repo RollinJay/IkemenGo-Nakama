@@ -488,7 +488,7 @@ HOW RANKING WORKS is a panel over the list with the game's placement, tiers and 
 | `rankings.info.tier` | text | A tier (%s, %s: its name, the level it starts at). |
 | `rankings.info.apex` | text | A tier for the top players (%s, %s, %d: name, level, the rank needed). |
 | `rankings.info.titleitem` | text | A title (%s, %s: its name, its conditions or description). Long lines are cut at the right edge. |
-| `rankings.info.empty` | text | Shown when the game has no placement, tiers or titles. |
+| `rankings.info.empty` | text | Shown when the game has no placement, tiers or titles (on a server the player added, with the unofficial line). |
 | `rankings.info.unofficial` | text | On a server the player added, the panel's first line: `rankings.unofficial`'s text in this font (a text set here replaces it). |
 
 The texts of the ranked search, found and result screens are `online.text` entries in `external/script/online.lua` (see [README.md, The screen after a ranked set](README.md#the-screen-after-a-ranked-set)), which a module can replace; those for tiers are `searching_tier`, `searching_placement`, `found_ranked`, `found_retry`, `ranked_placed`, `ranked_promoted`, `ranked_demoted`, `ranked_placement`, `ranked_title_earned`, `ranked_streak` and `ranked_damped`.

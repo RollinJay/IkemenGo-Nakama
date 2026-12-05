@@ -4069,7 +4069,8 @@ local function drawRankingRow(li, r, x, y)
 end
 
 -- Draws the HOW RANKING WORKS panel: lines (lobby.f_rankingInfoLines)
--- from the first one, top.
+-- from the first one, top. With no lines but the unofficial one, the
+-- panel shows the empty text too.
 local function drawRankingInfo(ri, lines, top)
 	local ii = ri.info
 	if ii == nil then
@@ -4108,6 +4109,12 @@ local function drawRankingInfo(ri, lines, top)
 			drawText(el, fmt(el.text, unpack(line.args)), x, y, window)
 		end
 	end
+	for _, line in ipairs(lines) do
+		if line.kind ~= 'unofficial' then
+			return
+		end
+	end
+	drawText(ii.empty, ii.empty.text)
 end
 
 -- On a server the player added (view.unofficial: its name), the line that
@@ -4421,6 +4428,7 @@ lobby.menuHelpers = {
 
 -- The room's internals, for the unit tests (src/motif_lobby_test.go).
 lobby.internal = {
+	drawRankingInfo = drawRankingInfo,
 	drawRankingUnofficial = drawRankingUnofficial,
 	editText = editText,
 	phaseRemaining = phaseRemaining,
