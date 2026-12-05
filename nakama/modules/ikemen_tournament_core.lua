@@ -373,6 +373,8 @@ local function ensure(t)
     t.checkin = type(t.checkin) == "table" and t.checkin or {}
     t.options = type(t.options) == "table" and t.options or {}
     t.options.separation = type(t.options.separation) == "table" and t.options.separation or {}
+    t.rules = type(t.rules) == "table" and t.rules or {}
+    t.requests = type(t.requests) == "table" and t.requests or {}
     if t.next_gen == nil then
         -- A record from before set generations: its ready sets get theirs
         -- in the order of t.sets, so that a read and a later write agree.
@@ -444,7 +446,13 @@ M.tag_of = tag_of
 local OPTION_KEYS = {
     grand_final_reset = true, pools = true, pool_size = true, advance = true, bracket = true,
     swiss_rounds = true, redraw = true, best_of = true, separation = true, seed = true,
+    signup = true, pools_best_of = true, top_size = true, top_best_of = true,
 }
+-- The self sign-up modes: closed (organisers enter everyone), request
+-- (players ask, organisers add them), open (players join at once).
+M.SIGNUP = { closed = true, request = true, open = true }
+-- The sizes of the top cut (0: none).
+M.TOP_SIZES = { [0] = true, [4] = true, [8] = true, [16] = true, [32] = true, [64] = true }
 local SEPARATION_KEYS = {
     team_until = true, region_until = true, top_apart = true, pool_until = true, keep_apart_until = true,
 }
@@ -534,6 +542,38 @@ function M.normalize_options(format, options)
     end
     if o.best_of and o.best_of % 2 == 0 then
         return invalid("best_of must be odd")
+    end
+    if options.signup == nil then
+        o.signup = "closed"
+    elseif type(options.signup) == "string" and M.SIGNUP[options.signup] then
+        o.signup = options.signup
+    else
+        return invalid("signup must be closed, request or open")
+    end
+    o.pools_best_of, err = whole(options.pools_best_of, "pools_best_of", 1, 99)
+    if err then
+        return invalid(err)
+    end
+    if o.pools_best_of and o.pools_best_of % 2 == 0 then
+        return invalid("pools_best_of must be odd")
+    end
+    if o.pools_best_of and format ~= "pools" then
+        return invalid("pools_best_of works with the pools format only")
+    end
+    o.top_size, err = whole(options.top_size, "top_size", 0, 64)
+    if err or (o.top_size ~= nil and not M.TOP_SIZES[o.top_size]) then
+        return invalid("top_size must be 0 (off), 4, 8, 16, 32 or 64")
+    end
+    o.top_size = o.top_size or 0
+    o.top_best_of, err = whole(options.top_best_of, "top_best_of", 1, 99)
+    if err then
+        return invalid(err)
+    end
+    if o.top_best_of and o.top_best_of % 2 == 0 then
+        return invalid("top_best_of must be odd")
+    end
+    if o.top_best_of and o.top_size == 0 then
+        return invalid("top_best_of needs top_size")
     end
     if options.seed ~= nil then
         if type(options.seed) == "number" then
@@ -637,6 +677,8 @@ function M.new(info)
         draws = {},
         checkin = { open = false, used = false },
         next_gen = 1,
+        rules = {},
+        requests = {},
         max_entrants = math.min(tonumber(info.max_entrants) or M.MAX_ENTRANTS, M.MAX_ENTRANTS),
     }
     ensure(t)
@@ -1886,10 +1928,18 @@ local function build_bracket(t, slots, double, phase)
     local size = #slots
     local R = log2(size)
     local redraw = t.options.redraw
+    -- The top cut: the rounds with at most top/2 sets (single elimination)
+    -- or top/4 sets a side (double elimination), and the grand finals. It
+    -- is part of the bracket's shape: byes and redraws never change it.
+    local top = tonumber(t.options.top_size) or 0
+    local top_sets = double and top / 4 or top / 2
     for r = 1, R do
         local count = size / 2 ^ r
         for m = 1, count do
             local s = set_obj("W" .. r .. "-" .. m, phase, "W", r, m)
+            if top > 0 and count <= top_sets then
+                s.top = true
+            end
             if r < R then
                 s.next = "W" .. (r + 1) .. "-" .. math.ceil(m / 2)
                 s.next_slot = (m % 2 == 1) and "a" or "b"
@@ -1915,6 +1965,9 @@ local function build_bracket(t, slots, double, phase)
         local count = losers_count(size, x)
         for m = 1, count do
             local s = set_obj("L" .. x .. "-" .. m, phase, "L", x, m)
+            if top > 0 and count <= top_sets then
+                s.top = true
+            end
             if x < LR then
                 if x % 2 == 1 then
                     -- The next round takes this round's winners and the
@@ -1960,11 +2013,13 @@ local function build_bracket(t, slots, double, phase)
         end
     end
     local gf = set_obj("GF1", phase, "GF", 1, 1)
+    gf.top = top > 0 or nil
     add_set(t, gf)
     if t.options.grand_final_reset then
         gf.reset_next = "GF2"
         local gf2 = set_obj("GF2", phase, "GF", 2, 1)
         gf2.reset = true
+        gf2.top = top > 0 or nil
         add_set(t, gf2)
     end
 end
@@ -3316,7 +3371,7 @@ local function check_result(t, s, result)
         if sw <= sl then
             return nil, "the winner must have won more games than the loser"
         end
-        local bo = t.options.best_of
+        local bo = M.set_best_of(t, s)
         if bo then
             local need = (bo + 1) / 2
             if sw ~= need then
@@ -3661,6 +3716,123 @@ function M.redraw(t)
 end
 
 -- ---------------------------------------------------------------------------
+-- Best-of per stage, round names and a player's status
+
+-- set_best_of: the best-of of set s: top_best_of for the top cut,
+-- pools_best_of in pools, else best_of (nil: no fixed score). Options
+-- cannot change once the tournament runs, so nothing needs freezing.
+function M.set_best_of(t, s)
+    local o = t.options or {}
+    if s.top and o.top_best_of then
+        return o.top_best_of
+    end
+    if s.phase == "pools" and o.pools_best_of then
+        return o.pools_best_of
+    end
+    return o.best_of
+end
+
+-- The last round of each bracket side in each phase, and which phases are
+-- double elimination: what round names count from.
+local function round_tables(t)
+    local last, double = {}, {}
+    for _, s in ipairs(t.sets) do
+        local k = tostring(s.phase) .. ":" .. tostring(s.bracket)
+        last[k] = math.max(last[k] or 0, tonumber(s.round) or 0)
+        if s.bracket == "L" or s.bracket == "GF" then
+            double[tostring(s.phase)] = true
+        end
+    end
+    return { last = last, double = double }
+end
+
+local ROUNDS_LEFT = { "final", "semis", "quarters" }
+
+local function round_info_in(rt, s)
+    if s.phase == "pools" then
+        return { key = "pool", n = s.pool }
+    end
+    if s.phase == "swiss" then
+        return { key = "swiss", n = s.round }
+    end
+    if s.bracket == "GF" then
+        return { key = s.reset and "grand_final_reset" or "grand_final", n = s.round }
+    end
+    local last = rt.last[tostring(s.phase) .. ":" .. tostring(s.bracket)] or s.round
+    local name = ROUNDS_LEFT[last - s.round + 1]
+    local side = ""
+    if s.bracket == "L" then
+        side = "losers"
+    elseif rt.double[tostring(s.phase)] then
+        side = "winners"
+    end
+    if name then
+        return { key = side == "" and name or (side .. "_" .. name), n = s.round }
+    end
+    return { key = side == "" and "round" or side, n = s.round }
+end
+
+-- round_info: the name of set s's round, {key, n}: pool (n: the pool),
+-- swiss (n: the round), single elimination final, semis, quarters or
+-- round (n), winners_* and losers_* likewise in double elimination, and
+-- grand_final and grand_final_reset. Rounds count from the last round of
+-- the set's side in its phase.
+function M.round_info(t, s)
+    ensure(t)
+    return round_info_in(round_tables(t), s)
+end
+
+-- player_status: {eliminated, place, live} of an entrant: eliminated when
+-- disqualified, knocked out of the current bracket (a lost set that sends
+-- the loser nowhere, with no grand-final reset still to come), or left out
+-- of the bracket after pools (Swiss never eliminates); place from the
+-- standings once the tournament is over (or the player is out); live, the
+-- ids of the entrant's sets that are ready or pending.
+function M.player_status(t, entrant_id)
+    ensure(t)
+    local e = entrant(t, entrant_id)
+    if not e then
+        return missing("no entrant " .. tostring(entrant_id))
+    end
+    local out = { eliminated = false, live = {} }
+    if e.dropped then
+        out.eliminated = true
+    elseif t.state ~= "open" and t.phase == "bracket" then
+        if t.format == "pools" then
+            local in_bracket = false
+            for _, id in ipairs(t.bracket and t.bracket.seeds or {}) do
+                if id == entrant_id then
+                    in_bracket = true
+                end
+            end
+            out.eliminated = not in_bracket
+        end
+        for _, s in ipairs(t.sets) do
+            if not out.eliminated and s.phase == "bracket" and s.status == "done" and s.loser == entrant_id
+                and s.loser_next == nil then
+                local rn = s.reset_next and find_set(t, s.reset_next)
+                if not rn or rn.status == "dead" then
+                    out.eliminated = true
+                end
+            end
+        end
+    end
+    for _, s in ipairs(t.sets) do
+        if (s.status == "ready" or s.status == "pending") and (s.a == entrant_id or s.b == entrant_id) then
+            out.live[#out.live + 1] = s.id
+        end
+    end
+    if t.state == "finished" or (out.eliminated and t.state ~= "open") then
+        for _, r in ipairs(M.standings(t)) do
+            if r.id == entrant_id then
+                out.place = r.placement
+            end
+        end
+    end
+    return out
+end
+
+-- ---------------------------------------------------------------------------
 -- Export
 
 local function signed_round(t, s)
@@ -3706,7 +3878,9 @@ function M.export(t)
         entrants = {},
         sets = {},
         standings = {},
+        rules = copy(t.rules),
     }
+    local rt = round_tables(t)
     for _, e in ipairs(t.entrants) do
         out.entrants[#out.entrants + 1] = {
             id = e.id,
@@ -3737,6 +3911,9 @@ function M.export(t)
             scores = s.scores and { s.scores[1], s.scores[2] } or nil,
             status = s.status,
             kind = s.kind,
+            best_of = M.set_best_of(t, s),
+            round_info = round_info_in(rt, s),
+            top = s.top or nil,
         }
     end
     for _, r in ipairs(standings) do
@@ -3815,8 +3992,10 @@ end
 -- The view a client gets
 
 -- view: the tournament for a client. organiser adds the keep-apart pairs,
--- the players' claims, the separation reports and the user ids entrants
--- are linked to (others see only whether an entrant is linked).
+-- the players' claims, the separation reports, the sign-up requests and the
+-- user ids entrants are linked to (others see only whether an entrant is
+-- linked, and not which setup disputed a set). Every set carries its
+-- best_of and round_info ({key, n}, as round_info names it).
 function M.view(t, organiser)
     ensure(t)
     local v = {
@@ -3825,7 +4004,9 @@ function M.view(t, organiser)
         admins = copy(t.admins), created = t.created, started = t.started, finished = t.finished,
         checkin = { open = t.checkin.open == true, used = t.checkin.used == true },
         entrants = {}, sets = {}, standings = M.standings(t), organiser = organiser == true,
+        rules = copy(t.rules),
     }
+    local rt = round_tables(t)
     for _, e in ipairs(t.entrants) do
         v.entrants[#v.entrants + 1] = {
             id = e.id, name = e.name, tag = tag_of(e), team = team_of(e), region = e.region, seed = e.seed,
@@ -3837,6 +4018,8 @@ function M.view(t, organiser)
     end
     for _, s in ipairs(t.sets) do
         local x = copy(s)
+        x.best_of = M.set_best_of(t, s)
+        x.round_info = round_info_in(rt, s)
         if not organiser then
             x.claims = nil
             local n = 0
@@ -3871,6 +4054,7 @@ function M.view(t, organiser)
     if organiser then
         v.keep_apart = copy(t.keep_apart)
         v.draw_relaxed = copy(t.draw_relaxed)
+        v.requests = copy(t.requests)
     end
     return v
 end
