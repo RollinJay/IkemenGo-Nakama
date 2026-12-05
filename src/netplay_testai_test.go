@@ -99,6 +99,12 @@ func TestSessionTestAIRankedAndOldPeer(t *testing.T) {
 	if _, err := s.sessionTestAI(nc, testAIClaimOf(8), testAIClaimOf(8), true); !errors.Is(err, errTestAIRanked) {
 		t.Errorf("ranked: %v", err)
 	}
+	// A tournament set is not ranked: the server's levels apply.
+	var ts System
+	ts.rankedSet.BeginTournament([2]string{"a", "b"}, RankedSetRules{BestOf: 3}, RankedSetTournament{ID: "t1", Set: "W1-1", Gen: 1}, false, false)
+	if a, err := ts.sessionTestAI(nc, testAIClaimOf(8), testAIClaimOf(8), true); err != nil || a == nil {
+		t.Errorf("tournament set: %+v %v", a, err)
+	}
 	// A ranked session without test AI is unchanged.
 	if a, err := s.sessionTestAI(&NetConnection{online: true, serverTestAI: &[2]int{-1, -1}}, nil, nil, false); a != nil || err != nil {
 		t.Errorf("ranked without test AI: %v %v", a, err)
