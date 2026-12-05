@@ -297,6 +297,26 @@ func TestTournamentAlertFont(t *testing.T) {
 	`)
 }
 
+// The title menu item asks the server picker first when the build has
+// one: backing out stays in the menu; without a picker it opens.
+func TestTournamentMenuServerPicker(t *testing.T) {
+	runTournamentSetupLua(t, `
+		main = main or {}
+		main.f_menuPathSelected = function() return false end
+		local items = {{itemname = 'onlinetournaments'}}
+		local asked = {}
+		online.f_pickServer = function(mode, itemname)
+			table.insert(asked, mode .. ':' .. tostring(itemname))
+			return false
+		end
+		check(T.f_menu(items, 1) == nil and asked[1] == 'tournaments:onlinetournaments', 'picker back did not stay')
+		online.f_pickServer = function() return true end
+		check(type(T.f_menu(items, 1)) == 'function', 'picker yes did not open')
+		online.f_pickServer = nil
+		check(type(T.f_menu(items, 1)) == 'function', 'no picker did not open')
+	`)
+}
+
 // HDBZ's keys: punches and Start (x, y, z, m) confirm, kicks (a, b, c) go
 // back, s (Taunt) is the extra key.
 func TestTournamentHDBZKeys(t *testing.T) {

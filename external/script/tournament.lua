@@ -3604,6 +3604,13 @@ function T.f_menu(t, item)
 	-- goes straight into setup mode.
 	local boot = t ~= nil and item ~= nil and t[item] ~= nil and main.f_menuPathSelected(t[item].itemname)
 	hook.run('main.t_itemname', t, item)
+	-- The server picker (online.f_pickServer, when this build has it and
+	-- the screenpack turns it on): back stays in the menu. At the end of a
+	-- -menu path it lets the item through at once.
+	local itemname = t ~= nil and item ~= nil and t[item] ~= nil and t[item].itemname or nil
+	if online ~= nil and online.f_pickServer ~= nil and not online.f_pickServer('tournaments', itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		T.f_run(boot)
