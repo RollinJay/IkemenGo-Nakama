@@ -1668,6 +1668,10 @@ function T.setRows(view, filter, board)
 				state = st.disputed or ''
 			elseif c ~= nil and c.state == 'playing' then
 				state = st.playing or ''
+				local games = T.gamesText(c.games)
+				if games ~= nil then
+					state = state .. ' ' .. games
+				end
 			elseif c ~= nil then
 				state = fmt(st.called, T.setupLabel(c))
 			else
@@ -2057,16 +2061,32 @@ function T.f_setupMatch(call, ls)
 	hook.run('tournament.f_setupMatch', call)
 end
 
--- After each game (tournament_match.lua): counts it and, while the set is
--- not decided, asks the server whether the call is still there; a call
--- that is gone (the organiser changed the set) aborts the set. Returns
--- whether the select loop should end.
+-- Sends the live score of set (scores: {a's games, b's games}) with
+-- ready, for the board and the organiser's desk. It does not wait: the
+-- answer is dropped, and a newer score of the same key drops the older
+-- one's answer. A lost score only leaves the board a game behind.
+function T.f_sendScore(key, id, set, gen, scores)
+	if id == nil or set == nil or type(scores) ~= 'table' or not status().connected then
+		return false
+	end
+	return (T.request(key, 'ready', {id = id, set = set, gen = tonumber(gen), score = {scores[1], scores[2]}}))
+end
+
+-- After each game (tournament_match.lua): counts it, sends the live score
+-- when the game counted, and, while the set is not decided, asks the
+-- server whether the call is still there; a call that is gone (the
+-- organiser changed the set) aborts the set. Returns whether the select
+-- loop should end.
 function T.f_afterGame(winner)
 	local ls = T.localSet
 	if ls == nil then
 		return true
 	end
 	T.f_recordGame(winner)
+	if winner == 1 or winner == 2 then
+		local _, scores = T.mapResult(1, ls.wins, ls.swapped)
+		T.f_sendScore('setupscore', ls.id, ls.set, ls.gen, scores)
+	end
 	if not ls.decided and status().connected then
 		local answer, _, code = T.call('floor', {id = ls.id, as = 'setup'}, nil, 'tournament')
 		if answer ~= nil then
@@ -2715,6 +2735,16 @@ local function personName(p)
 	return type(p) == 'table' and (p.name or '') or ''
 end
 
+-- The live score of a set being played (games: {a's games, b's games},
+-- from the server's call) as tournament.board.games.text (2-1), or nil.
+function T.gamesText(games)
+	if type(games) ~= 'table' or games[1] == nil then
+		return nil
+	end
+	local text = ((ti().board or {}).games or {}).text or '%d-%d'
+	return fmt(text, tonumber(games[1]) or 0, tonumber(games[2]) or 0)
+end
+
 -- The board's pages from a board answer (the floor as board): rows gives
 -- the rows a page shows ({live, next, recent, standings}; the screenpack's
 -- visibleitems by default). Pages, in order: ON THE SETUPS with UP NEXT
@@ -2733,7 +2763,8 @@ function T.boardPages(board, rows)
 	local live = {}
 	for _, x in ipairs(board.on_setups or {}) do
 		table.insert(live, {setup = T.setupLabel(x), round = T.roundText(x.round), p1 = personName(x.a), p2 = personName(x.b),
-			state = x.state, waited = tonumber(x.waited) or 0, stream = x.stream == true, set = x.set})
+			state = x.state, waited = tonumber(x.waited) or 0, stream = x.stream == true, set = x.set,
+			games = T.gamesText(x.state == 'playing' and x.games or nil)})
 	end
 	local upNext = {}
 	for i, x in ipairs(board.up_next or {}) do
@@ -2837,7 +2868,9 @@ local function drawBoard(b)
 			ui.drawText(lv.p1, fmt(lv.p1.text, r.p1), x, y)
 			ui.drawText(lv.vs, lv.vs.text, x, y)
 			ui.drawText(lv.p2, fmt(lv.p2.text, r.p2), x, y)
-			if r.state ~= 'playing' then
+			if r.games ~= nil then
+				ui.drawText(lv.score, r.games, x, y)
+			elseif r.state ~= 'playing' then
 				ui.drawText(lv.score, fmt((bd.waiting or {}).text, math.floor(r.waited / 60)), x, y)
 			end
 		end
@@ -3012,6 +3045,27 @@ if hook ~= nil and hook.add ~= nil then
 	hook.add('start.f_selectReset', 'tournament', T.f_onlineSelectTitle)
 end
 
+-- After each game of the online set: sends the ranked set's score (the
+-- games of a, then of b) when a game counted since the last one sent.
+-- Both games send it; the server keeps the last.
+function T.f_onlineScore()
+	local os_ = T.onlineSet
+	if os_ == nil or nakama == nil or nakama.rankedSet == nil then
+		return false
+	end
+	local ok, rs = pcall(nakama.rankedSet)
+	if not ok or type(rs) ~= 'table' or rs.kind ~= 'tournament' then
+		return false
+	end
+	local scores = {tonumber(rs.p1_wins) or 0, tonumber(rs.p2_wins) or 0}
+	local last = os_.sent or {0, 0}
+	if scores[1] == last[1] and scores[2] == last[2] then
+		return false
+	end
+	os_.sent = scores
+	return T.f_sendScore('onlinescore', os_.id, os_.set, os_.gen, scores)
+end
+
 -- Versus between the two games of an online set, one character a side,
 -- as the netplay menu's versus (the mode ik_rematch's online menu runs
 -- in). The match rules are the call's: the host plays by the ranked set's
@@ -3132,7 +3186,15 @@ function T.f_playOnline(id, call, you, drawBehind)
 			main.f_clearShuffleTables()
 		end
 		T.f_setupOnlineSet(call)
+		-- After each game: the live score from the ranked set (a, then b).
+		local game = start.f_game
+		start.f_game = function(common)
+			local result = game(common)
+			T.f_onlineScore()
+			return result
+		end
 		okPlay, err = pcall(start.f_selectMode)
+		start.f_game = game
 	end
 	-- 7. Back to the event screen.
 	T.onlineSet = nil
@@ -3581,8 +3643,9 @@ function T.queueRows(desk)
 		local value
 		if c.state == 'playing' then
 			value = (ti().sets.state.text or {}).playing or ''
-			if type(c.games) == 'table' and c.games[1] ~= nil then
-				value = value .. ' ' .. fmt(((ti().board or {}).games or {}).text, tonumber(c.games[1]) or 0, tonumber(c.games[2]) or 0)
+			local games = T.gamesText(c.games)
+			if games ~= nil then
+				value = value .. ' ' .. games
 			end
 		elseif c.online then
 			value = T.onlinePresence(c)
