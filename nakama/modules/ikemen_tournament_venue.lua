@@ -156,6 +156,26 @@ function V.busy(v)
     return out
 end
 
+-- lookups: t's sets and entrants by id and its round names, for the many
+-- lookups of one queue, call or view. core.find_set, find_entrant and
+-- round_info rebuild the indexes on every call, which costs a pass over
+-- the whole tournament per row: the venue ensures t once per entry point
+-- and looks up here.
+local function lookups(t)
+    core.ensure(t)
+    local sets, entrants = core.index(t)
+    return { sets = sets, entrants = entrants, round = core.round_namer(t) }
+end
+
+-- setups_by_id: v's setups by id.
+local function setups_by_id(v)
+    local out = {}
+    for _, s in ipairs(v.setups) do
+        out[s.id] = s
+    end
+    return out
+end
+
 -- ---------------------------------------------------------------------------
 -- Setups
 
@@ -345,10 +365,10 @@ end
 
 -- The sets waiting on s's result: next or loser sets still pending (not in
 -- a redraw group still to draw) with a player already in their other slot.
-local function holding(t, s)
+local function holding(t, L, s)
     local n = 0
     for _, p in ipairs({ { s.next, s.next_slot }, { s.loser_next, s.loser_slot } }) do
-        local target = p[1] and core.find_set(t, p[1])
+        local target = p[1] and L.sets[p[1]]
         if target and target.status == "pending" and not (target.group and not t.drawn[target.group])
             and target[other_slot(p[2])] ~= nil then
             n = n + 1
@@ -393,8 +413,7 @@ end
 -- order of t.sets. Each item is {set, gen, a, b, wave, holding, marked,
 -- held}. include_held lists the sets on hold too (held = true), for the
 -- organiser's desk; the calls never take them.
-function V.queue(t, v, include_held)
-    core.ensure(t)
+local function queue_in(t, v, include_held, L)
     local busy = V.busy(v)
     local called = {}
     for _, c in ipairs(v.calls) do
@@ -408,7 +427,7 @@ function V.queue(t, v, include_held)
             local held = v.holds[s.id] ~= nil and v.holds[s.id] == s.gen
             if include_held or not held then
                 items[#items + 1] = {
-                    set = s.id, gen = s.gen, a = s.a, b = s.b, wave = wave(s), holding = holding(t, s),
+                    set = s.id, gen = s.gen, a = s.a, b = s.b, wave = wave(s), holding = holding(t, L, s),
                     marked = v.marks[s.id] == true, held = held or nil, index = i,
                 }
             end
@@ -427,6 +446,11 @@ function V.queue(t, v, include_held)
         return x.index < y.index
     end)
     return items
+end
+
+-- V.queue: queue_in with t's lookups.
+function V.queue(t, v, include_held)
+    return queue_in(t, v, include_held, lookups(t))
 end
 
 -- ---------------------------------------------------------------------------
@@ -462,7 +486,11 @@ function V.assign(t, v, now, online, owner_of)
         return events
     end
     online = online or {}
-    owner_of = owner_of or function() return nil end
+    local L = lookups(t)
+    owner_of = owner_of or function(id)
+        local e = id and L.entrants[id]
+        return e and e.user_id ~= "" and e.user_id or nil
+    end
     local free, stream_setup, stream = {}, nil, nil
     local has_call = {}
     for _, c in ipairs(v.calls) do
@@ -490,7 +518,7 @@ function V.assign(t, v, now, online, owner_of)
         return events
     end
     local busy = V.busy(v)
-    local cands = V.queue(t, v)
+    local cands = queue_in(t, v, false, L)
     local function owned(setup, c)
         local u = setup.user_id
         if u == nil or u == "" then
@@ -544,8 +572,8 @@ function V.assign(t, v, now, online, owner_of)
 end
 
 -- name_of: an entrant's name, for messages.
-local function name_of(t, id)
-    local e = id and core.find_entrant(t, id)
+local function name_of(L, id)
+    local e = id and L.entrants[id]
     return e and e.name or tostring(id)
 end
 
@@ -558,8 +586,8 @@ end
 -- setup ready without a call (offline or paused is fine). Returns the call
 -- and its events.
 function V.manual_call(t, v, set_id, sid, now)
-    core.ensure(t)
-    local s = core.find_set(t, set_id)
+    local L = lookups(t)
+    local s = L.sets[set_id]
     if not s then
         return missing("no set " .. tostring(set_id))
     end
@@ -588,7 +616,7 @@ function V.manual_call(t, v, set_id, sid, now)
         for _, p in ipairs({ s.a, s.b }) do
             if c.a == p or c.b == p then
                 local where = V.find_setup(v, c.setup)
-                return state_err(string.format("%s is playing on %s", name_of(t, p), where and setup_label(where) or c.setup))
+                return state_err(string.format("%s is playing on %s", name_of(L, p), where and setup_label(where) or c.setup))
             end
         end
     end
@@ -630,9 +658,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Reconcile
 
-local function result_of(t, s, call, now)
+local function result_of(L, s, call, now)
     return {
-        set = s.id, round = core.round_info(t, s), a = s.a, b = s.b, winner = (s.winner == s.a) and "a" or "b",
+        set = s.id, round = L.round(s), a = s.a, b = s.b, winner = (s.winner == s.a) and "a" or "b",
         scores = s.scores and { s.scores[1], s.scores[2] } or nil, setup = call.setup, at = now,
     }
 end
@@ -641,13 +669,14 @@ end
 -- and marks, and returns the events: {kind = "ended", setup, user_id, set,
 -- gen, reason}, {kind = "result", set, ...} and {kind = "disputed", set}.
 function V.reconcile(t, v, now)
-    core.ensure(t)
+    local L = lookups(t)
+    local by_id = setups_by_id(v)
     local events = {}
     local removed = is_list(v.removed) and v.removed or {}
     local kept = {}
     for _, call in ipairs(v.calls) do
-        local s = core.find_set(t, call.set)
-        local setup = V.find_setup(v, call.setup)
+        local s = L.sets[call.set]
+        local setup = by_id[call.setup]
         local drop = s == nil or s.gen ~= call.gen or s.status ~= "ready" or s.disputed or setup == nil
             or setup.state ~= "ready"
         if drop then
@@ -666,7 +695,7 @@ function V.reconcile(t, v, now)
                 gen = call.gen, reason = reason,
             }
             if done then
-                local r = result_of(t, s, call, now)
+                local r = result_of(L, s, call, now)
                 v.recent[#v.recent + 1] = r
                 while #v.recent > V.RECENT do
                     table.remove(v.recent, 1)
@@ -682,20 +711,20 @@ function V.reconcile(t, v, now)
     v.calls = kept
     v.removed = nil
     for set, gen in pairs(v.holds) do
-        local s = core.find_set(t, set)
+        local s = L.sets[set]
         if not s or s.gen ~= gen then
             v.holds[set] = nil
         end
     end
     for set in pairs(v.marks) do
-        local s = core.find_set(t, set)
+        local s = L.sets[set]
         if not s or s.status == "done" or s.status == "dead" then
             v.marks[set] = nil
         end
     end
     -- What a setup that is gone can no longer read.
     for sid in pairs(v.ended) do
-        if not V.find_setup(v, sid) then
+        if not by_id[sid] then
             v.ended[sid] = nil
         end
     end
@@ -706,24 +735,24 @@ end
 -- Views (the floor's answers; times are seconds elapsed, never timestamps,
 -- and no user ids but the organiser's setup list)
 
-local function person(t, id)
-    local e = id and core.find_entrant(t, id)
+local function person(L, id)
+    local e = id and L.entrants[id]
     if not e then
         return nil
     end
     return { name = e.name, tag = core.tag_of(e) }
 end
 
-local function player_of(t, id)
-    local e = id and core.find_entrant(t, id)
+local function player_of(L, id)
+    local e = id and L.entrants[id]
     if not e then
         return nil
     end
     return { id = e.id, name = e.name, tag = core.tag_of(e), team = core.team_of(e) }
 end
 
-local function setup_ref(v, sid)
-    local s = V.find_setup(v, sid)
+local function setup_ref(by_id, sid)
+    local s = by_id[sid]
     if not s then
         return { id = sid }
     end
@@ -742,13 +771,14 @@ function V.setup_view(t, v, s, now)
             check = V.check_code(t.id, s.user_id),
         },
     }
+    local L = lookups(t)
     local c = V.call_for_setup(v, s.id)
-    local set = c and core.find_set(t, c.set)
+    local set = c and L.sets[c.set]
     if c and set then
         local bo = core.set_best_of(t, set)
         out.call = {
-            set = c.set, gen = c.gen, round = core.round_info(t, set), phase = set.phase, best_of = bo or 3,
-            best_of_default = bo == nil or nil, a = player_of(t, c.a), b = player_of(t, c.b), rules = core.copy(t.rules),
+            set = c.set, gen = c.gen, round = L.round(set), phase = set.phase, best_of = bo or 3,
+            best_of_default = bo == nil or nil, a = player_of(L, c.a), b = player_of(L, c.b), rules = core.copy(t.rules),
             state = c.state, a_here = c.a_here, b_here = c.b_here, waited = waited(c, now),
             noshow_seconds = v.settings.noshow_seconds, stream = s.stream,
         }
@@ -762,12 +792,12 @@ end
 
 -- The set an entrant plays next that is not called: a ready one first
 -- (the queue's first), else the first pending one.
-local function next_set(t, v, id, live, positions)
+local function next_set(L, called, live, positions)
     local best, best_pos
     local pending
     for _, sid in ipairs(live) do
-        local s = core.find_set(t, sid)
-        if s and not V.call_for_set(v, sid) then
+        local s = L.sets[sid]
+        if s and not called[sid] then
             if s.status == "ready" then
                 local p = positions[sid] or math.huge
                 if not best or p < best_pos then
@@ -789,7 +819,8 @@ function V.player_view(t, v, entrant_id, requested, now)
         signup = { open = t.state == "open" and (t.options.signup or "closed") ~= "closed", mode = t.options.signup or "closed" },
         checkin = { open = t.checkin.open == true },
     }
-    local e = entrant_id and core.find_entrant(t, entrant_id)
+    local L = lookups(t)
+    local e = entrant_id and L.entrants[entrant_id]
     if not e then
         if requested then
             out.you = { requested = true }
@@ -802,26 +833,27 @@ function V.player_view(t, v, entrant_id, requested, now)
         eliminated = st.eliminated, place = st.place, self = e.self == true,
     }
     v = v or V.new(t.id)
+    local called = {}
     for _, c in ipairs(v.calls) do
-        if c.a == e.id or c.b == e.id then
-            local set = core.find_set(t, c.set)
+        called[c.set] = true
+        if not out.call and (c.a == e.id or c.b == e.id) then
+            local set = L.sets[c.set]
+            local where = V.find_setup(v, c.setup) or {}
             out.call = {
-                set = c.set, gen = c.gen, round = set and core.round_info(t, set), opponent = person(t, c.a == e.id and c.b or c.a),
-                setup = { number = (V.find_setup(v, c.setup) or {}).number, name = (V.find_setup(v, c.setup) or {}).name },
-                state = c.state, waited = waited(c, now),
+                set = c.set, gen = c.gen, round = set and L.round(set), opponent = person(L, c.a == e.id and c.b or c.a),
+                setup = { number = where.number, name = where.name }, state = c.state, waited = waited(c, now),
             }
-            break
         end
     end
     local positions = {}
-    for i, item in ipairs(V.queue(t, v)) do
+    for i, item in ipairs(queue_in(t, v, false, L)) do
         positions[item.set] = i - 1
     end
-    local s = next_set(t, v, e.id, st.live, positions)
+    local s = next_set(L, called, st.live, positions)
     if s then
         local other = s.a == e.id and s.b or s.a
         out.next = {
-            set = s.id, round = core.round_info(t, s), opponent = person(t, other),
+            set = s.id, round = L.round(s), opponent = person(L, other),
             status = s.disputed and "disputed" or s.status, ahead = positions[s.id],
         }
     end
@@ -842,13 +874,13 @@ function V.player_view(t, v, entrant_id, requested, now)
     return out
 end
 
-local function sorted_calls(v)
+local function sorted_calls(v, by_id)
     local list = {}
     for _, c in ipairs(v.calls) do
         list[#list + 1] = c
     end
     table.sort(list, function(x, y)
-        local sx, sy = V.find_setup(v, x.setup), V.find_setup(v, y.setup)
+        local sx, sy = by_id[x.setup], by_id[y.setup]
         local nx, ny = sx and sx.number or 0, sy and sy.number or 0
         if nx ~= ny then
             return nx < ny
@@ -861,30 +893,32 @@ end
 -- board_view: the venue board: {on_setups, up_next, recent, standings}.
 function V.board_view(t, v, now)
     v = v or V.new(t.id)
+    local L = lookups(t)
+    local by_id = setups_by_id(v)
     local out = { on_setups = {}, up_next = {}, recent = {} }
-    for _, c in ipairs(sorted_calls(v)) do
-        local s = V.find_setup(v, c.setup) or {}
-        local set = core.find_set(t, c.set)
+    for _, c in ipairs(sorted_calls(v, by_id)) do
+        local s = by_id[c.setup] or {}
+        local set = L.sets[c.set]
         out.on_setups[#out.on_setups + 1] = {
             number = s.number, name = s.name, stream = s.stream == true, set = c.set,
-            round = set and core.round_info(t, set), a = person(t, c.a), b = person(t, c.b), state = c.state,
+            round = set and L.round(set), a = person(L, c.a), b = person(L, c.b), state = c.state,
             waited = waited(c, now),
         }
     end
-    for i, item in ipairs(V.queue(t, v)) do
+    for i, item in ipairs(queue_in(t, v, false, L)) do
         if i > 12 then
             break
         end
-        local set = core.find_set(t, item.set)
+        local set = L.sets[item.set]
         out.up_next[#out.up_next + 1] = {
-            set = item.set, round = core.round_info(t, set), a = person(t, item.a), b = person(t, item.b), marked = item.marked,
+            set = item.set, round = L.round(set), a = person(L, item.a), b = person(L, item.b), marked = item.marked,
         }
     end
     for i = #v.recent, math.max(1, #v.recent - 7), -1 do
         local r = v.recent[i]
-        local s = V.find_setup(v, r.setup)
+        local s = by_id[r.setup]
         out.recent[#out.recent + 1] = {
-            set = r.set, round = r.round, a = person(t, r.a), b = person(t, r.b), winner = r.winner, scores = r.scores,
+            set = r.set, round = r.round, a = person(L, r.a), b = person(L, r.b), winner = r.winner, scores = r.scores,
             setup = s and { number = s.number, name = s.name } or nil, ago = math.max(0, now - (tonumber(r.at) or now)),
         }
     end
@@ -919,6 +953,12 @@ end
 function V.organiser_view(t, v, now, online)
     v = v or V.new(t.id)
     online = online or {}
+    local L = lookups(t)
+    local by_id = setups_by_id(v)
+    local call_of = {}
+    for _, c in ipairs(v.calls) do
+        call_of[c.setup] = c
+    end
     local linked = {}
     local checked = 0
     for _, e in ipairs(t.entrants) do
@@ -951,18 +991,18 @@ function V.organiser_view(t, v, now, online)
     for _, s in ipairs(t.sets) do
         if s.status == "ready" and s.disputed then
             attention[#attention + 1] = {
-                kind = "disputed", set = s.id, round = core.round_info(t, s), a = player_of(t, s.a), b = player_of(t, s.b),
+                kind = "disputed", set = s.id, round = L.round(s), a = player_of(L, s.a), b = player_of(L, s.b),
                 by = type(s.dispute) == "table" and "setup" or "players", claims = side_claims(s), dispute = core.copy(s.dispute),
             }
         end
     end
     local calls = {}
-    for _, c in ipairs(sorted_calls(v)) do
-        local set = core.find_set(t, c.set)
+    for _, c in ipairs(sorted_calls(v, by_id)) do
+        local set = L.sets[c.set]
         local late = V.late(v, c, now)
         calls[#calls + 1] = {
-            set = c.set, gen = c.gen, round = set and core.round_info(t, set), a = player_of(t, c.a), b = player_of(t, c.b),
-            setup = setup_ref(v, c.setup), state = c.state, a_here = c.a_here, b_here = c.b_here, waited = waited(c, now),
+            set = c.set, gen = c.gen, round = set and L.round(set), a = player_of(L, c.a), b = player_of(L, c.b),
+            setup = setup_ref(by_id, c.setup), state = c.state, a_here = c.a_here, b_here = c.b_here, waited = waited(c, now),
             late = late, by = c.by,
         }
         if late then
@@ -974,11 +1014,11 @@ function V.organiser_view(t, v, now, online)
                 missing_sides[#missing_sides + 1] = "b"
             end
             attention[#attention + 1] = {
-                kind = "late", set = c.set, setup = setup_ref(v, c.setup), missing = missing_sides, waited = waited(c, now),
+                kind = "late", set = c.set, setup = setup_ref(by_id, c.setup), missing = missing_sides, waited = waited(c, now),
             }
         end
         if not online[c.setup] then
-            attention[#attention + 1] = { kind = "offline", set = c.set, setup = setup_ref(v, c.setup) }
+            attention[#attention + 1] = { kind = "offline", set = c.set, setup = setup_ref(by_id, c.setup) }
         end
     end
     for _, r in ipairs(t.requests) do
@@ -989,12 +1029,12 @@ function V.organiser_view(t, v, now, online)
     end
     local setups = {}
     for _, s in ipairs(v.setups) do
-        local c = V.call_for_setup(v, s.id)
-        local set = c and core.find_set(t, c.set)
+        local c = call_of[s.id]
+        local set = c and L.sets[c.set]
         setups[#setups + 1] = {
             id = s.id, number = s.number, name = s.name, state = s.state, stream = s.stream, paused = s.paused,
             online = online[s.id] == true, check = V.check_code(t.id, s.user_id), is_player = linked[s.user_id] == true,
-            user_id = s.user_id, call = c and { set = c.set, round = set and core.round_info(t, set), state = c.state } or nil,
+            user_id = s.user_id, call = c and { set = c.set, round = set and L.round(set), state = c.state } or nil,
         }
         if s.state == "pending" then
             counts.pending_setups = counts.pending_setups + 1
@@ -1014,13 +1054,13 @@ function V.organiser_view(t, v, now, online)
         return x.id < y.id
     end)
     local queue = {}
-    for i, item in ipairs(V.queue(t, v, true)) do
+    for i, item in ipairs(queue_in(t, v, true, L)) do
         if i > 30 then
             break
         end
-        local set = core.find_set(t, item.set)
+        local set = L.sets[item.set]
         queue[#queue + 1] = {
-            set = item.set, gen = item.gen, round = core.round_info(t, set), a = player_of(t, item.a), b = player_of(t, item.b),
+            set = item.set, gen = item.gen, round = L.round(set), a = player_of(L, item.a), b = player_of(L, item.b),
             wave = item.wave, holding = item.holding, held = item.held == true, marked = item.marked,
         }
     end

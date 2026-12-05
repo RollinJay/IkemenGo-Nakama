@@ -403,3 +403,48 @@ local empty = stored_v(V.new("t9"))
 check(empty.tid == "t9" and #empty.setups == 0 and next(empty.holds) == nil, "empty round trip")
 `)
 }
+
+// The queue and the views look sets and entrants up by id once per row:
+// they must build the tournament's indexes (core.ensure, which find_set,
+// find_entrant and round_info each run) a fixed number of times, not once
+// per row, or a big bracket makes every write and poll slow.
+func TestTournamentVenueScale(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, `
+local t = make("double", 256)
+-- Some results, so that later rounds are ready and pending sets wait.
+for i = 1, 64 do must(core.report(t, "W1-" .. i, { winner = "a" }, "setup")) end
+t = stored_t(t)
+local v = venue(16)
+V.assign(t, v, 0, all_online(v), owner_of(t))
+check(#v.calls == 16, "calls %d", #v.calls)
+local builds = 0
+local real = {}
+for _, name in ipairs({ "ensure", "find_set", "find_entrant", "round_info" }) do
+    real[name] = core[name]
+    core[name] = function(...)
+        builds = builds + 1
+        return real[name](...)
+    end
+end
+local function cost(label, fn)
+    builds = 0
+    fn()
+    check(builds <= 4, "%s built the indexes %d times", label, builds)
+end
+local entrant = v.calls[1].a
+cost("queue", function() check(#V.queue(t, v) > 100, "queue") end)
+cost("reconcile", function() V.reconcile(t, v, 1) end)
+cost("board", function() V.board_view(t, v, 1) end)
+cost("organiser", function() V.organiser_view(t, v, 1, all_online(v)) end)
+cost("player", function() V.player_view(t, v, entrant, false, 1) end)
+cost("setup", function() V.setup_view(t, v, v.setups[1], 1) end)
+must(V.remove(v, "s16"))
+V.reconcile(t, v, 1)
+must(V.add_setup(v, "m17", "", 64, true, 0))
+cost("assign", function() check(#V.assign(t, v, 1, all_online(v)) == 1, "assign") end)
+local free = must(V.add_setup(v, "m18", "", 64, true, 0))
+cost("manual call", function() must(V.manual_call(t, v, V.queue(t, v)[1].set, free.id, 1)) end)
+for name, f in pairs(real) do core[name] = f end
+`)
+}

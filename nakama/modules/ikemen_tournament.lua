@@ -314,10 +314,12 @@ local function online_map(tid, v)
     return out
 end
 
--- owner_of(t)(entrant id): the user an entrant is linked to, or nil.
+-- owner_of(t)(entrant id): the user an entrant is linked to, or nil (from
+-- t's index: core.find_entrant would rebuild it on every call).
 local function owner_of(t)
+    local _, entrants = core.index(t)
     return function(id)
-        local e = id and core.find_entrant(t, id)
+        local e = id and entrants[id]
         if e and e.user_id ~= nil and e.user_id ~= "" then
             return e.user_id
         end
@@ -1286,9 +1288,10 @@ send_notifications = function(t, v, events)
     for _, e in ipairs(events) do
         if e.kind == "call" then
             notify(e.user_id, "call", { id = t.id, set = e.set, gen = e.gen })
+            local _, entrants = core.index(t)
             for _, pair in ipairs({ { e.a, e.b }, { e.b, e.a } }) do
-                local p = pair[1] and core.find_entrant(t, pair[1])
-                local o = pair[2] and core.find_entrant(t, pair[2])
+                local p = pair[1] and entrants[pair[1]]
+                local o = pair[2] and entrants[pair[2]]
                 if p and p.user_id ~= "" then
                     notify(p.user_id, "called", { id = t.id, set = e.set, setup = { number = e.number, name = e.name },
                         opponent = o and o.name or nil })

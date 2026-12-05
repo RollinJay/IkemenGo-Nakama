@@ -316,3 +316,39 @@ interfere = 0
 check(venue_record(id).settings.noshow_seconds == 120, "the dropped change was written")
 `)
 }
+
+// A big event over the RPCs: every poll and write builds the tournament's
+// indexes a fixed number of times, not once per set or entrant.
+func TestTournamentFloorScale(t *testing.T) {
+	h := tournamentFloorHarness(t)
+	h.run(t, `
+local core = require("ikemen_tournament_core")
+local list = {}
+for i = 1, 256 do list[i] = { name = "P" .. i, user_id = "u" .. i } end
+local id = ok("alice", "create", { name = "Big", format = "double", options = { best_of = 3 }, entrants = list }).id
+setups(id, 8)
+ok("alice", "start", { id = id })
+check(#venue_record(id).calls == 8, "calls %d", #venue_record(id).calls)
+local builds = 0
+local real = {}
+for _, name in ipairs({ "ensure", "find_set", "find_entrant", "round_info" }) do
+    real[name] = core[name]
+    core[name] = function(...)
+        builds = builds + 1
+        return real[name](...)
+    end
+end
+local function cost(label, user, rpc, payload)
+    builds = 0
+    ok(user, rpc, payload)
+    check(builds <= 12, "%s built the indexes %d times", label, builds)
+end
+cost("organiser poll", "alice", "floor", { id = id })
+cost("board poll", "zed", "floor", { id = id })
+cost("player poll", "u1", "floor", { id = id })
+cost("setup poll", "m1", "floor", { id = id })
+cost("write", "alice", "update", { id = id, rules_text = "Bring pads" })
+cost("get", "zed", "get", { id = id })
+for name, f in pairs(real) do core[name] = f end
+`)
+}

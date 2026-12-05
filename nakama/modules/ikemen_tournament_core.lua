@@ -410,6 +410,18 @@ function M.find_entrant(t, id)
     return entrant(t, id)
 end
 
+-- index: the id -> set and id -> entrant maps of t that the last ensure
+-- built (the core keeps them current as it adds and removes sets and
+-- entrants), built now when t has none. find_set and find_entrant run
+-- ensure on every call: a caller with many ids to look up runs ensure
+-- once and uses these.
+function M.index(t)
+    if SETS[t] == nil then
+        ensure(t)
+    end
+    return SETS[t], ENTRANTS[t]
+end
+
 local function add_set(t, s)
     t.sets[#t.sets + 1] = s
     SETS[t][s.id] = s
@@ -3780,6 +3792,16 @@ end
 function M.round_info(t, s)
     ensure(t)
     return round_info_in(round_tables(t), s)
+end
+
+-- round_namer: a function(s) that answers round_info(t, s), for many sets
+-- of t as it is now (the round tables are built once, at the first call).
+function M.round_namer(t)
+    local rt
+    return function(s)
+        rt = rt or round_tables(ensure(t))
+        return round_info_in(rt, s)
+    end
 end
 
 -- player_status: {eliminated, place, live} of an entrant: eliminated when
