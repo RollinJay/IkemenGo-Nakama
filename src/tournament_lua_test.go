@@ -286,6 +286,48 @@ func TestTournamentPendingRoundTrip(t *testing.T) {
 	`)
 }
 
+// A claim whose answer never comes (the connection was replaced while it
+// was on its way) is sent again after T.requestFrames, and at once after a
+// reconnection; its late answer is dropped. Reloading the queue keeps the
+// claim on its way (it is not sent twice).
+func TestTournamentReportFlightDeadline(t *testing.T) {
+	runTournamentLua(t, `
+		T.f_queueReport({id = 't1', set = 'W1-1', gen = 2, winner = 'a', scores = {2, 1}})
+		T.f_flushReports(1000)
+		check(#rpcs == 1, 'not sent')
+		T.f_queueReport({id = 't1', set = 'W1-2', gen = 1, winner = 'b', scores = {0, 2}})
+		local wait = T.requestFrames / 60
+		T.f_flushReports(1000 + wait)
+		check(#rpcs == 1, 'sent again before the deadline')
+		-- Past the deadline: a retry, and the next report goes out.
+		T.f_flushReports(1001 + wait)
+		check(T.pending[1].sends == 1 and T.pending[1].next_at == 1001 + wait + T.retrySeconds[1], 'lost claim not counted as a retry')
+		check(#rpcs == 2 and rpcs[2].payload.set == 'W1-2', 'next report not sent')
+		-- The first claim's late answer is dropped.
+		reply(1, {result = 'recorded'})
+		reply(2, {result = 'recorded'})
+		T.f_flushReports(1002 + wait)
+		check(#T.pending == 1 and T.pending[1].set == 'W1-1' and #rpcs == 2, 'late answer taken')
+		T.f_flushReports(1001 + wait + T.retrySeconds[1])
+		check(#rpcs == 3 and rpcs[3].payload.set == 'W1-1', 'lost claim not sent again')
+		-- A reconnection: the claim on its way is sent again at once.
+		T.f_reportsReconnected()
+		T.f_flushReports(1002 + wait + T.retrySeconds[1])
+		check(#rpcs == 4 and rpcs[4].payload.set == 'W1-1' and T.pending[1].sends == 1, 'not sent again after a reconnection')
+		reply(3, {result = 'recorded'})
+		T.f_flushReports(1003 + wait + T.retrySeconds[1])
+		check(#T.pending == 1, 'answer of the replaced client taken')
+		-- A reload (T.f_run) while it is on its way: not sent twice, and
+		-- the answer still lands.
+		T.f_loadPending()
+		T.f_flushReports(1004 + wait + T.retrySeconds[1])
+		check(#rpcs == 4, 'sent twice after a reload')
+		reply(4, {result = 'recorded'})
+		T.f_flushReports(1005 + wait + T.retrySeconds[1])
+		check(#T.pending == 0, 'answer lost after a reload')
+	`)
+}
+
 // A blocking call answers answer, err and code; a newer request of the same
 // key drops the older one's late answer; a poller keeps its data when the
 // server says unchanged.

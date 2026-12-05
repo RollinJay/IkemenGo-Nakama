@@ -220,6 +220,12 @@ function T.request(key, rpc, payload)
 	return tag ~= nil, err
 end
 
+-- Forgets the request of key: its late answer is dropped.
+function T.forget(key)
+	T.drop(requests[key])
+	requests[key] = nil
+end
+
 -- The answer of the request of key once it came: answer | nil, err, code,
 -- and true; nothing while it is on its way.
 function T.response(key)
@@ -307,6 +313,7 @@ function T.f_keepConnected(state, draw)
 	if online.f_ensureConnected(false, draw) then
 		state.failures = 0
 		state.reconnected = true
+		T.f_reportsReconnected()
 		T.f_flushReports()
 		return true
 	end
@@ -357,6 +364,7 @@ end
 -- winner, scores, disputed, at, sends, next_at} (at and next_at: os.time()).
 T.pending = nil
 -- The report on its way: {entry, tag}.
+-- The report on its way: {entry, deadline (os.time())}.
 local flight = nil
 -- Answers to reports, by tournament id .. '/' .. set .. '/' .. gen:
 -- {kind = 'done'|'refused', answer, err}.
@@ -383,6 +391,24 @@ function T.f_loadPending()
 				e.at = tonumber(e.at) or os.time()
 				table.insert(T.pending, e)
 			end
+		end
+	end
+	-- The report on its way stays on its way (its answer is taken for the
+	-- entry read again), so that it is not sent twice.
+	if flight ~= nil then
+		local k = reportKey(flight.entry)
+		local found = nil
+		for _, e in ipairs(T.pending) do
+			if e.server == flight.entry.server and reportKey(e) == k then
+				found = e
+				break
+			end
+		end
+		if found ~= nil then
+			flight.entry = found
+		else
+			T.forget('report')
+			flight = nil
 		end
 	end
 	return T.pending
@@ -432,8 +458,19 @@ local function removeEntry(e)
 	end
 end
 
+-- A reconnection: the answer of the report on its way would come to the
+-- client that was replaced, so the report is due again at once.
+function T.f_reportsReconnected()
+	if flight ~= nil then
+		T.forget('report')
+		flight = nil
+	end
+end
+
 -- Sends the oldest report due for the connected server, one at a time,
--- and takes the answer of the one on its way. t: os.time().
+-- and takes the answer of the one on its way. A report whose answer has
+-- not come after T.requestFrames is sent again later, as after a failure.
+-- t: os.time().
 function T.f_flushReports(t)
 	t = t or os.time()
 	if T.pending == nil then
@@ -442,7 +479,11 @@ function T.f_flushReports(t)
 	if flight ~= nil then
 		local answer, err, code, came = T.response('report')
 		if not came then
-			return
+			if t <= flight.deadline then
+				return
+			end
+			T.forget('report')
+			answer, err, code = nil, 'The server did not answer.', -1
 		end
 		local e = flight.entry
 		flight = nil
@@ -482,7 +523,7 @@ function T.f_flushReports(t)
 				payload.disputed = true
 			end
 			if T.request('report', 'claim', payload) then
-				flight = {entry = e}
+				flight = {entry = e, deadline = t + T.requestFrames / 60}
 			else
 				e.sends = e.sends + 1
 				e.next_at = t + T.retrySeconds[math.min(e.sends, #T.retrySeconds)]

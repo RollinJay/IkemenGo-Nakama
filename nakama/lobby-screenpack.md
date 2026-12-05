@@ -728,7 +728,7 @@ room.slot.ping.level.4.spr = 720, 4
 | `lobby.prefsPath` | `save/lobby.json` | Where this machine keeps WATCH AUTO / OFF. |
 | `tournament.pollSeconds` | `{setup = 5, board = 5, organiser = 3, event = 10}` | Seconds between the tournament screens' polls of the server (which allows 90 a minute per account); a tournament notification polls at once. |
 | `tournament.prefsPath` | `save/tournament.json` | Where this machine keeps its tournament choices: the last event, and the event it is a setup of (`setup = {server, id}`), which a `-menu` path ending on `onlinetournaments` opens straight away. |
-| `tournament.pendingPath` | `save/tournament_pending.json` | A setup's reports the server has not answered yet, per server: sent again after 5 s, 15 s, then every 60 s, dropped after 24 hours or when the server refuses them. |
+| `tournament.pendingPath` | `save/tournament_pending.json` | A setup's reports the server has not answered yet, per server: one at a time; sent again after 5 s, 15 s, then every 60 s (a report with no answer after `T.requestFrames` counts as a failure; after a reconnection it is sent again at once), dropped after 24 hours or when the server refuses them. |
 
 The hook list `lobby.f_setupMatch` runs after the lobby has set up a match's rules, with the lobby's settings table as its argument:
 
