@@ -785,3 +785,28 @@ func TestLobbyWatchFocusHDBZKeys(t *testing.T) {
 		check(tick(rs, 'm') == true and rs.focus == 'menu', 'cancel did not exit')
 	`)
 }
+
+// lobby.ui shares the lobby's screen helpers with the tournament screens
+// (external/script/tournament.lua): every one of them is there, and is the
+// function the lobby itself uses.
+func TestLobbyUIExport(t *testing.T) {
+	runLobbyLua(t, `
+		local names = {
+			'info', 'fmt', 'snd', 'drawText', 'textWidth', 'drawBox', 'drawElement', 'drawBackground',
+			'drawPanels', 'drawForeground', 'drawStatus', 'playMusic',
+			'menuItems', 'newMenu', 'setMenuItems', 'menuMove', 'menuDraw', 'settingsScreen',
+			'pressed', 'cancelPressed', 'warn', 'waitFor', 'editText', 'wrapText',
+		}
+		check(type(lobby.ui) == 'table', 'no lobby.ui')
+		local n = 0
+		for _, name in ipairs(names) do
+			check(type(lobby.ui[name]) == 'function', 'lobby.ui.' .. name .. ' is missing')
+		end
+		for _ in pairs(lobby.ui) do
+			n = n + 1
+		end
+		check(n == #names, 'lobby.ui has ' .. n .. ' names, want ' .. #names)
+		check(lobby.ui.editText == I.editText, 'editText is not the lobby one')
+		check(lobby.ui.fmt('%d-%d', 2, 1) == '2-1', 'fmt')
+	`)
+}
