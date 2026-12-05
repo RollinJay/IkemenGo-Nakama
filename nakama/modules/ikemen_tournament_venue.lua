@@ -780,7 +780,8 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Views (the floor's answers; times are seconds elapsed, never timestamps,
--- and no user ids but the organiser's setup list)
+-- and no user ids but the organiser's: its setup list, and its request
+-- items, which it answers by user id with update {requests})
 
 local function person(L, id)
     local e = id and L.entrants[id]
