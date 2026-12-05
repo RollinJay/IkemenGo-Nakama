@@ -124,6 +124,56 @@ type LobbyMatchSettingsProperties struct {
 	} `ini:"info"`
 }
 
+// LobbyServerPickerProperties is the server picker (external/script/
+// servers.lua, servers.f_popup): with popup = 1, choosing onlinematch,
+// onlineranked, onlinelobby or onlinerankings first opens it over the
+// title menu, one row per server (its name; region and ping as the menu's
+// item value; an OFFICIAL or UNOFFICIAL tag), then ADD SERVER and BACK.
+// It is drawn in the lobby settings' style: a menu over panel boxes.
+type LobbyServerPickerProperties struct {
+	// 0 (the default): no popup, the items start as before.
+	Popup bool `ini:"popup"`
+	// Drawn over the title menu, under the panels.
+	Overlay OverlayProperties              `ini:"overlay"`
+	Panel   map[string]*LobbyBoxProperties `ini:"panel"`
+	Title   TextProperties                 `ini:"title"`
+	// One item per server, then itemname.add and itemname.back (an empty
+	// name hides them). valuename.ping (%d: ms) and valuename.noping are
+	// the ping after the region in the item value.
+	Menu MenuProperties `ini:"menu"`
+	// The tags of a row, relative to the row: official servers (shipped
+	// or of the creator's signed list, whose ranking is the game's) and
+	// unofficial ones (added by the player).
+	Official   TextProperties `ini:"official"`
+	Unofficial TextProperties `ini:"unofficial"`
+	// text.official, text.unofficial, text.add, text.back: a line about
+	// the highlighted row.
+	Info TextMapProperties `ini:"info"`
+	// Removes the highlighted server the player added (after a yes/no
+	// question); checked before menu.done.key.
+	Remove struct {
+		Key []string `ini:"key"`
+	} `ini:"remove"`
+	Cursor struct {
+		Move struct {
+			Snd [2]int32 `ini:"snd" default:"-1,0"`
+		} `ini:"move"`
+		Done struct {
+			Snd [2]int32 `ini:"snd" default:"-1,0"`
+		} `ini:"done"`
+	} `ini:"cursor"`
+	Cancel struct {
+		Snd [2]int32 `ini:"snd" default:"-1,0"`
+	} `ini:"cancel"`
+	// The yes/no notice before a ranked search on an unofficial server
+	// (online.lua), once per server per run.
+	Ranked struct {
+		Unofficial struct {
+			Text string `ini:"text"`
+		} `ini:"unofficial"`
+	} `ini:"ranked"`
+}
+
 type LobbyPingProperties struct {
 	// thresholds: the highest round trip (ms) that still shows 4, 3, 2 and 1
 	// bars; slower connections show 0 bars.
@@ -373,7 +423,11 @@ type LobbyRankingsProperties struct {
 	Title TextProperties                 `ini:"title"`
 	Page  TextProperties                 `ini:"page"` // %d: the page number
 	Hint  TextProperties                 `ini:"hint"`
-	List  struct {
+	// On an unofficial server (one the player added): that its ranking is
+	// the server's own, not the game's (%s: the server's name); in screen
+	// coordinates. Not drawn on official servers.
+	Unofficial TextProperties `ini:"unofficial"`
+	List       struct {
 		Pos          [2]float32         `ini:"pos"`
 		Spacing      [2]float32         `ini:"spacing"`
 		VisibleItems int32              `ini:"visibleitems" default:"10"` // rows per page (1 to 100)
@@ -457,6 +511,11 @@ type LobbyRankingsProperties struct {
 		Apex      TextProperties `ini:"apex"`
 		TitleItem TextProperties `ini:"titleitem"`
 		Empty     TextProperties `ini:"empty"`
+
+		// On an unofficial server the panel starts with the screen's
+		// unofficial line (rankings.unofficial.text) in this font; its own
+		// text, when set, replaces it.
+		Unofficial TextProperties `ini:"unofficial"`
 	} `ini:"info"`
 }
 
@@ -498,4 +557,6 @@ type LobbyInfoProperties struct {
 	MatchSettings LobbyMatchSettingsProperties `ini:"matchsettings"`
 	Room          LobbyRoomProperties          `ini:"room"`
 	Rankings      LobbyRankingsProperties      `ini:"rankings"`
+	// serverpicker: the popup that chooses a server before an online mode.
+	ServerPicker LobbyServerPickerProperties `ini:"serverpicker"`
 }
