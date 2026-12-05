@@ -10,6 +10,8 @@ The server keeps the accounts, online names, matchmaking, lobbies, chat, ratings
 
 **Regions.** Players far from your server can ask a friend to run one near them. Each regional server is a full, separate server with your game's exact settings: its own accounts and its own ladder. You approve every regional host, and your game downloads a list of approved servers that only you can sign. The game side of this (the server menu, the automatic choice, what players are asked) is in [Regional servers: the signed server list](README.md#regional-servers-the-signed-server-list).
 
+**Tournaments and LAN parties.** A server you run for one event does not need to be in your list. Give the players its address and server key, which they type in ADD SERVER, or a profiles file (the shape of `data/online/servers.json`) to put in their game's `save/online_servers/` folder. The game shows such a server as UNOFFICIAL: its ladder is its own, not the game's, and the game signs in there with a device ID made for that server only (see [Official and unofficial servers](README.md#regional-servers-the-signed-server-list)).
+
 Contents:
 
 - [The short version](#the-short-version)

@@ -509,7 +509,9 @@ func (n *NakamaClient) IsConnected() bool {
 }
 
 func (n *NakamaClient) endpoint(scheme string) string {
-	return fmt.Sprintf("%s://%s:%d", scheme, n.cfg.Host, n.cfg.Port)
+	// JoinHostPort puts an IPv6 address (a server the player added) in
+	// brackets.
+	return scheme + "://" + net.JoinHostPort(n.cfg.Host, strconv.Itoa(n.cfg.Port))
 }
 
 func (n *NakamaClient) Authenticate(ctx context.Context) error {
