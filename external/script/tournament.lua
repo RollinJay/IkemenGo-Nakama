@@ -1539,11 +1539,7 @@ function T.f_rules(view)
 end
 
 -- ---------------------------------------------------------------------------
--- The screens of the later parts (venue board, organiser): placeholders
--- until they are defined below.
-
-function T.f_board(id)
-end
+-- The organiser's screens: a placeholder until they are defined below.
 
 function T.f_organiser(id)
 end
@@ -2157,6 +2153,205 @@ function T.f_setupMode(id)
 			end
 		end
 		frame(drawCurrent)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- The venue board
+
+local function personName(p)
+	return type(p) == 'table' and (p.name or '') or ''
+end
+
+-- The board's pages from a board answer (the floor as board): rows gives
+-- the rows a page shows ({live, next, recent, standings}; the screenpack's
+-- visibleitems by default). Pages, in order: ON THE SETUPS with UP NEXT
+-- (more pages when the setups do not fit), RECENT RESULTS, and STANDINGS
+-- (pools, Swiss or finished); a page with nothing to show is left out, and
+-- an empty board has one empty page. Each page: {kind, rows, next}.
+function T.boardPages(board, rows)
+	board = type(board) == 'table' and board or {}
+	rows = rows or {}
+	local bd = ti().board
+	local liveRows = math.max(1, rows.live or bd.live.visibleitems or 6)
+	local nextRows = math.max(1, rows.next or bd.next.visibleitems or 6)
+	local recentRows = math.max(1, rows.recent or liveRows)
+	local standingRows = math.max(1, rows.standings or liveRows)
+	local pages = {}
+	local live = {}
+	for _, x in ipairs(board.on_setups or {}) do
+		table.insert(live, {setup = T.setupLabel(x), round = T.roundText(x.round), p1 = personName(x.a), p2 = personName(x.b),
+			state = x.state, waited = tonumber(x.waited) or 0, stream = x.stream == true, set = x.set})
+	end
+	local upNext = {}
+	for i, x in ipairs(board.up_next or {}) do
+		if i > nextRows then
+			break
+		end
+		table.insert(upNext, {round = T.roundText(x.round), p1 = personName(x.a), p2 = personName(x.b), set = x.set})
+	end
+	if #live > 0 or #upNext > 0 then
+		local i = 1
+		repeat
+			local page = {kind = 'live', rows = {}, next = upNext}
+			for k = i, math.min(#live, i + liveRows - 1) do
+				table.insert(page.rows, live[k])
+			end
+			table.insert(pages, page)
+			i = i + liveRows
+		until i > #live
+	end
+	local recent = {}
+	for i, x in ipairs(board.recent or {}) do
+		if i > recentRows then
+			break
+		end
+		local winner = x.winner == 'b' and personName(x.b) or personName(x.a)
+		table.insert(recent, {round = T.roundText(x.round), p1 = personName(x.a), p2 = personName(x.b), winner = winner,
+			scores = type(x.scores) == 'table' and x.scores[1] ~= nil and x.scores or nil, set = x.set,
+			setup = x.setup and T.setupLabel(x.setup) or ''})
+	end
+	if #recent > 0 then
+		table.insert(pages, {kind = 'recent', rows = recent, next = {}})
+	end
+	local standings = {}
+	for i, x in ipairs(board.standings or {}) do
+		if i > standingRows then
+			break
+		end
+		table.insert(standings, {place = tonumber(x.place) or i, name = x.name or '', tag = x.tag or ''})
+	end
+	if #standings > 0 then
+		table.insert(pages, {kind = 'standings', rows = standings, next = {}})
+	end
+	if #pages == 0 then
+		table.insert(pages, {kind = 'empty', rows = {}, next = {}})
+	end
+	return pages
+end
+
+-- The board of tournament id as a state: {poller, pages, page, frames}.
+-- T.boardTick polls and builds the pages again when the answer changed
+-- (an unchanged answer keeps what is drawn), and turns the page every
+-- tournament.board.pagetime frames.
+function T.newBoard(id)
+	local b = {poller = T.newPoller('floor', {id = id, as = 'board'}, T.pollSeconds.board, id), page = 1, frames = 0}
+	b.pages = T.boardPages(nil)
+	return b
+end
+
+function T.boardTurn(b)
+	b.page = b.page % #b.pages + 1
+	b.frames = 0
+end
+
+function T.boardTick(b, t)
+	if T.pollTick(b.poller, t) then
+		b.pages = T.boardPages(b.poller.data)
+		if b.page > #b.pages then
+			b.page = 1
+		end
+	end
+	b.frames = b.frames + 1
+	local pagetime = tonumber(ti().board.pagetime) or 600
+	if pagetime > 0 and b.frames >= pagetime then
+		T.boardTurn(b)
+	end
+end
+
+local function drawBoard(b)
+	local bd = ti().board
+	local f = b.poller.data or {}
+	ui.drawText(bd.title, fmt(bd.title.text, f.name or ''))
+	ui.drawText(bd.phase, fmt(bd.phase.text, phaseText(f.state, f.phase)))
+	local page = b.pages[b.page] or {kind = 'empty', rows = {}, next = {}}
+	local lv = bd.live
+	local function rowPos(pos, i)
+		return pos[1] + (i - 1) * lv.spacing[1], pos[2] + (i - 1) * lv.spacing[2]
+	end
+	if page.kind == 'empty' then
+		ui.drawText(bd.empty, bd.empty.text)
+	elseif page.kind == 'live' then
+		ui.drawText(lv.header, lv.header.text)
+		for i, r in ipairs(page.rows) do
+			local x, y = rowPos(lv.pos, i)
+			ui.drawElement(lv.row, x, y, '')
+			ui.drawText(lv.setup, fmt(lv.setup.text, r.setup), x, y)
+			ui.drawText(lv.p1, fmt(lv.p1.text, r.p1), x, y)
+			ui.drawText(lv.vs, lv.vs.text, x, y)
+			ui.drawText(lv.p2, fmt(lv.p2.text, r.p2), x, y)
+			if r.state ~= 'playing' then
+				ui.drawText(lv.score, fmt((bd.waiting or {}).text, math.floor(r.waited / 60)), x, y)
+			end
+		end
+		local nx = bd.next
+		if #page.next > 0 then
+			ui.drawText(nx.header, nx.header.text)
+			for i, r in ipairs(page.next) do
+				local x = nx.pos[1] + (i - 1) * nx.spacing[1]
+				local y = nx.pos[2] + (i - 1) * nx.spacing[2]
+				ui.drawText(nx.round, fmt(nx.round.text, r.round), x, y)
+				ui.drawText(nx.pair, fmt(nx.pair.text, r.p1, r.p2), x, y)
+			end
+		end
+	elseif page.kind == 'recent' then
+		local rc = bd.recent
+		ui.drawText(rc.header, rc.header.text)
+		for i, r in ipairs(page.rows) do
+			local x, y = rowPos(rc.pos, i)
+			ui.drawElement(lv.row, x, y, '')
+			ui.drawText(lv.setup, fmt(lv.setup.text, r.round), x, y)
+			ui.drawText(lv.p1, fmt(lv.p1.text, r.p1), x, y)
+			ui.drawText(lv.vs, lv.vs.text, x, y)
+			ui.drawText(lv.p2, fmt(lv.p2.text, r.p2), x, y)
+			if r.scores ~= nil then
+				ui.drawText(lv.score, fmt(lv.score.text, tonumber(r.scores[1]) or 0, tonumber(r.scores[2]) or 0), x, y)
+			else
+				ui.drawText(lv.score, fmt((ti().sets.state.text or {}).won, r.winner), x, y)
+			end
+		end
+	elseif page.kind == 'standings' then
+		local sd = bd.standings
+		ui.drawText(sd.header, sd.header.text)
+		for i, r in ipairs(page.rows) do
+			local x, y = rowPos(sd.pos, i)
+			ui.drawText(sd.place, fmt(sd.place.text, r.place), x, y)
+			ui.drawText(sd.name, fmt(sd.name.text, r.name), x, y)
+			ui.drawText(sd.tag, fmt(sd.tag.text, r.tag), x, y)
+		end
+	end
+end
+
+-- The venue board of tournament id: read only; cancel leaves, the extra
+-- key turns the page.
+function T.f_board(id)
+	local b = T.newBoard(id)
+	local keys = menuKeys()
+	local conn = {}
+	local guard = T.inputGuardFrames
+	resetKey()
+	while true do
+		if not T.f_keepConnected(conn, connectDraw(function()
+			drawBoard(b)
+		end)) then
+			-- Offline: the board keeps what it shows.
+		elseif conn.reconnected then
+			conn.reconnected = false
+			T.pollNow(b.poller)
+		end
+		T.boardTick(b)
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(keys) then
+			ui.snd(info().cancel.snd)
+			return
+		elseif pressedKeys(keys.extra.key) then
+			ui.snd(info().cursor.move.snd)
+			T.boardTurn(b)
+		end
+		frame(function()
+			drawBoard(b)
+		end)
 	end
 end
 
