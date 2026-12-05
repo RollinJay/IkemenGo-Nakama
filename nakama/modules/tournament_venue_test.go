@@ -498,3 +498,24 @@ _, msg, kind = V.approve(v, "s2", nil, nil, 3)
 check(kind == "full" and v.setups[2].state == "pending", "approve past the cap: %s", tostring(msg))
 `)
 }
+
+// A marked set of the stream setup's own player cannot go to the stream
+// setup: it goes to another setup rather than wait for ever.
+func TestTournamentVenueMarkedOwnSet(t *testing.T) {
+	h := tournamentVenueHarness(t)
+	h.run(t, `
+local t = make("single", 8)
+local p1 = core.find_entrant(t, core.find_set(t, "W1-1").a)
+for _, takes in ipairs({ "any", "marked" }) do
+    local v = V.new("t1")
+    must(V.add_setup(v, p1.user_id, "", 64, true, 0))
+    must(V.add_setup(v, "m2", "", 64, true, 0))
+    must(V.edit(v, "s1", { stream = true }))
+    v.settings.stream_takes = takes
+    v.marks["W1-1"] = true
+    V.assign(t, v, 0, all_online(v))
+    local want = takes == "any" and "s1=W1-2,s2=W1-1" or "s2=W1-1"
+    check(calls(v) == want, "%s: %s", takes, calls(v))
+end
+`)
+}

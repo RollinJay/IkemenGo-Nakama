@@ -574,14 +574,16 @@ function V.assign(t, v, now, online, owner_of)
     local waiting_marked = false
     local rest = {}
     for _, c in ipairs(cands) do
-        if c.marked and stream_setup then
-            if stream and not busy[c.a] and not busy[c.b] and not owned(stream, c) then
+        if c.marked and stream_setup and not owned(stream_setup, c) then
+            if stream and not busy[c.a] and not busy[c.b] then
                 call(c, stream)
                 stream = nil
-            elseif not owned(stream_setup, c) then
+            else
                 waiting_marked = true
             end
         else
+            -- Unmarked, or marked but the stream setup is one of its
+            -- players' own: the other setups take it.
             rest[#rest + 1] = c
         end
     end
