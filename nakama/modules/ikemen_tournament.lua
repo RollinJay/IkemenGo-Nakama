@@ -51,17 +51,28 @@
 --   IKEMEN_TOURNAMENT_READS_PER_MINUTE  reads per player and minute (60)
 --   IKEMEN_TOURNAMENT_REQUESTS     sign-up requests a tournament keeps (64;
 --                                  0 to 1024)
+--   IKEMEN_TOURNAMENT_SETUPS       setups a tournament takes (64; 1 to 256)
+--   IKEMEN_TOURNAMENT_POLLS_PER_MINUTE  floor polls per player and minute
+--                                  (90; 0: no limit)
+--   IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS  a setup is online while it polled
+--                                  in the last this many seconds (30; 10 to
+--                                  600). Presence is kept in the node's
+--                                  local cache: one Nakama node, as
+--                                  ikemen-host, the server kit and the
+--                                  HDBZ servers run.
 
 local nk = require("nakama")
 local limits = require("ikemen_limits")
 local core = require("ikemen_tournament_core")
 local match_rules = require("ikemen_match_rules")
+local venue = require("ikemen_tournament_venue")
 
 local M = {}
 
 M.COLLECTION = "ikemen_tournament"
 M.INDEX = "ikemen_tournament_index"
 M.OWNERS = "ikemen_tournament_owners"
+M.VENUE = "ikemen_tournament_venue"
 M.SERVER_KEY = "server"
 -- The owner of system-owned storage objects.
 M.SYSTEM_USER = "00000000-0000-0000-0000-000000000000"
@@ -83,7 +94,7 @@ local RESOURCE_EXHAUSTED = 8
 local FAILED_PRECONDITION = 9
 local ABORTED = 10
 
-local KIND_CODE = { invalid = INVALID_ARGUMENT, state = FAILED_PRECONDITION, missing = NOT_FOUND }
+local KIND_CODE = { invalid = INVALID_ARGUMENT, state = FAILED_PRECONDITION, missing = NOT_FOUND, full = RESOURCE_EXHAUSTED }
 
 local function env_of(context)
     return (context and context.env) or {}
@@ -171,6 +182,9 @@ function M.settings(context)
         per_minute = number_setting(context, "IKEMEN_TOURNAMENT_PER_MINUTE", 30, 0, 100000),
         reads_per_minute = number_setting(context, "IKEMEN_TOURNAMENT_READS_PER_MINUTE", 60, 0, 100000),
         requests = number_setting(context, "IKEMEN_TOURNAMENT_REQUESTS", 64, 0, 1024),
+        setups = number_setting(context, "IKEMEN_TOURNAMENT_SETUPS", 64, 1, 256),
+        polls_per_minute = number_setting(context, "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE", 90, 0, 100000),
+        seen_seconds = number_setting(context, "IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS", 30, 10, 600),
     }
 end
 
@@ -191,7 +205,8 @@ end
 
 -- The answers' lists, which Nakama would encode as {} when empty.
 local LISTS = { "entrants", "sets", "standings", "tournaments", "admins", "keep_apart", "broken", "relaxed", "pairs",
-    "pools", "seeds", "order", "slots", "notes", "redrawn", "requests" }
+    "pools", "seeds", "order", "slots", "notes", "redrawn", "requests", "setups", "calls", "queue", "attention",
+    "on_setups", "up_next", "recent", "live" }
 
 local function encode(out)
     local text = nk.json_encode(out)
@@ -262,22 +277,115 @@ local function stamp(t)
     end
 end
 
--- update changes tournament id: fn(t) changes it (raising an error writes
--- nothing) and returns what the RPC answers, which update returns after t.
--- (Results come back this way, not through a variable fn sets: gopher-lua,
--- like Nakama's runtime, can lose a local that a closure changed.) Another writer between the
--- read and the write makes it start again.
-function M.update(id, fn)
+-- read_venue: tournament id's venue record and its version, or nil, nil.
+local function read_venue(id)
+    local records = nk.storage_read({ { collection = M.VENUE, key = id } })
+    if #records == 0 or type(records[1].value) ~= "table" then
+        return nil, nil
+    end
+    return venue.ensure(records[1].value), records[1].version
+end
+
+M.read_venue = read_venue
+
+-- Presence: a setup is online while it polled in the last seen_seconds
+-- (the node's local cache; never stored).
+local function presence_key(tid, sid)
+    return "ikemen_tsetup:" .. tostring(tid) .. ":" .. tostring(sid)
+end
+
+local function seen(tid, sid, seen_seconds)
+    limits.cache_put(presence_key(tid, sid), now(), seen_seconds)
+end
+
+local function online_map(tid, v)
+    local out = {}
+    for _, s in ipairs(v.setups) do
+        out[s.id] = limits.cache_get(presence_key(tid, s.id)) ~= nil
+    end
+    return out
+end
+
+-- owner_of(t)(entrant id): the user an entrant is linked to, or nil.
+local function owner_of(t)
+    return function(id)
+        local e = id and core.find_entrant(t, id)
+        if e and e.user_id ~= nil and e.user_id ~= "" then
+            return e.user_id
+        end
+        return nil
+    end
+end
+
+local send_notifications
+
+-- update_both changes tournament id and its venue together: fn(t, v, ctl)
+-- gets the tournament and the venue (nil when there is none yet) and
+-- returns result, t_changed, v_changed and v_new (a venue it made); it may
+-- set ctl.force (assign even with auto_call off) and add ctl.events. (fn
+-- returns its values rather than setting a variable: gopher-lua, like
+-- Nakama's runtime, can lose a local that a closure changed.) Raising an
+-- error writes nothing. Then the venue is reconciled with the tournament
+-- and, while it runs with auto_call on, the free setups are called, and
+-- everything changed goes in one storage write (Nakama's is atomic), over
+-- the versions read. While a venue exists every write of the tournament
+-- rewrites it too, so a venue-only write made against a stale tournament
+-- fails its version check and starts again, at most 8 times. Returns t,
+-- result and v; the notifications of the events go out once written.
+function M.update_both(id, fn)
     for _ = 1, RETRIES do
-        local t, version = read(id)
-        local result = fn(t)
-        stamp(t)
-        if pcall(nk.storage_write, objects(t, version)) then
-            return t, result
+        local t, tv = read(id)
+        local v, vv = read_venue(id)
+        local ctl = { events = {} }
+        local result, t_changed, v_changed, v_new = fn(t, v, ctl)
+        if v_new then
+            v = v_new
+            v_changed = true
+        end
+        local events = {}
+        for _, e in ipairs(ctl.events) do
+            events[#events + 1] = e
+        end
+        if v then
+            local n = now()
+            for _, e in ipairs(venue.reconcile(t, v, n)) do
+                events[#events + 1] = e
+            end
+            if (t.state == "running" and v.settings.auto_call) or ctl.force then
+                for _, e in ipairs(venue.assign(t, v, n, online_map(t.id, v), owner_of(t))) do
+                    events[#events + 1] = e
+                end
+            end
+        end
+        local writes = {}
+        if t_changed then
+            stamp(t)
+            writes = objects(t, tv)
+        end
+        if v and (t_changed or v_changed or #events > 0 or vv == nil) then
+            writes[#writes + 1] = { collection = M.VENUE, key = id, value = v, version = vv or "*", permission_read = 0,
+                permission_write = 0 }
+        end
+        if #writes == 0 then
+            return t, result, v
+        end
+        if pcall(nk.storage_write, writes) then
+            send_notifications(t, v, events)
+            return t, result, v
         end
     end
     nk.logger_warn("ikemen tournament: " .. tostring(id) .. " kept changing; a change was dropped")
     fail("The tournament kept changing; try again", ABORTED)
+end
+
+-- update changes tournament id: fn(t) changes it (raising an error writes
+-- nothing) and returns what the RPC answers, which update returns after t.
+-- It goes through update_both, so the venue follows every change (a start
+-- calls the first sets in the same write).
+function M.update(id, fn)
+    return M.update_both(id, function(t)
+        return fn(t), true
+    end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -445,9 +553,24 @@ end
 -- ---------------------------------------------------------------------------
 -- RPCs
 
+-- The rate classes: changes, reads and the floor's polls, each with its
+-- own limit per player and minute (the http_key has none).
+local RATE_CLASSES = {
+    write = { key = "tournament:", setting = "per_minute" },
+    read = { key = "tournament_read:", setting = "reads_per_minute" },
+    poll = { key = "tournament_poll:", setting = "polls_per_minute" },
+}
+
 -- rpc wraps an RPC: the server switch, the request size, the rate limit
--- (writes or reads) and the payload's decoding.
-local function rpc(fn, write)
+-- of its class ("write", "read" or "poll"; true is write, false read) and
+-- the payload's decoding.
+local function rpc(fn, class)
+    if class == true then
+        class = "write"
+    elseif class == false then
+        class = "read"
+    end
+    local rate = RATE_CLASSES[class]
     return function(context, payload)
         context = context or {}
         if M.mode(context) == "off" then
@@ -459,8 +582,7 @@ local function rpc(fn, write)
         end
         local user_id = user_of(context)
         if user_id ~= "" then
-            local key = (write and "tournament:" or "tournament_read:") .. user_id
-            if not limits.allow(key, write and s.per_minute or s.reads_per_minute, 60) then
+            if not limits.allow(rate.key .. user_id, s[rate.setting], 60) then
                 fail("Too many requests", RESOURCE_EXHAUSTED)
             end
         end
@@ -1099,15 +1221,355 @@ function M.export(context, data, s, user_id)
     fail("format must be json or csv")
 end
 
--- delete {id} -> {deleted}. The creator (or the http_key) only.
+-- delete {id} -> {deleted}. The creator (or the http_key) only. The venue
+-- goes too.
 function M.delete(context, data, s, user_id)
     local t = read(data.id)
     if user_id ~= "" and user_id ~= t.creator then
         fail("Only the tournament's creator can delete it", PERMISSION_DENIED)
     end
-    nk.storage_delete({ { collection = M.COLLECTION, key = t.id }, { collection = M.INDEX, key = t.id } })
+    nk.storage_delete({ { collection = M.COLLECTION, key = t.id }, { collection = M.INDEX, key = t.id },
+        { collection = M.VENUE, key = t.id } })
     nk.logger_info(string.format("ikemen tournament: %s deleted by %s", t.id, user_id ~= "" and user_id or "the server"))
     return { deleted = t.id }
+end
+
+-- ---------------------------------------------------------------------------
+-- The venue: setups, calls and the floor
+
+-- Notifications are only nudges ("poll now"); phase 2's come in with the
+-- setups' reports.
+send_notifications = function(t, v, events)
+end
+
+-- The floor's answer for as ("setup", "player", "board" or "organiser"):
+-- {id, since, name, state, phase, as} and the view.
+local function floor_view(t, v, as, user_id, since, extra)
+    local n = now()
+    local out = { id = t.id, since = since, name = t.name, state = t.state, phase = t.phase, as = as }
+    local body
+    if as == "setup" then
+        body = venue.setup_view(t, v, venue.setup_of(v, user_id), n)
+    elseif as == "organiser" then
+        body = venue.organiser_view(t, v, n, v and online_map(t.id, v) or {})
+    elseif as == "player" then
+        local e = linked_entrant(t, user_id)
+        body = venue.player_view(t, v, e and e.id or nil, own_request(t, user_id) ~= nil, n)
+    else
+        body = venue.board_view(t, v, n)
+    end
+    for k, x in pairs(body) do
+        out[k] = x
+    end
+    for k, x in pairs(extra or {}) do
+        out[k] = x
+    end
+    return out
+end
+
+-- The venue of an update_both, made when there is none yet: v, and v_new
+-- (the venue to return as fn's v_new, or nil).
+local function venue_of(t, v)
+    if v then
+        return v, nil
+    end
+    local made = venue.new(t.id)
+    return made, made
+end
+
+local function setup_label(setup)
+    return setup.name ~= "" and setup.name or setup.id
+end
+
+local SETUP_KEYS = { id = true, action = true, setup = true, name = true, number = true, stream = true, paused = true,
+    user_id = true }
+
+-- setup {id, action, setup, name, number, stream, paused, user_id}: a
+-- setup joins (any signed-in account; pending until an organiser approves
+-- it, unless the venue's setup_mode is open) or leaves; organisers approve,
+-- edit, remove and add setups (add: a ready setup for user_id, for LAN
+-- scripts; the http_key too). join answers the setup's floor, leave
+-- {left}, the organisers' actions the organiser's floor.
+function M.setup(context, data, s, user_id)
+    check_keys(data, SETUP_KEYS)
+    local action = data.action
+    if action == "join" then
+        if user_id == "" then
+            fail("the http_key has no account to be a setup: organisers use add")
+        end
+        local raw = data.name
+        if raw == nil then
+            raw = account_name(user_id)
+            -- An account name too long for a setup is left out.
+            if core.text_field(raw, "name", venue.NAME_CHARS) == nil then
+                raw = ""
+            end
+        end
+        local t, created, v = M.update_both(data.id, function(t, v, ctl)
+            if t.state == "finished" then
+                fail("The tournament is over", FAILED_PRECONDITION)
+            end
+            local v_new
+            v, v_new = venue_of(t, v)
+            if venue.setup_of(v, user_id) then
+                return false, false, false, v_new
+            end
+            local setup = must(venue.add_setup(v, user_id, raw, s.setups, v.settings.setup_mode == "open", now()))
+            ctl.events[#ctl.events + 1] = { kind = "setup", setup = setup.id, check = venue.check_code(t.id, user_id) }
+            return true, false, true, v_new
+        end)
+        local setup = venue.setup_of(v, user_id)
+        seen(t.id, setup.id, s.seen_seconds)
+        if created then
+            nk.logger_info(string.format("ikemen tournament: %s: setup %s joined (%s, %s)", t.id, setup.id, user_id,
+                setup.state))
+        end
+        return floor_view(t, v, "setup", user_id, nil, { joined = created or nil })
+    elseif action == "leave" then
+        local t = M.update_both(data.id, function(t, v)
+            local setup = v and venue.setup_of(v, user_id)
+            if not setup then
+                fail("This account is not a setup of this tournament", NOT_FOUND)
+            end
+            must(venue.remove(v, setup.id))
+            return nil, false, true
+        end)
+        nk.logger_info(string.format("ikemen tournament: %s: %s left as a setup", t.id, user_id))
+        return { left = true }
+    end
+    local t, _, v = M.update_both(data.id, function(t, v)
+        need_organiser(t, user_id)
+        if action == "add" then
+            local uid = valid_id(data.user_id, "user_id")
+            local v_new
+            v, v_new = venue_of(t, v)
+            local setup = must(venue.add_setup(v, uid, data.name or "", s.setups, false, now()))
+            if setup.state == "pending" then
+                must(venue.approve(v, setup.id, data.number, data.name))
+            end
+            return nil, false, true, v_new
+        end
+        if type(data.setup) ~= "string" then
+            fail("setup must be a setup id")
+        end
+        if not v or not venue.find_setup(v, data.setup) then
+            fail("No such setup", NOT_FOUND)
+        end
+        if action == "approve" then
+            must(venue.approve(v, data.setup, data.number, data.name))
+        elseif action == "edit" then
+            local fields = {}
+            for _, k in ipairs({ "number", "name", "stream", "paused" }) do
+                if data[k] ~= nil then
+                    fields[k] = data[k]
+                end
+            end
+            must(venue.edit(v, data.setup, fields))
+        elseif action == "remove" then
+            must(venue.remove(v, data.setup))
+        else
+            fail("action must be join, leave, approve, edit, remove or add")
+        end
+        return nil, false, true
+    end)
+    return floor_view(t, v, "organiser", user_id)
+end
+
+local CALL_KEYS = { id = true, action = true, set = true, setup = true, on = true, absent = true, settings = true, hold = true }
+local VENUE_SETTINGS = { auto_call = true, noshow_seconds = true, setup_mode = true, stream_takes = true }
+
+local function clean_venue_settings(v, input)
+    if type(input) ~= "table" then
+        fail("settings must be an object")
+    end
+    for k in pairs(input) do
+        if type(k) ~= "string" or not VENUE_SETTINGS[k] then
+            fail("unknown setting " .. tostring(k))
+        end
+    end
+    if input.auto_call ~= nil and type(input.auto_call) ~= "boolean" then
+        fail("auto_call must be true or false")
+    end
+    if input.noshow_seconds ~= nil then
+        local n = core.whole(input.noshow_seconds, "noshow_seconds", 0, 3600)
+        if n == nil or (n > 0 and n < 60) then
+            fail("noshow_seconds must be 0 (no timer) or from 60 to 3600")
+        end
+        v.settings.noshow_seconds = n
+    end
+    if input.setup_mode ~= nil and input.setup_mode ~= "approve" and input.setup_mode ~= "open" then
+        fail("setup_mode must be approve or open")
+    end
+    if input.stream_takes ~= nil and input.stream_takes ~= "any" and input.stream_takes ~= "marked" then
+        fail("stream_takes must be any or marked")
+    end
+    for _, k in ipairs({ "auto_call", "setup_mode", "stream_takes" }) do
+        if input[k] ~= nil then
+            v.settings[k] = input[k]
+        end
+    end
+end
+
+local function need_set(t, id)
+    if type(id) ~= "string" or id == "" or #id > 32 then
+        fail("set must be a set id")
+    end
+    local set = core.find_set(t, id)
+    if not set then
+        fail("No such set", NOT_FOUND)
+    end
+    return set
+end
+
+-- call {id, action, set, setup, on, absent, settings, hold}: the
+-- organisers' calls: call (a set to a setup), uncall (hold: true by
+-- default), hold, mark (for the stream setup), restart_timer, no_show
+-- (absent: "a" or "b"), settings and run (call the next sets now, even
+-- with auto_call off). Answers the organiser's floor.
+function M.call(context, data, s, user_id)
+    check_keys(data, CALL_KEYS)
+    local action = data.action
+    local t, _, v = M.update_both(data.id, function(t, v, ctl)
+        need_organiser(t, user_id)
+        local v_new
+        v, v_new = venue_of(t, v)
+        local on = data.on ~= false
+        if data.on ~= nil and type(data.on) ~= "boolean" then
+            fail("on must be true or false")
+        end
+        if action == "call" then
+            need_set(t, data.set)
+            if type(data.setup) ~= "string" then
+                fail("setup must be a setup id")
+            end
+            local made, events, kind = venue.manual_call(t, v, data.set, data.setup, now())
+            must(made, events, kind)
+            for _, e in ipairs(events) do
+                ctl.events[#ctl.events + 1] = e
+            end
+        elseif action == "uncall" then
+            if data.hold ~= nil and type(data.hold) ~= "boolean" then
+                fail("hold must be true or false")
+            end
+            for _, e in ipairs(must(venue.uncall(t, v, data.set, now(), data.hold))) do
+                ctl.events[#ctl.events + 1] = e
+            end
+        elseif action == "hold" then
+            local set = need_set(t, data.set)
+            if on then
+                if set.status ~= "ready" or set.gen == nil then
+                    fail(string.format("set %s is not ready", set.id), FAILED_PRECONDITION)
+                end
+                v.holds[set.id] = set.gen
+            else
+                v.holds[set.id] = nil
+            end
+        elseif action == "mark" then
+            local set = need_set(t, data.set)
+            if on then
+                if set.status == "done" or set.status == "dead" then
+                    fail(string.format("set %s is over", set.id), FAILED_PRECONDITION)
+                end
+                v.marks[set.id] = true
+            else
+                v.marks[set.id] = nil
+            end
+        elseif action == "restart_timer" then
+            local c = venue.call_for_set(v, data.set)
+            if not c then
+                fail(string.format("set %s is not called", tostring(data.set)), FAILED_PRECONDITION)
+            end
+            c.at = now()
+        elseif action == "no_show" then
+            local set = need_set(t, data.set)
+            if data.absent ~= "a" and data.absent ~= "b" then
+                fail("absent must be a or b")
+            end
+            must(core.report(t, set.id, { winner = data.absent == "a" and "b" or "a", no_show = true },
+                user_id ~= "" and "organiser" or "server"))
+            return nil, true, true, v_new
+        elseif action == "settings" then
+            clean_venue_settings(v, data.settings)
+        elseif action == "run" then
+            if t.state ~= "running" then
+                fail("The tournament is not running", FAILED_PRECONDITION)
+            end
+            ctl.force = true
+        else
+            fail("action must be call, uncall, hold, mark, restart_timer, no_show, settings or run")
+        end
+        return nil, false, true, v_new
+    end)
+    return floor_view(t, v, "organiser", user_id)
+end
+
+local FLOOR_AS = { setup = true, player = true, board = true, organiser = true }
+
+-- floor {id, as, since}: what a setup, a player, the venue board or an
+-- organiser shows (as: by default organiser, else setup, else player,
+-- else board), with since: {unchanged, since} while nothing changed. A
+-- setup's poll is its heartbeat; a setup's or organiser's poll calls the
+-- next sets when a free online setup and a set to call wait (a write only
+-- then: free setups polling an empty queue never write).
+function M.floor(context, data, s, user_id)
+    check_keys(data, { id = true, as = true, since = true })
+    local t, tv = read(data.id)
+    local v, vv = read_venue(data.id)
+    local organiser = is_organiser(t, user_id)
+    local mine = v and venue.setup_of(v, user_id)
+    local as = data.as
+    if as == nil then
+        if organiser then
+            as = "organiser"
+        elseif mine then
+            as = "setup"
+        elseif linked_entrant(t, user_id) or own_request(t, user_id) then
+            as = "player"
+        else
+            as = "board"
+        end
+    elseif type(as) ~= "string" or not FLOOR_AS[as] then
+        fail("as must be setup, player, board or organiser")
+    elseif as == "organiser" and not organiser then
+        fail(M.NOT_ORGANISER, PERMISSION_DENIED)
+    elseif as == "setup" and not mine then
+        fail("This account is not a setup of this tournament", PERMISSION_DENIED)
+    end
+    if as == "setup" then
+        seen(t.id, mine.id, s.seen_seconds)
+    end
+    local n = now()
+    local copy
+    if v then
+        copy = venue.ensure(core.copy(v))
+        venue.reconcile(t, copy, n)
+    end
+    if (as == "setup" or as == "organiser") and copy and copy.settings.auto_call and t.state == "running" then
+        local online = online_map(t.id, copy)
+        local free = false
+        for _, x in ipairs(copy.setups) do
+            if x.state == "ready" and not x.paused and online[x.id] and not venue.call_for_setup(copy, x.id) then
+                free = true
+            end
+        end
+        if free and #venue.queue(t, copy) > 0 then
+            M.update_both(data.id, function()
+                return nil, false, false
+            end)
+            t, tv = read(data.id)
+            v, vv = read_venue(data.id)
+            copy = venue.ensure(core.copy(v))
+            venue.reconcile(t, copy, n)
+        end
+    end
+    local since = tostring(tv) .. "/" .. tostring(vv or "-")
+    if as == "organiser" then
+        since = since .. "/" .. tostring(math.floor(n / 10))
+    end
+    if data.since ~= nil and data.since == since then
+        return { unchanged = true, since = since }
+    end
+    return floor_view(t, copy, as, user_id, since)
 end
 
 M.rpcs = {
@@ -1124,10 +1586,13 @@ M.rpcs = {
     ikemen_tournament_delete = rpc(M.delete, true),
     ikemen_tournament_join = rpc(M.join, true),
     ikemen_tournament_leave = rpc(M.leave, true),
+    ikemen_tournament_setup = rpc(M.setup, "write"),
+    ikemen_tournament_call = rpc(M.call, "write"),
+    ikemen_tournament_floor = rpc(M.floor, "poll"),
 }
 
 for _, id in ipairs({ "create", "get", "list", "update", "checkin", "start", "report", "dq", "redraw", "export", "delete",
-    "join", "leave" }) do
+    "join", "leave", "setup", "call", "floor" }) do
     nk.register_rpc(M.rpcs["ikemen_tournament_" .. id], "ikemen_tournament_" .. id)
 end
 

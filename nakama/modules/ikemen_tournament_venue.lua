@@ -702,4 +702,332 @@ function V.reconcile(t, v, now)
     return events
 end
 
+-- ---------------------------------------------------------------------------
+-- Views (the floor's answers; times are seconds elapsed, never timestamps,
+-- and no user ids but the organiser's setup list)
+
+local function person(t, id)
+    local e = id and core.find_entrant(t, id)
+    if not e then
+        return nil
+    end
+    return { name = e.name, tag = core.tag_of(e) }
+end
+
+local function player_of(t, id)
+    local e = id and core.find_entrant(t, id)
+    if not e then
+        return nil
+    end
+    return { id = e.id, name = e.name, tag = core.tag_of(e), team = core.team_of(e) }
+end
+
+local function setup_ref(v, sid)
+    local s = V.find_setup(v, sid)
+    if not s then
+        return { id = sid }
+    end
+    return { id = s.id, number = s.number, name = s.name }
+end
+
+local function waited(call, now)
+    return math.max(0, now - (tonumber(call.at) or now))
+end
+
+-- setup_view: what a setup shows: {setup, call, ended}.
+function V.setup_view(t, v, s, now)
+    local out = {
+        setup = {
+            id = s.id, number = s.number, name = s.name, state = s.state, stream = s.stream, paused = s.paused,
+            check = V.check_code(t.id, s.user_id),
+        },
+    }
+    local c = V.call_for_setup(v, s.id)
+    local set = c and core.find_set(t, c.set)
+    if c and set then
+        local bo = core.set_best_of(t, set)
+        out.call = {
+            set = c.set, gen = c.gen, round = core.round_info(t, set), phase = set.phase, best_of = bo or 3,
+            best_of_default = bo == nil or nil, a = player_of(t, c.a), b = player_of(t, c.b), rules = core.copy(t.rules),
+            state = c.state, a_here = c.a_here, b_here = c.b_here, waited = waited(c, now),
+            noshow_seconds = v.settings.noshow_seconds, stream = s.stream,
+        }
+    end
+    local e = v.ended[s.id]
+    if type(e) == "table" then
+        out.ended = { set = e.set, gen = e.gen, reason = e.reason }
+    end
+    return out
+end
+
+-- The set an entrant plays next that is not called: a ready one first
+-- (the queue's first), else the first pending one.
+local function next_set(t, v, id, live, positions)
+    local best, best_pos
+    local pending
+    for _, sid in ipairs(live) do
+        local s = core.find_set(t, sid)
+        if s and not V.call_for_set(v, sid) then
+            if s.status == "ready" then
+                local p = positions[sid] or math.huge
+                if not best or p < best_pos then
+                    best, best_pos = s, p
+                end
+            elseif not pending then
+                pending = s
+            end
+        end
+    end
+    return best or pending
+end
+
+-- player_view: what a player sees: {you, call, next, last, signup,
+-- checkin}. entrant_id is the caller's entrant (or nil); requested, when
+-- they have a sign-up request.
+function V.player_view(t, v, entrant_id, requested, now)
+    local out = {
+        signup = { open = t.state == "open" and (t.options.signup or "closed") ~= "closed", mode = t.options.signup or "closed" },
+        checkin = { open = t.checkin.open == true },
+    }
+    local e = entrant_id and core.find_entrant(t, entrant_id)
+    if not e then
+        if requested then
+            out.you = { requested = true }
+        end
+        return out
+    end
+    local st = core.player_status(t, e.id)
+    out.you = {
+        entrant = e.id, name = e.name, tag = core.tag_of(e), checked_in = e.checked_in == true, dropped = e.dropped == true,
+        eliminated = st.eliminated, place = st.place, self = e.self == true,
+    }
+    v = v or V.new(t.id)
+    for _, c in ipairs(v.calls) do
+        if c.a == e.id or c.b == e.id then
+            local set = core.find_set(t, c.set)
+            out.call = {
+                set = c.set, gen = c.gen, round = set and core.round_info(t, set), opponent = person(t, c.a == e.id and c.b or c.a),
+                setup = { number = (V.find_setup(v, c.setup) or {}).number, name = (V.find_setup(v, c.setup) or {}).name },
+                state = c.state, waited = waited(c, now),
+            }
+            break
+        end
+    end
+    local positions = {}
+    for i, item in ipairs(V.queue(t, v)) do
+        positions[item.set] = i - 1
+    end
+    local s = next_set(t, v, e.id, st.live, positions)
+    if s then
+        local other = s.a == e.id and s.b or s.a
+        out.next = {
+            set = s.id, round = core.round_info(t, s), opponent = person(t, other),
+            status = s.disputed and "disputed" or s.status, ahead = positions[s.id],
+        }
+    end
+    local last
+    for _, x in ipairs(t.sets) do
+        if x.status == "done" and x.kind ~= "bye" and (x.a == e.id or x.b == e.id) then
+            if not last or (tonumber(x.done_gen) or 0) >= (tonumber(last.done_gen) or 0) then
+                last = x
+            end
+        end
+    end
+    if last then
+        out.last = {
+            set = last.id, won = last.winner == e.id, side = last.a == e.id and "a" or "b",
+            scores = last.scores and { last.scores[1], last.scores[2] } or nil, by = last.by,
+        }
+    end
+    return out
+end
+
+local function sorted_calls(v)
+    local list = {}
+    for _, c in ipairs(v.calls) do
+        list[#list + 1] = c
+    end
+    table.sort(list, function(x, y)
+        local sx, sy = V.find_setup(v, x.setup), V.find_setup(v, y.setup)
+        local nx, ny = sx and sx.number or 0, sy and sy.number or 0
+        if nx ~= ny then
+            return nx < ny
+        end
+        return x.setup < y.setup
+    end)
+    return list
+end
+
+-- board_view: the venue board: {on_setups, up_next, recent, standings}.
+function V.board_view(t, v, now)
+    v = v or V.new(t.id)
+    local out = { on_setups = {}, up_next = {}, recent = {} }
+    for _, c in ipairs(sorted_calls(v)) do
+        local s = V.find_setup(v, c.setup) or {}
+        local set = core.find_set(t, c.set)
+        out.on_setups[#out.on_setups + 1] = {
+            number = s.number, name = s.name, stream = s.stream == true, set = c.set,
+            round = set and core.round_info(t, set), a = person(t, c.a), b = person(t, c.b), state = c.state,
+            waited = waited(c, now),
+        }
+    end
+    for i, item in ipairs(V.queue(t, v)) do
+        if i > 12 then
+            break
+        end
+        local set = core.find_set(t, item.set)
+        out.up_next[#out.up_next + 1] = {
+            set = item.set, round = core.round_info(t, set), a = person(t, item.a), b = person(t, item.b), marked = item.marked,
+        }
+    end
+    for i = #v.recent, math.max(1, #v.recent - 7), -1 do
+        local r = v.recent[i]
+        local s = V.find_setup(v, r.setup)
+        out.recent[#out.recent + 1] = {
+            set = r.set, round = r.round, a = person(t, r.a), b = person(t, r.b), winner = r.winner, scores = r.scores,
+            setup = s and { number = s.number, name = s.name } or nil, ago = math.max(0, now - (tonumber(r.at) or now)),
+        }
+    end
+    if t.state ~= "open" and (t.state == "finished" or t.phase == "pools" or t.phase == "swiss") then
+        out.standings = {}
+        for i, r in ipairs(core.standings(t)) do
+            if i > 8 then
+                break
+            end
+            out.standings[#out.standings + 1] = { place = r.placement or i, name = r.name, tag = r.tag }
+        end
+    end
+    return out
+end
+
+local function side_claims(s)
+    if type(s.claims) ~= "table" then
+        return nil
+    end
+    local out = {}
+    for side, id in pairs({ a = s.a, b = s.b }) do
+        local c = id and s.claims[id]
+        if c then
+            out[side] = { winner = c.winner == s.a and "a" or "b", scores = c.scores }
+        end
+    end
+    return out
+end
+
+-- organiser_view: the organiser's desk: {settings, counts, attention,
+-- setups, queue, calls}. online[setup id] tells which setups are online.
+function V.organiser_view(t, v, now, online)
+    v = v or V.new(t.id)
+    online = online or {}
+    local linked = {}
+    local checked = 0
+    for _, e in ipairs(t.entrants) do
+        if e.user_id ~= nil and e.user_id ~= "" then
+            linked[e.user_id] = true
+        end
+        if e.checked_in then
+            checked = checked + 1
+        end
+    end
+    local counts = {
+        entrants = #t.entrants, checked_in = checked, ready = 0, called = 0, playing = 0, done = 0, sets = #t.sets,
+        requests = #t.requests, pending_setups = 0,
+    }
+    for _, s in ipairs(t.sets) do
+        if s.status == "ready" then
+            counts.ready = counts.ready + 1
+        elseif s.status == "done" then
+            counts.done = counts.done + 1
+        end
+    end
+    for _, c in ipairs(v.calls) do
+        if c.state == "playing" then
+            counts.playing = counts.playing + 1
+        else
+            counts.called = counts.called + 1
+        end
+    end
+    local attention = {}
+    for _, s in ipairs(t.sets) do
+        if s.status == "ready" and s.disputed then
+            attention[#attention + 1] = {
+                kind = "disputed", set = s.id, round = core.round_info(t, s), a = player_of(t, s.a), b = player_of(t, s.b),
+                by = type(s.dispute) == "table" and "setup" or "players", claims = side_claims(s), dispute = core.copy(s.dispute),
+            }
+        end
+    end
+    local calls = {}
+    for _, c in ipairs(sorted_calls(v)) do
+        local set = core.find_set(t, c.set)
+        local late = V.late(v, c, now)
+        calls[#calls + 1] = {
+            set = c.set, gen = c.gen, round = set and core.round_info(t, set), a = player_of(t, c.a), b = player_of(t, c.b),
+            setup = setup_ref(v, c.setup), state = c.state, a_here = c.a_here, b_here = c.b_here, waited = waited(c, now),
+            late = late, by = c.by,
+        }
+        if late then
+            local missing_sides = {}
+            if not c.a_here then
+                missing_sides[#missing_sides + 1] = "a"
+            end
+            if not c.b_here then
+                missing_sides[#missing_sides + 1] = "b"
+            end
+            attention[#attention + 1] = {
+                kind = "late", set = c.set, setup = setup_ref(v, c.setup), missing = missing_sides, waited = waited(c, now),
+            }
+        end
+        if not online[c.setup] then
+            attention[#attention + 1] = { kind = "offline", set = c.set, setup = setup_ref(v, c.setup) }
+        end
+    end
+    for _, r in ipairs(t.requests) do
+        attention[#attention + 1] = {
+            kind = "request", user_id = r.user_id, name = r.name, tag = r.tag, team = r.team, entrant = r.entrant,
+            waited = math.max(0, now - (tonumber(r.at) or now)),
+        }
+    end
+    local setups = {}
+    for _, s in ipairs(v.setups) do
+        local c = V.call_for_setup(v, s.id)
+        local set = c and core.find_set(t, c.set)
+        setups[#setups + 1] = {
+            id = s.id, number = s.number, name = s.name, state = s.state, stream = s.stream, paused = s.paused,
+            online = online[s.id] == true, check = V.check_code(t.id, s.user_id), is_player = linked[s.user_id] == true,
+            user_id = s.user_id, call = c and { set = c.set, round = set and core.round_info(t, set), state = c.state } or nil,
+        }
+        if s.state == "pending" then
+            counts.pending_setups = counts.pending_setups + 1
+            attention[#attention + 1] = {
+                kind = "setup", setup = { id = s.id, name = s.name }, check = V.check_code(t.id, s.user_id),
+                waited = math.max(0, now - (tonumber(s.joined) or now)),
+            }
+        end
+    end
+    table.sort(setups, function(x, y)
+        if (x.number == 0) ~= (y.number == 0) then
+            return x.number ~= 0
+        end
+        if x.number ~= y.number then
+            return x.number < y.number
+        end
+        return x.id < y.id
+    end)
+    local queue = {}
+    for i, item in ipairs(V.queue(t, v, true)) do
+        if i > 30 then
+            break
+        end
+        local set = core.find_set(t, item.set)
+        queue[#queue + 1] = {
+            set = item.set, gen = item.gen, round = core.round_info(t, set), a = player_of(t, item.a), b = player_of(t, item.b),
+            wave = item.wave, holding = item.holding, held = item.held == true, marked = item.marked,
+        }
+    end
+    return {
+        settings = core.copy(v.settings), counts = counts, attention = attention, setups = setups, queue = queue,
+        calls = calls,
+    }
+end
+
 return V
