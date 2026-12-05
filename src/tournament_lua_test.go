@@ -14,11 +14,18 @@ rpcs = {}
 handlers = {}
 nakama.on = function(ev, fn, name) handlers[ev] = fn end
 rpcRefused = nil
+-- autoReply(id, payload), when set, answers each call at once: answer, or
+-- nil, err, code.
+autoReply = nil
 nakama.rpc = function(id, payload, tag)
 	if rpcRefused ~= nil then
 		return false, rpcRefused
 	end
 	table.insert(rpcs, {id = id, payload = payload, tag = tag})
+	if autoReply ~= nil then
+		local answer, err, code = autoReply(id, payload)
+		handlers.rpc('rpc', {payload = {id = id, tag = tag, code = code or 0, answer = answer}, error = err})
+	end
 	return true
 end
 selected = ''
@@ -41,14 +48,62 @@ jsonDecode = function(path)
 	end
 	return deep(files[path])
 end
+-- inputs['<pn>:<key>'] = true presses key on controller pn (-1: any
+-- controller reads every press) for one read.
 inputs = {}
 getInput = function(pn, keys)
-	local k = pn .. ':' .. tostring(keys and keys[1])
-	if inputs[k] then
-		inputs[k] = nil
-		return true
+	for _, key in ipairs(keys or {}) do
+		for k in pairs(inputs) do
+			local kp, kk = k:match('^(%-?%d+):(.*)$')
+			if kk == key and (pn == -1 or tonumber(kp) == pn) then
+				inputs[k] = nil
+				return true
+			end
+		end
 	end
 	return false
+end
+-- The engine's drawing and frames: refresh advances the clock a frame and
+-- runs onFrame[frame] (frames counted from 1).
+frameNo = 0
+onFrame = {}
+refresh = function()
+	frameNo = frameNo + 1
+	now = now + 1 / 60
+	if onFrame[frameNo] ~= nil then
+		onFrame[frameNo]()
+	end
+	if tick ~= nil then
+		tick()
+	end
+	if frameNo > 20000 then
+		error('the screen never ended')
+	end
+end
+clearColor = function() end
+bgDraw = function() end
+bgReset = function() end
+fadeInInit = function() end
+rectDraw = function() end
+sndPlay = function() end
+motif.lobbybgdef = {bgclearcolor = {0, 0, 0}}
+motif.lobby_info.status = {overlay = {}, text = {}}
+motif.lobby_info.cursor = {move = {snd = {-1, 0}}, done = {snd = {-1, 0}}}
+motif.lobby_info.cancel = {snd = {-1, 0}}
+motif.lobby_info.browser = {menu = {cancel = {key = {'esc-key'}}, done = {key = {'done-key'}}}}
+motif.lobby_info.fadein = {}
+-- Screen elements: any field is a table, but no sprite data, so nothing is
+-- drawn.
+local noDraw = {TextSpriteData = true, RectData = true, AnimData = true, box = true}
+function auto()
+	return setmetatable({}, {__index = function(t, k)
+		if noDraw[k] then
+			return nil
+		end
+		local v = auto()
+		rawset(t, k, v)
+		return v
+	end})
 end
 hook.run = function() end
 motif.lobby_info.tournament = {
@@ -61,7 +116,9 @@ motif.lobby_info.tournament = {
 		waiting = 'WAITING FOR SET %s', eliminated = 'OUT, PLACE %d', champion = 'CHAMPION', none = 'NO SET YET'}}},
 	sets = {state = {text = {pending = 'NOT READY', ready = 'READY', called = 'ON %s', playing = 'PLAYING',
 		disputed = 'DISPUTED', done = '%d-%d', won = '%s WINS', dead = 'NOT PLAYED'}}},
-	menu = {next = {key = {'D'}}, previous = {key = {'U'}}, done = {key = {'a'}}, cancel = {key = {'m'}}, extra = {key = {'s'}}},
+	menu = {next = {key = {'D'}}, previous = {key = {'U'}}, done = {key = {'a', 'b', 'c', 'x', 'y', 'z'}}, cancel = {key = {'m'}}, extra = {key = {'s'}}},
+	call = auto(), result = auto(),
+	ask = {text = {}, item = {offset = {160, 124}, spacing = {0, 14}, active = {offset = {0, 0}}}},
 }
 T = dofile('../external/script/tournament.lua')
 function reply(i, answer, err, code)
