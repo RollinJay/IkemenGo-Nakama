@@ -271,6 +271,32 @@ func TestTournamentResultHold(t *testing.T) {
 	`)
 }
 
+// sets.alert and result.alert: used (at the plain element's place) only
+// when the screenpack gives them a font (exitconfirm.lua's test for an
+// element's own font).
+func TestTournamentAlertFont(t *testing.T) {
+	runTournamentSetupLua(t, `
+		local s = {state = {offset = {306, 2}}, alert = {}}
+		local seen = {}
+		local drawText = lobby.ui.drawText
+		lobby.ui.drawText = function(el, text, x, y)
+			table.insert(seen, {el = el, x = x, y = y})
+		end
+		T.drawAlert(s.state, s.alert, 'DISPUTED', 10, 20)
+		check(#seen == 1 and seen[1].el == s.state and seen[1].x == 10 and seen[1].y == 20, 'unset alert not drawn as state')
+		local alert = {TextSpriteData = {}, font = {3, 0, -1}, offset = {300, 1}}
+		local el = {offset = {306, 2}}
+		seen = {}
+		T.drawAlert(el, alert, 'DISPUTED', 10, 20)
+		check(#seen == 1 and seen[1].el == alert and seen[1].x == 16 and seen[1].y == 21, 'alert not drawn at the state place')
+		-- A font table with -1 (unset in the screenpack) falls back too.
+		seen = {}
+		T.drawAlert(el, {TextSpriteData = {}, font = {-1, 0, 0}}, 'DISPUTED', 1, 2)
+		check(#seen == 1 and seen[1].el == el, 'font -1 used as alert')
+		lobby.ui.drawText = drawText
+	`)
+}
+
 // HDBZ's keys: punches and Start (x, y, z, m) confirm, kicks (a, b, c) go
 // back, s (Taunt) is the extra key.
 func TestTournamentHDBZKeys(t *testing.T) {

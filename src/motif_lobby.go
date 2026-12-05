@@ -596,7 +596,10 @@ type LobbyTournamentProperties struct {
 		// disputed, done (%d, %d), won (%s: a result without a score),
 		// dead.
 		State TextMapProperties `ini:"state"`
-		Empty TextProperties    `ini:"empty"`
+		// The font of a DISPUTED row's state, drawn at state's place (unset:
+		// state's own font).
+		Alert TextProperties `ini:"alert"`
+		Empty TextProperties `ini:"empty"`
 	} `ini:"sets"`
 	Standings struct {
 		Title  TextProperties `ini:"title"`
@@ -608,12 +611,13 @@ type LobbyTournamentProperties struct {
 	} `ini:"standings"`
 	// Rules: best-of per stage, match rules, the organiser's notes.
 	Rules struct {
-		Title        TextProperties `ini:"title"`
-		Pos          [2]float32     `ini:"pos"`
-		Spacing      [2]float32     `ini:"spacing"`
-		VisibleItems int32          `ini:"visibleitems" default:"16"`
-		Header       TextProperties `ini:"header"`
-		Line         TextProperties `ini:"line"`
+		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
+		Title        TextProperties                 `ini:"title"`
+		Pos          [2]float32                     `ini:"pos"`
+		Spacing      [2]float32                     `ini:"spacing"`
+		VisibleItems int32                          `ini:"visibleitems" default:"16"`
+		Header       TextProperties                 `ini:"header"`
+		Line         TextProperties                 `ini:"line"`
 		// text.<key>: bestof, match, notes (headers), none (no rules).
 		Text map[string]string `ini:"text"`
 	} `ini:"rules"`
@@ -662,21 +666,26 @@ type LobbyTournamentProperties struct {
 		State   LobbyTextMap                   `ini:"state"` // text.waiting, text.holding, text.confirmed
 		// Bars that fill while each player holds a done key (coords: the
 		// full bar; it fills from x1 towards x2).
-		P1bar    LobbyBoxProperties `ini:"p1bar"`
-		P2bar    LobbyBoxProperties `ini:"p2bar"`
-		Hint     TextProperties     `ini:"hint"`
-		Sent     LobbyTextOnly      `ini:"sent"` // drawn with hint
-		Saved    LobbyTextOnly      `ini:"saved"`
-		Refused  LobbyTextOnly      `ini:"refused"`
-		Recorded LobbyTextOnly      `ini:"recorded"`
-		Disputed LobbyTextOnly      `ini:"disputed"`
+		P1bar LobbyBoxProperties `ini:"p1bar"`
+		P2bar LobbyBoxProperties `ini:"p2bar"`
+		Hint  TextProperties     `ini:"hint"`
+		// The font of the hint line when the set went to the organiser
+		// (disputed) or the server refused the report, drawn at hint's place
+		// (unset: hint's own font).
+		Alert    TextProperties `ini:"alert"`
+		Sent     LobbyTextOnly  `ini:"sent"` // drawn with hint
+		Saved    LobbyTextOnly  `ini:"saved"`
+		Refused  LobbyTextOnly  `ini:"refused"`
+		Recorded LobbyTextOnly  `ini:"recorded"`
+		Disputed LobbyTextOnly  `ini:"disputed"`
 	} `ini:"result"`
 
 	// The venue board.
 	Board struct {
-		Title    TextProperties `ini:"title"` // %s
-		Phase    TextProperties `ini:"phase"` // %s
-		Pagetime int32          `ini:"pagetime" default:"600"`
+		Panel    map[string]*LobbyBoxProperties `ini:"panel"`
+		Title    TextProperties                 `ini:"title"` // %s
+		Phase    TextProperties                 `ini:"phase"` // %s
+		Pagetime int32                          `ini:"pagetime" default:"600"`
 		Live     struct {
 			Header       TextProperties         `ini:"header"`
 			Pos          [2]float32             `ini:"pos"`

@@ -533,11 +533,13 @@ Names shared by the screens:
 | `tournament.sets.id`, `tournament.sets.round` | text | Set ID and round name (%s). |
 | `tournament.sets.p1`, `tournament.sets.vs`, `tournament.sets.p2` | text | The players (%s). |
 | `tournament.sets.state` | text map | `pending`, `ready`, `called` (%s: the setup), `playing`, `disputed`, `done` (%d, %d: the score), `won` (%s: the winner, without a score), `dead` (never played). |
+| `tournament.sets.alert` | text | Optional font for a DISPUTED row's state (for example red), drawn at `tournament.sets.state`'s place; only its `font` matters. Unset: the state's own font. |
 | `tournament.sets.empty` | text | Shown when there is no set. |
 | `tournament.standings.title` | text | Screen title. |
 | `tournament.standings.place`, `tournament.standings.name`, `tournament.standings.tag` | text | Place (%d), name and tag (%s). |
 | `tournament.standings.record` | text | Wins and losses (%d, %d), when the standings have them. |
 | `tournament.standings.empty` | text | Shown when there are no standings. |
+| `tournament.rules.panel.<name>` | box | Boxes behind the rules screen (none by default), drawn in name order. |
 | `tournament.rules.title` | text | Screen title. |
 | `tournament.rules` | | `tournament.rules.pos`, `tournament.rules.spacing`, `tournament.rules.visibleitems`; `tournament.rules.text.<key>`: `bestof`, `match`, `notes` (headings) and `none` (no match rules: each setup's own options). |
 | `tournament.rules.header`, `tournament.rules.line` | text | Headings, and the lines under them (the organiser's notes are wrapped to the screen). |
@@ -572,11 +574,13 @@ Names shared by the screens:
 | `tournament.result.p1bar`, `tournament.result.p2bar` | box | Meters that fill while each player holds a done key, full once confirmed. `coords` is the full bar; it fills from x1 towards x2. Not drawn when `hold` is 0. |
 | `tournament.result.hint` | text | A line about the keys; after both confirmed, it shows `tournament.result.sent.text`, then `tournament.result.recorded.text`, `tournament.result.disputed.text`, `tournament.result.saved.text` (no answer yet: it will be sent), or `tournament.result.refused.text` (the server refused it: it is not sent again, the organiser decides). |
 | `tournament.result.sent`, `tournament.result.saved`, `tournament.result.refused`, `tournament.result.recorded`, `tournament.result.disputed` | | Their `.text`, drawn with `tournament.result.hint`. |
+| `tournament.result.alert` | text | Optional font for the hint line when the set goes to the organiser (`disputed`) or the server refused the report (`refused`), drawn at `tournament.result.hint`'s place. Unset: the hint's own font. |
 
 **Venue board.** Read only, for a screen at the venue: it asks the server every 5 seconds and turns its page every `tournament.board.pagetime` frames (the extra key turns it at once; cancel leaves): ON THE SETUPS with UP NEXT, RECENT RESULTS, and STANDINGS (pools, Swiss, or once finished). A page with nothing to show is left out.
 
 | Key | Type | Meaning |
 |---|---|---|
+| `tournament.board.panel.<name>` | box | Boxes behind the venue board (none by default), drawn in name order. |
 | `tournament.board.title`, `tournament.board.phase` | text | Event name (%s); phase (%s). |
 | `tournament.board.pagetime` | | Frames a page shows (0: only the extra key turns pages). |
 | `tournament.board.live.header` | text | ON THE SETUPS. |

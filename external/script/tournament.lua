@@ -1374,7 +1374,8 @@ function T.setRows(view, filter, board)
 				state = st[s.status or ''] or ''
 			end
 			table.insert(rows, {set = s, id = s.id, round = T.roundText(s.round_info or s.round), p1 = nameOf(by, s.a),
-				p2 = nameOf(by, s.b), state = state, mine = mine})
+				p2 = nameOf(by, s.b), state = state, mine = mine,
+				alert = s.status ~= 'done' and s.status ~= 'dead' and s.disputed == true or nil})
 		end
 	end
 	return rows
@@ -1411,6 +1412,23 @@ local function drawRows(title, filterText, rows, sel, top, drawRow, emptyEl)
 	end
 end
 
+-- Whether a text element has a font of its own (font[1] is -1 when unset).
+local function hasFont(el)
+	return type(el) == 'table' and el.TextSpriteData ~= nil and type(el.font) == 'table'
+		and (tonumber(el.font[1]) or -1) >= 0
+end
+
+-- Draws text with alert's font at el's place when alert has a font, else
+-- with el.
+function T.drawAlert(el, alert, text, x, y)
+	if not hasFont(alert) then
+		ui.drawText(el, text, x, y)
+		return
+	end
+	local eo, ao = el.offset or {0, 0}, alert.offset or {0, 0}
+	ui.drawText(alert, text, (x or 0) + (eo[1] or 0) - (ao[1] or 0), (y or 0) + (eo[2] or 0) - (ao[2] or 0))
+end
+
 local function drawSetRow(r, x, y)
 	local s = ti().sets
 	ui.drawText(s.id, fmt(s.id.text, r.id), x, y)
@@ -1420,7 +1438,11 @@ local function drawSetRow(r, x, y)
 		ui.drawText(s.vs, s.vs.text, x, y)
 	end
 	ui.drawText(s.p2, fmt(s.p2.text, r.p2), x, y)
-	ui.drawText(s.state, r.state, x, y)
+	if r.alert then
+		T.drawAlert(s.state, s.alert, r.state, x, y)
+	else
+		ui.drawText(s.state, r.state, x, y)
+	end
 end
 
 -- A scrolling list screen over rows: draw(sel, top), select(row) when
@@ -1611,6 +1633,7 @@ function T.f_rules(view)
 			end
 		end
 		frame(function()
+			ui.drawPanels(r.panel)
 			ui.drawText(r.title, r.title.text)
 			for i = top, math.min(#lines, top + visible - 1) do
 				local l = lines[i]
@@ -1964,7 +1987,11 @@ function T.f_resultScreen(ls, poll)
 				T.drawFill(bar, fill)
 			end
 		end
-		ui.drawText(r.hint, line or r.hint.text)
+		if line ~= nil and state.alert then
+			T.drawAlert(r.hint, r.alert, line)
+		else
+			ui.drawText(r.hint, line or r.hint.text)
+		end
 	end
 	local guard = T.inputGuardFrames
 	local decision = nil
@@ -2013,6 +2040,7 @@ function T.f_resultScreen(ls, poll)
 				local res = a.answer.result
 				if res == 'disputed' then
 					line = r.disputed.text
+					state.alert = true
 				elseif res == 'superseded' then
 					line = fmt((ti().call.ended.text or {})[a.answer.reason or 'changed'], ls.set)
 				else
@@ -2022,6 +2050,7 @@ function T.f_resultScreen(ls, poll)
 			elseif a ~= nil and a.kind == 'refused' then
 				-- Dropped from the queue: it will not be sent.
 				line = r.refused.text
+				state.alert = true
 				shown = now()
 			elseif now() >= deadline or not status().connected then
 				line = r.saved.text
@@ -2480,6 +2509,7 @@ end
 local function drawBoard(b)
 	local bd = ti().board
 	local f = b.poller.data or {}
+	ui.drawPanels(bd.panel)
 	ui.drawText(bd.title, fmt(bd.title.text, f.name or ''))
 	ui.drawText(bd.phase, fmt(bd.phase.text, phaseText(f.state, f.phase)))
 	local page = b.pages[b.page] or {kind = 'empty', rows = {}, next = {}}
