@@ -28,8 +28,9 @@ local tournament = require("ikemen_tournament")
 -- ready). It follows the set as a ranked session does (forfeits on a
 -- departure or a forfeit choice; no "Play Another Set"), but writes
 -- nothing of the ranked records: no set, no replay. It tells the
--- tournament's venue when a game was played (the first rematch choice)
--- and when a player left the other before the set was decided.
+-- tournament's venue when a game was played (the first valid rematch
+-- choice while both players are in) and when a player left the other
+-- before the set was decided.
 
 local MAX_PLAYERS = 8
 local OP_REMATCH_CHOICE = 1229673027
@@ -527,6 +528,18 @@ local function player_count(state)
     return count
 end
 
+-- Whether every expected player (at least two) is in the session now.
+local function both_expected_here(state)
+    local n = 0
+    for user_id in pairs(state.expected) do
+        if state.players[user_id] == nil then
+            return false
+        end
+        n = n + 1
+    end
+    return n >= 2
+end
+
 -- The snapshot's numbers are JSON numbers (a text such as "1" is refused:
 -- the games take a text ref for a select.def line), and its team modes are
 -- words: the games start the rematch from what the server sends them.
@@ -770,15 +783,18 @@ local function match_loop(context, dispatcher, tick, state, messages)
             if sender_id ~= "" and state.players[sender_id] ~= nil then
                 local ok, command = pcall(nk.json_decode, message.data or "{}")
                 if ok and type(command) == "table" and tonumber(command.version or 0) == 1 then
-                    -- A rematch choice follows a finished game: the
-                    -- tournament set had a game played.
-                    if state.tournament and not state.noted_played then
-                        state.noted_played = true
-                        note_tournament(state, "played", sender_id)
-                    end
                     local round = tonumber(command.round or state.rematch_round) or state.rematch_round
                     local action = tostring(command.action or "")
                     if round == state.rematch_round and (action == "rematch" or action == "select" or action == "exit" or action == "forfeit" or action == "new_set") then
+                        -- A rematch choice follows a finished game: the
+                        -- tournament set had a game played. Only a valid
+                        -- choice counts, and only while both players are
+                        -- in the session: a player alone has played no
+                        -- game, and this note lets one claim count alone.
+                        if state.tournament and not state.noted_played and both_expected_here(state) then
+                            state.noted_played = true
+                            note_tournament(state, "played", sender_id)
+                        end
                         state.rematch_set_final = state.rematch_set_final or command.set_final == true
                         if command.set_final == true then
                             set_decided(state)

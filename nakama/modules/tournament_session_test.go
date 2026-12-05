@@ -100,9 +100,10 @@ check(B.state.tournament == nil and B.label.tournament == nil, "bad tournament p
 `)
 }
 
-// The evidence reaches the venue's call (played on the first rematch
-// choice, left when a player leaves the other mid-set), only for the
-// call's own session and gen; nothing is written to ikemen_ranked*.
+// The evidence reaches the venue's call (played on the first valid
+// rematch choice while both players are in, left when a player leaves the
+// other mid-set), only for the call's own session and gen; nothing is
+// written to ikemen_ranked*.
 func TestTournamentSessionEvidence(t *testing.T) {
 	h := tournamentSessionHarness(t)
 	h.run(t, `
@@ -137,8 +138,21 @@ check(not stored_call().played, "an old session marked played")
 local other = new_set_session("match-1", c.gen + 1)
 choose(other, ua, "select")
 check(not stored_call().played, "another gen marked played")
--- The first rematch choice: played.
+-- A player alone in the session, or a choice that is not a valid action,
+-- is no evidence of a game.
+local alone = { ctx = { env = ENV, match_id = "match-1" }, tick = 0, d = new_dispatcher() }
+alone.state = session.match_init(alone.ctx, { mode = "tournament", tournament = { id = id, set = c.set, gen = c.gen },
+    expected_users = { { presence = presence(ua) }, { presence = presence(ub) } } })
+alone.state = session.match_join(alone.ctx, alone.d, 0, alone.state, { presence(ua) })
+choose(alone, ua, "bogus")
+choose(alone, ua, "select")
+check(not stored_call().played, "a player alone marked played")
 local S = new_set_session("match-1")
+choose(S, ua, "bogus")
+check(not stored_call().played, "an invalid action marked played")
+choose(S, ua, "select", { round = S.state.rematch_round + 1 })
+check(not stored_call().played, "another round's choice marked played")
+-- The first valid rematch choice with both players in: played.
 choose(S, ua, "select")
 check(stored_call().played == true, "played %s", nk.json_encode(stored_call()))
 choose(S, ub, "select")
