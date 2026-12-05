@@ -283,3 +283,26 @@ func TestTournamentReportFlow(t *testing.T) {
 		check(a ~= nil and a.result == 'recorded', 'answer')
 	`)
 }
+
+// The setup numbers offered: the free ones, at least 32 of them, past 32
+// once those are taken (the server numbers setups up to 999), and the
+// setup's own.
+func TestTournamentSetupNumberRows(t *testing.T) {
+	runTournamentLua(t, `
+		local desk = {setups = {}}
+		for n = 1, 40 do
+			table.insert(desk.setups, {id = 's' .. n, state = 'ready', number = n})
+		end
+		table.insert(desk.setups, {id = 'p', state = 'pending', number = 0})
+		local rows = T.numberRows(desk, nil)
+		check(#rows >= 32 and rows[1].number == 41, 'free numbers: ' .. #rows .. ' from ' .. tostring(rows[1] and rows[1].number))
+		local own = T.numberRows(desk, 7)
+		check(own[1].number == 7, 'own number not offered')
+		check(#T.numberRows({setups = {}}, nil) == 32, 'an empty venue offers 1 to 32')
+		local full = {setups = {}}
+		for n = 1, 999 do
+			table.insert(full.setups, {id = 's' .. n, state = 'ready', number = n})
+		end
+		check(#T.numberRows(full, nil) == 0 and T.numberRows(full, 999)[1].number == 999, 'numbers past 999')
+	`)
+}

@@ -2798,16 +2798,26 @@ function T.attentionRows(desk)
 	return rows
 end
 
--- A number for a setup: the free numbers from 1 to 32 (and its own).
-local function numberRows(desk, own)
+-- The highest setup number the server takes.
+T.setupNumberMax = 999
+
+-- A number for a setup: the free numbers (and its own), from 1 up to 32
+-- past the setups there are (at least 32 free ones), at most
+-- T.setupNumberMax.
+function T.numberRows(desk, own)
 	local taken = {}
+	local count = 0
 	for _, s in ipairs(desk and desk.setups or {}) do
-		if (tonumber(s.number) or 0) > 0 and s.number ~= own then
-			taken[s.number] = true
+		local n = tonumber(s.number) or 0
+		if n > 0 then
+			count = count + 1
+			if n ~= tonumber(own) then
+				taken[n] = true
+			end
 		end
 	end
 	local rows = {}
-	for n = 1, 32 do
+	for n = 1, math.min(count + 32, T.setupNumberMax) do
 		if not taken[n] then
 			table.insert(rows, {name = 'n' .. n, text = valueName('number', n), value = '', number = n})
 		end
@@ -2816,7 +2826,7 @@ local function numberRows(desk, own)
 end
 
 local function pickSetupNumber(desk, own)
-	local rows = numberRows(desk, own)
+	local rows = T.numberRows(desk, own)
 	local pick = T.f_choose(actionText('number'), rows)
 	for _, r in ipairs(rows) do
 		if r.name == pick then
