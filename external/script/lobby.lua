@@ -1330,47 +1330,110 @@ function lobby.f_saveRankedMatching(scope)
 	savePrefs()
 end
 
+-- The REGION choice of a search by mode ('quickmatch', 'ranked'): 'priority'
+-- (MY REGION FIRST: the player's region, then nearby regions, then
+-- worldwide; the default) or 'open' (worldwide from the start); kept in
+-- save/lobby.json (region_search).
+function lobby.f_lastRegionSearch(mode)
+	local p = loadPrefs()
+	local t = type(p.region_search) == 'table' and p.region_search or {}
+	return t[mode] == 'open' and 'open' or 'priority'
+end
+
+function lobby.f_saveRegionSearch(mode, value)
+	local p = loadPrefs()
+	if type(p.region_search) ~= 'table' then
+		p.region_search = {}
+	end
+	p.region_search[mode] = value == 'open' and 'open' or 'priority'
+	savePrefs()
+end
+
+-- True when the screenpack shows the match settings' item name (an empty
+-- matchsettings.menu.itemname.<name> hides it).
+local function matchItemShown(name)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local names = ms ~= nil and ms.menu ~= nil and ms.menu.itemname or nil
+	if names == nil or names[name] == nil then
+		return false
+	end
+	if ms.menu.itemname_order == nil then
+		return true
+	end
+	for _, n in ipairs(ms.menu.itemname_order) do
+		if n == name then
+			return true
+		end
+	end
+	return false
+end
+
+-- The REGION choice a search of mode uses: the saved one while the screen
+-- shows the region item, else 'priority' (a hidden item sends no saved
+-- value: the player could neither see nor change it; the save is kept).
+function lobby.f_regionSearch(mode)
+	if lobby.f_matchSettingsShown(mode) and matchItemShown('region') then
+		return lobby.f_lastRegionSearch(mode)
+	end
+	return 'priority'
+end
+
 -- True when the screenpack shows the match settings (it has the confirm
 -- item; an empty matchsettings.menu.itemname.confirm turns them off). For
--- mode 'ranked', the matching item is needed too.
+-- mode 'ranked', the matching or the region item is needed too.
 function lobby.f_matchSettingsShown(mode)
 	local ms = info() ~= nil and info().matchsettings or nil
 	local shown = ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
 		and info().settings ~= nil and info().settings.menu ~= nil
 	if shown and mode == 'ranked' then
-		return ms.menu.itemname.matching ~= nil
+		return ms.menu.itemname.matching ~= nil or ms.menu.itemname.region ~= nil
 	end
 	return shown
 end
 
 -- The items of the match settings screen of mode, in order: a ranked
--- search shows only the matching scope (first, wherever the screenpack put
--- it), Start and Back; the others show everything but the matching scope.
+-- search shows only the matching scope and the region choice (first,
+-- wherever the screenpack put them), Start and Back; a quick match
+-- everything but the matching scope; hosting a P2P game neither (it has no
+-- search). An item the screenpack hides is dropped when the menu is made.
 function lobby.f_matchSettingsOrder(mode, order)
 	local out = {}
 	if mode == 'ranked' then
 		table.insert(out, 'matching')
+		table.insert(out, 'region')
 	end
 	for _, name in ipairs(order or {}) do
 		if mode == 'ranked' then
 			if name == 'confirm' or name == 'back' then
 				table.insert(out, name)
 			end
-		elseif name ~= 'matching' then
+		elseif name ~= 'matching' and (mode ~= 'host' or name ~= 'region') then
 			table.insert(out, name)
 		end
 	end
 	return out
 end
 
+-- The REGION item's value text.
+local function regionValue(v, region)
+	if region == 'open' then
+		return v.regionopen or 'OPEN'
+	end
+	return v.regionpriority or 'MY REGION FIRST'
+end
+
 -- The ranked search's screen: the matching scope, Start and Back. Returns
 -- {matching = 'near' | 'open'}, or nil when the player went back.
 local function rankedMatchSettings(menu, ms, v)
-	local scope = lobby.f_lastRankedMatching()
+	-- Only the region item shown: the search is near the player's level.
+	local scope = matchItemShown('matching') and lobby.f_lastRankedMatching() or 'near'
+	local region = lobby.f_regionSearch('ranked')
 	local done = settingsScreen(menu, {
 		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text.ranked or '',
 		value = function(name)
-			if name ~= 'matching' then
+			if name == 'region' then
+				return regionValue(v, region)
+			elseif name ~= 'matching' then
 				return nil
 			elseif scope == 'open' then
 				return v.matchopen or 'OPEN'
@@ -1378,7 +1441,10 @@ local function rankedMatchSettings(menu, ms, v)
 			return v.matchnear or 'NEAR MY LEVEL'
 		end,
 		cycle = function(name, dir)
-			if name ~= 'matching' then
+			if name == 'region' then
+				region = region == 'open' and 'priority' or 'open'
+				return true
+			elseif name ~= 'matching' then
 				return false
 			end
 			scope = scope == 'open' and 'near' or 'open'
@@ -1402,23 +1468,30 @@ local function rankedMatchSettings(menu, ms, v)
 	if not done then
 		return nil
 	end
-	lobby.f_saveRankedMatching(scope)
-	return {matching = scope}
+	if matchItemShown('matching') then
+		lobby.f_saveRankedMatching(scope)
+	end
+	if matchItemShown('region') then
+		lobby.f_saveRegionSearch('ranked', region)
+	end
+	return {matching = scope}, {region = region}
 end
 
 -- The match settings screen: mode is 'host' (a P2P game this player hosts:
 -- not set is the host's own options), 'quickmatch' (a quick match search:
 -- not set is Any) or 'ranked' (a ranked search: only whom it may meet, as
 -- the server sets the rules). Returns the chosen rules ({rounds = 2, ...},
--- the rules set; {matching = 'near' | 'open'} for 'ranked'), or nil when
--- the player went back. Without the screen (turned off by the screenpack)
--- returns at once: {} (the host's options, Any), {matching = 'near'}.
+-- the rules set; {matching = 'near' | 'open'} for 'ranked') and the search
+-- ({region = 'priority' | 'open'}: the REGION choice), or nil when the
+-- player went back. Without the screen (turned off by the screenpack)
+-- returns at once: {} (the host's options, Any), {matching = 'near'}, and
+-- {region = 'priority'}. The rules stay rules only (the search is apart).
 function lobby.f_matchSettings(mode)
 	if not lobby.f_matchSettingsShown(mode) then
 		if mode == 'ranked' then
-			return {matching = 'near'}
+			return {matching = 'near'}, {region = 'priority'}
 		end
-		return {}
+		return {}, {region = 'priority'}
 	end
 	local si = info().settings
 	local ms = info().matchsettings
@@ -1432,6 +1505,7 @@ function lobby.f_matchSettings(mode)
 		return rankedMatchSettings(menu, ms, v)
 	end
 	local rules = lobby.f_lastMatchRules(mode)
+	local region = mode == 'host' and 'priority' or lobby.f_regionSearch(mode)
 	local own = lobby.f_hostRules()
 	local function unset(key)
 		if mode == 'host' then
@@ -1446,6 +1520,9 @@ function lobby.f_matchSettings(mode)
 	local done = settingsScreen(menu, {
 		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text[mode] or '',
 		value = function(name)
+			if name == 'region' then
+				return regionValue(v, region)
+			end
 			local key = lobby.matchRuleItems[name]
 			if key == nil then
 				return nil
@@ -1455,6 +1532,10 @@ function lobby.f_matchSettings(mode)
 			return lobby.f_ruleText(key, rules[key])
 		end,
 		cycle = function(name, dir)
+			if name == 'region' then
+				region = region == 'open' and 'priority' or 'open'
+				return true
+			end
 			local key = lobby.matchRuleItems[name]
 			return key ~= nil and lobby.f_cycleRule(rules, key, dir)
 		end,
@@ -1482,7 +1563,10 @@ function lobby.f_matchSettings(mode)
 		return nil
 	end
 	lobby.f_saveMatchRules(mode, rules)
-	return lobby.f_cleanRules(rules)
+	if mode ~= 'host' and matchItemShown('region') then
+		lobby.f_saveRegionSearch(mode, region)
+	end
+	return lobby.f_cleanRules(rules), {region = region}
 end
 
 -- What lobby.f_matchSettings(mode) returns when the player confirms the
@@ -1491,10 +1575,12 @@ end
 function lobby.f_savedMatchSettings(mode)
 	if not lobby.f_matchSettingsShown(mode) then
 		return lobby.f_matchSettings(mode)
-	elseif mode == 'ranked' then
-		return {matching = lobby.f_lastRankedMatching()}
 	end
-	return lobby.f_lastMatchRules(mode)
+	local search = {region = mode == 'host' and 'priority' or lobby.f_regionSearch(mode)}
+	if mode == 'ranked' then
+		return {matching = matchItemShown('matching') and lobby.f_lastRankedMatching() or 'near'}, search
+	end
+	return lobby.f_lastMatchRules(mode), search
 end
 
 -- ---------------------------------------------------------------------------
