@@ -115,14 +115,16 @@ func TestOnlineRematchWithoutDecisionResetsSelection(t *testing.T) {
 	}
 }
 
-// A rematch ended by an online decision (launchFight returns false) still
-// goes back to the online session's menu, with no select screen and no
-// reset (the next decision is taken there).
-func TestOnlineRematchEndedByDecisionLeaves(t *testing.T) {
-	l := onlineRematchSelectLua(t, false, "rematch")
+// A rematch quit without an online decision (launchFight returns false,
+// nothing chosen: Esc) still goes back to the online session's menu, with
+// no select screen and no reset. A decided rematch (launchFight returns
+// false with the decision set) takes that decision instead: 'select' opens
+// Character Select with nothing selected.
+func TestOnlineRematchQuitWithoutDecisionLeaves(t *testing.T) {
+	l := onlineRematchSelectLua(t, false, "")
 	defer l.Close()
 	if l.GetGlobal("screen") != lua.LNil {
-		t.Errorf("select screen shown after a decided rematch; calls %v", luaCalls(l))
+		t.Errorf("select screen shown after a quit rematch; calls %v", luaCalls(l))
 	}
 	want := []string{"reset true", "fight", "leave"}
 	got := luaCalls(l)
@@ -133,5 +135,20 @@ func TestOnlineRematchEndedByDecisionLeaves(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("calls %v, want %v", got, want)
 		}
+	}
+}
+
+func TestOnlineRematchDecidedSelectOpensEmptySelect(t *testing.T) {
+	l := onlineRematchSelectLua(t, false, "select")
+	defer l.Close()
+	screen, ok := l.GetGlobal("screen").(*lua.LTable)
+	if !ok {
+		t.Fatalf("no select screen after a rematch decided 'select'; calls %v", luaCalls(l))
+	}
+	if n := lua.LVAsNumber(screen.RawGetString("p1")); n != 0 {
+		t.Errorf("select screen starts with %v P1 selections, want 0 (calls %v)", n, luaCalls(l))
+	}
+	if !lua.LVAsBool(screen.RawGetString("p2p")) {
+		t.Error("select screen after the rematch does not ask for the P2P socket")
 	}
 }
