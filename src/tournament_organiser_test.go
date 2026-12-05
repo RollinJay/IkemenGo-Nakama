@@ -113,7 +113,7 @@ func TestTournamentEventSettings(t *testing.T) {
 			end
 			return table.concat(out, ' ')
 		end
-		check(names(T.eventSettingRows(s)) == 'format bestof topcut signup rounds time life speed guardbreak dizzy redlife draws noshow setupmode streamtakes save back', names(T.eventSettingRows(s)))
+		check(names(T.eventSettingRows(s)) == 'format bestof topcut gfbestof signup autoconfirm autonoshow hideopponents rounds time life speed guardbreak dizzy redlife draws switchsides winnerkeeps noshow setupmode streamtakes play host save back', names(T.eventSettingRows(s)))
 		T.cycleEventSetting(s, 'format')
 		T.cycleEventSetting(s, 'format')
 		check(s.format == 'pools' and names(T.eventSettingRows(s)):find('poolsbestof') ~= nil, 'pools best-of')
@@ -130,7 +130,7 @@ func TestTournamentEventSettings(t *testing.T) {
 		check(s.settings.setup_mode == 'open', 'setup mode')
 		-- Running: only the rules and the venue.
 		local r = {open = false, format = 'single', options = {}, rules = {}, settings = {}}
-		check(names(T.eventSettingRows(r)) == 'rounds time life speed guardbreak dizzy redlife draws noshow setupmode streamtakes save back', 'running rows')
+		check(names(T.eventSettingRows(r)) == 'rounds time life speed guardbreak dizzy redlife draws switchsides winnerkeeps noshow setupmode streamtakes play host save back', 'running rows')
 		autoReply = function() return {} end
 		check(T.f_saveEventSettings('t1', s) == true, 'save')
 		local u, c = rpcs[#rpcs - 1], rpcs[#rpcs]

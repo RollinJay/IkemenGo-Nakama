@@ -34,8 +34,9 @@ T.prefsPath = 'save/tournament.json'
 -- Setup reports not answered yet (T.f_queueReport).
 T.pendingPath = 'save/tournament_pending.json'
 -- Seconds between polls, per screen (the server's poll limit is 90 a
--- minute per account).
-T.pollSeconds = {setup = 5, board = 5, organiser = 3, event = 10}
+-- minute per account); online: the event screen while the player's
+-- online call is live.
+T.pollSeconds = {setup = 5, board = 5, organiser = 3, event = 10, online = 3}
 -- How long a blocking request waits for its answer, in frames.
 T.requestFrames = 60 * 12
 -- A pending report is sent again 5 s, then 15 s after a failure, then
@@ -654,10 +655,20 @@ function T.rulesSummary(rules)
 	return table.concat(parts, ', ')
 end
 
--- A setup's name, or SETUP n when it has none.
+-- A setup's name, or SETUP n when it has none. An online set's place
+-- ({online = true} without a setup id, or a board row whose setup is that)
+-- is tournament.online.setup.text (ONLINE). A setup's own online field
+-- says whether it polls, so it is not read here.
+function T.onlineMark(s)
+	return type(s) == 'table' and ((s.online == true and s.id == nil) or (type(s.setup) == 'table' and s.setup.online == true))
+end
+
 function T.setupLabel(s)
 	if type(s) ~= 'table' then
 		return ''
+	end
+	if T.onlineMark(s) then
+		return ((ti().online or {}).setup or {}).text or ''
 	end
 	if type(s.name) == 'string' and s.name ~= '' then
 		return s.name
@@ -668,6 +679,11 @@ end
 local function message(key)
 	local m = info().message or {}
 	return m[key] or key
+end
+
+-- A hidden opponent's name (a redraw event's draw before the call).
+function T.hiddenText()
+	return (ti().hidden or {}).text or '???'
 end
 
 -- ---------------------------------------------------------------------------
@@ -1051,6 +1067,22 @@ end
 -- ---------------------------------------------------------------------------
 -- The event screen
 
+-- The player's online call in floor (the player's floor answer), or nil.
+function T.onlineCall(floor)
+	local c = type(floor) == 'table' and floor.call or nil
+	if type(c) == 'table' and c.online == true then
+		return c
+	end
+	return nil
+end
+
+-- Whether the opponent's claim of the player's online set waits for this
+-- player: CONFIRM or REPORT A PROBLEM.
+function T.claimWaiting(floor)
+	local cl = type(floor) == 'table' and floor.claim or nil
+	return T.onlineCall(floor) ~= nil and type(cl) == 'table' and cl.theirs ~= nil and cl.mine == nil
+end
+
 -- The event menu's items that apply (tournament.menu.itemname.* names) for
 -- view (the get answer) and floor (the player's floor answer): a set of
 -- names.
@@ -1077,7 +1109,10 @@ function T.eventItems(view, floor)
 	if type(floor.checkin) == 'table' and floor.checkin.open ~= nil then
 		checkinOpen = floor.checkin.open == true
 	end
+	local claim = T.claimWaiting(floor)
 	return {
+		confirmclaim = claim,
+		problem = claim,
 		signup = open and signup ~= 'closed' and not linked and not requested,
 		leave = open and ((you ~= nil and you.self == true) or requested),
 		checkin = linked and checkinOpen and not checkedIn and open,
@@ -1091,7 +1126,8 @@ function T.eventItems(view, floor)
 	}
 end
 
--- The status line's key and argument for view and floor.
+-- The status line's key and argument for view and floor ('online': the
+-- player's online call, not started yet).
 function T.eventStatus(view, floor)
 	view = view or {}
 	floor = floor or {}
@@ -1103,6 +1139,9 @@ function T.eventStatus(view, floor)
 	if type(floor.call) == 'table' then
 		if floor.call.state == 'playing' then
 			return 'playing'
+		end
+		if floor.call.online then
+			return 'online'
 		end
 		return 'called', T.setupLabel(floor.call.setup)
 	end
@@ -1125,15 +1164,19 @@ function T.eventStatus(view, floor)
 	return 'waiting'
 end
 
--- The next set panel's lines: {round, opponent, line}.
+-- The next set panel's lines: {round, opponent, line}. A hidden opponent
+-- (hide_opponents) shows as tournament.hidden.text.
 function T.nextSetLines(floor)
 	local n = ti().event.next.text or {}
 	floor = floor or {}
 	local you = type(floor.you) == 'table' and floor.you or {}
 	local c = floor.call
 	if type(c) == 'table' then
-		return {set = c.set, round = T.roundText(c.round), opponent = c.opponent and c.opponent.name or '',
-			line = fmt(n.called, T.setupLabel(c.setup))}
+		local line = fmt(n.called, T.setupLabel(c.setup))
+		if c.online then
+			line = ''
+		end
+		return {set = c.set, round = T.roundText(c.round), opponent = c.opponent and c.opponent.name or '', line = line}
 	end
 	if you.eliminated then
 		if tonumber(you.place) == 1 then
@@ -1146,12 +1189,16 @@ function T.nextSetLines(floor)
 		local line
 		if x.status == 'ready' and tonumber(x.ahead) ~= nil then
 			line = fmt(n.ahead, tonumber(x.ahead))
-		elseif x.opponent == nil then
+		elseif x.opponent == nil and not x.hidden then
 			line = fmt(n.waiting, x.set or '')
 		else
 			line = ''
 		end
-		return {set = x.set, round = T.roundText(x.round), opponent = x.opponent and x.opponent.name or '', line = line}
+		local opponent = x.opponent and x.opponent.name or ''
+		if x.hidden then
+			opponent = T.hiddenText()
+		end
+		return {set = x.set, round = T.roundText(x.round), opponent = opponent, line = line}
 	end
 	if you.entrant ~= nil and you.place ~= nil and tonumber(you.place) == 1 then
 		return {line = n.champion or ''}
@@ -1159,7 +1206,107 @@ function T.nextSetLines(floor)
 	return {line = you.entrant ~= nil and (n.none or '') or ''}
 end
 
-local function drawEvent(m, view, floor)
+-- A claim's line for this player: the games of the claimer first.
+local function claimLine(text, games)
+	if games == nil then
+		return (string.gsub(text or '', '%s*%%d%-%%d', ''))
+	end
+	return fmt(text, games[1], games[2])
+end
+
+-- The online call panel's lines for floor (the player's floor answer), or
+-- nil when the player has no online call: {title, round, opponent, lines},
+-- each line {group ('online' or 'claim'), key, text}, drawn with
+-- tournament.<group>.<key>. st is this game's state of the call: joining
+-- (T.f_playOnline is joining it), failed (its last session did not
+-- start), played (this game played its session) and polled (seconds since
+-- floor came, for the no-show countdown).
+function T.onlinePanel(floor, st)
+	local c = T.onlineCall(floor)
+	if c == nil then
+		return nil
+	end
+	st = st or {}
+	local on = ti().online or {}
+	local cl = ti().claim or {}
+	local nx = ti().event.next
+	local function text(group, key)
+		local el = (group == 'online' and on or cl)[key]
+		return type(el) == 'table' and el.text or ''
+	end
+	local opponent = type(c.opponent) == 'table' and c.opponent.name or ''
+	local round = T.roundText(c.round)
+	local bo = tonumber(c.best_of)
+	if bo ~= nil then
+		round = round .. '  ' .. fmt((ti().bestof.text or {}).all, bo)
+	end
+	local p = {title = (on.title or {}).text or '', round = fmt(nx.round.text, c.set or '', round),
+		opponent = opponent ~= '' and fmt(nx.opponent.text, opponent) or '', lines = {}}
+	local function add(group, key, value)
+		table.insert(p.lines, {group = group, key = key, text = value or text(group, key)})
+	end
+	local here = type(c.here) == 'table' and c.here or {}
+	local claim = type(floor.claim) == 'table' and floor.claim or {}
+	local side = c.side == 'b' and 'b' or 'a'
+	local other = side == 'a' and 'b' or 'a'
+	local idx = {a = 1, b = 2}
+	if claim.theirs ~= nil and claim.mine == nil then
+		local th = claim.theirs
+		local games = nil
+		if type(th.scores) == 'table' and th.scores[1] ~= nil then
+			games = {tonumber(th.scores[idx[other]]) or 0, tonumber(th.scores[idx[side]]) or 0}
+		end
+		local key = th.winner == other and 'theirs' or 'theirslost'
+		add('claim', key, claimLine(text('claim', key), games))
+		if tonumber(claim.confirm_in) ~= nil then
+			add('claim', 'counts', fmt(text('claim', 'counts'), math.max(0, math.floor(tonumber(claim.confirm_in)))))
+		end
+		return p
+	end
+	if claim.mine ~= nil or st.played then
+		add('claim', 'waiting')
+		return p
+	end
+	if st.joining or (c.session ~= nil and here.mine) then
+		add('online', 'joining')
+	elseif st.failed and not here.mine then
+		add('online', 'failed')
+	elseif here.mine and here.theirs then
+		add('online', 'here')
+	elseif here.mine then
+		add('online', 'waiting', fmt(text('online', 'waiting'), opponent))
+	else
+		add('online', 'ready')
+	end
+	-- The no-show countdown while a player is not ready. After a session
+	-- failed the server's timer started again, which the floor does not
+	-- show: no countdown then.
+	local limit = tonumber(c.noshow_seconds) or 0
+	if c.state == 'called' and limit > 0 and not (here.mine and here.theirs) and (tonumber(c.attempts) or 0) == 0 then
+		local left = math.max(0, math.floor(limit - (tonumber(c.waited) or 0) - (tonumber(st.polled) or 0)))
+		add('online', 'late', fmt(text('online', 'late'), math.floor(left / 60), left % 60))
+	end
+	return p
+end
+
+local function drawOnlinePanel(p)
+	local nx = ti().event.next
+	local x, y = nx.pos[1], nx.pos[2]
+	ui.drawElement(nx.bg, x, y, '')
+	ui.drawText((ti().online or {}).title, p.title, x, y)
+	ui.drawText(nx.round, p.round, x, y)
+	if p.opponent ~= '' then
+		ui.drawText(nx.opponent, p.opponent, x, y)
+	end
+	for _, l in ipairs(p.lines) do
+		local el = (ti()[l.group] or {})[l.key]
+		if el ~= nil then
+			ui.drawText(el, l.text, x, y)
+		end
+	end
+end
+
+local function drawEvent(m, view, floor, st)
 	local tr = ti()
 	local ev = tr.event
 	ui.drawPanels(ev.panel)
@@ -1168,11 +1315,18 @@ local function drawEvent(m, view, floor)
 		ui.drawText(ev.phase, fmt(ev.phase.text, formatText(view.format), phaseText(view.state, view.phase)))
 		ui.drawText(ev.entrants, fmt(ev.entrants.text, #(view.entrants or {})))
 		local key, arg = T.eventStatus(view, floor)
-		ui.drawText(ev.status, fmt((ev.status.text or {})[key] or '', arg or ''))
+		local text = (ev.status.text or {})[key]
+		if text == nil and key == 'online' then
+			text = ((tr.online or {}).title or {}).text
+		end
+		ui.drawText(ev.status, fmt(text or '', arg or ''))
 	end
 	local nx = ev.next
+	local panel = T.onlinePanel(floor, st)
 	local lines = T.nextSetLines(floor)
-	if lines.set ~= nil or (lines.line or '') ~= '' then
+	if panel ~= nil then
+		drawOnlinePanel(panel)
+	elseif lines.set ~= nil or (lines.line or '') ~= '' then
 		ui.drawElement(nx.bg, nx.pos[1], nx.pos[2], '')
 		ui.drawText(nx.title, nx.title.text, nx.pos[1], nx.pos[2])
 		if lines.set ~= nil then
@@ -1193,12 +1347,73 @@ local function viewPoller(id)
 	return T.newPoller('get', {id = id}, T.pollSeconds.event, nil)
 end
 
+-- Whether this game says READY by itself for an online call: a game
+-- launched with -netplay-ai (unattended tests), in a tournament that
+-- allows test AI. The server still checks the account (ready answers
+-- code 7 when it may not).
+function T.autoReady(view)
+	local level = online.f_testAI ~= nil and online.f_testAI() or nil
+	return level ~= nil and type(view) == 'table' and type(view.options) == 'table' and view.options.test_ai == true
+end
+
+-- ready {here} for online call c of tournament id, with this game's test
+-- AI level when it has one (sent as a request: its answer comes later).
+function T.f_sendReady(id, c, here)
+	local p = {id = id, set = c.set, gen = c.gen, here = here}
+	local level = online.f_testAI ~= nil and online.f_testAI() or nil
+	if here and level ~= nil then
+		p.test_ai = level
+	end
+	return T.request('ready', 'ready', p)
+end
+
+-- CONFIRM on the claim panel: this game claims the same result as the
+-- opponent. REPORT A PROBLEM (after a yes): the set goes to the organiser
+-- (claim {disputed}, naming the other winner). Each shows the answer.
+function T.f_answerClaim(id, floor, dispute, draw)
+	local c = T.onlineCall(floor)
+	local th = type(floor.claim) == 'table' and floor.claim.theirs or nil
+	if c == nil or th == nil then
+		return nil
+	end
+	local p = {id = id, set = c.set, gen = c.gen, winner = th.winner, scores = th.scores}
+	if dispute then
+		p.winner = th.winner == 'a' and 'b' or 'a'
+		p.scores = nil
+		p.disputed = true
+	end
+	local a, e, code = T.call('claim', p, draw)
+	if a ~= nil then
+		local el = (ti().claim or {})[T.claimKey({status = a.result})]
+		if el ~= nil and (el.text or '') ~= '' then
+			warn(el.text)
+		end
+	elseif e ~= 'cancel' then
+		warn(serverError(e, code))
+	end
+	return a
+end
+
 -- The event screen of tournament id. Returns when the player backs out.
+--
+-- While the player's online call is live the screen polls every
+-- T.pollSeconds.online seconds and shows the online call panel: confirm
+-- (any item) toggles READY, the extra key opens RULES, and once the
+-- server has made the set's session the game joins it at once
+-- (T.f_playOnline). When the opponent's claim waits for this player the
+-- panel shows it, with CONFIRM and REPORT A PROBLEM as menu items; the
+-- extra key is REPORT A PROBLEM then. The extra key never confirms.
 function T.f_event(id)
 	local m = ui.newMenu(menuKeys())
 	local view, floor = nil, nil
+	local claimShown = false
 	local function rebuild()
 		local shown = T.eventItems(view, floor)
+		-- The cursor goes to CONFIRM when the opponent's claim comes.
+		if shown.confirmclaim and not claimShown then
+			m.items, m.item = {}, 1
+		end
+		claimShown = shown.confirmclaim == true
 		ui.setMenuItems(m, ui.menuItems(menuKeys(), function(name)
 			return shown[name] == true
 		end))
@@ -1219,6 +1434,22 @@ function T.f_event(id)
 	main.f_menuSnap(m.sec)
 	local guard = T.inputGuardFrames
 	local conn = {}
+	-- This game's state of online calls: sessions it joined, calls whose
+	-- session failed, calls whose READY the server refused (test AI), when
+	-- it last said READY by itself, and when the floor came.
+	local ol = {joined = {}, failed = {}, refused = {}, autoAt = -math.huge, polledAt = now()}
+	local function callKey(c)
+		return tostring(c.set) .. ':' .. tostring(c.gen)
+	end
+	local function st()
+		local c = T.onlineCall(floor)
+		local k = c and callKey(c) or ''
+		return {joining = T.onlineJoining ~= nil, failed = ol.failed[k] == true, played = c ~= nil and c.session ~= nil and ol.joined[c.session] == true,
+			polled = now() - ol.polledAt}
+	end
+	local function draw()
+		drawEvent(m, view, floor, st())
+	end
 	local function refreshAll()
 		T.pollNow(vp)
 		T.pollNow(fp)
@@ -1237,36 +1468,107 @@ function T.f_event(id)
 			view = vp.data
 			changed = true
 		end
-		-- 4111: the player's set was called to a setup.
+		-- 4111: the player's set was called to a setup (an online call
+		-- shows in the panel).
 		local n = T.notice
 		if n ~= nil and n.subject == 'ikemen_tournament_called' and tostring(n.content.id) == id then
 			T.notice = nil
 			T.pollNow(fp)
-			warn(fmt((ti().event.status.text or {}).called or '', T.setupLabel(n.content.setup)))
-			guard = T.inputGuardFrames
+			if not n.content.online then
+				warn(fmt((ti().event.status.text or {}).called or '', T.setupLabel(n.content.setup)))
+				guard = T.inputGuardFrames
+			end
 		end
 		if T.pollTick(fp) then
 			floor = fp.data
+			ol.polledAt = now()
 			-- A nudge for this tournament polls the view too.
 			T.pollNow(vp)
 			changed = true
 		end
+		local oc = T.onlineCall(floor)
+		fp.seconds = oc ~= nil and T.pollSeconds.online or T.pollSeconds.event
+		-- The answer to READY: the call as the server has it now.
+		local ra, re, rc, rcame = T.response('ready')
+		if rcame then
+			if ra ~= nil then
+				if type(ra.call) == 'table' and floor ~= nil and oc ~= nil and ra.call.set == oc.set then
+					floor.call = ra.call
+					ol.polledAt = now()
+					changed = true
+				end
+				T.pollNow(fp)
+			elseif rc == 7 and oc ~= nil then
+				ol.refused[callKey(oc)] = true
+				warn(online.f_reasonText('test_ai_denied'))
+				guard = T.inputGuardFrames
+			elseif re ~= nil then
+				warn(serverError(re, rc))
+				guard = T.inputGuardFrames
+			end
+		end
+		oc = T.onlineCall(floor)
 		if changed then
 			rebuild()
 		end
+		local here = oc ~= nil and type(oc.here) == 'table' and oc.here or {}
+		-- Test AI (-netplay-ai): READY by itself, when allowed.
+		if oc ~= nil and oc.state == 'called' and not here.mine and T.autoReady(view) and not ol.refused[callKey(oc)]
+			and now() - ol.autoAt >= T.pollSeconds.online then
+			ol.autoAt = now()
+			T.f_sendReady(id, oc, true)
+		end
+		-- The set's session is made: join it at once.
+		if oc ~= nil and oc.session ~= nil and here.mine and not ol.joined[oc.session] and not T.claimWaiting(floor)
+			and not (type(floor.claim) == 'table' and floor.claim.mine ~= nil) then
+			ol.joined[oc.session] = true
+			local r = T.f_playOnline(id, oc, floor.you, draw)
+			if r == 'service' then
+				warn(online.f_reasonText('service'))
+				return
+			elseif r ~= 'played' then
+				ol.failed[callKey(oc)] = true
+				if r ~= 'cancel' then
+					warn(online.f_reasonText(r))
+				end
+			end
+			refreshAll()
+			resetKey()
+			guard = T.inputGuardFrames
+		end
 		local name = m.items[m.item] and m.items[m.item].itemname or ''
+		local claimPanel = T.claimWaiting(floor)
 		if guard > 0 then
 			guard = guard - 1
 		elseif ui.cancelPressed(menuKeys()) then
 			ui.snd(info().cancel.snd)
 			return
+		elseif oc ~= nil and pressedKeys(menuKeys().extra.key) then
+			-- The extra key (an HDBZ taunt) never confirms.
+			ui.snd(info().cursor.done.snd)
+			if claimPanel then
+				if T.f_ask('sendset', nil, draw) == 'yes' then
+					T.f_answerClaim(id, floor, true, draw)
+				end
+			else
+				T.f_rules(view)
+			end
+			refreshAll()
+			guard = T.inputGuardFrames
+		elseif oc ~= nil and not claimPanel and oc.state == 'called' and pressedKeys(menuKeys().done.key) then
+			ui.snd(info().cursor.done.snd)
+			ol.failed[callKey(oc)] = nil
+			T.f_sendReady(id, oc, not here.mine)
 		elseif pressedKeys(menuKeys().done.key) then
 			ui.snd(info().cursor.done.snd)
-			local draw = function()
-				drawEvent(m, view, floor)
-			end
 			if name == 'back' then
 				return
+			elseif name == 'confirmclaim' then
+				T.f_answerClaim(id, floor, false, draw)
+			elseif name == 'problem' then
+				if T.f_ask('sendset', nil, draw) == 'yes' then
+					T.f_answerClaim(id, floor, true, draw)
+				end
 			elseif name == 'signup' then
 				local a, e, c = T.call('join', {id = id}, draw)
 				if a ~= nil then
@@ -1330,9 +1632,7 @@ function T.f_event(id)
 		else
 			ui.menuMove(m)
 		end
-		frame(function()
-			drawEvent(m, view, floor)
-		end)
+		frame(draw)
 	end
 end
 
@@ -1373,8 +1673,12 @@ function T.setRows(view, filter, board)
 			else
 				state = st[s.status or ''] or ''
 			end
-			table.insert(rows, {set = s, id = s.id, round = T.roundText(s.round_info or s.round), p1 = nameOf(by, s.a),
-				p2 = nameOf(by, s.b), state = state, mine = mine,
+			local p1, p2 = nameOf(by, s.a), nameOf(by, s.b)
+			if s.hidden then
+				p1, p2 = T.hiddenText(), T.hiddenText()
+			end
+			table.insert(rows, {set = s, id = s.id, round = T.roundText(s.round_info or s.round), p1 = p1,
+				p2 = p2, state = state, mine = mine,
 				alert = s.status ~= 'done' and s.status ~= 'dead' and s.disputed == true or nil})
 		end
 	end
@@ -2436,7 +2740,11 @@ function T.boardPages(board, rows)
 		if i > nextRows then
 			break
 		end
-		table.insert(upNext, {round = T.roundText(x.round), p1 = personName(x.a), p2 = personName(x.b), set = x.set})
+		local p1, p2 = personName(x.a), personName(x.b)
+		if x.hidden then
+			p1, p2 = T.hiddenText(), T.hiddenText()
+		end
+		table.insert(upNext, {round = T.roundText(x.round), p1 = p1, p2 = p2, set = x.set})
 	end
 	if #live > 0 or #upNext > 0 then
 		local i = 1
@@ -3027,6 +3335,18 @@ T.orgActions = {
 	call = function(id, a)
 		return 'call', {id = id, action = 'call', set = a.set, setup = a.setup}
 	end,
+	-- A call to the two players' own games.
+	callonline = function(id, a)
+		return 'call', {id = id, action = 'call', set = a.set, online = true}
+	end,
+	-- An online call back to called: nobody ready, no session.
+	resetsession = function(id, a)
+		return 'call', {id = id, action = 'reset_session', set = a.set}
+	end,
+	-- Drops the late claims of a set (conflict rows).
+	dismiss = function(id, a)
+		return 'call', {id = id, action = 'dismiss', conflict = a.set}
+	end,
 	uncall = function(id, a)
 		return 'call', {id = id, action = 'uncall', set = a.set}
 	end,
@@ -3092,7 +3412,7 @@ T.orgActions = {
 		return 'update', {id = id, rules = a.rules, format = a.format, options = a.options}
 	end,
 	create = function(_, a)
-		return 'create', {name = a.name, format = a.format, options = a.options}
+		return 'create', {name = a.name, format = a.format, options = a.options, venue = a.venue}
 	end,
 }
 
@@ -3261,13 +3581,40 @@ function T.queueRows(desk)
 		local value
 		if c.state == 'playing' then
 			value = (ti().sets.state.text or {}).playing or ''
+			if type(c.games) == 'table' and c.games[1] ~= nil then
+				value = value .. ' ' .. fmt(((ti().board or {}).games or {}).text, tonumber(c.games[1]) or 0, tonumber(c.games[2]) or 0)
+			end
+		elseif c.online then
+			value = T.onlinePresence(c)
 		else
 			value = valueName('minutes', math.floor((tonumber(c.waited) or 0) / 60))
 		end
-		table.insert(rows, {name = 'c' .. i, text = rowText('call', c.set or '', T.setupLabel(c.setup), personName(c.a),
+		local where = c.online and T.setupLabel({online = true}) or T.setupLabel(c.setup)
+		table.insert(rows, {name = 'c' .. i, text = rowText('call', c.set or '', where, personName(c.a),
 			personName(c.b)), value = value, kind = 'call', item = c})
 	end
 	return rows
+end
+
+-- Each player of an online call the organiser's calls screen shows: READY
+-- (tournament.online.here.text) once they said so, else ONLINE or OFFLINE
+-- (whether their game polled lately).
+function T.onlinePresence(c)
+	local vn = ov().valuename or {}
+	local hereText = ((ti().online or {}).here or {}).text or ''
+	local out = {}
+	for _, side in ipairs({'a', 'b'}) do
+		local mark
+		if type(c.here) == 'table' and c.here[side] then
+			mark = hereText
+		elseif type(c.present) == 'table' and c.present[side] then
+			mark = vn.online or ''
+		else
+			mark = vn.offline or ''
+		end
+		table.insert(out, mark)
+	end
+	return table.concat(out, ' ')
 end
 
 -- The setups that can take a call: ready, not paused, with no call.
@@ -3284,14 +3631,27 @@ end
 -- The attention screen's rows from desk.
 function T.attentionRows(desk)
 	local rows = {}
+	local at = (ov().attention or {}).text or {}
 	for i, a in ipairs(desk and desk.attention or {}) do
 		local text
 		if a.kind == 'disputed' then
 			text = rowText('disputed', a.set or '', personName(a.a), personName(a.b))
+		elseif a.kind == 'claimed' and a.online then
+			local claims = type(a.claims) == 'table' and a.claims or {}
+			local by = claims.a ~= nil and a.a or a.b
+			text = fmt(at.claimed, personName(by), a.set or '')
 		elseif a.kind == 'claimed' then
 			text = rowText('claimed', a.set or '', personName(a.a), personName(a.b))
+		elseif a.kind == 'noconnect' or a.kind == 'noresult' or a.kind == 'conflict' then
+			text = fmt(at[a.kind], a.set or '')
+		elseif a.kind == 'unlinked' then
+			local names = {}
+			for _, side in ipairs(a.missing or {}) do
+				table.insert(names, personName(a[side]))
+			end
+			text = fmt(at.unlinked, table.concat(names, ', '))
 		elseif a.kind == 'late' then
-			text = rowText('late', a.set or '', T.setupLabel(a.setup))
+			text = rowText('late', a.set or '', a.online and T.setupLabel({online = true}) or T.setupLabel(a.setup))
 		elseif a.kind == 'offline' then
 			text = rowText('offline', T.setupLabel(a.setup), a.set or '')
 		elseif a.kind == 'request' then
@@ -3351,11 +3711,101 @@ local function pickSetupNumber(desk, own)
 	return nil
 end
 
+-- The sign-up requests of desk (attention rows of kind request).
+local function requestsOf(desk)
+	local out = {}
+	for _, a in ipairs(desk and desk.attention or {}) do
+		if a.kind == 'request' then
+			table.insert(out, a)
+		end
+	end
+	return out
+end
+
+-- The organiser's actions on an online set's attention row (claimed,
+-- noconnect, noresult, conflict, unlinked): the rows offered, and what
+-- each does. T.onlineAttentionRows(org, a) gives the rows;
+-- T.f_onlineAttentionAct(org, a, pick) acts on the one picked.
+function T.onlineAttentionRows(org, a)
+	local rows = {}
+	local function add(name, text)
+		table.insert(rows, {name = name, text = text, value = ''})
+	end
+	if a.kind == 'claimed' then
+		add('confirmclaim', actionText('confirmclaim'))
+		add('report', actionText('report'))
+	elseif a.kind == 'noconnect' then
+		add('resetsession', actionText('resetsession'))
+		add('report', actionText('report'))
+		add('noshowp1', actionText('noshowp1', personName(a.a)))
+		add('noshowp2', actionText('noshowp2', personName(a.b)))
+	elseif a.kind == 'noresult' then
+		add('report', actionText('report'))
+		add('resetsession', actionText('resetsession'))
+	elseif a.kind == 'conflict' then
+		add('undo', actionText('undo'))
+		add('override', actionText('override'))
+		add('dismiss', actionText('dismiss'))
+	elseif a.kind == 'unlinked' then
+		-- LINK: a sign-up request's account to the player without one.
+		for _, side in ipairs(a.missing or {}) do
+			local e = a[side]
+			for _, r in ipairs(requestsOf(org.desk)) do
+				if type(e) == 'table' and e.id ~= nil then
+					table.insert(rows, {name = 'link:' .. side .. ':' .. tostring(r.user_id), text = actionText('link', personName(e)) .. ' (' .. (r.name or '') .. ')',
+						value = '', user_id = r.user_id, entrant = e.id})
+				end
+			end
+		end
+		add('report', actionText('report'))
+	end
+	return rows
+end
+
+function T.f_onlineAttentionAct(org, a, pick, rows)
+	local id = org.id
+	local names = {personName(a.a), personName(a.b)}
+	if pick == 'confirmclaim' then
+		local claims = type(a.claims) == 'table' and a.claims or {}
+		local c = claims.a or claims.b
+		if c ~= nil then
+			return T.f_orgAction(id, 'confirm', {set = a.set, winner = c.winner, scores = c.scores})
+		end
+	elseif pick == 'report' then
+		return T.f_reportFlow(id, a.set, names, bestOfSet(org.view, a.set))
+	elseif pick == 'override' then
+		return T.f_reportFlow(id, a.set, names, bestOfSet(org.view, a.set), true)
+	elseif pick == 'undo' then
+		if T.f_ask('undo') == 'yes' then
+			return T.f_orgAction(id, 'undo', {set = a.set})
+		end
+	elseif pick == 'resetsession' or pick == 'dismiss' then
+		return T.f_orgAction(id, pick, {set = a.set})
+	elseif pick == 'noshowp1' or pick == 'noshowp2' then
+		return T.f_orgAction(id, 'noshow', {set = a.set, absent = pick == 'noshowp1' and 'a' or 'b'})
+	elseif type(pick) == 'string' and pick:sub(1, 5) == 'link:' then
+		for _, r in ipairs(rows or {}) do
+			if r.name == pick then
+				return T.f_orgAction(id, 'request', {user_id = r.user_id, action = 'link', entrant = r.entrant})
+			end
+		end
+	end
+	return nil
+end
+
+local onlineKinds = {noconnect = true, noresult = true, conflict = true, unlinked = true}
+
 -- The organiser's actions on an attention row.
 local function attentionActions(org, a)
 	local id = org.id
 	local rows = {}
-	if a.kind == 'disputed' or a.kind == 'claimed' then
+	if onlineKinds[a.kind] or (a.kind == 'claimed' and a.online) then
+		rows = T.onlineAttentionRows(org, a)
+		local pick = T.f_choose(a.set or '', rows)
+		if pick ~= nil then
+			T.f_onlineAttentionAct(org, a, pick, rows)
+		end
+	elseif a.kind == 'disputed' or a.kind == 'claimed' then
 		table.insert(rows, {name = 'report', text = actionText('report'), value = ''})
 		local claims = type(a.claims) == 'table' and a.claims or {}
 		if claims.a ~= nil then
@@ -3435,6 +3885,7 @@ local function callActions(org, r)
 		for _, s in ipairs(T.freeSetups(org.desk)) do
 			table.insert(rows, {name = 'call:' .. s.id, text = actionText('call', T.setupLabel(s)), value = '', setup = s.id})
 		end
+		table.insert(rows, {name = 'callonline', text = actionText('call', T.setupLabel({online = true})), value = ''})
 		table.insert(rows, x.held and {name = 'unhold', text = actionText('unhold'), value = ''} or
 			{name = 'hold', text = actionText('hold'), value = ''})
 		table.insert(rows, x.marked and {name = 'unmark', text = actionText('unmark'), value = ''} or
@@ -3442,6 +3893,8 @@ local function callActions(org, r)
 		local pick = T.f_choose(r.text, rows)
 		if pick == nil then
 			return
+		elseif pick == 'callonline' then
+			T.f_orgAction(id, 'callonline', {set = x.set})
 		elseif pick:sub(1, 5) == 'call:' then
 			T.f_orgAction(id, 'call', {set = x.set, setup = pick:sub(6)})
 		elseif pick == 'hold' or pick == 'unhold' then
@@ -3457,8 +3910,13 @@ local function callActions(org, r)
 			{name = 'noshowp2', text = actionText('noshowp2', personName(x.b)), value = ''},
 			{name = 'report', text = actionText('report'), value = ''},
 		}
+		if x.online then
+			table.insert(rows, {name = 'resetsession', text = actionText('resetsession'), value = ''})
+		end
 		local pick = T.f_choose(r.text, rows)
-		if pick == 'uncall' then
+		if pick == 'resetsession' then
+			T.f_orgAction(id, 'resetsession', {set = x.set})
+		elseif pick == 'uncall' then
 			T.f_orgAction(id, 'uncall', {set = x.set})
 		elseif pick == 'restart' then
 			T.f_orgAction(id, 'restart', {set = x.set})
@@ -3591,6 +4049,14 @@ T.signupModes = {'closed', 'request', 'open'}
 T.noshowMinutes = {0, 3, 5, 10, 15}
 T.setupModes = {'approve', 'open'}
 T.streamTakes = {'any', 'marked'}
+-- PLAY (the venue's online_calls), HOST, and AUTO CONFIRM (seconds; 0:
+-- off).
+T.playModes = {'off', 'all', 'overflow'}
+T.hostSides = {'a', 'b'}
+T.confirmSeconds = {0, 60, 180, 300}
+-- Whether the server lets this account use test AI (ikemen_test_ai): nil
+-- until it answered. TEST AI shows in the event settings only when it does.
+T.testAIAllowed = nil
 
 local function cycle(list, v)
 	for i, x in ipairs(list) do
@@ -3601,8 +4067,27 @@ local function cycle(list, v)
 	return list[1]
 end
 
+-- Asks the server once whether this account may use test AI; the answer
+-- sets T.testAIAllowed.
+function T.f_checkTestAIAllowed()
+	if T.testAIAllowed ~= nil or T.testAIAsked or nakama == nil or nakama.checkTestAI == nil or nakama.on == nil then
+		return
+	end
+	T.testAIAsked = true
+	nakama.on('test_ai', function(_, ev)
+		local p = type(ev.payload) == 'table' and ev.payload or {}
+		T.testAIAllowed = ev.error == nil and p.enabled == true and p.allowed == true
+	end, 'tournament_test_ai')
+	if not pcall(nakama.checkTestAI) then
+		T.testAIAllowed = false
+	end
+end
+
 -- The rows of the event settings for s = {open, format, options, rules,
--- settings}.
+-- settings}. The options (AUTO CONFIRM, AUTO NO-SHOW, TEST AI, HIDE
+-- OPPONENTS, GF BEST OF) change only while the tournament is open, as
+-- the format; the side rules (SWITCH SIDES, WINNER KEEPS) and the venue
+-- (PLAY, HOST) any time.
 function T.eventSettingRows(s)
 	local st = (ov().setting or {}).text or {}
 	local vn = ov().valuename or {}
@@ -3617,6 +4102,9 @@ function T.eventSettingRows(s)
 		end
 		return valueName('bestof', v)
 	end
+	local function onOff(v)
+		return v and vn.on or vn.off
+	end
 	if s.open then
 		add('format', formatText(s.format))
 		add('bestof', bo(o.best_of))
@@ -3627,17 +4115,35 @@ function T.eventSettingRows(s)
 		if (tonumber(o.top_size) or 0) > 0 then
 			add('topbestof', bo(o.top_best_of))
 		end
+		if s.format ~= 'swiss' then
+			add('gfbestof', bo(o.gf_best_of))
+		end
 		add('signup', (vn.signup or {})[o.signup or 'closed'] or o.signup)
+		local confirm = tonumber(o.confirm_seconds) or 180
+		add('autoconfirm', confirm > 0 and valueName('minutes', math.floor(confirm / 60)) or vn.off)
+		add('autonoshow', onOff(o.auto_no_show == true))
+		if T.testAIAllowed or o.test_ai == true then
+			add('testai', onOff(o.test_ai == true))
+		end
+		local hide = o.hide_opponents
+		if hide == nil then
+			hide = o.redraw == true
+		end
+		add('hideopponents', onOff(hide))
 	end
 	for _, item in ipairs({'rounds', 'time', 'life', 'speed', 'guardbreak', 'dizzy', 'redlife', 'draws'}) do
 		local key = lobby.matchRuleItems[item]
 		local v = s.rules[key]
 		add(item, v == nil and vn.any or lobby.f_ruleText(key, v))
 	end
+	add('switchsides', onOff(s.rules.switch_sides == true))
+	add('winnerkeeps', onOff(s.rules.winner_keeps_selection == true))
 	local secs = tonumber(s.settings.noshow_seconds) or 0
 	add('noshow', secs > 0 and valueName('minutes', math.floor(secs / 60)) or vn.off)
 	add('setupmode', (vn.setup_mode or {})[s.settings.setup_mode or 'approve'] or s.settings.setup_mode)
 	add('streamtakes', (vn.stream_takes or {})[s.settings.stream_takes or 'any'] or s.settings.stream_takes)
+	add('play', (vn.play or {})[s.settings.online_calls or 'off'] or s.settings.online_calls)
+	add('host', (vn.host or {})[s.settings.host or 'a'] or s.settings.host)
 	table.insert(rows, {name = 'save', text = actionText('save'), value = ''})
 	table.insert(rows, {name = 'back', text = actionText('back'), value = ''})
 	return rows
@@ -3656,6 +4162,9 @@ function T.cycleEventSetting(s, name)
 		if s.format ~= 'pools' then
 			o.pools_best_of = nil
 		end
+		if s.format == 'swiss' then
+			o.gf_best_of = nil
+		end
 		if s.format == 'pools' then
 			o.redraw = nil
 		end
@@ -3670,6 +4179,29 @@ function T.cycleEventSetting(s, name)
 		end
 	elseif name == 'topbestof' then
 		o.top_best_of = nextBestOf(o.top_best_of)
+	elseif name == 'gfbestof' then
+		o.gf_best_of = nextBestOf(o.gf_best_of)
+	elseif name == 'autoconfirm' then
+		local v = tonumber(o.confirm_seconds) or 180
+		o.confirm_seconds = cycle(T.confirmSeconds, v)
+	elseif name == 'autonoshow' then
+		o.auto_no_show = not (o.auto_no_show == true)
+	elseif name == 'testai' then
+		o.test_ai = not (o.test_ai == true)
+	elseif name == 'hideopponents' then
+		local hide = o.hide_opponents
+		if hide == nil then
+			hide = o.redraw == true
+		end
+		o.hide_opponents = not hide
+	elseif name == 'switchsides' then
+		s.rules.switch_sides = not (s.rules.switch_sides == true)
+	elseif name == 'winnerkeeps' then
+		s.rules.winner_keeps_selection = not (s.rules.winner_keeps_selection == true)
+	elseif name == 'play' then
+		s.settings.online_calls = cycle(T.playModes, s.settings.online_calls or 'off')
+	elseif name == 'host' then
+		s.settings.host = cycle(T.hostSides, s.settings.host or 'a')
 	elseif name == 'signup' then
 		o.signup = cycle(T.signupModes, o.signup or 'closed')
 	elseif name == 'noshow' then
@@ -3699,7 +4231,7 @@ function T.f_saveEventSettings(id, s, draw)
 		return false
 	end
 	local settings = {noshow_seconds = tonumber(s.settings.noshow_seconds) or 0, setup_mode = s.settings.setup_mode,
-		stream_takes = s.settings.stream_takes}
+		stream_takes = s.settings.stream_takes, online_calls = s.settings.online_calls, host = s.settings.host}
 	return T.f_orgAction(id, 'settings', {settings = settings}, draw) ~= nil
 end
 
@@ -3707,10 +4239,20 @@ local function eventSettings(org)
 	local view, desk = org.view or {}, org.desk or {}
 	local s = {open = view.state == 'open', format = view.format, options = copy(view.options), rules = copy(view.rules),
 		settings = copy(desk.settings)}
+	T.f_checkTestAIAllowed()
+	local allowed = T.testAIAllowed
 	T.f_listScreen({
 		title = (ov().menu.itemname or {}).event or '',
 		items = function()
 			return T.eventSettingRows(s)
+		end,
+		-- TEST AI shows once the server says this account may use it.
+		tick = function()
+			if T.testAIAllowed ~= allowed then
+				allowed = T.testAIAllowed
+				return true
+			end
+			return false
 		end,
 		select = function(name)
 			if name == 'back' then
@@ -3905,13 +4447,14 @@ end
 -- ---------------------------------------------------------------------------
 -- New tournament
 
--- NEW TOURNAMENT: the name (keyboard), format, best-of and sign-up, then
--- create; the creator lands in the TO menu. Returns the new tournament's
--- id, or nil.
+-- NEW TOURNAMENT: the name (keyboard), format, best-of, sign-up and PLAY
+-- (VENUE, ONLINE or SETUPS FIRST: the venue's online_calls), then create;
+-- the creator lands in the TO menu. Returns the new tournament's id, or
+-- nil.
 function T.f_create()
 	local ct = ti().create.text or {}
 	local vn = ov().valuename or {}
-	local s = {name = ct.default or 'TOURNAMENT', format = 'single', options = {signup = 'closed'}}
+	local s = {name = ct.default or 'TOURNAMENT', format = 'single', options = {signup = 'closed'}, play = 'off'}
 	local created = nil
 	T.f_listScreen({
 		title = ct.title or '',
@@ -3922,6 +4465,7 @@ function T.f_create()
 				{name = 'format', text = ct.format or 'FORMAT', value = formatText(s.format)},
 				{name = 'bestof', text = ct.bestof or 'BEST OF', value = bo and valueName('bestof', bo) or (vn.any or '')},
 				{name = 'signup', text = ct.signup or 'SIGN-UP', value = (vn.signup or {})[s.options.signup] or s.options.signup},
+				{name = 'play', text = ct.play or 'PLAY', value = (vn.play or {})[s.play] or s.play},
 				{name = 'create', text = ct.create or 'CREATE', value = ''},
 				{name = 'back', text = ct.back or 'BACK', value = ''},
 			}
@@ -3940,8 +4484,14 @@ function T.f_create()
 				s.options.best_of = cycle(T.bestOfChoices, tonumber(s.options.best_of) or false) or nil
 			elseif name == 'signup' then
 				s.options.signup = cycle(T.signupModes, s.options.signup)
+			elseif name == 'play' then
+				s.play = cycle(T.playModes, s.play)
 			elseif name == 'create' then
-				local answer = T.f_orgAction(nil, 'create', {name = s.name, format = s.format, options = s.options})
+				local venue = nil
+				if s.play ~= 'off' then
+					venue = {online_calls = s.play}
+				end
+				local answer = T.f_orgAction(nil, 'create', {name = s.name, format = s.format, options = s.options, venue = venue})
 				if answer ~= nil and type(answer.id) == 'string' then
 					created = answer.id
 					return 'done'
