@@ -377,12 +377,15 @@ v = ok("alice", "update", { id = id, rules = { rounds = 50, time = 5, life = 100
 check(v.rules.rounds == 10 and v.rules.time == 10 and v.rules.dizzy == true and v.rules.red_life == false, "clamped %s",
     nk.json_encode(v.rules))
 denied(3, "best_of is an option", "alice", "update", { id = id, rules = { best_of = 3 } })
-denied(3, "phase 3", "alice", "update", { id = id, rules = { switch_sides = true } })
-denied(3, "phase 3", "alice", "update", { id = id, rules = { winner_keeps_selection = true } })
+-- The set rules (phase 3) are kept with the match rules.
+v = ok("alice", "update", { id = id, rules = { rounds = 10, switch_sides = true, winner_keeps_selection = false } })
+check(v.rules.switch_sides == true and v.rules.winner_keeps_selection == false and v.rules.rounds == 10, "set rules %s",
+    nk.json_encode(v.rules))
+denied(3, "rules.switch_sides must be true or false", "alice", "update", { id = id, rules = { switch_sides = "yes" } })
 denied(3, "unknown rule stage", "alice", "update", { id = id, rules = { stage = "x" } })
 denied(3, "rules.rounds is not a value", "alice", "update", { id = id, rules = { rounds = "many" } })
 denied(3, "rules must be an object", "alice", "update", { id = id, rules = "fast" })
-denied(3, "phase 3", "alice", "create", { name = "Cup 2", rules = { switch_sides = true } })
+check(ok("alice", "create", { name = "Cup 2", rules = { switch_sides = true } }).rules.switch_sides == true, "create set rules")
 denied(7, "Only the tournament's organisers", "bob", "update", { id = id, rules = { rounds = 1 } })
 -- Players see them; an empty object clears them; they change while running.
 check(ok("bob", "get", { id = id }).rules.rounds == 10, "players see the rules")

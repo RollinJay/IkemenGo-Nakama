@@ -427,3 +427,432 @@ o = ok("alice", "floor", { id = id })
 check(find(o.attention, function(a) return a.kind == "claimed" end) == nil, "after the result %s", nk.json_encode(o.attention))
 `)
 }
+
+const tournamentOnlinePrelude = `
+-- An online event (venue {online_calls = "all"}) of n players P1..Pn
+-- linked to u1..un.
+function online_event(n, options, venue_settings)
+    local list = {}
+    for i = 1, n do list[i] = { name = "P" .. i, user_id = "u" .. i } end
+    return ok("alice", "create", { name = "Online Cup", format = "single", options = options or { best_of = 3 },
+        entrants = list, venue = venue_settings or { online_calls = "all" } }).id
+end
+
+-- The online call of set in the stored venue.
+function online_call(id, set)
+    for _, c in ipairs(venue_record(id).calls) do if c.online and (set == nil or c.set == set) then return c end end
+end
+
+function stored_set(id, set)
+    for _, x in ipairs(store["ikemen_tournament/" .. id .. "/"].value.sets) do if x.id == set then return x end end
+end
+
+function ready_p(user, id, c, fields)
+    local p = { id = id, set = c.set, gen = c.gen }
+    for k, x in pairs(fields or {}) do p[k] = x end
+    return call(user, "ready", p)
+end
+
+-- The sessions made since mark.
+function sessions(mark)
+    local out = {}
+    for i = (mark or 0) + 1, #created do
+        if created[i].module == "ikemen_session" then out[#out + 1] = created[i] end
+    end
+    return out
+end
+
+-- Both players of call c ready: returns the session made.
+function both_ready(id, c, fields)
+    local mark = #created
+    ok(user_of(c.a), "ready", { id = id, set = c.set, gen = c.gen, here = true })
+    ok(user_of(c.b), "ready", { id = id, set = c.set, gen = c.gen, here = true })
+    local made = sessions(mark)
+    check(#made == 1, "%d sessions made", #made)
+    return made[1]
+end
+
+-- No notification carries a user id (u1..u9) or is persistent.
+function no_user_ids()
+    for _, x in ipairs(sent_notes) do
+        check(x.persistent == false, "persistent %s", x.subject)
+        local text = nk.json_encode(x.content)
+        check(not text:find('"u%d"'), "%s carries a user id: %s", x.subject, text)
+    end
+end
+
+-- Every collection written is a tournament one.
+function only_tournament_writes()
+    for k in pairs(written) do
+        check(k:find("^ikemen_tournament") ~= nil, "written outside the tournament collections: %s", k)
+    end
+end
+`
+
+func tournamentOnlineHarness(t *testing.T) *luaHarness {
+	h := tournamentClaimHarness(t)
+	h.run(t, tournamentOnlinePrelude)
+	return h
+}
+
+// Online calls from the start: both players ready make exactly one
+// session with the right params; a second ready makes no other; a stale
+// gen answers superseded; failed puts the call back; test AI only when
+// the tournament and the server allow it; the live score.
+func TestTournamentOnlineReady(t *testing.T) {
+	h := tournamentOnlineHarness(t)
+	h.run(t, `
+written = {}
+denied(3, "venue takes online_calls and host", "alice", "create", { name = "X", venue = { auto_call = false } })
+denied(3, "online_calls must be off, all or overflow", "alice", "create", { name = "X", venue = { online_calls = "web" } })
+local id = online_event(4, { best_of = 5 }, { online_calls = "all", host = "b" })
+ok("alice", "update", { id = id, rules = { rounds = 3, switch_sides = true } })
+check(venue_record(id).settings.online_calls == "all" and venue_record(id).settings.host == "b", "create venue")
+local mark = #sent_notes
+ok("alice", "start", { id = id })
+local c = online_call(id, "W1-1")
+check(c and c.state == "called" and c.best_of == 5 and c.rules.rounds == 3 and c.sides.switch, "call %s", nk.json_encode(c))
+local ua, ub = user_of(c.a), user_of(c.b)
+local na = notes(ua, 4111, mark)
+check(#na == 1 and na[1].content.online == true and na[1].content.setup == nil and na[1].content.set == c.set, "4111 %s",
+    nk.json_encode(na))
+check(#notes(ub, 4111, mark) == 1, "4111 to b")
+
+-- Who may send what.
+denied(7, "approved setup", "zed", "ready", { id = id, set = c.set, gen = c.gen, here = true })
+denied(3, "unknown field a_here", ua, "ready", { id = id, set = c.set, gen = c.gen, a_here = true })
+denied(3, "failed must be", ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "lag" })
+denied(3, "here must be true or false", ua, "ready", { id = id, set = c.set, gen = c.gen, here = 1 })
+local r = ok(ua, "ready", { id = id, set = c.set, gen = c.gen + 100, here = true })
+check(r.result == "superseded" and r.reason == "changed", "stale gen %s", nk.json_encode(r))
+local other = online_call(id, "W1-2")
+r = ok(ua, "ready", { id = id, set = other.set, gen = other.gen, here = true })
+check(r.result == "superseded", "another's call %s", nk.json_encode(r))
+
+-- One ready: no session yet.
+local made = #created
+r = ok(ua, "ready", { id = id, set = c.set, gen = c.gen, here = true })
+check(r.result == "ok" and r.call.online and r.call.here.mine and not r.call.here.theirs and r.call.peer == ub
+    and #sessions(made) == 0, "first ready %s", nk.json_encode(r))
+-- The other: exactly one session.
+mark = #sent_notes
+r = ok(ub, "ready", { id = id, set = c.set, gen = c.gen, here = true })
+local list = sessions(made)
+check(#list == 1, "sessions %d", #list)
+local p = list[1].params
+check(p.mode == "tournament" and p.tournament.id == id and p.tournament.set == c.set and p.tournament.gen == c.gen
+    and p.ranked_best_of == "5" and p.ranked_switch_sides == "true" and p.ranked_winner_keeps_selection == "false"
+    and p.ranked_rules.rounds == 3 and p.ranked_rules.switch_sides == nil and p.test_ai == nil, "params %s", nk.json_encode(p))
+-- The host (b) first.
+check(p.expected_users[1].presence.user_id == ub and p.expected_users[2].presence.user_id == ua, "expected %s",
+    nk.json_encode(p.expected_users))
+c = online_call(id, "W1-1")
+check(c.state == "playing" and c.session == list[1].id and r.call.session == list[1].id, "stored %s", nk.json_encode(c))
+check(#notes(ua, 4115, mark) == 1 and #notes(ub, 4115, mark) == 1 and notes(ua, 4115, mark)[1].content.gen == c.gen,
+    "4115 %s", nk.json_encode(sent_notes))
+-- More readies make no other session.
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, here = true })
+ok(ub, "ready", { id = id, set = c.set, gen = c.gen, here = true })
+check(#sessions(made) == 1, "a second session")
+
+-- The live score: s.games and the call's games; the board and desk show it.
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, score = { 1, 0 } })
+check(stored_set(id, c.set).games[1] == 1 and online_call(id, c.set).games[1] == 1, "score")
+local board = ok("zed", "floor", { id = id, as = "board" })
+check(find(board.on_setups, function(x) return x.set == c.set end).games[1] == 1, "board games")
+denied(3, "score must be", ua, "ready", { id = id, set = c.set, gen = c.gen, score = { 1 } })
+
+-- failed: back to called, an attempt, no session; a new session after.
+ok(ua, "ready", { id = id, set = c.set, gen = c.gen, failed = "p2p" })
+c = online_call(id, "W1-1")
+check(c.state == "called" and c.attempts == 1 and c.session == nil and not c.a_here and not c.b_here, "failed %s",
+    nk.json_encode(c))
+both_ready(id, c)
+check(online_call(id, "W1-1").session ~= nil, "second session stored")
+-- Three failures: the desk is asked.
+for _ = 1, 2 do
+    ok(ub, "ready", { id = id, set = c.set, gen = c.gen, failed = "session_failed" })
+    if online_call(id, "W1-1").attempts < 3 then both_ready(id, c) end
+end
+local o = ok("alice", "floor", { id = id })
+check(find(o.attention, function(a) return a.kind == "noconnect" and a.set == c.set end), "noconnect %s",
+    nk.json_encode(o.attention))
+-- The organiser resets the session: attempts forgotten.
+ok("alice", "call", { id = id, action = "reset_session", set = c.set })
+check(online_call(id, "W1-1").attempts == 0 and online_call(id, "W1-1").state == "called", "reset")
+denied(9, "has no online call", "alice", "call", { id = id, action = "reset_session", set = "W2-1" })
+
+-- Test AI: refused unless the option and the server allow it.
+c = online_call(id, "W1-2")
+denied(7, "Test AI is not allowed", user_of(c.a), "ready", { id = id, set = c.set, gen = c.gen, here = true, test_ai = 4 })
+local ai = online_event(2, { best_of = 3, test_ai = true })
+ok("alice", "start", { id = ai })
+local ac = online_call(ai)
+denied(7, "Test AI is not allowed", user_of(ac.a), "ready", { id = ai, set = ac.set, gen = ac.gen, here = true, test_ai = 4 })
+ENV.IKEMEN_TEST_AI = "all"
+denied(3, "test_ai must be a level", user_of(ac.a), "ready", { id = ai, set = ac.set, gen = ac.gen, here = true, test_ai = 9 })
+ok(user_of(ac.a), "ready", { id = ai, set = ac.set, gen = ac.gen, here = true, test_ai = 4 })
+check(online_call(ai).test_ai.a == 4, "level kept %s", nk.json_encode(online_call(ai)))
+local before = #created
+ok(user_of(ac.b), "ready", { id = ai, set = ac.set, gen = ac.gen, here = true })
+local s = sessions(before)[1]
+check(s and s.params.test_ai == true and s.params.mode == "tournament", "test AI session %s", nk.json_encode(s.params))
+ENV.IKEMEN_TEST_AI = nil
+
+-- A player with no call of this event.
+local plain = event(2)
+r = ok("u1", "ready", { id = plain, set = "W1-1", gen = 1, here = true })
+check(r.result == "superseded", "no online call %s", nk.json_encode(r))
+no_user_ids()
+only_tournament_writes()
+`)
+}
+
+// Claims of online sets: agreement records by players; disagreement is
+// disputed and ends the call disputed; one claim asks the other player
+// (4116) and counts by auto after confirm_seconds only when a game was
+// played; REPORT A PROBLEM; a late different claim is a conflict.
+func TestTournamentOnlineClaims(t *testing.T) {
+	h := tournamentOnlineHarness(t)
+	h.run(t, `
+written = {}
+local id = online_event(8, { best_of = 3, confirm_seconds = 60 })
+ok("alice", "update", { id = id, admins = { "adam" } })
+ok("alice", "start", { id = id })
+local c1, c2, c3, c4 = online_call(id, "W1-1"), online_call(id, "W1-2"), online_call(id, "W1-3"), online_call(id, "W1-4")
+
+-- Agreement: recorded by the players; the call ends recorded; 4117 to both.
+local mark = #sent_notes
+check(claim_ok(user_of(c1.a), id, c1, { winner = "a", scores = { 2, 1 } }).result == "waiting", "first claim")
+local n = notes(user_of(c1.b), 4116, mark)
+check(#n == 1 and n[1].content.set == c1.set and n[1].content.gen == c1.gen and n[1].content.confirm_in == nil,
+    "4116 %s", nk.json_encode(n))
+check(#notes(user_of(c1.a), 4116, mark) == 0, "4116 to the claimer")
+check(claim_ok(user_of(c1.b), id, c1, { winner = "a", scores = { 2, 1 } }).result == "recorded", "agreeing claim")
+local s1 = stored_set(id, c1.set)
+check(s1.status == "done" and s1.by == "players" and s1.scores[1] == 2, "recorded %s", nk.json_encode(s1))
+check(venue_record(id).ended["o:" .. c1.set].reason == "recorded" and online_call(id, c1.set) == nil, "ended")
+local r1 = notes(user_of(c1.a), 4117, mark)
+check(#r1 == 1 and r1[1].content.result == "recorded" and r1[1].content.by == "players" and
+    #notes(user_of(c1.b), 4117, mark) == 1, "4117 %s", nk.json_encode(r1))
+
+-- Disagreement: disputed by the players, the call ends disputed, 4113.
+mark = #sent_notes
+claim_ok(user_of(c2.a), id, c2, { winner = "a" })
+check(claim_ok(user_of(c2.b), id, c2, { winner = "b" }).result == "disputed", "disagreeing claim")
+local s2 = stored_set(id, c2.set)
+check(s2.disputed and s2.dispute.by == "players" and s2.dispute.gen == c2.gen, "dispute %s", nk.json_encode(s2.dispute))
+check(venue_record(id).ended["o:" .. c2.set].reason == "disputed", "ended %s", nk.json_encode(venue_record(id).ended))
+check(#notes("alice", 4113, mark) == 1 and #notes("adam", 4113, mark) == 1, "4113")
+check(notes(user_of(c2.a), 4117, mark)[1].content.result == "disputed", "4117 disputed")
+local o = ok("alice", "floor", { id = id })
+local dsp = find(o.attention, function(a) return a.kind == "disputed" and a.set == c2.set end)
+check(dsp and dsp.by == "players", "desk dispute %s", nk.json_encode(dsp))
+
+-- REPORT A PROBLEM: a player's dispute of an online set; repeats are kept.
+claim_ok(user_of(c3.a), id, c3, { winner = "a", scores = { 2, 0 } })
+mark = #sent_notes
+local d = claim_ok(user_of(c3.b), id, c3, { winner = "a", scores = { 2, 0 }, disputed = true })
+check(d.result == "disputed", "player dispute %s", nk.json_encode(d))
+local s3 = stored_set(id, c3.set)
+check(s3.dispute.by == "player" and s3.dispute.entrant == c3.b, "player dispute %s", nk.json_encode(s3.dispute))
+check(#notes("alice", 4113, mark) == 1, "4113 for a player's dispute")
+d = claim_ok(user_of(c3.b), id, c3, { winner = "a", scores = { 2, 0 }, disputed = true })
+check(d.result == "disputed" and d.already, "repeat %s", nk.json_encode(d))
+
+-- One claim, a game played: counts by auto after confirm_seconds; not
+-- before; not without a game played.
+local w4 = claim_ok(user_of(c4.b), id, c4, { winner = "b", scores = { 0, 2 } })
+check(w4.result == "waiting", "c4 claim")
+local pv = ok(user_of(c4.a), "floor", { id = id, as = "player" })
+check(pv.claim and pv.claim.theirs.winner == "b" and pv.claim.theirs.scores[2] == 2 and pv.claim.mine == nil
+    and pv.claim.confirm_in == nil, "claim panel %s", nk.json_encode(pv.claim))
+now_ms = now_ms + 61000
+ok("zed", "floor", { id = id, as = "board" })
+check(stored_set(id, c4.set).status == "ready", "counted without a game played")
+-- The session says a game was played.
+local cc4 = online_call(id, c4.set)
+cc4.session = "match-x"
+running["match-x"] = "ikemen_session"
+check(tournament.note_session({ env = ENV }, id, c4.set, c4.gen, "played", user_of(c4.a), "match-x"), "played noted")
+-- The next poll (any poll) runs the timer: the claim counts.
+pv = ok(user_of(c4.a), "floor", { id = id, as = "player" })
+check(pv.claim == nil and pv.call == nil and pv.last.set == c4.set and pv.last.by == "auto", "after %s", nk.json_encode(pv))
+local s4 = stored_set(id, c4.set)
+check(s4.status == "done" and s4.by == "auto" and s4.winner == c4.b, "auto %s", nk.json_encode(s4))
+
+-- A late claim of the other winner: a conflict for the organisers, once.
+mark = #sent_notes
+local late = claim_ok(user_of(c4.a), id, c4, { winner = "a", scores = { 2, 1 } })
+check(late.result == "superseded" and late.reason == "recorded" and late.winner == "b", "late %s", nk.json_encode(late))
+check(#venue_record(id).conflicts == 1 and venue_record(id).conflicts[1].entrant == c4.a, "conflicts %s",
+    nk.json_encode(venue_record(id).conflicts))
+check(#notes("alice", 4113, mark) == 1 and notes("alice", 4113, mark)[1].content.conflict == true, "conflict 4113")
+claim_ok(user_of(c4.a), id, c4, { winner = "a", scores = { 2, 1 } })
+check(#venue_record(id).conflicts == 1 and #notes("alice", 4113, mark) == 1, "conflict twice")
+-- The same claim as the result is no conflict.
+claim_ok(user_of(c4.b), id, c4, { winner = "b", scores = { 0, 2 } })
+check(#venue_record(id).conflicts == 1, "an agreeing late claim")
+o = ok("alice", "floor", { id = id })
+check(find(o.attention, function(a) return a.kind == "conflict" and a.set == c4.set end), "conflict row")
+ok("alice", "call", { id = id, action = "dismiss", conflict = c4.set })
+check(#venue_record(id).conflicts == 0, "dismissed")
+denied(9, "no conflict", "alice", "call", { id = id, action = "dismiss", conflict = c4.set })
+-- Not before the window: a game played first, then one claim.
+local w = online_event(2, { best_of = 3, confirm_seconds = 60 })
+ok("alice", "start", { id = w })
+local m = both_ready(w, online_call(w))
+local wc = online_call(w)
+check(tournament.note_session({ env = ENV }, w, wc.set, wc.gen, "played", user_of(wc.a), m.id), "played")
+claim_ok(user_of(wc.a), w, wc, { winner = "a" })
+check(#notes(user_of(wc.b), 4116)[1] ~= nil and notes(user_of(wc.b), 4116)[1].content.confirm_in == 60, "4116 confirm_in %s",
+    nk.json_encode(notes(user_of(wc.b), 4116)))
+now_ms = now_ms + 59000
+ok("zed", "floor", { id = w, as = "board" })
+check(stored_set(w, wc.set).status == "ready", "counted before the window")
+now_ms = now_ms + 2000
+ok("zed", "floor", { id = w, as = "board" })
+check(stored_set(w, wc.set).status == "done" and stored_set(w, wc.set).by == "auto", "after the window")
+-- A dispute from a player without an online call is still refused.
+local plain = event(2)
+ok("alice", "start", { id = plain })
+local ps = ok("alice", "get", { id = plain }).sets[1]
+denied(3, "organisers settle disputes", user_of(ps.a), "claim", { id = plain, set = ps.id, gen = ps.gen, winner = "a",
+    disputed = true })
+no_user_ids()
+only_tournament_writes()
+`)
+}
+
+// The server's timers on polls: the automatic no-show only with one side
+// here (4118 auto to the absent player), the late notice without it
+// (once), and a lost session's call back to called.
+func TestTournamentOnlineTimers(t *testing.T) {
+	h := tournamentOnlineHarness(t)
+	h.run(t, `
+written = {}
+-- auto_no_show: neither here is never automatic; one here is.
+local id = online_event(4, { best_of = 3, auto_no_show = true })
+ok("alice", "call", { id = id, action = "settings", settings = { noshow_seconds = 60 } })
+ok("alice", "start", { id = id })
+local c1, c2 = online_call(id, "W1-1"), online_call(id, "W1-2")
+ok(user_of(c1.a), "ready", { id = id, set = c1.set, gen = c1.gen, here = true })
+now_ms = now_ms + 59000
+ok("zed", "floor", { id = id, as = "board" })
+check(stored_set(id, c1.set).status == "ready", "no-show early")
+local mark = #sent_notes
+now_ms = now_ms + 2000
+ok("zed", "floor", { id = id, as = "board" })
+local s1 = stored_set(id, c1.set)
+check(s1.status == "done" and s1.kind == "no_show" and s1.by == "auto" and s1.winner == c1.a, "auto no-show %s",
+    nk.json_encode(s1))
+local n = notes(user_of(c1.b), 4118, mark)
+check(#n == 1 and n[1].content.auto == true and n[1].content.set == c1.set, "4118 %s", nk.json_encode(n))
+check(#notes(user_of(c1.a), 4118, mark) == 0, "4118 to the player here")
+check(stored_set(id, c2.set).status == "ready", "neither here: no-show")
+local o = ok("alice", "floor", { id = id })
+check(find(o.attention, function(a) return a.kind == "late" and a.set == c2.set and #a.missing == 2 end), "late row %s",
+    nk.json_encode(o.attention))
+
+-- Without auto_no_show: the absent player is told once.
+local id2 = online_event(2, { best_of = 3 })
+ok("alice", "call", { id = id2, action = "settings", settings = { noshow_seconds = 60 } })
+ok("alice", "start", { id = id2 })
+local c = online_call(id2)
+ok(user_of(c.b), "ready", { id = id2, set = c.set, gen = c.gen, here = true })
+mark = #sent_notes
+now_ms = now_ms + 61000
+ok(user_of(c.b), "floor", { id = id2, as = "player" })
+ok(user_of(c.b), "floor", { id = id2, as = "player" })
+n = notes(user_of(c.a), 4118, mark)
+check(#n == 1 and n[1].content.auto == false, "late 4118 %s", nk.json_encode(n))
+check(stored_set(id2, c.set).status == "ready", "nothing automatic")
+-- The desk sees who is present.
+o = ok("alice", "floor", { id = id2 })
+local row = find(o.calls, function(x) return x.set == c.set end)
+check(row.online and row.present.b and not row.present.a and row.here.b, "presence %s", nk.json_encode(row))
+
+-- A lost session: made, never joined, gone: the call goes back to called.
+local m = both_ready(id2, online_call(id2))
+check(online_call(id2).state == "playing", "playing")
+running[m.id] = nil
+ok("zed", "floor", { id = id2, as = "board" })
+check(online_call(id2).state == "playing", "lost before the cache expired")
+now_ms = now_ms + 6000
+ok("zed", "floor", { id = id2, as = "board" })
+c = online_call(id2)
+check(c.state == "called" and c.session == nil and c.attempts == 0, "lost %s", nk.json_encode(c))
+-- A game played, then the session ends with no claim: the desk is asked.
+m = both_ready(id2, c)
+c = online_call(id2)
+check(tournament.note_session({ env = ENV }, id2, c.set, c.gen, "played", user_of(c.a), m.id), "played")
+running[m.id] = nil
+now_ms = now_ms + 6000
+o = ok("alice", "floor", { id = id2 })
+check(online_call(id2).state == "playing", "noresult changed the call")
+check(find(o.attention, function(a) return a.kind == "noresult" end), "noresult %s", nk.json_encode(o.attention))
+no_user_ids()
+only_tournament_writes()
+`)
+}
+
+// The organiser's online calls and settings, the hidden draw in get and
+// export, and the online call cap of the server.
+func TestTournamentOnlineOrganiser(t *testing.T) {
+	h := tournamentOnlineHarness(t)
+	h.run(t, `
+written = {}
+local id = event(4)
+ok("alice", "start", { id = id })
+denied(3, "online_calls must be off, all or overflow", "alice", "call", { id = id, action = "settings",
+    settings = { online_calls = "web" } })
+denied(3, "host must be a or b", "alice", "call", { id = id, action = "settings", settings = { host = "c" } })
+-- A manual online call (auto_call off keeps the rest uncalled).
+ok("alice", "call", { id = id, action = "settings", settings = { auto_call = false, host = "b" } })
+local mark = #sent_notes
+local o = ok("alice", "call", { id = id, action = "call", set = "W1-1", online = true })
+local row = find(o.calls, function(x) return x.set == "W1-1" end)
+check(row and row.online and row.setup == nil and row.by == "organiser", "manual online %s", nk.json_encode(o.calls))
+check(online_call(id, "W1-1").host == "b", "host")
+check(#notes(user_of(online_call(id, "W1-1").a), 4111, mark) == 1, "4111")
+denied(3, "an online call has no setup", "alice", "call", { id = id, action = "call", set = "W1-2", online = true, setup = "s1" })
+denied(9, "called already", "alice", "call", { id = id, action = "call", set = "W1-1", online = true })
+-- no_show, uncall work on online calls.
+ok("alice", "call", { id = id, action = "uncall", set = "W1-1" })
+check(online_call(id, "W1-1") == nil and venue_record(id).ended["o:W1-1"].reason == "uncalled", "uncall")
+ok("alice", "call", { id = id, action = "call", set = "W1-2", online = true })
+ok("alice", "call", { id = id, action = "no_show", set = "W1-2", absent = "a" })
+check(stored_set(id, "W1-2").kind == "no_show" and venue_record(id).ended["o:W1-2"].reason == "organiser", "no_show")
+
+-- The server's cap: IKEMEN_TOURNAMENT_ONLINE_CALLS=0 turns online sets off.
+ENV.IKEMEN_TOURNAMENT_ONLINE_CALLS = "0"
+local off = online_event(4)
+ok("alice", "start", { id = off })
+check(online_call(off) == nil, "online calls with the cap at 0")
+denied(8, "at most 0 online sets", "alice", "call", { id = off, action = "call", set = "W1-1", online = true })
+ENV.IKEMEN_TOURNAMENT_ONLINE_CALLS = nil
+
+-- The hidden draw: get and export as a player.
+local r = online_event(8, { best_of = 3, redraw = true, seed = "x" }, { online_calls = "off" })
+ok("alice", "start", { id = r })
+for _ = 1, 4 do
+    local v = ok("alice", "get", { id = r })
+    local s = find(v.sets, function(x) return x.status == "ready" end)
+    ok("alice", "report", { id = r, set = s.id, winner = "a" })
+end
+local pv = ok("u1", "get", { id = r })
+local hidden = find(pv.sets, function(x) return x.hidden end)
+check(hidden and hidden.a == nil and hidden.b == nil, "player get %s", nk.json_encode(pv.sets))
+check(type(pv.since) == "string" and pv.since:find("/", 1, true), "since %s", tostring(pv.since))
+check(find(ok("alice", "get", { id = r }).sets, function(x) return x.hidden end) == nil, "organiser get hidden")
+denied(7, "keeps the draw hidden", "u1", "export", { id = r })
+check(ok("alice", "export", { id = r }).json ~= nil, "organiser export")
+-- Once called, the set shows to the players.
+ok("alice", "call", { id = r, action = "call", set = hidden.id, online = true })
+local after = ok("u1", "get", { id = r, since = pv.since })
+check(after.unchanged == nil, "since did not follow the call")
+check(find(after.sets, function(x) return x.id == hidden.id end).hidden == nil, "called set still hidden")
+no_user_ids()
+only_tournament_writes()
+`)
+}

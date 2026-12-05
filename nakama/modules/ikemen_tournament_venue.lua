@@ -889,6 +889,7 @@ function V.back_to_called(call, now, failed)
     call.a_here, call.b_here = false, false
     call.session, call.session_at, call.started = nil, nil, nil
     call.since = now
+    call.late_told = nil
     if failed then
         call.attempts = (tonumber(call.attempts) or 0) + 1
     end
@@ -1094,6 +1095,8 @@ end
 --             confirm_seconds over and a game played (core.confirm by auto)
 --   no_show   auto_no_show on, exactly one side here and late (absent:
 --             the side not here)
+--   late      auto_no_show off, exactly one side here and late, and the
+--             absent player not told yet (the server tells them once)
 --   lost      the call's session is gone (opts.session_alive(id) false),
 --             no claim and no game played: the call goes back to called
 --   noresult  the same with a game played: for the organisers only
@@ -1112,10 +1115,14 @@ function V.due(t, v, now, opts)
             if wait ~= nil and wait <= 0 then
                 out[#out + 1] = { kind = "confirm", set = call.set, gen = call.gen }
             end
-            if t.options.auto_no_show == true and not claimed then
+            if not claimed then
                 local late, gone = V.late(v, call, now)
                 if late and #gone == 1 then
-                    out[#out + 1] = { kind = "no_show", set = call.set, gen = call.gen, absent = gone[1] }
+                    if t.options.auto_no_show == true then
+                        out[#out + 1] = { kind = "no_show", set = call.set, gen = call.gen, absent = gone[1] }
+                    elseif not call.late_told then
+                        out[#out + 1] = { kind = "late", set = call.set, gen = call.gen, absent = gone[1] }
+                    end
                 end
             end
             if call.session and not claimed and opts.session_alive and not opts.session_alive(call.session) then

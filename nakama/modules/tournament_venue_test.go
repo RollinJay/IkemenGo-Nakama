@@ -769,7 +769,9 @@ d2.b_here = true
 check(kinds_of(V.due(t, v, 150)) == "", "not late yet")
 check(kinds_of(V.due(t, v, 170)) == "no_show:W1-2:a", "no_show %s", kinds_of(V.due(t, v, 170)))
 t.options.auto_no_show = false
-check(kinds_of(V.due(t, v, 170)) == "", "auto_no_show off")
+check(kinds_of(V.due(t, v, 170)) == "late:W1-2:a", "auto_no_show off: %s", kinds_of(V.due(t, v, 170)))
+d2.late_told = true
+check(kinds_of(V.due(t, v, 170)) == "", "told once")
 t.options.auto_no_show = true
 d2.a_here = true
 check(kinds_of(V.due(t, v, 170)) == "", "both here")

@@ -116,6 +116,8 @@ ok("alice", "call", { id = id, action = "run" })
 local c = find(venue_record(id).calls, function(x) return x.online end)
 check(c and c.online, "no online call: %s", nk.json_encode(venue_record(id).calls))
 c.session, c.state = "match-1", "playing"
+-- The session runs (else the server's timers would put the call back).
+running["match-1"] = "ikemen_session"
 local ua, ub = user_of(c.a), user_of(c.b)
 local function new_set_session(match_id, gen)
     local S = { ctx = { env = ENV, match_id = match_id }, tick = 0, d = new_dispatcher() }
