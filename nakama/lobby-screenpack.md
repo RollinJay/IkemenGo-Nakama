@@ -436,7 +436,7 @@ The RANKINGS screen (title menu item `onlinerankings`, see [README.md, Rankings]
 | `rankings.title` | text | Screen title. |
 | `rankings.page` | text | Page number (%d). |
 | `rankings.hint` | text | A line about the keys. |
-| `rankings.unofficial` | text | On a server the player added (an unofficial server): its ranking is that server's own (%s: its name), in screen coordinates. Default `UNOFFICIAL: %s's own ranking`, top right. Not drawn on the game's own servers. |
+| `rankings.unofficial` | text | On a server the player added (an unofficial server): its ranking is that server's own (%s: its name), in screen coordinates. Default `UNOFFICIAL: RANKING OF %s ONLY`, top right. Not drawn on the game's own servers. |
 | `rankings.list.pos`, `rankings.list.spacing` | | The first row, and the step from one row to the next. |
 | `rankings.list.visibleitems` | | Players per page, 1 to 100 (default 10): each page asks the server for this many. |
 | `rankings.list.next.key`, `rankings.list.previous.key` | | Keys that show the next and the previous page (default `D, R` and `U, L`; empty: lobby search's list keys). |

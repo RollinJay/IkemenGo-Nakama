@@ -86,7 +86,7 @@ motif.lobby_info.serverpicker = {
 	ranked = {unofficial = {text = 'UNOFFICIAL SERVER\\nOwn ranking only.'}},
 }
 motif.lobby_info.browser = {menu = {done = {key = {'a'}}, cancel = {key = {'m'}}}}
-motif.lobby_info.rankings = {unofficial = text("UNOFFICIAL: %s's own ranking")}
+motif.lobby_info.rankings = {unofficial = text("UNOFFICIAL: RANKING OF %s ONLY")}
 selected = 'home'
 added = {
 	{id = 'added-0123456789', name = 'Zeta Cup', region = '', region_label = '', operator = '', ping_ms = -1,
@@ -337,7 +337,7 @@ drawn = {}
 I.drawRankingUnofficial(ri, {unofficial = nil})
 check(#drawn == 0, 'line on an official server')
 I.drawRankingUnofficial(ri, {unofficial = 'Zeta Cup'})
-check(drawn[1] == "UNOFFICIAL: Zeta Cup's own ranking", tostring(drawn[1]))
+check(drawn[1] == "UNOFFICIAL: RANKING OF Zeta Cup ONLY", tostring(drawn[1]))
 local lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, nil)
 check(#lines == 1 and lines[1].kind == 'system', 'page on an official server')
 lines = lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, 'Zeta Cup')
@@ -352,7 +352,7 @@ I.drawRankingInfo(ri, lobby.f_rankingInfoForServer({}, nil), 1)
 check(seen('NO TIERS OR TITLES'), 'empty text on an official server')
 drawn = {}
 I.drawRankingInfo(ri, lobby.f_rankingInfoForServer({}, 'Zeta Cup'), 1)
-check(seen("UNOFFICIAL: Zeta Cup's own ranking") and seen('NO TIERS OR TITLES'), 'empty page on an unofficial server: ' .. table.concat(drawn, ' | '))
+check(seen("UNOFFICIAL: RANKING OF Zeta Cup ONLY") and seen('NO TIERS OR TITLES'), 'empty page on an unofficial server: ' .. table.concat(drawn, ' | '))
 drawn = {}
 I.drawRankingInfo(ri, lobby.f_rankingInfoForServer({{kind = 'system', args = {'Glicko-2'}}}, 'Zeta Cup'), 1)
 check(not seen('NO TIERS OR TITLES'), 'empty text with other lines')

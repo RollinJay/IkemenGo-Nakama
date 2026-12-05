@@ -103,7 +103,7 @@ online.text = {
 	test_ai_ranked = 'Test AI is never used in ranked matches.',
 	-- Before a ranked search on a server the player added, when the
 	-- screenpack has no [Lobby Info] serverpicker.ranked.unofficial.text.
-	ranked_unofficial = 'UNOFFICIAL SERVER\nRanked sets here count only on this server\'s own ranking, not the game\'s.',
+	ranked_unofficial = 'UNOFFICIAL SERVER\nRANKED SETS HERE COUNT ONLY ON THIS SERVER\'S OWN RANKING, NOT ON THE GAME\'S.',
 }
 
 -- The shortest win streak the screen after a ranked set mentions.

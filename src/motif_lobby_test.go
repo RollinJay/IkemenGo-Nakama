@@ -836,10 +836,10 @@ func TestServerPickerMotifDefaults(t *testing.T) {
 	if !sp.Panel["a"].Visible || sp.Cancel.Snd[0] < 0 {
 		t.Errorf("panel %+v cancel %v", sp.Panel["a"], sp.Cancel.Snd)
 	}
-	if !strings.Contains(sp.Ranked.Unofficial.Text, "own ranking") {
+	if !strings.Contains(sp.Ranked.Unofficial.Text, "OWN RANKING") {
 		t.Errorf("serverpicker.ranked.unofficial.text = %q", sp.Ranked.Unofficial.Text)
 	}
-	if li.Rankings.Unofficial.Text != "UNOFFICIAL: %s's own ranking" {
+	if li.Rankings.Unofficial.Text != "UNOFFICIAL: RANKING OF %s ONLY" {
 		t.Errorf("rankings.unofficial.text = %q", li.Rankings.Unofficial.Text)
 	}
 	for _, key := range []string{"serveraddress", "serverkey", "servername"} {
