@@ -49,6 +49,9 @@ func (s *System) configurePresentation(gameW, gameH int32) {
 	// border is smaller than the game, scale the physical viewport down while
 	// preserving the game aspect so the render surface still fits the canvas.
 	if gw > canvasW || gh > canvasH {
+		if s.borderConfigured() {
+			LogMessage("Border canvas %dx%d is smaller than the game %dx%d; the game is scaled down to fit", canvasW, canvasH, gw, gh)
+		}
 		scale := Min(float32(canvasW)/float32(gw), float32(canvasH)/float32(gh))
 		gw = Max(1, int32(float32(gw)*scale))
 		gh = Max(1, int32(float32(gh)*scale))

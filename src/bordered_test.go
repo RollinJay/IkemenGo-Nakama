@@ -117,3 +117,101 @@ func TestBorderedFightAspectMatchesUnbordered(t *testing.T) {
 		}
 	}
 }
+
+// T2: Border.IntegerScale snaps the canvas to a whole multiple of its size.
+func TestIntegerViewport(t *testing.T) {
+	cases := []struct {
+		name             string
+		winW, winH       int32
+		canvasW, canvasH int32
+		x, y, w, h       int32
+		ok               bool
+	}{
+		{"540p on 1080p: 2x, full screen", 1920, 1080, 960, 540, 0, 0, 1920, 1080, true},
+		{"540p on 4K: 4x", 3840, 2160, 960, 540, 0, 0, 3840, 2160, true},
+		{"1080p on 4K: 2x", 3840, 2160, 1920, 1080, 0, 0, 3840, 2160, true},
+		{"1080p on 1440p: 1x with bars", 2560, 1440, 1920, 1080, 320, 180, 1920, 1080, true},
+		{"540p on 1440p: 2x with bars", 2560, 1440, 960, 540, 320, 180, 1920, 1080, true},
+		{"1080p on a 1366x768 laptop: no multiple fits", 1366, 768, 1920, 1080, 0, 0, 0, 0, false},
+		{"empty window", 0, 0, 1920, 1080, 0, 0, 0, 0, false},
+	}
+	for _, c := range cases {
+		x, y, w, h, ok := integerViewport(c.winW, c.winH, c.canvasW, c.canvasH)
+		if ok != c.ok || (ok && [4]int32{x, y, w, h} != [4]int32{c.x, c.y, c.w, c.h}) {
+			t.Errorf("%s: integerViewport = %v,%v,%v,%v,%v, want %v,%v,%v,%v,%v",
+				c.name, x, y, w, h, ok, c.x, c.y, c.w, c.h, c.ok)
+		}
+	}
+}
+
+func TestScaledViewportIntegerScale(t *testing.T) {
+	defer saveBorderState(t)()
+	initPresentation(1280, 960, 1920, 1080)
+	sys.cfg.Video.KeepAspect = true
+
+	// Off: 1080p on 1440p fits at 1.33.
+	sys.cfg.Video.Border.IntegerScale = false
+	x, y, w, h, integer := sys.scaledViewportIn(2560, 1440, 0, true)
+	if integer || [4]int32{x, y, w, h} != [4]int32{0, 0, 2560, 1440} {
+		t.Errorf("IntegerScale off: %v,%v,%v,%v,%v, want 0,0,2560,1440,false", x, y, w, h, integer)
+	}
+	// On: 1x with bars.
+	sys.cfg.Video.Border.IntegerScale = true
+	x, y, w, h, integer = sys.scaledViewportIn(2560, 1440, 0, true)
+	if !integer || [4]int32{x, y, w, h} != [4]int32{320, 180, 1920, 1080} {
+		t.Errorf("IntegerScale on: %v,%v,%v,%v,%v, want 320,180,1920,1080,true", x, y, w, h, integer)
+	}
+	// KeepAspect off must not skip it (its early return comes after).
+	sys.cfg.Video.KeepAspect = false
+	x, y, w, h, integer = sys.scaledViewportIn(3840, 2160, 0, true)
+	if !integer || [4]int32{x, y, w, h} != [4]int32{0, 0, 3840, 2160} {
+		t.Errorf("IntegerScale with KeepAspect off: %v,%v,%v,%v,%v, want 0,0,3840,2160,true", x, y, w, h, integer)
+	}
+	sys.cfg.Video.KeepAspect = true
+	// No multiple fits: the fit result, not integer.
+	x, y, w, h, integer = sys.scaledViewportIn(1366, 768, 0, true)
+	if integer || w != 1365 || h != 768 {
+		t.Errorf("k<1 fallback: %v,%v,%v,%v,%v, want a 1365x768 fit, not integer", x, y, w, h, integer)
+	}
+	// Keyboard cover: 540p on a 1080p-tall phone with 540 px covered fits
+	// 1x in what is left, moved up by the cover where y counts from the
+	// bottom (OpenGL), not where it counts from the top (Vulkan).
+	initPresentation(640, 480, 960, 540)
+	sys.cfg.Video.Border.IntegerScale = true
+	x, y, w, h, integer = sys.scaledViewportIn(1920, 1080, 540, true)
+	if !integer || [4]int32{x, y, w, h} != [4]int32{480, 540, 960, 540} {
+		t.Errorf("keyboard cover (GL): %v,%v,%v,%v,%v, want 480,540,960,540,true", x, y, w, h, integer)
+	}
+	x, y, w, h, integer = sys.scaledViewportIn(1920, 1080, 540, false)
+	if !integer || [4]int32{x, y, w, h} != [4]int32{480, 0, 960, 540} {
+		t.Errorf("keyboard cover (VK): %v,%v,%v,%v,%v, want 480,0,960,540,true", x, y, w, h, integer)
+	}
+	// Unbordered, IntegerScale does nothing.
+	initPresentation(640, 480, 0, 0)
+	sys.cfg.Video.Border.IntegerScale = true
+	x, y, w, h, integer = sys.scaledViewportIn(1920, 1080, 0, true)
+	if integer || [4]int32{x, y, w, h} != [4]int32{240, 0, 1440, 1080} {
+		t.Errorf("unbordered: %v,%v,%v,%v,%v, want 240,0,1440,1080,false", x, y, w, h, integer)
+	}
+}
+
+func TestBorderWindowSize(t *testing.T) {
+	cases := []struct {
+		cw, ch, uw, uh int32
+		w, h           int32
+		changed        bool
+	}{
+		{1920, 1080, 1920, 1080, 1920, 1080, false},
+		{960, 540, 1366, 728, 960, 540, false},
+		{1920, 1080, 1366, 728, 960, 540, true},
+		{3840, 2160, 1920, 1040, 1848, 1040, true},
+		{1920, 1080, 800, 600, 800, 450, true},
+	}
+	for _, c := range cases {
+		w, h, changed := borderWindowSize(c.cw, c.ch, c.uw, c.uh)
+		if w != c.w || h != c.h || changed != c.changed {
+			t.Errorf("borderWindowSize(%d,%d,%d,%d) = %d,%d,%v, want %d,%d,%v",
+				c.cw, c.ch, c.uw, c.uh, w, h, changed, c.w, c.h, c.changed)
+		}
+	}
+}
