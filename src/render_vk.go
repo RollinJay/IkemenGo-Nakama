@@ -1561,6 +1561,11 @@ type VulkanAllocator struct {
 type Renderer_VK struct {
 	firstFrame bool
 
+	// ReadGameFrame's staging buffer, kept between frames
+	frameCaptureBuf  vk.Buffer
+	frameCaptureMem  vk.DeviceMemory
+	frameCaptureSize vk.DeviceSize
+
 	destroyResourceQueues     [2]chan VulkanResource
 	destroyResourceQueueIndex uint32
 	enableModel               bool
@@ -7581,6 +7586,86 @@ func (r *Renderer_VK) ReadPixels(data []uint8, width, height int) {
 	vk.FreeMemory(r.device, stagingBufferMemory, nil)
 	vk.DestroyImage(r.device, intermediateImg, nil)
 	r.allocator.FreeImageAllocation(intermediateImg, intermediateAlloc)
+}
+
+func (r *Renderer_VK) ReadGameFrame(data []uint8, width, height int) (bool, frameLayout) {
+	if len(data) < 4*width*height || width <= 0 || height <= 0 || r.renderTargets[0] == nil {
+		return false, frameLayout{}
+	}
+	var layout frameLayout
+	switch r.swapchains[0].format {
+	case vk.FormatB8g8r8a8Unorm, vk.FormatB8g8r8a8Srgb:
+		layout.bgra = true
+	case vk.FormatR8g8b8a8Unorm, vk.FormatR8g8b8a8Srgb:
+	default:
+		return false, frameLayout{}
+	}
+	rt := r.renderTargets[0].texture
+	if int(rt.width) < width || int(rt.height) < height {
+		return false, frameLayout{}
+	}
+	size := vk.DeviceSize(width * height * 4)
+	if r.frameCaptureSize != size {
+		if r.frameCaptureSize != 0 {
+			vk.DestroyBuffer(r.device, r.frameCaptureBuf, nil)
+			vk.FreeMemory(r.device, r.frameCaptureMem, nil)
+			r.frameCaptureSize = 0
+		}
+		buf, err := r.CreateBuffer(size, vk.BufferUsageFlags(vk.BufferUsageTransferDstBit),
+			vk.MemoryPropertyHostVisibleBit|vk.MemoryPropertyHostCoherentBit, &r.frameCaptureMem)
+		if err != nil {
+			fmt.Printf("ReadGameFrame: failed to create staging buffer: %v\n", err)
+			return false, frameLayout{}
+		}
+		r.frameCaptureBuf = buf
+		r.frameCaptureSize = size
+	}
+	// renderTargets[0] holds the frame EndFrame copied (or resolved) from the
+	// main render target, before the post-processing passes.
+	vk.QueueWaitIdle(r.queue)
+	cmd := r.BeginSingleTimeCommands()
+	sub := vk.ImageSubresourceRange{
+		AspectMask: vk.ImageAspectFlags(vk.ImageAspectColorBit),
+		LevelCount: 1,
+		LayerCount: 1,
+	}
+	toSrc := []vk.ImageMemoryBarrier{{
+		SType:            vk.StructureTypeImageMemoryBarrier,
+		OldLayout:        vk.ImageLayoutShaderReadOnlyOptimal,
+		NewLayout:        vk.ImageLayoutTransferSrcOptimal,
+		SrcAccessMask:    vk.AccessFlags(vk.AccessShaderReadBit),
+		DstAccessMask:    vk.AccessFlags(vk.AccessTransferReadBit),
+		Image:            rt.img,
+		SubresourceRange: sub,
+	}}
+	vk.CmdPipelineBarrier(cmd, vk.PipelineStageFlags(vk.PipelineStageFragmentShaderBit), vk.PipelineStageFlags(vk.PipelineStageTransferBit), 0, 0, nil, 0, nil, 1, toSrc)
+	region := vk.BufferImageCopy{
+		ImageSubresource: vk.ImageSubresourceLayers{
+			AspectMask: vk.ImageAspectFlags(vk.ImageAspectColorBit),
+			LayerCount: 1,
+		},
+		ImageExtent: vk.Extent3D{Width: uint32(width), Height: uint32(height), Depth: 1},
+	}
+	vk.CmdCopyImageToBuffer(cmd, rt.img, vk.ImageLayoutTransferSrcOptimal, r.frameCaptureBuf, 1, []vk.BufferImageCopy{region})
+	back := []vk.ImageMemoryBarrier{{
+		SType:            vk.StructureTypeImageMemoryBarrier,
+		OldLayout:        vk.ImageLayoutTransferSrcOptimal,
+		NewLayout:        vk.ImageLayoutShaderReadOnlyOptimal,
+		SrcAccessMask:    vk.AccessFlags(vk.AccessTransferReadBit),
+		DstAccessMask:    vk.AccessFlags(vk.AccessShaderReadBit),
+		Image:            rt.img,
+		SubresourceRange: sub,
+	}}
+	vk.CmdPipelineBarrier(cmd, vk.PipelineStageFlags(vk.PipelineStageTransferBit), vk.PipelineStageFlags(vk.PipelineStageFragmentShaderBit), 0, 0, nil, 0, nil, 1, back)
+	r.EndSingleTimeCommands(cmd)
+
+	var mapped unsafe.Pointer
+	if vk.MapMemory(r.device, r.frameCaptureMem, 0, size, 0, &mapped) != vk.Success {
+		return false, frameLayout{}
+	}
+	copy(data, (*[1 << 30]byte)(mapped)[:width*height*4])
+	vk.UnmapMemory(r.device, r.frameCaptureMem)
+	return true, layout
 }
 
 func (r *Renderer_VK) SetViewport(x, y, width, height int32) {

@@ -17,6 +17,10 @@ type AudioSink interface {
 	Unlock()
 	Close()
 	FillAudio()
+	// While captureAudio is on, the device gets silence and the mix is read
+	// with ReadCapture instead, a frame's worth at a time (video recording).
+	SetCapture(on bool)
+	ReadCapture(out [][2]float64) int
 }
 
 var speaker AudioSink
@@ -28,6 +32,7 @@ type SDLSpeaker struct {
 	sampleRate beep.SampleRate
 	bufferSize int
 	buf        [][2]float64
+	capture    bool
 }
 
 func floatToS16(v float64) int16 {
@@ -86,6 +91,10 @@ func (s *SDLSpeaker) FillAudio() {
 	buf := make([]byte, frames*4)
 
 	s.mu.Lock()
+	if s.capture {
+		s.mu.Unlock()
+		return
+	}
 	n, _ := s.mixer.Stream(s.buf[:frames])
 	s.mu.Unlock()
 
@@ -110,6 +119,31 @@ func (s *SDLSpeaker) Play(st beep.Streamer) {
 	s.mu.Lock()
 	s.mixer.Add(st)
 	s.mu.Unlock()
+}
+
+func (s *SDLSpeaker) SetCapture(on bool) {
+	s.mu.Lock()
+	s.capture = on
+	s.mu.Unlock()
+	if on && s.dev != 0 {
+		// what was queued before plays out; nothing else does
+		sdl.ClearQueuedAudio(s.dev)
+	}
+}
+
+// ReadCapture mixes len(out) samples (the mixer fills silence where no
+// sound plays) and returns how many it wrote.
+func (s *SDLSpeaker) ReadCapture(out [][2]float64) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mixer == nil {
+		return 0
+	}
+	n, _ := s.mixer.Stream(out)
+	for i := n; i < len(out); i++ {
+		out[i] = [2]float64{}
+	}
+	return len(out)
 }
 
 func (s *SDLSpeaker) Lock()   { s.mu.Lock() }

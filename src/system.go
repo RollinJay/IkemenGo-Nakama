@@ -322,6 +322,7 @@ type System struct {
 	whitePalTex         Texture
 	usePalette          bool
 	gameRunning         bool
+	matchLoopFrame      bool // await is finishing a frame of runMatch's loop (video recording)
 	escPending          bool
 	hitDetectionSort    []*Char
 	hitTradeWinners     [][2]int32 // Winner/opponent ID pairs of hit trades decided this frame
@@ -568,6 +569,9 @@ func (s *System) shutdown() {
 	}
 	if sys.rollback.session != nil && sys.rollback.session.recording != nil {
 		sys.rollback.session.SaveReplay()
+	}
+	if videoRec != nil {
+		stopVideoRecording()
 	}
 	gfx.Close()
 	s.window.Close()
@@ -895,7 +899,8 @@ func (s *System) keepAlive() {
 
 func (s *System) await(fps int) bool {
 	profileFrame()
-	if !s.frameSkip && !s.window.renderingPaused {
+	rendered := !s.frameSkip && !s.window.renderingPaused
+	if rendered {
 		// Render the finished frame
 		gfx.EndFrame()
 		if gfx.GetName()[:6] == "OpenGL" {
@@ -928,9 +933,23 @@ func (s *System) await(fps int) bool {
 		defer gfx.BeginFrame(sys.netConnection == nil)
 	}
 
+	// The finished frame is still in the canvas (BeginFrame is deferred).
+	if videoRec != nil {
+		videoRec.frame(rendered)
+	}
+
 	s.runMainThreadTask()
 
 	now := time.Now()
+	if videoRec != nil && videoRec.fast {
+		// Recording a video: as fast as frames can be drawn and encoded.
+		s.redrawWait.nextTime = now
+		s.redrawWait.lastDraw = now
+		s.frameSkip = false
+		s.eventUpdate()
+		s.watchWindow.frame++
+		return !s.gameEnd
+	}
 	diff := s.redrawWait.nextTime.Sub(now)
 
 	var waitDuration time.Duration
@@ -4823,7 +4842,10 @@ func (s *System) runMatch() (reload bool) {
 		if s.replayFile != nil {
 			s.replayFile.frameUsed = !paused
 		}
-		if !s.update() {
+		s.matchLoopFrame = true
+		ok := s.update()
+		s.matchLoopFrame = false
+		if !ok {
 			break
 		}
 		if stepping && !paused {

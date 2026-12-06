@@ -68,6 +68,11 @@ type Renderer interface {
 	newCubeMapTexture(widthHeight int32, mipmap bool, lowestMipLevel int32) (t Texture, err error)
 
 	ReadPixels(data []uint8, width, height int)
+	// ReadGameFrame reads the finished frame of the game's own canvas
+	// (sys.scrrect, before the post-processing shaders and the window's
+	// scaling) into data, 4 bytes a pixel. Call it after EndFrame and before
+	// the next BeginFrame. Video recording (video_record.go) uses it.
+	ReadGameFrame(data []uint8, width, height int) (bool, frameLayout)
 	SetViewport(x, y, width, height int32)
 	BeginScreenshot(width, height int)
 	FinishScreenshot(data []uint8, width, height int) bool
