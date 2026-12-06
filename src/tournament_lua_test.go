@@ -65,10 +65,15 @@ getInput = function(pn, keys)
 end
 -- held['<pn>:<key>'] = true keeps key down on controller pn until it is
 -- cleared (getInputTime answers 1 while it is down, 0 otherwise).
+-- held[...] = frameNo instead (the frame it went down) answers the frames
+-- it has been held, for hold-repeat.
 held = {}
 getInputTime = function(pn, keys)
 	for _, key in ipairs(keys or {}) do
-		if held[tostring(pn) .. ':' .. key] then
+		local h = held[tostring(pn) .. ':' .. key]
+		if type(h) == 'number' then
+			return math.max(1, frameNo - h + 1)
+		elseif h then
 			return 1
 		end
 	end
@@ -131,6 +136,7 @@ motif.lobby_info.tournament = {
 	call = auto(), result = auto(),
 	ask = {text = {}, item = {offset = {160, 124}, spacing = {0, 14}, active = {offset = {0, 0}}}},
 }
+package.preload['external.script.tournament_chart'] = function() return dofile('../external/script/tournament_chart.lua') end
 T = dofile('../external/script/tournament.lua')
 function reply(i, answer, err, code)
 	handlers.rpc('rpc', {payload = {id = rpcs[i].id, tag = rpcs[i].tag, code = code or 0, answer = answer}, error = err})
@@ -183,6 +189,9 @@ func TestTournamentEventItems(t *testing.T) {
 		check(items(done, {}) == 'sets standings rules board back', 'finished: ' .. items(done, {}))
 		-- The status line.
 		check(T.eventStatus(open, {}) == 'notentered', 'not entered')
+		-- Not entered, and nobody can sign up: watching.
+		check(T.eventStatus({state = 'open', options = {signup = 'closed'}}, {}) == 'watching', 'closed sign-up')
+		check(T.eventStatus({state = 'running', options = {signup = 'open'}}, {}) == 'watching', 'running, not entered')
 		check(T.eventStatus(open, {you = {requested = true}}) == 'requested', 'requested status')
 		local key, arg = T.eventStatus(running, {you = {entrant = 'e1'}, call = {setup = {number = 3, name = ''}}})
 		check(key == 'called' and arg == 'SETUP 3', 'called: ' .. tostring(key) .. ' ' .. tostring(arg))
@@ -207,6 +216,11 @@ func TestTournamentRoundText(t *testing.T) {
 		-- A key the screenpack does not name shows as itself; nothing, as nothing.
 		check(T.roundText({key = 'mystery', n = 1}) == 'mystery', 'unknown key')
 		check(T.roundText(nil) == '', 'nil round')
+		-- The character select title names the round; a set without one, by its id.
+		motif.lobby_info.tournament.call = {selecttitle = {text = '%s  %d-%d'}, selectset = {text = 'SET %s'}}
+		check(T.f_selectTitle({set = 'W1-1', round = {key = 'winners', n = 1}, wins = {1, 0}}) == 'WINNERS ROUND 1  1-0', 'title with a round')
+		check(T.f_selectTitle({set = 'GF-1', round = {key = 'grand_final', n = 1}, wins = {0, 2}}) == 'GRAND FINAL  0-2', 'grand final title')
+		check(T.f_selectTitle({set = 'W1-1', wins = {0, 0}}) == 'SET W1-1  0-0', 'title without a round')
 		-- The sets screen reads round_info (the view's field).
 		local rows = T.setRows({sets = {{id = 'W1-1', a = 'e1', b = 'e2', status = 'ready', round_info = {key = 'winners', n = 1}}},
 			entrants = {{id = 'e1', name = 'ANNA'}, {id = 'e2', name = 'BEN'}}}, 'all', {on_setups = {{set = 'W1-1', number = 2, name = '', state = 'called'}}})

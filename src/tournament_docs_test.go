@@ -60,14 +60,21 @@ func TestTournamentScreensDocumented(t *testing.T) {
 		t.Fatalf("only %d tournament elements in the default screenpack", len(seen))
 	}
 	for _, want := range []string{"onlinetournaments", "tournament.pollSeconds", "tournament.prefsPath", "tournament.pendingPath",
-		"tournament.f_setupMatch", "status.text.tournamentsend", "textinput.text.setupname", "textinput.text.setupjoin", "message.tournamentoff"} {
+		"tournament.f_setupMatch", "status.text.tournamentsend", "textinput.text.setupname", "textinput.text.setupjoin", "message.tournamentoff",
+		// Phase 3: the online screens, live scores, side rules on setups.
+		"#### Online sets (phase 3)", "online = 3", "tournament.onlineWaitSeconds", "tournament.onlineResultFrames",
+		"tournament.f_setupOnlineSet", "The online call panel", "The claim panel", "REPORT A PROBLEM", "live score", "SWITCH SIDES",
+		"WINNER KEEPS", "RESET SESSION", "CONFIRM CLAIM", "PLAY (VENUE"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("lobby-screenpack.md does not mention %s", want)
 		}
 	}
 	for path, wants := range map[string][]string{
-		"../README.md":        {"onlinetournaments", "USE AS SETUP", "lobby-screenpack.md#tournaments"},
-		"../nakama/README.md": {"nakama.rpc(", "applyLocalMatchRules(", "### The game's tournament screens", "USE AS SETUP", "save/tournament_pending.json"},
+		"../README.md": {"onlinetournaments", "USE AS SETUP", "lobby-screenpack.md#tournaments", "played online",
+			"live score", "README.md#tournaments-phase-3-online-sets"},
+		"../nakama/README.md": {"nakama.rpc(", "applyLocalMatchRules(", "### The game's tournament screens", "USE AS SETUP", "save/tournament_pending.json",
+			"nakama.beginSet(", "nakama.tournamentClaims()", "nakama.resumeTournamentClaims()", `"tournament_result"`,
+			"save/tournament_claims.json", "local = true", "**Online sets** (phase 3)", "ready {score}"},
 	} {
 		text := read(path)
 		for _, want := range wants {

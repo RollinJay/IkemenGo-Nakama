@@ -7287,6 +7287,20 @@ func systemScriptInit(l *lua.LState) {
 		})
 		return 0
 	})
+	luaRegister(l, "textImgFitWidth", func(*lua.LState) int {
+		/*Shrink a text sprite, on both axes, until its text fits the width a
+		line has (the screen, or the text's window); the scale it was given
+		comes back first.
+		@function textImgFitWidth
+		@tparam TextSprite ts Text sprite userdata.
+		@treturn float32 factor The factor used (1 when the text already fits).*/
+		ts, ok := toUserData(l, 1).(*TextSprite)
+		if !ok {
+			userDataError(l, 1, ts)
+		}
+		l.Push(lua.LNumber(ts.FitWidth()))
+		return 1
+	})
 	luaRegister(l, "textImgGetTextWidth", func(*lua.LState) int {
 		/*Measure the width of a text string for a font.
 		@function textImgGetTextWidth

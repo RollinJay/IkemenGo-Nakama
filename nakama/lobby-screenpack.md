@@ -165,12 +165,22 @@ The room menu:
 | `chat` | Opens chat entry at the bottom of the room. |
 | `settings` | Host only: lobby settings (see above for when it is offered). |
 | `start` | Host only. In the queue formats with the start setting host, begins pairing; offered until the host has used it. In the tournament formats, starts a tournament with the members who are ready; offered whenever no tournament is running, also when the start setting is auto. |
+| `chart` | The tournament chart (see [The tournament chart](#the-tournament-chart)): BRACKET in a bracket lobby, `room.menu.valuename.roundrobin` (ROUND ROBIN) in a round robin. Offered once the lobby's tournament has started, and after it has finished until the next one starts, when the server sends the chart (servers older than the chart send none, and the item is not offered). |
 | `autowatch` | Switches between WATCH AUTO (`room.menu.valuename.watchauto`) and WATCH OFF (`valuename.watchoff`); see [Watching a match](#watching-a-match). The choice is kept on this machine (`save/lobby.json`) and starts as AUTO. Offered when the screenpack has a match window. |
 | `watch` | Watches the match being played (see [Watching a match](#watching-a-match)): in the room's window when the screenpack has one (also with WATCH OFF, or for a match this player stopped watching), full screen otherwise. Offered to members who are not playing, once the match's fight has started, when the lobby's spectators setting is not off and the window does not show or wait for the match already. |
 | `players` | Moves a cursor over the member slots; confirm opens the player menu for that member. |
 | `leave` | Leaves the lobby. Cancel first moves the cursor to this item, and leaves when pressed on it. |
 
 The player menu (`room.playermenu`) has `mute` (hides that member's chat on this machine; shows `valuename.unmute` for a muted member), `kick` (host only: removes the member, who cannot rejoin this lobby), `host` (host only: hands the host role to the member) and `back`.
+
+#### The tournament chart
+
+In a round robin or bracket lobby, `chart` on the room menu shows the tournament's matches:
+
+- **Round robin:** a grid of every entrant against every other, in the order they entered; a cell shows W or L (`tournament.pools.won.text`, `lost.text`) from the row's side once that match has a result, and `pending.text` before; a match not played because an entrant left stays empty. After the cells, each row's record (`tournament.pools.record`) and place (`rank`), counted from the sets won.
+- **Bracket:** single elimination, one column per round, named by `tournament.round.text` (`round` ROUND %d, then `quarters`, `semis` and `final`, counted back from the last round), with lines from each match to the next. Later rounds are empty boxes until they are drawn. A bye shows `tournament.bracket.bye.text`; the match being played is drawn as `tournament.bracket.live`, the player's own matches as `self`, the winner's name with `winner` and the loser's with `loser`.
+
+The chart uses the tournament screens' chart elements (`tournament.bracket.*` for the bracket, `tournament.pools.*` for the grid: window, margin, size, spacing, boxes, lines, texts and `empty`), so a screenpack that styles the tournament bracket styles the room's too; only the title, status line, hint and panels are the room's (`room.chart`). Up and down (the room menu's `next.key` and `previous.key`) step through the boxes or the cells, going on to the next column at the end of one; `tournament.bracket.left.key` and `right.key` follow the bracket (left and right in the grid). A held key repeats. Confirm or cancel goes back to the room. The chart follows the lobby as it plays, and the room keeps running behind it: the screen closes by itself when this player's match starts or the room closes.
 
 #### What the room shows before, during and between matches
 
@@ -339,8 +349,20 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 | `room.code` | text | Room ID (%s). |
 | `room.count` | text | Members and size (%d, %d). |
 | `room.rules` | text | Rules summary (%s). |
-| `room.menu` | menu | Items `ready`, `chat`, `settings`, `start`, `autowatch`, `watch`, `players`, `leave`; `valuename.unready`, `valuename.watchauto`, `valuename.watchoff` (what `autowatch` shows). |
+| `room.menu` | menu | Items `ready`, `chat`, `settings`, `start`, `chart`, `autowatch`, `watch`, `players`, `leave`; `valuename.unready`, `valuename.watchauto`, `valuename.watchoff` (what `autowatch` shows), `valuename.roundrobin` (what `chart` shows in a round robin lobby; empty: the item's own name). |
 | `room.playermenu` | menu | Items `mute`, `kick`, `host`, `back`; `valuename.unmute`. Drawn in place of the room menu. |
+
+### Lobby room: tournament chart and select title
+
+The chart screen (`chart` on the room menu, see [The tournament chart](#the-tournament-chart)). Everything inside the chart is drawn with `tournament.bracket.*` and `tournament.pools.*`; these are the screen's own elements.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `room.chart.panel.<name>` | box | Boxes drawn behind the chart in name order, in screen coordinates (none by default). |
+| `room.chart.title.text.<key>` | text map | The screen's title: `bracket` (BRACKET), `roundrobin` (ROUND ROBIN). |
+| `room.chart.status.text.<key>` | text map | Where the tournament is: `bracket` (%s: the current round's name), `roundrobin` (%d, %d: the match being played or due, the number of matches; MATCH %d OF %d), `finished` (FINISHED). |
+| `room.chart.hint` | text | A line for the keys (empty by default). |
+| `room.selecttitle.text.<key>` | text map | The character select title of a tournament lobby's match, in place of `[Select Info]`'s `title.text.netplaylobby`: `bracket` (%s: the round's name, as the chart's column, `QUARTER-FINALS`), `roundrobin` (%d, %d: the match and the number of matches). Drawn with the select screen's title font; a title too wide for the screen is drawn smaller. Empty: the usual title. |
 
 ### Lobby room: member slots
 
@@ -503,9 +525,9 @@ The texts of the ranked search, found and result screens are `online.text` entri
 
 The TOURNAMENTS screens (title menu item `onlinetournaments`, see [README.md, Tournaments (phase 2)](README.md#tournaments-phase-2-setups-calls-and-the-venue-board)) show the online server's tournaments and act on them through the server's `ikemen_tournament_*` RPCs: the list of tournaments, an event (sign-up, check-in, sets, standings and rules), **setup mode** (USE AS SETUP: this machine plays the sets the organiser calls to it, as local versus between its two controllers, and reports each result), the **venue board** and the organiser's **TO menu**. `external/script/tournament.lua` draws them from these `[Lobby Info]` keys, over `[LobbyBgDef]`, with the lobby's `localcoord`, fades, sounds, `status`, `textinput` and message boxes. On an engine without `nakama.rpc` the item does nothing.
 
-Every tournament screen moves with up and down only, and uses `tournament.menu`'s keys: `next` and `previous` move, `done` confirms, `cancel` (and Esc) goes back, and `extra` does each screen's one extra thing (it is checked before the confirm keys). On a setup, the call and result screens read each controller on its own: confirm on P1's controller is P1's, confirm on P2's is P2's, and cancel keys never confirm a result. The TO menu, the event settings and NEW TOURNAMENT are drawn in the style of lobby settings (`settings.panel`, `settings.title`, `settings.menu`, `settings.info`), without its add and subtract keys: confirm on a value cycles it, so a game with vertical menus only needs no left or right.
+Every tournament screen moves with up and down only (the bracket screen also takes left and right, `tournament.bracket.left.key` and `tournament.bracket.right.key`, which a screenpack can empty), and uses `tournament.menu`'s keys: `next` and `previous` move, `done` confirms, `cancel` (and Esc) goes back, and `extra` does each screen's one extra thing (it is checked before the confirm keys). On a setup, the call and result screens read each controller on its own: confirm on P1's controller is P1's, confirm on P2's is P2's, and cancel keys never confirm a result. The TO menu, the event settings and NEW TOURNAMENT are drawn in the style of lobby settings (`settings.panel`, `settings.title`, `settings.menu`, `settings.info`), without its add and subtract keys: confirm on a value cycles it, so a game with vertical menus only needs no left or right.
 
-Player and setup names are online names or the organiser's entries, so the texts that show them need fonts with every character the lifebar's name fonts have (see [Fonts](#fonts)): `tournament.list.name`, `tournament.detail.name`, `tournament.event.name`, `tournament.event.next.opponent`, `tournament.event.status`, `tournament.sets.p1`, `tournament.sets.p2`, `tournament.standings.name`, `tournament.call.setup`, `tournament.call.p1`, `tournament.call.p2`, `tournament.result.title`, `tournament.result.p1`, `tournament.result.p2`, `tournament.board.title`, `tournament.board.live.setup`, `tournament.board.live.p1`, `tournament.board.live.p2`, `tournament.board.next.pair`, `tournament.board.standings.name`, and `settings.menu` (the TO menu's rows).
+Player and setup names are online names or the organiser's entries, so the texts that show them need fonts with every character the lifebar's name fonts have (see [Fonts](#fonts)): `tournament.list.name`, `tournament.detail.name`, `tournament.event.name`, `tournament.event.next.opponent`, `tournament.event.status`, `tournament.sets.p1`, `tournament.sets.p2`, `tournament.standings.name`, `tournament.bracket.p1`, `tournament.bracket.p2`, `tournament.pools.name`, `tournament.call.setup`, `tournament.call.p1`, `tournament.call.p2`, `tournament.result.title`, `tournament.result.p1`, `tournament.result.p2`, `tournament.board.title`, `tournament.board.live.setup`, `tournament.board.live.p1`, `tournament.board.live.p2`, `tournament.board.next.pair`, `tournament.board.standings.name`, and `settings.menu` (the TO menu's rows).
 
 Names shared by the screens:
 
@@ -542,7 +564,7 @@ Names shared by the screens:
 | `tournament.detail.you` | text map | `organiser`, `entrant`. |
 | `tournament.detail.rules`, `tournament.detail.bestof` | text | The match rules, and the best-of per stage, one per line (%s), once the row has stayed highlighted `tournament.detailDelayFrames`. |
 
-**Event.** A header, the event menu, the player's next set and a status line. The screen asks the server again every 10 seconds, and at once when a tournament notification arrives; when the player's set is called, a message says where (`tournament.event.status.text.called`).
+**Event.** A header, the event menu, the player's next set and a status line. The screen asks the server again every 10 seconds (every 3 while the player has an online call), and at once when a tournament notification arrives; when the player's set is called to a setup, a message says where (`tournament.event.status.text.called`). An online call shows in the next set's place: see [Online sets](#online-sets-phase-3) below.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -550,14 +572,14 @@ Names shared by the screens:
 | `tournament.event.name` | text | Event name (%s). |
 | `tournament.event.phase` | text | Format and phase (%s, %s). |
 | `tournament.event.entrants` | text | Players (%d). |
-| `tournament.event.status` | text map | `notentered`, `requested`, `checkin`, `checkedin`, `waiting`, `called` (%s: the setup), `playing`, `eliminated`, `finished` (%s: the winner). |
+| `tournament.event.status` | text map | `notentered` (sign-up is open), `watching` (not entered, no sign-up), `requested`, `checkin`, `checkedin`, `waiting`, `called` (%s: the setup), `playing`, `eliminated`, `finished` (%s: the winner). |
 | `tournament.event.next` | | The next set panel at `tournament.event.next.pos`; `tournament.event.next.text.<key>`: `called` (%s: the setup), `ahead` (%d: sets ahead in the queue), `waiting` (%s: the set it waits for), `eliminated` (%d: the place), `champion`, `none`. |
 | `tournament.event.next.bg` | element | Behind the panel. |
 | `tournament.event.next.title` | text | Panel title. |
 | `tournament.event.next.round` | text | Set and round (%s, %s). |
 | `tournament.event.next.opponent` | text | Opponent (%s). |
 | `tournament.event.next.setup` | text | Draws the `tournament.event.next.text` line. |
-| `tournament.menu.itemname.<item>` | | `signup` (shown while sign-up is open to the player), `leave` (the player's own sign-up or request), `checkin` (while check-in is open), `sets`, `standings`, `rules`, `setup` (USE AS SETUP; not once finished), `board`, `organiser` (organisers only), `back`. An empty itemname hides an item. |
+| `tournament.menu.itemname.<item>` | | `signup` (shown while sign-up is open to the player), `leave` (the player's own sign-up or request), `checkin` (while check-in is open), `sets`, `standings`, `bracket` (the charts below), `rules`, `setup` (USE AS SETUP; not once finished), `board`, `organiser` (organisers only), `back`. An empty itemname hides an item. |
 | `tournament.info` | text | The line at the bottom: `tournament.info.text.<item>`. |
 
 **Sets, standings and rules.** One row per set or player. On the sets screen the extra key cycles the filter (all, ready, the player's own), and an organiser's confirm on a set offers REPORT (the winner, then a score the best-of allows, or no score), UNDO and OVERRIDE (done sets) and DQ. The rules screen shows a page at a time; up and down turn pages.
@@ -571,7 +593,7 @@ Names shared by the screens:
 | `tournament.sets.row`, `tournament.sets.self`, `tournament.sets.active` | element | Behind each row, behind the player's own sets, and behind the highlighted row. |
 | `tournament.sets.id`, `tournament.sets.round` | text | Set ID and round name (%s). |
 | `tournament.sets.p1`, `tournament.sets.vs`, `tournament.sets.p2` | text | The players (%s). |
-| `tournament.sets.state` | text map | `pending`, `ready`, `called` (%s: the setup), `playing`, `disputed`, `done` (%d, %d: the score), `won` (%s: the winner, without a score), `dead` (never played). |
+| `tournament.sets.state` | text map | `pending`, `ready`, `called` (%s: the setup), `playing` (followed by the live score, `tournament.board.games.text`, once a game has counted), `disputed`, `done` (%d, %d: the score), `won` (%s: the winner, without a score), `dead` (never played). |
 | `tournament.sets.alert` | text | Optional font for a DISPUTED row's state (for example red), drawn at `tournament.sets.state`'s place; only its `font` matters. Unset: the state's own font. |
 | `tournament.sets.empty` | text | Shown when there is no set. |
 | `tournament.standings.panel.<name>` | box | Boxes behind the standings screen (none by default), drawn in name order. |
@@ -584,7 +606,46 @@ Names shared by the screens:
 | `tournament.rules` | | `tournament.rules.pos`, `tournament.rules.spacing`, `tournament.rules.visibleitems`; `tournament.rules.text.<key>`: `bestof`, `match`, `notes` (headings) and `none` (no match rules: each setup's own options). |
 | `tournament.rules.header`, `tournament.rules.line` | text | Headings, and the lines under them (the organiser's notes are wrapped to the screen). |
 
-**Setup mode.** USE AS SETUP first asks for the setup's name (`textinput.text.setupjoin`, starting from the name this machine joined with last; empty leaves the account's name, cancel goes back), then joins the event as a setup and remembers it and the name in `T.prefsPath`. A machine that is a setup of the event already is not asked again, and a setup PC whose `-menu` path ends on `onlinetournaments` goes straight back into setup mode. While the organiser has not approved it, the screen shows the check code the organiser matches. Waiting for a call, it asks the server every 5 seconds (and at once when notified), and shows once why the last call ended. When a set is called, each player presses confirm on their own controller to say they are here (again to take it back); the extra key on either controller swaps sides until both are here. Then the set is played as versus between the two controllers, under the event's match rules (applied for the set only: the player's options and `config.ini` are never changed, and the character select screen's pop-up menu stays shut meanwhile), one game at a time: draws and quit games are played again, and both players pick again for each game. Leaving the character select screen pauses the set with its score: confirm goes on, the extra key asks whether to send it to the organiser as disputed with the leader as the winner (not with a level score), cancel leaves setup mode (the score is kept). After the deciding game, each player confirms the result on their own controller, or the extra key on either asks whether to dispute it; the report is sent, and kept in `T.pendingPath` until the server answers, across restarts. Cancel on the waiting screen asks whether to leave setup mode (YES keeps the registration; STOP BEING A SETUP removes it).
+**Bracket.** BRACKET on the event menu shows the event as charts, a page at a time; the extra key turns the page (wrapping round), cancel goes back. Pages, in order: before the start, a DRAW PREVIEW of the first round (or the pools as drawn); a single elimination BRACKET; double elimination WINNERS, LOSERS and FINALS (the winners' and losers' finals, the grand final and its reset); a pools event's POOL 1, POOL 2... grids, then its bracket once the pools are over; a Swiss event's SWISS chart. It opens on the page that matters to the player: their pool, or the losers' bracket when their next set is there. Nothing to chart yet (an open Swiss event, no draw) shows `tournament.bracket.empty`.
+
+A bracket is boxes joined by lines: each round a column, named over it (`tournament.round.text.<key>`, as the select screen's title), each set's box between the two it comes from. A box shows its players (a hidden opponent as `tournament.hidden.text`; a bye as BYE; a slot a loser drops into as LOSER W2-1) and their games; the winner and the loser have fonts of their own. The player's own sets, the sets on a setup, disputed sets and sets never played have their own box styles, and the lines of the player's winning path their own colour. The cursor starts on the player's next set. Up and down step through a column and go on to the next or previous column at its ends, so up and down alone reach every box; left and right follow the bracket (right to where the winner goes, left to where the top player came from). A held key repeats after 20 frames, every 4. A chart larger than the window scrolls with the cursor; the column names stay at the top. The line under the chart names the highlighted set, its round and its state (`tournament.sets.state.text`: on which setup, PLAYING with the live score, DISPUTED, the result). An organiser's confirm on a set opens the set's actions, as on the sets screen (a box of the draw preview, a bye or a grid's diagonal does nothing); for anyone else confirm goes back. When the player's set is called, the screen goes back to the event screen, which shows the call.
+
+A pool's grid has a row a player, in the pool's order, and a column a player: the cell is the row player's result against the column's (their games first, or W or L without a score; - before it is played), then their wins and losses and their place in the pool. The Swiss chart has a row a player in standings order and a column a round: W or L with the opponent's row number, BYE, or - (not played yet), then the record and the Buchholz score. Up and down move between rows (and on to the next column at the end), left and right between columns; the cells scroll sideways while the names stay.
+
+The window and the defaults fit 320x240: a single elimination bracket of up to 16 players fits without scrolling. `tournament.bracket.window` and `tournament.pools.window` are screen coordinates in `[Lobby Info]` `localcoord`; a screenpack with a wider `localcoord` sets them to its own width.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `tournament.bracket.panel.<name>` | box | Boxes behind the bracket screen (none by default), drawn in name order. |
+| `tournament.bracket.title` | text | Screen title. |
+| `tournament.bracket.page` | text map | The page's name: `bracket`, `winners`, `losers`, `finals`, `pool` (%d: the pool), `swiss`, `preview`. |
+| `tournament.bracket.hint` | text | A line about the keys (empty by default). |
+| `tournament.bracket` | | `tournament.bracket.window`: the chart's clipping window (x1, y1, x2, y2, screen coordinates; default 6, 26, 313, 214). |
+| `tournament.bracket.margin` | | The chart's origin inside the window (default 4, 12); the column names use the top margin. |
+| `tournament.bracket.size`, `tournament.bracket.spacing` | | A box's width and height (64, 15), and the gaps between columns and between boxes (12, 4). |
+| `tournament.bracket.linewidth` | | Thickness of the lines (1). |
+| `tournament.bracket.header` | text | The round names over the columns (%s), offset from the column's left and the chart's top. |
+| `tournament.bracket.set`, `tournament.bracket.self`, `tournament.bracket.live`, `tournament.bracket.active`, `tournament.bracket.dead`, `tournament.bracket.disputed` | element | Box styles: every set; the player's own sets; sets on a setup (the text, empty by default, takes %s: the setup); the highlighted set; sets never played; disputed sets. The highlighted style wins, then disputed, live, self, dead. A style's box covers the whole `size`; its `box.coords` move the box's edges (x1, y1, x2, y2 added; default 0, 0, 0, 0). |
+| `tournament.bracket.p1`, `tournament.bracket.p2` | text | The players, offset from the box's top left; cut at the box's edge, or at the score. |
+| `tournament.bracket.score1`, `tournament.bracket.score2` | text | Their games (right-aligned by default), or DQ / NS for a set lost that way. |
+| `tournament.bracket.winner`, `tournament.bracket.loser`, `tournament.bracket.alert` | text | Fonts of a set's winner and loser, and of a disputed set's players, drawn at `p1`'s or `p2`'s place; only their `font` matters. Unset: `p1`'s and `p2`'s own. |
+| `tournament.bracket.line`, `tournament.bracket.line.self` | box | The lines between the boxes, and those of the player's winning path (`visible`, `col`, `alpha`). |
+| `tournament.bracket.bye`, `tournament.bracket.tbd`, `tournament.bracket.from`, `tournament.bracket.dq`, `tournament.bracket.noshow` | | Their `.text`, drawn with `p1` or `p2` (`bye`: a slot nobody plays; `tbd`: a slot not decided yet, empty by default; `from`: %s, the set a loser drops from), or with the score (`dq`, `noshow`). |
+| `tournament.bracket.detail` | text | The line naming the highlighted set (its ID, round and state). |
+| `tournament.bracket.left`, `tournament.bracket.right` | | Keys that follow the bracket (`.key`; `L`, `R`); empty: up and down only. |
+| `tournament.bracket.empty` | text | Shown when there is nothing to chart yet. |
+| `tournament.pools` | | `tournament.pools.window` and `tournament.pools.margin`, as the bracket's (default 0, 12). |
+| `tournament.pools.namewidth`, `tournament.pools.cell.size` | | The name column's width (70), and a cell's width and height (22, 12). |
+| `tournament.pools.header` | text | Over each column: its number (%d), or `tournament.pools.round.text` on the Swiss chart; offset from the column's left and the grid's top. |
+| `tournament.pools.num`, `tournament.pools.name` | text | A row's number (%d) and player (%s), offset from the row's top left. |
+| `tournament.pools.row`, `tournament.pools.self`, `tournament.pools.active` | element | Behind each row, the player's own row, and the highlighted row; `box.coords` move the row's edges. |
+| `tournament.pools.cursor`, `tournament.pools.diagonal` | box | The highlighted cell, and the cells of a player against themself. |
+| `tournament.pools.win`, `tournament.pools.loss`, `tournament.pools.pending` | text | A cell won or lost (%d, %d: the row's games first), and one not played yet (also byes); offset from the cell's top left. |
+| `tournament.pools.won`, `tournament.pools.lost`, `tournament.pools.bye`, `tournament.pools.swisswin`, `tournament.pools.swissloss`, `tournament.pools.round` | | Their `.text`: a win and a loss without a score; a Swiss bye; a Swiss win and loss (%d: the opponent's row); a Swiss column's name (%d: the round). |
+| `tournament.pools.record`, `tournament.pools.rank`, `tournament.pools.buchholz` | text | The totals after the cells (offsets from the end of the cells): wins and losses (%d, %d), the place in the pool (%d; - until known), the Swiss Buchholz score (%d). |
+| `tournament.pools.empty` | text | Shown when a pool has nobody. |
+
+**Setup mode.** USE AS SETUP first asks for the setup's name (`textinput.text.setupjoin`, starting from the name this machine joined with last; empty leaves the account's name, cancel goes back), then joins the event as a setup and remembers it and the name in `T.prefsPath`. A machine that is a setup of the event already is not asked again, and a setup PC whose `-menu` path ends on `onlinetournaments` goes straight back into setup mode. While the organiser has not approved it, the screen shows the check code the organiser matches. Waiting for a call, it asks the server every 5 seconds (and at once when notified), and shows once why the last call ended. When a set is called, each player presses confirm on their own controller to say they are here (again to take it back); the extra key on either controller swaps sides until both are here. Then the set is played as versus between the two controllers, under the event's match rules (applied for the set only: the player's options and `config.ini` are never changed, and the character select screen's pop-up menu stays shut meanwhile), one game at a time: draws and quit games are played again, and both players pick again for each game. When the event switches sides (SWITCH SIDES), the players change sides after each game that counts, and their controllers follow them; when the winner keeps their pick (WINNER KEEPS), the winner of a game plays the next one with the same character and only the loser picks. The score, the paused set and the result screen stay by controller (P1 is the player at P1's controller), and the select title shows the games of the player on side 1 first. After each game that counts, the setup sends the live score to the server for the board and the TO menu. Leaving the character select screen pauses the set with its score: confirm goes on, the extra key asks whether to send it to the organiser as disputed with the leader as the winner (not with a level score), cancel leaves setup mode (the score is kept). After the deciding game, each player confirms the result on their own controller, or the extra key on either asks whether to dispute it; the report is sent, and kept in `T.pendingPath` until the server answers, across restarts. Cancel on the waiting screen asks whether to leave setup mode (YES keeps the registration; STOP BEING A SETUP removes it).
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -603,7 +664,8 @@ Names shared by the screens:
 | `tournament.call.swap`, `tournament.call.hint` | text | Lines about the keys (the swap line until both players are here). |
 | `tournament.call.paused` | text | The paused set's score (%d, %d). |
 | `tournament.call.resume` | text map | `both` (the score has a leader), `level`. |
-| `tournament.call.selecttitle` | | `tournament.call.selecttitle.text`: the character select title during a set (%s, %d, %d: set and score). |
+| `tournament.call.selecttitle` | | `tournament.call.selecttitle.text`: the character select title during a set (%s, %d, %d: the set's round name from `tournament.round.text.<key>`, such as WINNERS ROUND 1 or GRAND FINAL, and the score). |
+| `tournament.call.selectset` | | `tournament.call.selectset.text`: the set's label in that title when the set has no round name (%s: the set, e.g. SET W1-1). |
 | `tournament.call.ended` | text map | Why the last call ended (%s: the set): `recorded`, `organiser`, `disputed`, `uncalled`, `removed`, `changed`. |
 | `tournament.result.panel.<name>` | box | Boxes behind the result screen. |
 | `tournament.result.hold` | number | Frames a player must hold a done key to confirm (default 60, one second). A key already down when the screen opens counts only after it is let go, so a player mashing through the end of the fight never confirms by accident. 0 confirms on a press. |
@@ -616,19 +678,20 @@ Names shared by the screens:
 | `tournament.result.sent`, `tournament.result.saved`, `tournament.result.refused`, `tournament.result.recorded`, `tournament.result.disputed` | | Their `.text`, drawn with `tournament.result.hint`. |
 | `tournament.result.alert` | text | Optional font for the hint line when the set goes to the organiser (`disputed`) or the server refused the report (`refused`), drawn at `tournament.result.hint`'s place. Unset: the hint's own font. |
 
-**Venue board.** Read only, for a screen at the venue: it asks the server every 5 seconds and turns its page every `tournament.board.pagetime` frames (the extra key turns it at once; cancel leaves): ON THE SETUPS with UP NEXT, RECENT RESULTS, and STANDINGS (pools, Swiss, or once finished). A page with nothing to show is left out.
+**Venue board.** Read only, for a screen at the venue: it asks the server every 5 seconds and turns its page every `tournament.board.pagetime` frames (the extra key turns it at once; cancel leaves): ON THE SETUPS with UP NEXT, RECENT RESULTS, bracket pages, and STANDINGS (pools, Swiss, or once finished). A page with nothing to show is left out. Bracket pages are drawn as the bracket screen's, without a cursor: window-sized parts of the bracket that still have sets to play, from the leftmost column with one (double elimination: winners, losers and, while the grand final is on, the finals, taken in turn), the pools that still have sets to play, or the top of the Swiss chart; at most `tournament.board.bracketpages` of them. For them the board also asks the server for the event (the `get` call, every 5 seconds; it counts against the server's read limit of 60 a minute per account, so a board and the player's own screens on one account stay well under it). A hidden opponent stays hidden on the board's brackets until the set is called, even when the board runs on the organiser's account. Online sets are rows of ON THE SETUPS, with ONLINE (`tournament.online.setup.text`) in the setup's place, and every set being played shows its live score once a game has counted. A hidden opponent (HIDE OPPONENTS) shows as `tournament.hidden.text` in UP NEXT.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `tournament.board.panel.<name>` | box | Boxes behind the venue board (none by default), drawn in name order. |
 | `tournament.board.title`, `tournament.board.phase` | text | Event name (%s); phase (%s). |
 | `tournament.board.pagetime` | | Frames a page shows (0: only the extra key turns pages). |
+| `tournament.board.bracketpages` | | The most bracket pages (default 3; 0: none, and the board does not ask for the event). |
 | `tournament.board.live.header` | text | ON THE SETUPS. |
 | `tournament.board.live` | | `tournament.board.live.pos`, `tournament.board.live.spacing` (also the step of the recent results and the standings) and `tournament.board.live.visibleitems` (setups per page). |
 | `tournament.board.live.row` | element | Behind each row (setups and recent results). |
 | `tournament.board.live.setup` | text | The setup (%s); on the recent results page, the round. |
 | `tournament.board.live.p1`, `tournament.board.live.vs`, `tournament.board.live.p2` | text | The players (%s). |
-| `tournament.board.live.score` | text | A recent result's score (%d, %d); a called set that has not started shows `tournament.board.waiting.text` here (%d: minutes). |
+| `tournament.board.live.score` | text | A recent result's score (%d, %d); a set being played shows its live score here (`tournament.board.games.text`), and a called set that has not started shows `tournament.board.waiting.text` (%d: minutes). |
 | `tournament.board.waiting` | | `tournament.board.waiting.text`. |
 | `tournament.board.next.header`, `tournament.board.next` | | UP NEXT, at `tournament.board.next.pos`, `tournament.board.next.spacing`, `tournament.board.next.visibleitems`. |
 | `tournament.board.next.round`, `tournament.board.next.pair` | text | Round (%s); the players (%s, %s). |
@@ -637,7 +700,13 @@ Names shared by the screens:
 | `tournament.board.standings.place`, `tournament.board.standings.name`, `tournament.board.standings.tag` | text | Place (%d), name and tag (%s). |
 | `tournament.board.empty` | text | Shown when there is nothing yet. |
 
-**TO menu and new tournaments.** The TO menu (ORGANISER on the event menu) asks the server every 3 seconds. ATTENTION lists disputes (REPORT, or confirm one player's claim), late players (NO-SHOW, RESTART TIMER, UNCALL), offline setups, sign-up requests (ADD, LINK TO, REFUSE) and new setups (APPROVE with a number, REMOVE); CALLS the queue (CALL TO a free setup, HOLD, STREAM MARK) and the sets on the setups (UNCALL, RESTART TIMER, NO-SHOW, REPORT); SETUPS approves, numbers, renames, pauses and removes setups; PLAYERS adds players (keyboard), answers requests, checks in, renames, seeds, disqualifies and removes them; EVENT SETTINGS changes the format, best-of, top cut and sign-up (while open), the match rules and the venue settings, and SAVE sends them. NEW TOURNAMENT (the list's top row) asks the name, format, best-of and sign-up, creates the event and opens its TO menu.
+**TO menu and new tournaments.** The TO menu (ORGANISER on the event menu) asks the server every 3 seconds. ATTENTION lists disputes (REPORT, or confirm one player's claim), late players (NO-SHOW, RESTART TIMER, UNCALL), offline setups, sign-up requests (ADD, LINK TO, REFUSE) and new setups (APPROVE with a number, REMOVE); CALLS the queue (CALL TO a free setup, HOLD, STREAM MARK) and the sets on the setups (UNCALL, RESTART TIMER, NO-SHOW, REPORT); SETUPS approves, numbers, renames, pauses and removes setups; PLAYERS adds players (keyboard), answers requests, checks in, renames, seeds, disqualifies and removes them; EVENT SETTINGS changes the format, best-of, top cut and sign-up (while open), the match rules and the venue settings, and SAVE sends them. NEW TOURNAMENT (the list's top row) asks the name, format, best-of, sign-up and PLAY, creates the event and opens its TO menu.
+
+For online events (phase 3) the TO menu adds:
+
+- **EVENT SETTINGS:** PLAY (VENUE: setups only; ONLINE: every set between the players' own games; SETUPS FIRST: setups, then online), HOST (TOP or BOTTOM: which player hosts an online set), SWITCH SIDES and WINNER KEEPS (online sets and setups). While the event is open: AUTO CONFIRM (off, 1, 3 or 5 minutes before a single claim counts by itself, when a game was played), AUTO NO-SHOW, HIDE OPPONENTS, GF BEST OF (not for Swiss) and TEST AI (only when the server allows the organiser's account, or when it is on already).
+- **ATTENTION:** `claimed` (one player claimed; CONFIRM CLAIM or REPORT), `noconnect` (the set could not connect 3 times; RESET SESSION, REPORT, NO-SHOW for either player), `noresult` (the session ended after a game with no claim; REPORT, RESET SESSION), `conflict` (a late claim differs from a result the server made by itself; UNDO, OVERRIDE, DISMISS) and `unlinked` (a ready set has a player without an account; LINK TO a sign-up request's account, REPORT).
+- **CALLS:** an online set shows ONLINE in the setup's place; before it starts, each player's READY, ONLINE or OFFLINE (whether their game asked the server lately); while it plays, PLAYING and the live score.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -646,9 +715,36 @@ Names shared by the screens:
 | `tournament.organiser.info` | text map | `tournament.organiser.info.text.<item>`, drawn with `settings.info`. |
 | `tournament.organiser.valuename` | | Values: `on`, `off`, `open`, `closed`, `online`, `offline`, `pending`, `any`, `bestof` (%d), `topcut` (%d), `minutes` (%d), `number` (%d: a setup without a name), `seed` (%d), and the maps `signup.<mode>` (`closed`, `request`, `open`), `setup_mode.<mode>` (`approve`, `open`), `stream_takes.<mode>` (`any`, `marked`). |
 | `tournament.organiser.action` | | `tournament.organiser.action.text.<action>`: the action rows (`call` %s, `uncall`, `hold`, `unhold`, `mark`, `unmark`, `noshowp1` %s, `noshowp2` %s, `restart`, `report`, `confirm_a` %s, `confirm_b` %s, `approve`, `number`, `rename`, `stream`, `pause`, `remove`, `add`, `link` %s, `refuse`, `checkin`, `seed`, `dq`, `undo`, `override`, `winner` %s, `score` %d %d, `noscore`, `addplayer`, `requests` %d, `save`, `back`). |
-| `tournament.organiser.setting` | | `tournament.organiser.setting.text.<setting>`: `format`, `bestof`, `poolsbestof`, `topcut`, `topbestof`, `signup`, `rounds`, `time`, `life`, `speed`, `guardbreak`, `dizzy`, `redlife`, `draws`, `noshow`, `setupmode`, `streamtakes`. |
+| `tournament.organiser.setting` | | `tournament.organiser.setting.text.<setting>`: `format`, `bestof`, `poolsbestof`, `topcut`, `topbestof`, `gfbestof`, `signup`, `autoconfirm`, `autonoshow`, `testai`, `hideopponents`, `rounds`, `time`, `life`, `speed`, `guardbreak`, `dizzy`, `redlife`, `draws`, `switchsides`, `winnerkeeps`, `noshow`, `setupmode`, `streamtakes`, `play`, `host`. |
 | `tournament.organiser.row` | | `tournament.organiser.row.text.<row>`: `upnext`, `onsetups`, `queue` (%s, %s, %s), `call` (%s, %s, %s, %s), `setup` (%s, %s), `player` (%s), `disputed` (%s, %s, %s), `claimed` (%s, %s, %s: a set one player claimed, waiting for the other), `late` (%s, %s), `offline` (%s, %s), `request` (%s), `setuprequest` (%s, %s), `none`, and the marks `held`, `marked`, `checkedin`, `linked`, `dropped`. |
-| `tournament.create` | | `tournament.create.text.<key>`: `title`, `name`, `format`, `bestof`, `signup`, `create`, `back`, and `default` (the name it starts with). |
+| `tournament.create` | | `tournament.create.text.<key>`: `title`, `name`, `format`, `bestof`, `signup`, `play`, `create`, `back`, and `default` (the name it starts with). |
+
+#### Online sets (phase 3)
+
+An online event plays its sets between the two players' own games (see [README.md, Tournaments (phase 3): online sets](README.md#tournaments-phase-3-online-sets)). The online call panel and the claim panel take the place of the next set's box on the event screen: they use `tournament.event.next.pos` and `tournament.event.next.bg`, keep its round and opponent lines, and their offsets are from `tournament.event.next.pos`.
+
+- **The online call panel.** YOUR SET IS CALLED, the set and round with its best-of, the opponent, and one state line: PRESS CONFIRM WHEN READY, READY, WAITING FOR the opponent, JOINING THE SET, or CANNOT CONNECT after a session that did not start. While a player is not ready, the no-show countdown shows under it (not after a failed attempt: the server's timer started again). Confirm (on any menu item) says READY, or takes it back; the extra key opens RULES. Once the server has made the set's session, the game joins it at once and the set starts; cancel while joining gives up the attempt (the call goes back to waiting for READY). A game started with `-netplay-ai`, in an event that allows test AI, says READY by itself.
+- **The set.** Character select, versus and the rematch menu as in an online match, with the select title `tournament.call.selecttitle.text` (the games of a, then of b). The rematch menu offers REMATCH, SELECT and FORFEIT between games, and only EXIT after the deciding game. After each game that counts, the game sends the live score.
+- **After the set.** Both games wait up to 10 seconds for the server's answer to their claims, then show it for 4 seconds: RECORDED, WAITING FOR YOUR OPPONENT, DISPUTED, THE SERVER HAS ANOTHER RESULT, or SAVED, WILL SEND (no answer yet: the game sends it again, across restarts, for 24 hours). When the opponent's game leaves the set after a game (it quit, crashed or lost its connection), the set ends at once: this game claims it by the opponent's forfeit and shows the same screen alone.
+- **The claim panel.** When the opponent claimed and this player has not, the panel shows OPPONENT CLAIMED A WIN (or A LOSS) with the score, and how long until it counts by itself. The event menu gets CONFIRM (claims the same result) and REPORT A PROBLEM (asks first, then sends the set to the organiser); the cursor moves to CONFIRM when the claim arrives. The extra key is REPORT A PROBLEM on this panel. Neither the extra key nor a cancel key ever confirms a claim.
+- **Hidden opponents.** With HIDE OPPONENTS, a redraw event's players see `tournament.hidden.text` in place of names until their set is called or done.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `tournament.online.title` | text | Above an online call (YOUR SET IS CALLED). |
+| `tournament.online.ready`, `tournament.online.here`, `tournament.online.waiting`, `tournament.online.joining`, `tournament.online.failed` | text | The call's state line: not ready yet, ready, waiting for the other player (%s), joining the set, and the set could not connect. |
+| `tournament.online.late` | text | The time left before a no-show (%d minutes, %02d seconds). |
+| `tournament.online.setup` | | `tournament.online.setup.text`: the setup column of an online set (board, sets, the organiser's calls). |
+| `tournament.claim.theirs`, `tournament.claim.theirslost` | text | The opponent claimed a win or a loss (%d, %d: the games). |
+| `tournament.claim.counts` | text | Seconds until a single claim counts by itself (%d). |
+| `tournament.claim.waiting`, `tournament.claim.recorded`, `tournament.claim.disputed`, `tournament.claim.saved`, `tournament.claim.conflict` | text | What became of this game's claim, on the claim panel and after an online set. |
+| `tournament.menu.itemname.confirmclaim`, `tournament.menu.itemname.problem` | | CONFIRM and REPORT A PROBLEM: event menu items while the opponent's claim waits for this player. |
+| `tournament.hidden` | | `tournament.hidden.text`: a hidden opponent (a redraw event's draw before the call). |
+| `tournament.board.games` | | `tournament.board.games.text`: the live score of a set being played (%d, %d), in `tournament.board.live.score`'s place. |
+| `tournament.organiser.valuename.play.<value>`, `tournament.organiser.valuename.host.<value>` | | PLAY (`off`, `all`, `overflow`) and HOST (`a`, `b`). |
+| `tournament.organiser.attention` | text map | `tournament.organiser.attention.text.<kind>`: the online attention rows, `claimed` (%s, %s), `noconnect` (%s), `noresult` (%s), `conflict` (%s), `unlinked` (%s). The organiser actions `resetsession`, `confirmclaim` and `dismiss` are `tournament.organiser.action.text` keys. |
+| `tournament.site.credit` | text | Bracket sites (phase 3b): the board's credit line (%s: the site's name). |
+| `tournament.site.name.startgg`, `tournament.site.name.challonge` | | The sites' names. A site event's round names use `tournament.round.text.site` (%s); the organiser item is `tournament.organiser.menu.itemname.site`; the prompts are `textinput.text.sitetoken` and `textinput.text.siteref`. |
 
 The `status` texts `status.text.tournaments` (loading the list), `status.text.tournament` (loading an event), `status.text.tournamentsend` (sending a change) and `status.text.tournamentsetup` (joining as a setup) show while the screens wait for the server; `textinput.text.entrant`, `textinput.text.setupname`, `textinput.text.setupjoin` and `textinput.text.tournamentname` are the keyboard prompts; `message.tournamentoff` (the server has tournaments off), `message.tournamentjoined`, `message.tournamentrequested`, `message.tournamentclosed` and `message.tournamentfull` are sign-up messages. Other refusals show the server's own message.
 
@@ -772,7 +868,9 @@ room.slot.ping.level.4.spr = 720, 4
 | `lobby.accountFrames` | 2100 | Frames to wait for the server to save a new online name. |
 | `lobby.watchFrames` | 1800 | Frames full-screen watching waits for the match's stream to become playable. |
 | `lobby.prefsPath` | `save/lobby.json` | Where this machine keeps WATCH AUTO / OFF and the match settings' last choices (rules, ranked matching, region). |
-| `tournament.pollSeconds` | `{setup = 5, board = 5, organiser = 3, event = 10}` | Seconds between the tournament screens' polls of the server (which allows 90 a minute per account); a tournament notification polls at once. |
+| `tournament.pollSeconds` | `{setup = 5, board = 5, organiser = 3, event = 10, online = 3}` | Seconds between the tournament screens' polls of the server (which allows 90 a minute per account); a tournament notification polls at once. `online` is the event screen's poll while the player has an online call. |
+| `tournament.onlineWaitFrames`, `tournament.onlineWaitSeconds` | 600, 10 | How long the screen after an online set waits for the answer to the claim: in session frames while both games are in the session, in seconds when this game waits alone. |
+| `tournament.onlineResultFrames` | 240 | Frames the screen after an online set shows the answer. |
 | `tournament.prefsPath` | `save/tournament.json` | Where this machine keeps its tournament choices: the last event, the event it is a setup of (`setup = {server, id}`), which a `-menu` path ending on `onlinetournaments` opens straight away, and the name it last joined an event as a setup with (`setupname`). |
 | `tournament.pendingPath` | `save/tournament_pending.json` | A setup's reports the server has not answered yet, per server: one at a time; sent again after 5 s, 15 s, then every 60 s (a report with no answer after `T.requestFrames` counts as a failure; after a reconnection it is sent again at once), dropped after 24 hours or when the server refuses them. |
 | `tournament.detailDelayFrames` | 20 | Frames a row of the tournament list stays highlighted before the list asks the server for its rules and best-of (once per tournament each time the list loads), so that scrolling does not use up the server's read limit. |
@@ -787,7 +885,7 @@ end)
 
 Both players' games run it before the same match, and a netplay session only stays in sync if both make the same changes; a hook must therefore depend only on the settings table and on data that is the same on both machines.
 
-`tournament.lua` is loaded as the global `tournament` (after `lobby`). The hook list `tournament.f_setupMatch` runs after a setup has set up a set's next game, with the call (`set`, `gen`, `a`, `b`, `best_of`, `rules`) as its argument; a set's games are local, so it needs no care for sync.
+`tournament.lua` is loaded as the global `tournament` (after `lobby`). The hook list `tournament.f_setupMatch` runs after a setup has set up a set's next game, with the call (`set`, `gen`, `a`, `b`, `best_of`, `rules`) as its argument; a set's games are local, so it needs no care for sync. The hook list `tournament.f_setupOnlineSet` runs after an online set's versus has been set up, with the online call (`set`, `gen`, `side`, `host`, `best_of`, `rules`, `sides`) as its argument; both games run it before the same set, so, as `lobby.f_setupMatch`, it must depend only on the call and on data that is the same on both machines.
 
 The room is split into `lobby.newRoomState()` (its state from one frame to the next), `lobby.roomTick(rs, opts)` (one frame of input and lobby state; it never waits) and `lobby.roomDraw(rs, opts)` (draws the room without presenting the frame); `lobby.f_room()` loops over them. While a match plays in the window, the engine runs them from the hooks `game.watch_tick` (`roomTick` with `opts.watching`), `game.border_bg` and `game.border` (`roomDraw` with `opts.watching` and `opts.layer` `'bg'` or `'fg'`). A mod that draws over the room can add its own functions to those hooks while `watchWindowActive()` is true; it must not call `refresh()` from them. `lobby.f_autoWatch()` and `lobby.f_setAutoWatch(on)` read and set WATCH AUTO. The fight in the window loads through the engine (so the room keeps running around it): for that fight the lobby reads `Config.VsScreenLoading` as off through `gameOption`, without changing the option or config.ini.
 

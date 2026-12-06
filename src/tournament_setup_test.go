@@ -96,10 +96,20 @@ func TestTournamentPauseResumeKeepsScore(t *testing.T) {
 		check(gameModeSet == 'versus' and main.luaPath == 'external/script/tournament_match.lua', 'match setup')
 		check(main.matchWins.single[1] == 3 and main.roundTime == 60, 'rules on the match')
 		check(namesSet[1] == 'ANNA' and namesSet[2] == 'BEN' and #matchNames == 0, 'names')
-		-- Resumed: the second win decides it (no poll after a deciding game).
-		local polls = #rpcs
+		-- Resumed: the second win decides it (no poll after a deciding game;
+		-- only its live score goes out).
+		local function floors()
+			local n = 0
+			for _, r in ipairs(rpcs) do
+				if r.id == 'ikemen_tournament_floor' then
+					n = n + 1
+				end
+			end
+			return n
+		end
+		local polls = floors()
 		check(T.f_playSet(call, ls) == 'decided', 'resumed set')
-		check(ls.wins[1] == 2 and ls.winnerSide == 1 and #rpcs == polls, 'decided')
+		check(ls.wins[1] == 2 and ls.winnerSide == 1 and floors() == polls, 'decided')
 		-- The organiser took the set: the poll after a game aborts it.
 		autoReply = function() return {setup = {id = 's1'}, ended = {set = 'W1-1', gen = 5, reason = 'organiser'}} end
 		ls = T.newLocalSet('t1', call, false)

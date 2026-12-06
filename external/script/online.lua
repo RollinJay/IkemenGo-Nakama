@@ -849,6 +849,12 @@ function online.f_rankedSetId()
 		return ''
 	end
 	local rs = nakama.rankedSet()
+	-- A tournament set (nakama.beginSet): its claim's id,
+	-- "t:<tournament id>:<set>:<gen>".
+	if rs.kind == 'tournament' and type(rs.tournament) == 'table' then
+		local ts = rs.tournament
+		return string.format('t:%s:%s:%d', tostring(ts.id or ''), tostring(ts.set or ''), tonumber(ts.gen) or 0)
+	end
 	local id = tostring(rs.match_id or '')
 	if id == '' and nakama.currentMatch ~= nil then
 		id = nakama.currentMatch()
@@ -1042,9 +1048,13 @@ if nakama ~= nil and nakama.on ~= nil then
 		end
 	end, 'online')
 
-	-- Claims an earlier run of the game could not deliver go now.
+	-- Claims an earlier run of the game could not deliver go now: ranked
+	-- sets' and tournament sets'.
 	if nakama.resumeRankedClaims ~= nil then
 		pcall(nakama.resumeRankedClaims)
+	end
+	if nakama.resumeTournamentClaims ~= nil then
+		pcall(nakama.resumeTournamentClaims)
 	end
 end
 
@@ -1081,6 +1091,17 @@ online.rankedResultFrames = 60 * 4
 function online.f_rankedSetOver()
 	local id = online.f_rankedSetId()
 	if id == '' or nakama == nil or nakama.setReady == nil then
+		return false
+	end
+	-- A tournament set has its own screen (tournament.lua): the server's
+	-- answer is the tournament's, never a ranked result.
+	local okSet, rs = pcall(nakama.rankedSet)
+	if okSet and type(rs) == 'table' and rs.kind == 'tournament' then
+		claims[id] = nil
+		screenFor[id] = nil
+		if tournament ~= nil and tournament.f_onlineSetOver ~= nil then
+			return tournament.f_onlineSetOver()
+		end
 		return false
 	end
 	screenFor[id] = true

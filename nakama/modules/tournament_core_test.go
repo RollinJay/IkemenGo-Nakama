@@ -1489,3 +1489,139 @@ check(nk.json_encode(a) == nk.json_encode(b), "two reads disagree")
 must(core.claim(a, "W2-1", core.find_set(a, "W2-1").a, { winner = "a" }))
 `)
 }
+
+// Phase 3's core: disagreeing claims carry a dispute bound to the gen, a
+// claim keeps its time, confirm by auto, a player's dispute, the
+// grand-final best-of, the new options and the hidden draw.
+func TestTournamentPhase3Core(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- Disagreeing claims: a dispute by the players, with the set's gen.
+local c = make("single", 4)
+must(core.start(c))
+local w = core.find_set(c, "W1-1")
+check(must(core.claim(c, "W1-1", w.a, { winner = w.a, scores = { 2, 1 } }, 1000)) == "waiting", "first claim")
+check(w.claims[w.a].at == 1000, "claim at %s", tostring(w.claims[w.a].at))
+check(must(core.claim(c, "W1-1", w.b, { winner = w.b }, 1010)) == "disputed", "second claim")
+c = stored(c)
+w = core.find_set(c, "W1-1")
+check(w.disputed and w.dispute.by == "players" and w.dispute.gen == w.gen, "dispute %s", nk.json_encode(w.dispute))
+check(w.claims[w.b].at == 1010, "stored claim at")
+-- An agreeing claim still records it, and the dispute goes.
+check(must(core.claim(c, "W1-1", w.b, { winner = w.a }, 1020)) == "recorded", "agreeing claim")
+check(w.dispute == nil and not w.disputed and w.by == "players", "after agreement")
+
+-- confirm by auto, and by the organiser by default.
+local w2 = core.find_set(c, "W1-2")
+must(core.claim(c, "W1-2", w2.b, { winner = w2.b }, 1030))
+must(core.confirm(c, "W1-2", "auto"))
+check(w2.status == "done" and w2.winner == w2.b and w2.by == "auto", "confirmed by %s", tostring(w2.by))
+local f = core.find_set(c, "W2-1")
+must(core.claim(c, "W2-1", f.a, { winner = f.a }, 1040))
+must(core.confirm(c, "W2-1"))
+check(f.by == "organiser", "confirm by %s", tostring(f.by))
+
+-- A player's dispute keeps the entrant; only the set's players dispute.
+local p = make("single", 4, { best_of = 3 })
+must(core.start(p))
+local s = core.find_set(p, "W1-1")
+refused("only the set's players", core.flag_dispute(p, "W1-1", { by = "player", entrant = "e99", winner = "a" }))
+refused("by a setup or a player", core.flag_dispute(p, "W1-1", { by = "players", winner = "a" }))
+must(core.flag_dispute(p, "W1-1", { by = "player", entrant = s.b, winner = "a", scores = { 2, 0 } }))
+p = stored(p)
+s = core.find_set(p, "W1-1")
+check(s.disputed and s.dispute.by == "player" and s.dispute.entrant == s.b and s.dispute.gen == s.gen
+    and s.dispute.setup == nil and s.dispute.scores[1] == 2, "player dispute %s", nk.json_encode(s.dispute))
+must(core.flag_dispute(p, "W1-2", { setup = "s1", winner = "b" }))
+check(core.find_set(p, "W1-2").dispute.by == "setup", "setup dispute by default")
+
+-- The live score goes with the claims.
+local g = core.find_set(p, "W1-2")
+g.games = { 1, 0 }
+must(core.report(p, "W1-2", { winner = "b" }))
+check(g.games == nil, "games kept after the result")
+
+-- gf_best_of beats top_best_of on GF1 and GF2 only.
+local d = make("double", 8, { best_of = 3, top_size = 8, top_best_of = 5, gf_best_of = 7 })
+must(core.start(d))
+d = stored(d)
+for _, x in ipairs(d.sets) do
+    local want = x.bracket == "GF" and 7 or (x.top and 5 or 3)
+    check(core.set_best_of(d, x) == want, "%s best of %s, want %d", x.id, tostring(core.set_best_of(d, x)), want)
+end
+check(core.find_set(d, "GF2") and core.set_best_of(d, core.find_set(d, "GF2")) == 7, "GF2")
+local sv = core.view(d, false)
+for _, x in ipairs(sv.sets) do
+    if x.id == "GF1" then check(x.best_of == 7, "view best_of %s", tostring(x.best_of)) end
+end
+refused("gf_best_of needs a bracket", core.new({ id = "x", name = "X", format = "swiss", options = { gf_best_of = 5 } }))
+refused("gf_best_of must be odd", core.new({ id = "x", name = "X", format = "double", options = { gf_best_of = 4 } }))
+must(core.new({ id = "x", name = "X", format = "single", options = { gf_best_of = 5 } }))
+must(core.new({ id = "x", name = "X", format = "pools", options = { gf_best_of = 5, bracket = "double" } }))
+
+-- The new options: defaults, checks, and a record from before them.
+local o = must(core.normalize_options("single", {}))
+check(o.test_ai == false and o.auto_no_show == false and o.confirm_seconds == 180 and o.hide_opponents == nil
+    and o.gf_best_of == nil, "defaults %s", nk.json_encode(o))
+o = must(core.normalize_options("single", { test_ai = true, auto_no_show = true, confirm_seconds = 0, hide_opponents = false }))
+check(o.test_ai and o.auto_no_show and o.confirm_seconds == 0 and o.hide_opponents == false, "set %s", nk.json_encode(o))
+refused("confirm_seconds must be 0", core.normalize_options("single", { confirm_seconds = 10 }))
+refused("confirm_seconds must be 0", core.normalize_options("single", { confirm_seconds = 3601 }))
+refused("test_ai must be true or false", core.normalize_options("single", { test_ai = "yes" }))
+refused("hide_opponents must be true or false", core.normalize_options("single", { hide_opponents = 1 }))
+local old = make("single", 4)
+old.options.test_ai, old.options.auto_no_show, old.options.confirm_seconds = nil, nil, nil
+old = stored(old)
+check(old.options.test_ai == false and old.options.auto_no_show == false and old.options.confirm_seconds == 180,
+    "an old record's options %s", nk.json_encode(old.options))
+
+-- The hidden draw: players do not see a redraw group's ready or pending
+-- sets until they are called; organisers see everything; done sets show.
+local r = make("single", 8, { redraw = true, seed = 3 })
+check(core.hides(r), "redraw hides by default")
+must(core.start(r))
+local function set_in(v, id)
+    for _, x in ipairs(v.sets) do if x.id == id then return x end end
+end
+-- Round one is drawn at the start; round two is a redraw group.
+local w22 = core.find_set(r, "W2-2")
+check(w22.group ~= nil and w22.status == "pending", "W2-2 %s", nk.json_encode(w22))
+check(set_in(core.view(r, false), "W2-2").hidden == true, "a pending group set is shown")
+for _ = 1, 4 do
+    local x = ready(r)[1]
+    must(core.report(r, x.id, { winner = x.a }))
+end
+r = stored(r)
+local first = ready(r)[1]
+check(first.group ~= nil and first.round == 2, "round two is a redraw group")
+local pv = core.view(r, false)
+check(set_in(pv, first.id).hidden == true and set_in(pv, first.id).a == nil and set_in(pv, first.id).b == nil, "hidden")
+local ov = core.view(r, true)
+check(set_in(ov, first.id).hidden == nil and set_in(ov, first.id).a == first.a, "organiser sees the draw")
+pv = core.view(r, false, { called = { [first.id] = true } })
+check(set_in(pv, first.id).hidden == nil and set_in(pv, first.id).a == first.a, "a called set shows")
+must(core.report(r, first.id, { winner = first.a }))
+r = stored(r)
+pv = core.view(r, false)
+check(set_in(pv, first.id).hidden == nil and set_in(pv, first.id).winner == first.a, "a done set shows")
+local off = make("single", 8, { redraw = true, seed = 3, hide_opponents = false })
+must(core.start(off))
+check(not core.hides(off), "hide_opponents off")
+for _, x in ipairs(core.view(off, false).sets) do check(x.hidden == nil, "%s hidden with the option off", x.id) end
+local plain = make("single", 8, { hide_opponents = true })
+must(core.start(plain))
+for _, x in ipairs(core.view(plain, false).sets) do check(x.hidden == nil, "%s hidden without a redraw group", x.id) end
+
+-- JSON round trip of the new fields.
+local j = make("double", 4, { gf_best_of = 5, test_ai = true, confirm_seconds = 60, auto_no_show = true, hide_opponents = true })
+must(core.start(j))
+local js = ready(j)[1]
+must(core.claim(j, js.id, js.a, { winner = js.a, scores = { 2, 0 } }, 77))
+js.games = { 2, 0 }
+j = stored(j)
+js = core.find_set(j, js.id)
+check(j.options.gf_best_of == 5 and j.options.test_ai == true and j.options.confirm_seconds == 60
+    and j.options.auto_no_show == true and j.options.hide_opponents == true, "options %s", nk.json_encode(j.options))
+check(js.claims[js.a].at == 77 and js.games[1] == 2, "set fields %s", nk.json_encode(js))
+`)
+}

@@ -39,6 +39,15 @@ import (
 // times it was sent. A claim is sent again only as the account that played
 // the set. A file that cannot be read is ignored (and replaced at the next
 // change).
+//
+// Tournament sets (nakama/README.md, Tournaments (phase 3)) use a second
+// queue of the same type, tournamentClaims, with its own file,
+// save/tournament_claims.json (not the setups' save/tournament_pending.json,
+// which tournament.lua keeps). Its claims carry kind "tournament" and
+// tournament {id, set, gen, winner, scores}; set_id is
+// "t:<id>:<set>:<gen>" and match_id the tournament's id, so the checks
+// below hold for them too. They go to ikemen_tournament_claim, and the
+// answers are told apart by classifyTournamentAnswer.
 
 const (
 	rankedPendingVersion = 1
@@ -84,6 +93,38 @@ type rankedPendingClaim struct {
 	Server  rankedPendingServer `json:"server"`
 	Created int64               `json:"created"`
 	Sends   int                 `json:"sends"`
+	// A tournament set's claim: kind "tournament" and what it claims.
+	Kind       string               `json:"kind,omitempty"`
+	Tournament *tournamentClaimInfo `json:"tournament,omitempty"`
+}
+
+// tournamentClaimInfo is what a tournament set's claim says: the set
+// (tournament id, set id, gen), the winner ("a" or "b") and the games
+// ({a's, b's}; none after a forfeit before the last game).
+type tournamentClaimInfo struct {
+	ID     string `json:"id"`
+	Set    string `json:"set"`
+	Gen    int    `json:"gen"`
+	Winner string `json:"winner"`
+	Scores []int  `json:"scores,omitempty"`
+}
+
+// nakamaTournamentClaim is the payload of ikemen_tournament_claim.
+type nakamaTournamentClaim struct {
+	ID     string `json:"id"`
+	Set    string `json:"set"`
+	Gen    int    `json:"gen"`
+	Winner string `json:"winner"`
+	Scores []int  `json:"scores,omitempty"`
+}
+
+// tournamentClaim is the claim's ikemen_tournament_claim payload.
+func (c rankedPendingClaim) tournamentClaim() nakamaTournamentClaim {
+	if c.Tournament == nil {
+		return nakamaTournamentClaim{}
+	}
+	t := c.Tournament
+	return nakamaTournamentClaim{ID: t.ID, Set: t.Set, Gen: t.Gen, Winner: t.Winner, Scores: t.Scores}
 }
 
 func (c rankedPendingClaim) claim() NakamaRankedClaim {
@@ -119,6 +160,10 @@ func readRankedPending(path string, now time.Time) (claims, expired []rankedPend
 	}
 	for _, c := range file.Claims {
 		if c.SetID == "" || c.MatchID == "" || c.Winner == "" || c.UserID == "" || c.Server.Host == "" {
+			continue
+		}
+		if c.Kind == rankedSetKindTournament && (c.Tournament == nil || c.Tournament.ID == "" ||
+			c.Tournament.Set == "" || c.Tournament.Gen < 1 || c.Tournament.Winner == "") {
 			continue
 		}
 		if c.expired(now) {
@@ -166,6 +211,8 @@ type rankedAnswer struct {
 	Body   []byte
 	Err    error
 	Sends  int
+	// A tournament claim's set (nil for a ranked claim).
+	Tournament *tournamentClaimInfo
 }
 
 // classifyRankedAnswer tells the status of a claim's answer, and whether it
@@ -209,6 +256,36 @@ func classifyRankedAnswer(body []byte, err error) (status string, final bool) {
 	return answer.Status, false
 }
 
+// classifyTournamentAnswer tells the status of a tournament claim's
+// answer (ikemen_tournament_claim's result), and whether it is final:
+// recorded, disputed and superseded are; waiting (the other player has
+// not claimed) is not, and the claim goes again until it is final or a
+// day old (the same claim again changes nothing on the server). Codes 3,
+// 5, 7 and 9 refuse the claim (final); other errors and no answer are
+// sent again.
+func classifyTournamentAnswer(body []byte, err error) (status string, final bool) {
+	if err != nil {
+		switch nakamaRPCErrorCode(err) {
+		case 3, 5, 7, 9:
+			return "refused", true
+		}
+		return "error", false
+	}
+	var answer struct {
+		Result string `json:"result"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return "error", false
+	}
+	switch answer.Result {
+	case "recorded", "disputed", "superseded":
+		return answer.Result, true
+	case "":
+		return "error", false
+	}
+	return answer.Result, false
+}
+
 // rankedQueued is a claim of the queue.
 type rankedQueued struct {
 	rankedPendingClaim
@@ -230,9 +307,51 @@ type rankedClaimQueue struct {
 	// For tests: the clock and the send.
 	now  func() time.Time
 	send func(c *rankedQueued) ([]byte, error)
+	// What the queue holds: kind ("" for ranked claims, "tournament"),
+	// its file in save/ (name), the RPC a claim goes to (call) and how its
+	// answers are told apart (classify). Unset, they are the ranked
+	// queue's.
+	kind     string
+	name     string
+	call     func(client *NakamaClient, c *rankedQueued) ([]byte, error)
+	classify func(body []byte, err error) (status string, final bool)
 }
 
 var rankedClaims = &rankedClaimQueue{}
+
+// tournamentClaims holds tournament sets' claims (nakama.submitRankedSet
+// for a set of kind "tournament").
+var tournamentClaims = &rankedClaimQueue{
+	kind: rankedSetKindTournament,
+	name: "tournament_claims.json",
+	call: func(client *NakamaClient, c *rankedQueued) ([]byte, error) {
+		return client.CallRPC(context.Background(), "ikemen_tournament_claim", c.tournamentClaim())
+	},
+	classify: classifyTournamentAnswer,
+}
+
+// label names the queue's claims in the log.
+func (q *rankedClaimQueue) label() string {
+	if q.kind == rankedSetKindTournament {
+		return "Tournament"
+	}
+	return "Ranked"
+}
+
+// rpcID is the RPC the queue's claims go to.
+func (q *rankedClaimQueue) rpcID() string {
+	if q.kind == rankedSetKindTournament {
+		return "ikemen_tournament_claim"
+	}
+	return "ikemen_submit_result"
+}
+
+func (q *rankedClaimQueue) classifyAnswer(body []byte, err error) (string, bool) {
+	if q.classify != nil {
+		return q.classify(body, err)
+	}
+	return classifyRankedAnswer(body, err)
+}
 
 func (q *rankedClaimQueue) clock() time.Time {
 	if q.now != nil {
@@ -245,7 +364,15 @@ func (q *rankedClaimQueue) filePath() string {
 	if q.path != "" {
 		return q.path
 	}
-	return filepath.Join(sys.baseDir, "save", "ranked_pending.json")
+	return filepath.Join(sys.baseDir, "save", q.fileName())
+}
+
+// fileName is the queue's file in save/.
+func (q *rankedClaimQueue) fileName() string {
+	if q.name != "" {
+		return q.name
+	}
+	return "ranked_pending.json"
 }
 
 // setListener sets the function told of every answer (from the queue's
@@ -265,19 +392,28 @@ func (q *rankedClaimQueue) loadLocked() {
 	path := q.filePath()
 	claims, expired, err := readRankedPending(path, q.clock())
 	if err != nil {
-		log.Printf("Ranked claims: %v; the file is ignored", err)
+		log.Printf("%s claims: %v; the file is ignored", q.label(), err)
 		return
 	}
 	for _, c := range expired {
-		log.Printf("Ranked set %s: the claim is a day old and is no longer sent", c.SetID)
+		log.Printf("%s set %s: the claim is a day old and is no longer sent", q.label(), c.SetID)
 	}
+	kept := claims[:0]
+	for _, c := range claims {
+		// Only the queue's own kind of claim (the files are apart; this
+		// keeps a claim from going to the other RPC).
+		if c.Kind == q.kind {
+			kept = append(kept, c)
+		}
+	}
+	claims = kept
 	for _, c := range claims {
 		if q.findLocked(c.SetID, c.UserID) < 0 {
 			q.claims = append(q.claims, &rankedQueued{rankedPendingClaim: c})
 		}
 	}
 	if len(claims) > 0 {
-		log.Printf("Ranked claims: %d from %s", len(claims), path)
+		log.Printf("%s claims: %d from %s", q.label(), len(claims), path)
 	}
 	if len(expired) > 0 {
 		q.saveLocked()
@@ -299,7 +435,7 @@ func (q *rankedClaimQueue) saveLocked() {
 		out = append(out, c.rankedPendingClaim)
 	}
 	if err := writeRankedPending(q.filePath(), out); err != nil {
-		log.Printf("Ranked claims: cannot write %s: %v", q.filePath(), err)
+		log.Printf("%s claims: cannot write %s: %v", q.label(), q.filePath(), err)
 	}
 }
 
@@ -423,9 +559,9 @@ func (q *rankedClaimQueue) sendOne(c *rankedQueued) {
 		q.saveLocked()
 		listener := q.listener
 		q.mu.Unlock()
-		log.Printf("Ranked set %s: the claim is a day old and is no longer sent", c.SetID)
+		log.Printf("%s set %s: the claim is a day old and is no longer sent", q.label(), c.SetID)
 		if listener != nil {
-			listener(rankedAnswer{SetID: c.SetID, Status: "expired", Final: true, Sends: c.Sends})
+			listener(rankedAnswer{SetID: c.SetID, Status: "expired", Final: true, Sends: c.Sends, Tournament: c.Tournament})
 		}
 		return
 	}
@@ -441,7 +577,7 @@ func (q *rankedClaimQueue) sendOne(c *rankedQueued) {
 	} else {
 		body, err = q.rpc(c)
 	}
-	status, final := classifyRankedAnswer(body, err)
+	status, final := q.classifyAnswer(body, err)
 
 	q.mu.Lock()
 	c.Sends++
@@ -457,15 +593,16 @@ func (q *rankedClaimQueue) sendOne(c *rankedQueued) {
 	listener := q.listener
 	q.mu.Unlock()
 	if err != nil {
-		log.Printf("Ranked set %s: claim (send %d) %s: %v", c.SetID, c.Sends, status, err)
+		log.Printf("%s set %s: claim (send %d) %s: %v", q.label(), c.SetID, c.Sends, status, err)
 	} else {
-		log.Printf("Ranked set %s: claim (send %d) %s: %s", c.SetID, c.Sends, status, body)
+		log.Printf("%s set %s: claim (send %d) %s: %s", q.label(), c.SetID, c.Sends, status, body)
 	}
 	if !final {
-		log.Printf("Ranked set %s: the claim is sent again in %v", c.SetID, rankedRetryDelay(c.Sends))
+		log.Printf("%s set %s: the claim is sent again in %v", q.label(), c.SetID, rankedRetryDelay(c.Sends))
 	}
 	if listener != nil {
-		listener(rankedAnswer{SetID: c.SetID, Status: status, Final: final, Body: body, Err: err, Sends: c.Sends})
+		listener(rankedAnswer{SetID: c.SetID, Status: status, Final: final, Body: body, Err: err, Sends: c.Sends,
+			Tournament: c.Tournament})
 	}
 }
 
@@ -487,6 +624,9 @@ func (q *rankedClaimQueue) rpc(c *rankedQueued) ([]byte, error) {
 		if client, err = q.clientFor(c); err != nil {
 			return nil, err
 		}
+	}
+	if q.call != nil {
+		return q.call(client, c)
 	}
 	return client.SubmitRankedSet(context.Background(), c.claim())
 }
@@ -519,7 +659,7 @@ func (q *rankedClaimQueue) clientFor(c *rankedQueued) (*NakamaClient, error) {
 	}
 	if s := client.Session(); s == nil || s.UserID != c.UserID {
 		// Another account: the claim cannot be sent as the one that played.
-		return nil, &NakamaRPCError{ID: "ikemen_submit_result", Code: 7,
+		return nil, &NakamaRPCError{ID: q.rpcID(), Code: 7,
 			Message: "this game now signs in as another account than the one that played the set"}
 	}
 	return client, nil
@@ -548,5 +688,26 @@ func (a rankedAnswer) luaPayload() map[string]any {
 	out["status"] = a.Status
 	out["final"] = a.Final
 	out["sends"] = a.Sends
+	return out
+}
+
+// tournamentLuaPayload is the "tournament_result" event's payload for a
+// tournament claim's answer: {set_id, id, set, gen, status, final, sends,
+// answer (the server's answer, when it gave one)}.
+func (a rankedAnswer) tournamentLuaPayload() map[string]any {
+	out := map[string]any{
+		"set_id": a.SetID,
+		"status": a.Status,
+		"final":  a.Final,
+		"sends":  a.Sends,
+	}
+	if a.Tournament != nil {
+		out["id"] = a.Tournament.ID
+		out["set"] = a.Tournament.Set
+		out["gen"] = a.Tournament.Gen
+	}
+	if v := rpcAnswer(a.Body); v != nil {
+		out["answer"] = v
+	}
 	return out
 }

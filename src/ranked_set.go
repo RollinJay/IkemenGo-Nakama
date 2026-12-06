@@ -1,5 +1,7 @@
 package main
 
+import "strconv"
+
 // RankedSetRules describes the rules of a ranked set: the server's
 // (IKEMEN_RANKED_RULES), which the matched tickets carry, never the player's
 // options (rankedRulesFromProperties). It is presentation/session state and
@@ -35,7 +37,25 @@ type RankedSet struct {
 	matchID   string
 	number    int
 	submitted bool
+	// kind is "" for a ranked set (the matchmaker's) and "tournament" for
+	// a tournament set (nakama.beginSet). tournament names that set.
+	// local is a tournament set played on a setup, with no session and no
+	// claim.
+	kind       string
+	tournament RankedSetTournament
+	local      bool
 }
+
+// RankedSetTournament names the tournament set a RankedSet of kind
+// "tournament" plays: the tournament's id, the set's id and its gen.
+type RankedSetTournament struct {
+	ID  string
+	Set string
+	Gen int
+}
+
+// rankedSetKindTournament is the kind of a tournament set.
+const rankedSetKindTournament = "tournament"
 
 func normalizeRankedBestOf(bestOf int) int {
 	if bestOf < 1 {
@@ -64,7 +84,48 @@ func (r *RankedSet) Begin(players [2]string, rules RankedSetRules) {
 	r.winner = -1
 	r.lastWinner = -1
 	r.selection = [2]string{"", ""}
+	r.kind = ""
+	r.tournament = RankedSetTournament{}
+	r.local = false
 }
+
+// BeginTournament begins a tournament set. players are the set's a and b
+// (in that order, so a claim names them as the server does). hostB puts
+// b on side 1 for the first game: side 1 is the session's host. local is
+// a set played on a setup: it has no session and is never claimed.
+func (r *RankedSet) BeginTournament(players [2]string, rules RankedSetRules, t RankedSetTournament, hostB, local bool) {
+	r.Begin(players, rules)
+	r.kind = rankedSetKindTournament
+	r.tournament = t
+	r.local = local
+	if hostB {
+		r.sidePlayers = [2]int{1, 0}
+	}
+}
+
+// Kind is "" for a ranked set and "tournament" for a tournament set.
+func (r *RankedSet) Kind() string {
+	if r == nil {
+		return ""
+	}
+	return r.kind
+}
+
+// IsTournament reports whether the active set is a tournament set.
+func (r *RankedSet) IsTournament() bool {
+	return r.Active() && r.kind == rankedSetKindTournament
+}
+
+// Tournament names the tournament set (zero for a ranked set).
+func (r *RankedSet) Tournament() RankedSetTournament {
+	if r == nil {
+		return RankedSetTournament{}
+	}
+	return r.tournament
+}
+
+// Local reports whether the set is a tournament set played on a setup.
+func (r *RankedSet) Local() bool { return r != nil && r.local }
 
 func (r *RankedSet) Reset() {
 	*r = RankedSet{}
@@ -150,8 +211,10 @@ func (r *RankedSet) Forfeit(player int) bool {
 // StartNextSet resets the score and side assignment while retaining the same
 // two stable players and negotiated rules. It is used after a completed ranked
 // set when both players elect to play another set.
+//
+// A tournament set is one set: the next set is a new call.
 func (r *RankedSet) StartNextSet() bool {
-	if r == nil || !r.active || r.winner < 0 {
+	if r == nil || !r.active || r.winner < 0 || r.kind == rankedSetKindTournament {
 		return false
 	}
 	r.sidePlayers = [2]int{0, 1}
@@ -198,6 +261,30 @@ func (r *RankedSet) Claim() (winner string, ok bool) {
 	return r.players[r.winner], true
 }
 
+// ClaimTournament returns a decided tournament set's result to claim with
+// the server, once: the winner ("a" or "b") and the games ({a's, b's}).
+// scores is nil when the set ended by a forfeit before its last game: the
+// server takes a score only when the winner won the set's games. ok is
+// false for a ranked set, a local set, a set not decided, or one claimed
+// already.
+func (r *RankedSet) ClaimTournament() (winner string, scores []int, ok bool) {
+	if r == nil || r.kind != rankedSetKindTournament || r.local {
+		return "", nil, false
+	}
+	if _, ok := r.Claim(); !ok {
+		return "", nil, false
+	}
+	winner = "a"
+	if r.winner == 1 {
+		winner = "b"
+	}
+	need := r.BestOf()/2 + 1
+	if r.wins[r.winner] == need && r.wins[1-r.winner] < need {
+		scores = []int{r.wins[0], r.wins[1]}
+	}
+	return winner, scores, true
+}
+
 func (r *RankedSet) RecordMatch(winnerSide int) bool {
 	if r == nil || !r.active || winnerSide < 1 || winnerSide > 2 {
 		return false
@@ -240,4 +327,10 @@ func (r *RankedSet) SelectionToken(player int) string {
 // preserved. Only the previous match winner is subject to this rule.
 func (r *RankedSet) WinnerSelectionLocked(player int) bool {
 	return r != nil && r.active && r.rules.WinnerKeepsSelection && r.lastWinner == player
+}
+
+// tournamentSetID is the id a tournament set's claim goes by:
+// "t:<tournament id>:<set id>:<gen>".
+func tournamentSetID(t RankedSetTournament) string {
+	return "t:" + t.ID + ":" + t.Set + ":" + strconv.Itoa(t.Gen)
 }

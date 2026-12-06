@@ -339,8 +339,10 @@ type LobbyRoomProperties struct {
 	Code    TextProperties                 `ini:"code"`    // %s: room ID
 	Rules   TextProperties                 `ini:"rules"`   // %s: rules summary
 	Count   TextProperties                 `ini:"count"`   // %d, %d: members, size
-	// Menu items: ready, chat, settings, start, autowatch, watch, players,
-	// leave. autowatch shows valuename.watchauto or valuename.watchoff.
+	// Menu items: ready, chat, settings, start, chart, autowatch, watch,
+	// players, leave. autowatch shows valuename.watchauto or
+	// valuename.watchoff; chart shows valuename.roundrobin in a round
+	// robin lobby.
 	Menu MenuProperties `ini:"menu"`
 	// Actions on a chosen member: mute, kick, host, back.
 	PlayerMenu MenuProperties      `ini:"playermenu"`
@@ -397,6 +399,24 @@ type LobbyRoomProperties struct {
 		Slots LobbySlotProperties    `ini:"slots"`
 		Menu  LobbyMenuBarProperties `ini:"menu"`
 	} `ini:"watching"`
+	// The tournament chart (the menu's chart item, in a round robin or
+	// bracket lobby once its tournament has started): the round-robin grid
+	// or the bracket, drawn in tournament.pools' and tournament.bracket's
+	// windows with their boxes, lines and texts. Its own: panel, title
+	// (text.bracket, text.roundrobin), status (text.bracket: %s, the
+	// current round; text.roundrobin: %d, %d, the match and the count;
+	// text.finished) and hint.
+	Chart struct {
+		Panel  map[string]*LobbyBoxProperties `ini:"panel"`
+		Title  TextMapProperties              `ini:"title"`
+		Status TextMapProperties              `ini:"status"`
+		Hint   TextProperties                 `ini:"hint"`
+	} `ini:"chart"`
+	// The select screen's title for a tournament lobby's match:
+	// text.bracket (%s: the round, from tournament.round.text) and
+	// text.roundrobin (%d, %d: the match and the count). Other lobbies
+	// keep [Select Info]'s title.text.netplaylobby.
+	SelectTitle LobbyTextMap `ini:"selecttitle"`
 }
 
 // LobbyRankingsColumns are the texts of one leaderboard row: rank (%d),
@@ -619,7 +639,7 @@ type LobbyTournamentProperties struct {
 		Name     TextProperties                 `ini:"name"`     // %s
 		Phase    TextProperties                 `ini:"phase"`    // %s, %s: format, phase
 		Entrants TextProperties                 `ini:"entrants"` // %d
-		// text.<key>: notentered, requested, checkin, checkedin, waiting,
+		// text.<key>: notentered, watching, requested, checkin, checkedin, waiting,
 		// called (%s: the setup), playing, eliminated, finished (%s: the
 		// winner).
 		Status TextMapProperties `ini:"status"`
@@ -636,8 +656,9 @@ type LobbyTournamentProperties struct {
 			Text map[string]string `ini:"text"`
 		} `ini:"next"`
 	} `ini:"event"`
-	// Menu items: signup, leave, checkin, sets, standings, rules, setup,
-	// board, organiser, back. Its keys are every tournament screen's.
+	// Menu items: confirmclaim, problem (an online set's claim waiting for
+	// this player), signup, leave, checkin, sets, standings, bracket,
+	// rules, setup, board, organiser, back. Its keys are every tournament screen's.
 	Menu LobbyTournamentMenuProperties `ini:"menu"`
 	// text.<item>: the highlighted event menu item's description.
 	Info TextMapProperties `ini:"info"`
@@ -677,6 +698,103 @@ type LobbyTournamentProperties struct {
 		Record TextProperties                 `ini:"record"` // %d, %d: wins, losses
 		Empty  TextProperties                 `ini:"empty"`
 	} `ini:"standings"`
+	// The bracket screen (BRACKET on the event menu) and the venue
+	// board's bracket pages: brackets as boxes joined by lines. Positions
+	// inside the chart window are chart pixels; boxes are size apart by
+	// spacing, and a box's elements (set, self, live, active, dead,
+	// disputed) draw their box over the whole size, coords moving its edges
+	// (x1, y1, x2, y2 added to the box's own; 0, 0, 0, 0 fills it).
+	Bracket struct {
+		Panel map[string]*LobbyBoxProperties `ini:"panel"`
+		Title TextProperties                 `ini:"title"`
+		// text.<page>: bracket, winners, losers, finals, pool (%d), swiss,
+		// preview.
+		Page TextMapProperties `ini:"page"`
+		Hint TextProperties    `ini:"hint"`
+		// The chart's clipping window, x1, y1, x2, y2 in screen
+		// coordinates. Named Area: the boxes below look their parent's
+		// fields up by name, and a Window there would clip them.
+		Area [4]float32 `ini:"window"`
+		// The chart's origin inside the window; the column headers use the
+		// top margin.
+		Margin    [2]float32 `ini:"margin"`
+		Size      [2]float32 `ini:"size"`    // a box's width, height
+		Spacing   [2]float32 `ini:"spacing"` // gaps between columns, between boxes
+		Linewidth int32      `ini:"linewidth" default:"1"`
+		// The round names over the columns, pinned to the window's top
+		// (offset from the column's x and the chart's top).
+		Header TextProperties `ini:"header"`
+		// Box styles, by priority: active (the cursor) > disputed > live
+		// (on a setup; text: %s, the setup) > self (the player's sets) >
+		// dead > set.
+		Set      LobbyElementProperties `ini:"set"`
+		Self     LobbyElementProperties `ini:"self"`
+		Live     LobbyElementProperties `ini:"live"`
+		Active   LobbyElementProperties `ini:"active"`
+		Dead     LobbyElementProperties `ini:"dead"`
+		Disputed LobbyElementProperties `ini:"disputed"`
+		// The players (offsets from the box's top left) and their scores.
+		P1     TextProperties `ini:"p1"`
+		P2     TextProperties `ini:"p2"`
+		Score1 TextProperties `ini:"score1"`
+		Score2 TextProperties `ini:"score2"`
+		// Fonts of a set's winner and loser, and of a disputed set's
+		// players, drawn at p1's or p2's place (unset: p1's and p2's own).
+		Winner TextProperties `ini:"winner"`
+		Loser  TextProperties `ini:"loser"`
+		Alert  TextProperties `ini:"alert"`
+		// The connecting lines; line.self draws the player's winning path.
+		Line struct {
+			LobbyBoxProperties
+			Self LobbyBoxProperties `ini:"self"`
+		} `ini:"line"`
+		Bye    LobbyTextOnly `ini:"bye"`
+		Tbd    LobbyTextOnly `ini:"tbd"`
+		From   LobbyTextOnly `ini:"from"` // %s: the set a loser drops from
+		Dq     LobbyTextOnly `ini:"dq"`
+		Noshow LobbyTextOnly `ini:"noshow"`
+		// The highlighted set: its ID, round and state (sets.state.text).
+		Detail TextProperties     `ini:"detail"`
+		Left   LobbyKeyProperties `ini:"left"`
+		Right  LobbyKeyProperties `ini:"right"`
+		Empty  TextProperties     `ini:"empty"`
+	} `ini:"bracket"`
+	// Round-robin pool grids and the Swiss chart, on the bracket screen
+	// and the board. A row: its number and name in the name column (which
+	// does not scroll), then one cell a column, then the totals.
+	Pools struct {
+		Area      [4]float32 `ini:"window"`
+		Margin    [2]float32 `ini:"margin"`
+		Namewidth float32    `ini:"namewidth" default:"70"`
+		Cell      struct {
+			Size [2]float32 `ini:"size"`
+		} `ini:"cell"`
+		Header TextProperties `ini:"header"` // column numbers (%d) and rounds
+		Num    TextProperties `ini:"num"`    // %d
+		Name   TextProperties `ini:"name"`   // %s
+		// Row styles (box coords move the row's edges, as bracket's).
+		Row    LobbyElementProperties `ini:"row"`
+		Self   LobbyElementProperties `ini:"self"`
+		Active LobbyElementProperties `ini:"active"`
+		// The highlighted cell, and the grid's diagonal (coords as above).
+		Cursor    LobbyBoxProperties `ini:"cursor"`
+		Diagonal  LobbyBoxProperties `ini:"diagonal"`
+		Win       TextProperties     `ini:"win"`     // %d, %d: the row's games first
+		Loss      TextProperties     `ini:"loss"`    // %d, %d
+		Pending   TextProperties     `ini:"pending"` // also byes and sets never played
+		Won       LobbyTextOnly      `ini:"won"`     // a win without a score
+		Lost      LobbyTextOnly      `ini:"lost"`
+		Bye       LobbyTextOnly      `ini:"bye"`
+		Swisswin  LobbyTextOnly      `ini:"swisswin"`  // %d: the opponent's row
+		Swissloss LobbyTextOnly      `ini:"swissloss"` // %d
+		Round     LobbyTextOnly      `ini:"round"`     // a Swiss column (%d)
+		// Totals, offsets from the end of the cells: wins-losses (%d, %d),
+		// the pool place (%d), the Swiss Buchholz score (%d).
+		Record   TextProperties `ini:"record"`
+		Rank     TextProperties `ini:"rank"`
+		Buchholz TextProperties `ini:"buchholz"`
+		Empty    TextProperties `ini:"empty"`
+	} `ini:"pools"`
 	// Rules: best-of per stage, match rules, the organiser's notes.
 	Rules struct {
 		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
@@ -714,8 +832,11 @@ type LobbyTournamentProperties struct {
 		// Under paused: confirm goes on, the extra key sends it to the
 		// organiser; text.level when the score is level.
 		Resume TextMapProperties `ini:"resume"`
-		// The select screen's title during a set: %s, %d, %d.
+		// The select screen's title during a set: %s, %d, %d (the set's
+		// round name, or selectset when it has none; the score).
 		Selecttitle LobbyTextOnly `ini:"selecttitle"`
+		// The set's label when it has no round name: %s, the set.
+		Selectset LobbyTextOnly `ini:"selectset"`
 		// text.<reason>: why the last call ended (%s: the set).
 		Ended TextMapProperties `ini:"ended"`
 	} `ini:"call"`
@@ -754,7 +875,11 @@ type LobbyTournamentProperties struct {
 		Title    TextProperties                 `ini:"title"` // %s
 		Phase    TextProperties                 `ini:"phase"` // %s
 		Pagetime int32                          `ini:"pagetime" default:"600"`
-		Live     struct {
+		// Bracket pages (drawn as tournament.bracket's, without a cursor):
+		// at most this many window-sized parts of the brackets, pools or
+		// Swiss chart that still have sets to play; 0: none.
+		Bracketpages int32 `ini:"bracketpages" default:"3"`
+		Live         struct {
 			Header       TextProperties         `ini:"header"`
 			Pos          [2]float32             `ini:"pos"`
 			Spacing      [2]float32             `ini:"spacing"`
@@ -786,8 +911,11 @@ type LobbyTournamentProperties struct {
 			Name   TextProperties `ini:"name"`  // %s
 			Tag    TextProperties `ini:"tag"`   // %s
 		} `ini:"standings"`
-		Waiting LobbyTextOnly  `ini:"waiting"` // %d minutes, in live's score column
-		Empty   TextProperties `ini:"empty"`
+		Waiting LobbyTextOnly `ini:"waiting"` // %d minutes, in live's score column
+		// The live score of a set being played (%d, %d), in live's score
+		// column.
+		Games LobbyTextOnly  `ini:"games"`
+		Empty TextProperties `ini:"empty"`
 	} `ini:"board"`
 
 	// The organiser (TO) menu: texts only, drawn in settings.*'s style;
@@ -820,13 +948,55 @@ type LobbyTournamentProperties struct {
 			Minutes     string            `ini:"minutes"` // %d
 			Number      string            `ini:"number"`  // %d
 			Seed        string            `ini:"seed"`    // %d
+			// valuename.play.<off|all|overflow> (online_calls) and
+			// valuename.host.<a|b>.
+			Play map[string]string `ini:"play"`
+			Host map[string]string `ini:"host"`
 		} `ini:"valuename"`
 		Action  LobbyTextMap `ini:"action"`  // text.<action>
 		Setting LobbyTextMap `ini:"setting"` // text.<event setting>
 		Row     LobbyTextMap `ini:"row"`     // text.<row kind>
+		// text.<kind>: the online attention rows (claimed, noconnect,
+		// noresult, conflict, unlinked).
+		Attention LobbyTextMap `ini:"attention"`
 	} `ini:"organiser"`
 	// NEW TOURNAMENT: text.title and the items' names.
 	Create LobbyTextMap `ini:"create"`
+
+	// Online sets (phase 3). The online call panel takes the place of the
+	// next set's box on the event screen (event.next's pos and bg; its
+	// round and opponent lines stay); offsets are from event.next.pos.
+	Online struct {
+		Title   TextProperties `ini:"title"`
+		Ready   TextProperties `ini:"ready"`
+		Here    TextProperties `ini:"here"`
+		Waiting TextProperties `ini:"waiting"` // %s: the player not ready
+		Late    TextProperties `ini:"late"`    // %d, %02d: minutes, seconds to the no-show
+		Joining TextProperties `ini:"joining"`
+		Failed  TextProperties `ini:"failed"`
+		// The setup column of an online set (board, sets, calls).
+		Setup LobbyTextOnly `ini:"setup"`
+	} `ini:"online"`
+	// The claim panel (in the same place) and the screen after an online
+	// set.
+	Claim struct {
+		Theirs     TextProperties `ini:"theirs"`     // %d, %d: the claimed games
+		Theirslost TextProperties `ini:"theirslost"` // %d, %d
+		Counts     TextProperties `ini:"counts"`     // %d: seconds until it counts
+		Waiting    TextProperties `ini:"waiting"`
+		Recorded   TextProperties `ini:"recorded"`
+		Disputed   TextProperties `ini:"disputed"`
+		Saved      TextProperties `ini:"saved"`
+		Conflict   TextProperties `ini:"conflict"`
+	} `ini:"claim"`
+	// A hidden opponent's name.
+	Hidden LobbyTextOnly `ini:"hidden"`
+	// Bracket sites (phase 3b): the board's credit line (%s: the site's
+	// name) and name.<site> (startgg, challonge).
+	Site struct {
+		Credit TextProperties    `ini:"credit"`
+		Name   map[string]string `ini:"name"`
+	} `ini:"site"`
 
 	// Yes/no questions: text.<question>, text.yes, text.no; the items
 	// item.spacing apart from item's offset.

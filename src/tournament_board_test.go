@@ -55,22 +55,57 @@ func TestTournamentBoardPages(t *testing.T) {
 	`)
 }
 
-// The board polls as board; an unchanged answer keeps the pages drawn, a
-// changed one builds them again; pages turn every pagetime frames and with
-// the extra key.
+// lastRPC(id) is the index of the last call of ikemen_tournament_<id>;
+// replyLast(id, answer) answers it. The board polls two RPCs (floor, and
+// get for its bracket pages), so tests find calls by id, not by index.
+const tournamentLastRPC = `
+function lastRPC(id)
+	local found = nil
+	for i, r in ipairs(rpcs) do
+		if r.id == 'ikemen_tournament_' .. id then
+			found = i
+		end
+	end
+	return found
+end
+function countRPC(id)
+	local n = 0
+	for _, r in ipairs(rpcs) do
+		if r.id == 'ikemen_tournament_' .. id then
+			n = n + 1
+		end
+	end
+	return n
+end
+function replyLast(id, answer, err, code)
+	reply(must(lastRPC(id), 'no ' .. id .. ' call'), answer, err, code)
+end
+function must(v, msg)
+	if v == nil then error(tostring(msg), 2) end
+	return v
+end
+`
+
+// The board polls as board (and the event, for its bracket pages); an
+// unchanged answer keeps the pages drawn, a changed one builds them again;
+// pages turn every pagetime frames and with the extra key. With
+// bracketpages 0 it does not ask for the event at all.
 func TestTournamentBoardKeepsUnchanged(t *testing.T) {
-	runTournamentLua(t, tournamentBoardSample+`
-		motif.lobby_info.tournament.board = {pagetime = 3, live = {visibleitems = 6}, next = {visibleitems = 6}}
+	runTournamentLua(t, tournamentBoardSample+tournamentLastRPC+`
+		motif.lobby_info.tournament.board = {pagetime = 3, bracketpages = 3, live = {visibleitems = 6}, next = {visibleitems = 6}}
 		local b = T.newBoard('t1')
 		T.boardTick(b, 0)
-		check(rpcs[1].id == 'ikemen_tournament_floor' and rpcs[1].payload.as == 'board' and rpcs[1].payload.id == 't1', 'board poll')
-		reply(1, board)
+		local f = must(lastRPC('floor'), 'no floor poll')
+		check(rpcs[f].payload.as == 'board' and rpcs[f].payload.id == 't1', 'board poll')
+		local g = must(lastRPC('get'), 'no get poll')
+		check(rpcs[g].payload.id == 't1', 'get poll')
+		replyLast('floor', board)
 		T.boardTick(b, 1)
 		local drawn = b.pages
 		check(#drawn == 2 and drawn[1].kind == 'live', 'pages from the answer')
 		T.boardTick(b, T.pollSeconds.board + 1)
-		check(rpcs[2].payload.since == 'v1', 'since')
-		reply(2, {unchanged = true, since = 'v1'})
+		check(countRPC('floor') == 2 and rpcs[lastRPC('floor')].payload.since == 'v1', 'since')
+		replyLast('floor', {unchanged = true, since = 'v1'})
 		T.boardTick(b, T.pollSeconds.board + 2)
 		check(b.pages == drawn and b.poller.data.name == 'FRIDAY', 'unchanged answer dropped the pages')
 		-- Page turns: pagetime 3 frames (four ticks so far).
@@ -80,16 +115,28 @@ func TestTournamentBoardKeepsUnchanged(t *testing.T) {
 		-- A changed answer with fewer pages keeps the page in range.
 		b.page = 2
 		T.boardTick(b, 2 * T.pollSeconds.board + 3)
-		reply(3, {on_setups = {}, up_next = {}, recent = {}, since = 'v2'})
+		replyLast('floor', {on_setups = {}, up_next = {}, recent = {}, since = 'v2'})
 		T.boardTick(b, 2 * T.pollSeconds.board + 4)
 		check(#b.pages == 1 and b.page == 1 and b.pages[1].kind == 'empty', 'changed answer')
+		-- The get poll runs every pollSeconds.board, not faster.
+		local gets = countRPC('get')
+		check(gets >= 1 and gets <= 4, 'gets: ' .. gets)
+		-- bracketpages 0: no get at all.
+		rpcs = {}
+		motif.lobby_info.tournament.board.bracketpages = 0
+		b = T.newBoard('t1')
+		for i = 0, 3 * T.pollSeconds.board do
+			T.boardTick(b, i)
+			if lastRPC('floor') then replyLast('floor', board) end
+		end
+		check(lastRPC('get') == nil and b.view == nil, 'bracketpages 0 asked for the event')
 	`)
 }
 
 // The board screen draws its pages (turning every 20 frames) and leaves
 // with cancel.
 func TestTournamentBoardScreen(t *testing.T) {
-	runTournamentLua(t, tournamentBoardSample+`
+	runTournamentLua(t, tournamentBoardSample+tournamentLastRPC+`
 		local bd = auto()
 		bd.pagetime = 20
 		bd.live.pos, bd.live.spacing, bd.live.row, bd.live.visibleitems = {14, 50}, {0, 16}, {}, 2
@@ -107,6 +154,6 @@ func TestTournamentBoardScreen(t *testing.T) {
 		T.f_board('t1')
 		tick = nil
 		check(frameNo >= 200 and frameNo < 260, 'cancel did not leave: ' .. frameNo)
-		check(rpcs[1].payload.as == 'board', 'board poll')
+		check(rpcs[must(lastRPC('floor'), 'no floor poll')].payload.as == 'board', 'board poll')
 	`)
 }
