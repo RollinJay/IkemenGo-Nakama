@@ -413,7 +413,7 @@ Otherwise the room keeps `room.*` and its match window as without a border. Keys
 | `left`, `right` | The top left of the left or right column (y is from the top of the screen). |
 | `game` | The centre of the game rect. Use it only for elements that are not drawn while a match plays there (`results`, `idle`). |
 
-The room draws over the whole screen in this layout (the engine's `setPresentationSurface("canvas")`), over the border picture, which shows in the game rect while no match plays there. The screens the room opens (character select and the fight of the player's own match, lobby settings, messages, full-screen watching) draw in the game rect as everywhere else with a border.
+The room draws over the whole screen in this layout (the engine's `setPresentationSurface("canvas")`), over the border picture, which shows in the game rect while no match plays there; `[LobbyBgDef]` is not drawn in it (the border picture is the room's background). The screens the room opens (character select and the fight of the player's own match, lobby settings, messages, full-screen watching) draw in the game rect as everywhere else with a border.
 
 Bitmap fonts need even scales (`.scale = 2, 2`): at 960x540 a unit is half a pixel, and an odd scale would give uneven glyph columns. With scale 2, `f-6x9` fits about 16 characters in a 224-unit column and `f-4x6` about 22; `\n` breaks a text's line.
 
@@ -434,7 +434,7 @@ Bitmap fonts need even scales (`.scale = 2, 2`): at 960x540 a unit is half a pix
 | `room.bordered.results.*` | | The between-matches panel, as `room.results` (default: in the game rect, where no match plays between matches). |
 | `room.bordered.chat.*` | | The chat log and entry, as `room.chat` (default: 15 lines in the right column). |
 | `room.bordered.watch.window` | | Not used: the watched match always plays in the game rect. |
-| `room.bordered.watch.frame`, `room.bordered.watch.bg` | box | Drawn behind the match: coords x1, y1 from the game rect's top left, and x2, y2 added to its right and bottom edges (`-4, -4, 3, 3` is a frame 4 units outside the rect; `0, 0, -1, -1` the rect itself). The engine draws the game rect black behind the match, so `bg` is off by default. |
+| `room.bordered.watch.frame`, `room.bordered.watch.bg` | box | Drawn behind the match: coords x1, y1 from the game rect's top left, and x2, y2 added to its right and bottom edges (`-4, -4, 3, 3` is 4 units outside the rect; `0, 0, -1, -1` the rect itself). `frame` (and `watch.focus.cursor` and `watch.focus.frame`, which replace it while the match is selected) is drawn as a frame: only its part outside the game rect, so the border picture shows inside it while the room waits for the match. `bg` fills the whole box. The engine draws the game rect black behind the match, so `bg` is off by default. |
 | `room.bordered.watch.text` | text map | `waiting` and `loading` as `room.watch.text`, from the game rect's centre. |
 | `room.bordered.watch.transport` | text map | As `room.watch.transport`, from the column of `anchor.transport`. |
 | `room.bordered.watch.volume` | | As `room.watch.volume` (default 50). |

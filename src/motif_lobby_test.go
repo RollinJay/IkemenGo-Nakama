@@ -980,3 +980,198 @@ func TestLobbyWithSurface(t *testing.T) {
 		check(lobby.f_withSurface('game', function() return 7 end) == 7, 'no engine call: fn not run')
 	`)
 }
+
+// With a border the room picks room.bordered once, at entry, watches in the
+// game rect (setWatchWindowGame, never setWatchWindow) even when room.watch
+// has no window (review notes 7 and 8), and keeps room.* when the strips
+// are too narrow, room.bordered is off or the engine has no border calls.
+func TestLobbyBorderedRoomWatchesInGameRect(t *testing.T) {
+	runLobbyLua(t, `
+		bordered = true
+		motif.lobby_info.room.watch.window = {0, 0, 0, 0}
+		motif.lobby_info.room.bordered.watch.volume = 70
+		local rs = lobby.newRoomState()
+		check(rs.R == motif.lobby_info.room.bordered and rs.B ~= nil, 'bordered layout not picked')
+		check(lobby.f_watchWindowAvailable(rs), 'no window in the bordered layout')
+		check(lobby.f_watchWindowAvailable(newRoom()), 'a room state without a layout did not pick it')
+		setState(playing(5, true))
+		lobby.f_poll()
+		stream = readyStream(5)
+		lobby.f_setupMatch = function() end
+		launchFight = function() return true end
+		I.watchInRoom(rs, 5)
+		check(count('setWatchWindowGame') == 1, 'not watched in the game rect')
+		check(calls[lastIndex('setWatchWindowGame')].args[1] == 70, 'volume not room.bordered.watch.volume')
+		check(count('setWatchWindow') == 0, 'setWatchWindow called with a border')
+		-- The layout stays the one picked at entry.
+		bordered = false
+		local R, B = I.roomLayout(rs)
+		check(R == motif.lobby_info.room.bordered and B ~= nil, 'layout changed after entry')
+		-- Off: room.bordered.enabled = 0, or false from the engine.
+		bordered = true
+		for _, off in ipairs({0, false}) do
+			motif.lobby_info.room.bordered.enabled = off
+			local plain = lobby.newRoomState()
+			check(plain.R == motif.lobby_info.room and plain.B == nil, 'room.bordered.enabled = ' .. tostring(off) .. ' ignored')
+			check(not lobby.f_watchWindowAvailable(plain), 'window available with room.watch.window 0')
+		end
+		motif.lobby_info.room.bordered.enabled = 1
+		-- Strips narrower than minstrip: borderStrips returns nil.
+		local strips = borderStrips
+		borderStrips = function() return nil end
+		check(lobby.newRoomState().B == nil, 'narrow strips kept the bordered layout')
+		borderStrips = strips
+		-- An engine without the border calls.
+		setWatchWindowGame = nil
+		check(lobby.newRoomState().B == nil, 'bordered without setWatchWindowGame')
+	`)
+}
+
+// Bordered elements are placed from their anchor: the top left of the left
+// or right column, or the game rect's centre; anchor.<element> overrides
+// the default. Without a border the origin is the screen's.
+func TestLobbyBorderedAnchors(t *testing.T) {
+	runLobbyLua(t, `
+		bordered = true
+		local rs = lobby.newRoomState()
+		local R, B = rs.R, rs.B
+		local x, y = I.anchorPos(R, B, 'title')
+		check(x == 48 and y == 0, 'title at ' .. x .. ',' .. y)
+		x, y = I.anchorPos(R, B, 'menu')
+		check(x == 1648 and y == 0, 'menu at ' .. x .. ',' .. y)
+		x, y = I.anchorPos(R, B, 'results')
+		check(x == 960 and y == 540, 'results at ' .. x .. ',' .. y)
+		R.anchor = {menu = 'left', chat = 'game', status = 'nowhere'}
+		x, y = I.anchorPos(R, B, 'menu')
+		check(x == 48, 'anchor.menu = left ignored')
+		x, y = I.anchorPos(R, B, 'chat')
+		check(x == 960 and y == 540, 'anchor.chat = game ignored')
+		x, y = I.anchorPos(R, B, 'status')
+		check(x == 48, 'an unknown anchor did not fall back to the default')
+		x, y = I.anchorPos(motif.lobby_info.room, nil, 'menu')
+		check(x == 0 and y == 0, 'unbordered origin')
+	`)
+}
+
+// The watch frame around the game rect is a ring: four rects outside it,
+// none over the match; bg fills the rect.
+func TestLobbyBorderedEdgeBox(t *testing.T) {
+	runLobbyLua(t, `
+		local wins = {}
+		rectSetWindow = function(r, a, b, c, d) table.insert(wins, {a, b, c, d}) end
+		rectUpdate = function() end
+		rectDraw = function() end
+		local g = {x = 320, y = 60, w = 1280, h = 960}
+		local box = {visible = true, RectData = {}, coords = {-4, -4, 3, 3}}
+		I.drawEdgeBox(box, g, true)
+		check(#wins == 4, #wins .. ' rects')
+		local area = 0
+		for _, w in ipairs(wins) do
+			area = area + (w[3] - w[1]) * (w[4] - w[2])
+			-- None overlaps the game rect.
+			local ox = math.min(w[3], 1600) - math.max(w[1], 320)
+			local oy = math.min(w[4], 1020) - math.max(w[2], 60)
+			check(ox <= 0 or oy <= 0, 'ring over the match: ' .. table.concat(w, ','))
+		end
+		check(area == 1288 * 968 - 1280 * 960, 'ring area ' .. area)
+		wins = {}
+		I.drawEdgeBox(box, g, false)
+		check(#wins == 1 and wins[1][1] == 316 and wins[1][2] == 56 and wins[1][3] == 1604 and wins[1][4] == 1024, 'filled box')
+		wins = {}
+		box.coords = {0, 0, -1, -1}
+		I.drawEdgeBox(box, g, true)
+		check(#wins == 0, 'a frame inside the rect drew a ring')
+		box.visible = false
+		I.drawEdgeBox(box, g, false)
+		check(#wins == 0, 'invisible box drawn')
+	`)
+}
+
+// lobby.f_room gives the bordered room the whole canvas and always puts the
+// game surface back; its messages, lobby settings and full-screen watching
+// draw on the game surface (review note 3). Without a border the surface is
+// never touched.
+func TestLobbyBorderedRoomSurface(t *testing.T) {
+	runLobbyLua(t, `
+		local seen = nil
+		local loop = lobby.f_roomLoop
+		lobby.f_roomLoop = function(rs)
+			seen = surface
+			return 'gone'
+		end
+		check(lobby.f_room() == 'gone' and seen == 'game' and count('setPresentationSurface') == 0, 'unbordered room changed the surface')
+		bordered = true
+		check(lobby.f_room() == 'gone' and seen == 'canvas', 'bordered room not on the canvas: ' .. tostring(seen))
+		check(surface == 'game', 'surface not restored: ' .. surface)
+		lobby.f_roomLoop = function() error('<game end>') end
+		local ok, err = pcall(lobby.f_room)
+		check(not ok and tostring(err):find('<game end>', 1, true) and surface == 'game', 'not restored after an error')
+		lobby.f_roomLoop = loop
+		-- Requests the room runs from the canvas.
+		surface = 'canvas'
+		motif.lobby_info.room.bordered.status = {text = {closed = 'CLOSED'}}
+		local rs = lobby.newRoomState()
+		lobby.room = rs
+		local warned = nil
+		main.f_warning = function(text) warned = surface .. ':' .. text end
+		motif.lobby_info.browser = {menu = {done = {key = {}}, cancel = {key = {}}}}
+		getInput = function() return false end
+		local done = I.runRoomRequest(rs, {kind = 'closed', reason = 'gone'})
+		check(done == true and warned == 'game:CLOSED' and surface == 'canvas', 'closed message: ' .. tostring(warned))
+		local watched = nil
+		lobby.f_watchMatch = function() watched = surface end
+		I.runRoomRequest(rs, {kind = 'watch'})
+		check(watched == 'game' and surface == 'canvas', 'full-screen watch on ' .. tostring(watched))
+	`)
+}
+
+// The bordered room's menu moves up and down with room.bordered.menu's keys
+// while the game rect waits for or shows a match, where the unbordered
+// room switches to the bar (room.watching.menu, left and right).
+func TestLobbyBorderedRoomMenuKeys(t *testing.T) {
+	runLobbyLua(t, `
+		local function menu(next, prev)
+			return {next = {key = {next}}, previous = {key = {prev}}, done = {key = {'a'}}, cancel = {key = {'m'}},
+				window = {visibleitems = 8}, itemname = {ready = 'READY', leave = 'LEAVE'}, itemname_order = {'ready', 'leave'},
+				valuename = {}}
+		end
+		local room = motif.lobby_info.room
+		room.menu = menu('Dplain', 'Uplain')
+		room.playermenu = menu('Dplain', 'Uplain')
+		room.watching = {menu = {next = {key = {'R'}}, previous = {key = {'L'}}}}
+		room.bordered.menu = menu('Dbord', 'Ubord')
+		room.bordered.playermenu = menu('Dbord', 'Ubord')
+		motif.lobby_info.cursor = {move = {snd = {-1, 0}}, done = {snd = {-1, 0}}}
+		motif.lobby_info.cancel = {snd = {-1, 0}}
+		fadeActive = function() return false end
+		asked = {}
+		getInput = function(_, keys)
+			for _, k in ipairs(keys or {}) do
+				asked[k] = true
+			end
+			return false
+		end
+		main.f_menuCommonCalc = function(items, item, cursorPosY, moveTxt, sec)
+			table.insert(calls, {name = 'menuCalc', args = {sec.menu}})
+			return cursorPosY, moveTxt, item
+		end
+		for _, b in ipairs({true, false}) do
+			bordered = b
+			calls = {}
+			asked = {}
+			local rs = lobby.newRoomState()
+			rs.guard = 0
+			-- A match this player can watch: the room waits for its stream.
+			setState(playing(9, false))
+			rs.watch.seq = 9
+			lobby.roomTick(rs)
+			check(rs.watch.seq == 9, 'not waiting for the match (' .. tostring(b) .. ')')
+			if b then
+				check(count('menuCalc') == 1 and calls[lastIndex('menuCalc')].args[1] == room.bordered.menu, 'bordered menu not moved up and down')
+				check(asked.a and asked.m and not asked.R, 'bordered keys not room.bordered.menu')
+			else
+				check(count('menuCalc') == 0 and asked.R and asked.L, 'unbordered room not on the bar')
+			end
+		end
+	`)
+}
