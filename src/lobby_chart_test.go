@@ -255,3 +255,50 @@ func TestLobbyChartDefaults(t *testing.T) {
 		t.Error("room.chart.status.text.finished is missing")
 	}
 }
+
+// The room menu offers BRACKET (ROUND ROBIN in a round robin) once the
+// lobby sends a chart, and its confirm leaves the chart request for the
+// room loop.
+func TestLobbyChartMenuItem(t *testing.T) {
+	runChartLua(t, lobbyChartStates+`
+		tournament = T
+		main.f_menuCommonCalc = function(items, item, posY, moveTxt) return posY, moveTxt, item end
+		fadeActive = function() return false end
+		local menu = {itemname_order = {'ready', 'chart', 'leave'},
+			itemname = {ready = 'READY', chart = 'BRACKET', leave = 'LEAVE'}, valuename = {roundrobin = 'ROUND ROBIN'},
+			window = {visibleitems = 8}, next = {key = {'D'}}, previous = {key = {'U'}}, done = {key = {'a'}}, cancel = {key = {'m'}}}
+		motif.lobby_info.room.menu = menu
+		motif.lobby_info.room.playermenu = menu
+		local function names(rs)
+			local out = {}
+			for _, it in ipairs(rs.m.items) do table.insert(out, it.displayname) end
+			return table.concat(out, ' ')
+		end
+		-- Watching: a bracket match of others.
+		local s = bracketState()
+		s.current = {player1 = 'b', player2 = 'd', seq = 3}
+		setState(s)
+		local rs = lobby.newRoomState()
+		rs.guard = 0
+		lobby.roomTick(rs)
+		check(names(rs) == 'READY BRACKET LEAVE', 'bracket menu: ' .. names(rs))
+		rs.m.item = 2
+		inputs['-1:a'] = true
+		lobby.roomTick(rs)
+		check(rs.request ~= nil and rs.request.kind == 'chart', 'no chart request')
+
+		s = rrState()
+		s.current = {player1 = 'b', player2 = 'd', seq = 3}
+		setState(s)
+		rs = lobby.newRoomState()
+		rs.guard = 0
+		lobby.roomTick(rs)
+		check(names(rs) == 'READY ROUND ROBIN LEAVE', 'round robin menu: ' .. names(rs))
+
+		-- An older server: no item.
+		s.tournament.schedule = nil
+		setState(s)
+		lobby.roomTick(rs)
+		check(names(rs) == 'READY LEAVE', 'older server menu: ' .. names(rs))
+	`)
+}
