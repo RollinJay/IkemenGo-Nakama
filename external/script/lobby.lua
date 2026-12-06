@@ -2594,7 +2594,14 @@ function lobby.f_setupMatch(set)
 		main.roundTime = time
 	end
 	local title = motif.select_info.title.text.netplaylobby or motif.select_info.title.text.netplayversus
-	textImgSetText(motif.select_info.title.TextSpriteData, title or '')
+	-- A tournament lobby's match names its round (QUARTER-FINALS) or its
+	-- place in the round robin (MATCH 3 OF 6); a long one in a big title
+	-- font is drawn smaller rather than off the screen.
+	local tournamentTitle = lobby.f_selectTitleText(L.state)
+	textImgSetText(motif.select_info.title.TextSpriteData, tournamentTitle or title or '')
+	if tournamentTitle ~= nil and textImgFitWidth ~= nil then
+		textImgFitWidth(motif.select_info.title.TextSpriteData)
+	end
 	setGameMode('netplaylobby')
 	setHomeTeam(1)
 	-- One match, then back to the room (external/script/lobby_match.lua).

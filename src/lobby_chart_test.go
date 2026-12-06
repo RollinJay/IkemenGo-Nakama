@@ -213,6 +213,32 @@ func TestLobbyChartScreen(t *testing.T) {
 	`)
 }
 
+// A tournament lobby's match sets the select title to its round, shrunk to
+// fit; another lobby's keeps the screenpack's netplaylobby title.
+func TestLobbySetupMatchTitle(t *testing.T) {
+	runChartLua(t, lobbyChartStates+`
+		motif.select_info = {title = {TextSpriteData = 'title', text = {netplaylobby = 'ONLINE LOBBY'}}}
+		motif.lobby_info.room.selecttitle = {text = {bracket = '%s', roundrobin = 'MATCH %d OF %d'}}
+		motif.lobby_info.tournament.round.text.semis = 'SEMI-FINALS'
+		local title, fitted = nil, 0
+		textImgSetText = function(ts, text) title = text end
+		textImgFitWidth = function(ts) fitted = fitted + 1 return 1 end
+		setGameMode = function() end
+		setHomeTeam = function() end
+		main.cpuSide, main.motif, main.orderSelect = {}, {}, {}
+		main.teamMenu, main.matchWins, main.selectMenu = {{}, {}}, {}, {}
+		L.state = bracketState()
+		lobby.f_setupMatch({stage = 'select', teams = 'any'})
+		check(title == 'SEMI-FINALS' and fitted == 1, 'bracket: ' .. tostring(title) .. ' ' .. fitted)
+		L.state = rrState()
+		lobby.f_setupMatch({stage = 'select', teams = 'any'})
+		check(title == 'MATCH 3 OF 6' and fitted == 2, 'round robin: ' .. tostring(title))
+		L.state = {settings = {format = 'queue'}, members = {}}
+		lobby.f_setupMatch({stage = 'select', teams = 'any'})
+		check(title == 'ONLINE LOBBY' and fitted == 2, 'queue: ' .. tostring(title))
+	`)
+}
+
 // The default screenpack has the room chart's menu item and texts, and the
 // tournament lobby select titles.
 func TestLobbyChartDefaults(t *testing.T) {
