@@ -21,7 +21,7 @@ require (
 	github.com/tidwall/sjson v1.2.11
 	github.com/ulikunitz/xz v0.5.17
 	github.com/veandco/go-sdl2 v0.5.0-alpha.7.0.20250220045537-7f43f67a3a12
-	github.com/xtaci/kcp-go/v5 v5.7.8
+	github.com/xtaci/kcp-go/v5 v5.7.11
 	github.com/yuin/gopher-lua v1.1.2
 	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0
