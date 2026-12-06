@@ -352,6 +352,44 @@ options.t_renderModes = {
 	vk13 = 'Vulkan 1.3',
 }
 
+-- Resolution item names. A plain one is the game resolution, WxH; a
+-- bordered one is OWxOH_GWxGH: a border canvas (the output, OWxOH) around
+-- the game drawn at its own resolution (GWxGH), as in the Border Settings
+-- resolution list and, in screenpacks that offer them there, the main
+-- Resolution list (HDBZ's "1080p Bordered" is 1920x1080_1280x960).
+-- Returns ow, oh, gw, gh for a bordered name, nil otherwise.
+function options.f_borderedResolution(name)
+	local ow, oh, gw, gh = tostring(name or ''):match('^([0-9]+)x([0-9]+)_([0-9]+)x([0-9]+)$')
+	if ow == nil then
+		return nil
+	end
+	return tonumber(ow), tonumber(oh), tonumber(gw), tonumber(gh)
+end
+
+-- True when the settings are the bordered resolution ow, oh, gw, gh.
+function options.f_isBorderedResolution(ow, oh, gw, gh)
+	return gameOption('Video.Border.Enabled') == true and gameOption('Video.Border.Width') == ow and
+		gameOption('Video.Border.Height') == oh and gameOption('Video.GameWidth') == gw and
+		gameOption('Video.GameHeight') == gh
+end
+
+-- Chooses a bordered resolution: the canvas, the game resolution inside
+-- it, centred. The window opens at the canvas size (WindowWidth/Height 0,
+-- so an earlier window size does not override it).
+function options.f_setBordered(ow, oh, gw, gh)
+	modifyGameOption('Video.Border.Width', ow)
+	modifyGameOption('Video.Border.Height', oh)
+	modifyGameOption('Video.GameWidth', gw)
+	modifyGameOption('Video.GameHeight', gh)
+	modifyGameOption('Video.Border.Enabled', true)
+	modifyGameOption('Video.Border.GameOffsetX', 0)
+	modifyGameOption('Video.Border.GameOffsetY', 0)
+	modifyGameOption('Video.WindowWidth', 0)
+	modifyGameOption('Video.WindowHeight', 0)
+	options.modified = true
+	options.needReload = true
+end
+
 options.t_itemname = {
 	--Back
 	['back'] = function(t, item, cursorPosY, moveTxt)
@@ -1127,7 +1165,11 @@ options.t_itemname = {
 			local ok = false
 			for k, v in ipairs(t.submenu[t.items[item].itemname].items) do
 				local width, height = v.itemname:match('^([0-9]+)x([0-9]+)$')
+				local ow, oh, gw, gh = options.f_borderedResolution(v.itemname)
 				if not gameOption('Video.Border.Enabled') and tonumber(width) == gameOption('Video.GameWidth') and tonumber(height) == gameOption('Video.GameHeight') then
+					v.selected = true
+					ok = true
+				elseif ow ~= nil and options.f_isBorderedResolution(ow, oh, gw, gh) then
 					v.selected = true
 					ok = true
 				else
@@ -1153,6 +1195,17 @@ options.t_itemname = {
 			options.modified = true
 			options.needReload = true
 			t.items[item].vardisplay = options.t_vardisplay['bordered']()
+		end
+		return true
+	end,
+	--Pixel Perfect: a border canvas drawn at a whole multiple of its size
+	--(Video.Border.IntegerScale), applied at once.
+	['borderintegerscale'] = function(t, item, cursorPosY, moveTxt)
+		if getInput(-1, motif.option_info.menu.add.key, motif.option_info.menu.subtract.key, motif.option_info.menu.done.key) then
+			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
+			modifyGameOption('Video.Border.IntegerScale', not gameOption('Video.Border.IntegerScale'))
+			options.modified = true
+			t.items[item].vardisplay = options.t_vardisplay['borderintegerscale']()
 		end
 		return true
 	end,
@@ -1208,15 +1261,7 @@ options.t_itemname = {
 				sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
 				return false
 			end
-			modifyGameOption('Video.Border.Width', ow)
-			modifyGameOption('Video.Border.Height', oh)
-			modifyGameOption('Video.GameWidth', gw)
-			modifyGameOption('Video.GameHeight', gh)
-			modifyGameOption('Video.Border.Enabled', true)
-			modifyGameOption('Video.Border.GameOffsetX', 0)
-			modifyGameOption('Video.Border.GameOffsetY', 0)
-			options.modified = true
-			options.needReload = true
+			options.f_setBordered(ow, oh, gw, gh)
 			sndPlay(motif.Snd, motif.option_info.cursor.done.snd[1], motif.option_info.cursor.done.snd[2])
 			return false
 		end
@@ -2234,10 +2279,19 @@ options.t_vardisplay = {
 		return gameOption('Video.RenderMode')
 	end,
 	['resolution'] = function()
+		-- A bordered resolution shows the canvas and the game in it:
+		-- "1920x1080 (1280x960)".
+		if gameOption('Video.Border.Enabled') then
+			return string.format('%dx%d (%dx%d)', gameOption('Video.Border.Width'), gameOption('Video.Border.Height'),
+				gameOption('Video.GameWidth'), gameOption('Video.GameHeight'))
+		end
 		return gameOption('Video.GameWidth') .. 'x' .. gameOption('Video.GameHeight')
 	end,
 	['bordered'] = function()
 		return options.f_boolDisplay(gameOption('Video.Border.Enabled'))
+	end,
+	['borderintegerscale'] = function()
+		return options.f_boolDisplay(gameOption('Video.Border.IntegerScale'))
 	end,
 	['borderedresolution'] = function()
 		return string.format('%dx%d -> %dx%d', gameOption('Video.Border.Width'), gameOption('Video.Border.Height'), gameOption('Video.GameWidth'), gameOption('Video.GameHeight'))
@@ -2481,22 +2535,16 @@ function options.f_start()
 		end)
 	end
 	for _, v in ipairs(motif.option_info.menu.itemname_order) do
-		-- bordered resolution: outer WxH + game WxH
-		if v:match('_borderedresolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') then
-			local ow, oh, gw, gh = v:match('_borderedresolution_([0-9]+)x([0-9]+)_([0-9]+)x([0-9]+)$')
-			local key = string.format('%sx%s_%sx%s', ow, oh, gw, gh)
+		-- bordered resolution: outer WxH + game WxH, in the Border Settings
+		-- list or the main Resolution list (one handler for both: the item
+		-- names are the same)
+		if v:match('_borderedresolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') or v:match('_resolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') then
+			local key = v:match('([0-9]+x[0-9]+_[0-9]+x[0-9]+)$')
+			local ow, oh, gw, gh = options.f_borderedResolution(key)
 			options.t_itemname[key] = function(t, item, cursorPosY, moveTxt)
 				if getInput(-1, motif.option_info.menu.done.key) then
 					sndPlay(motif.Snd, motif.option_info.cursor.done.snd[1], motif.option_info.cursor.done.snd[2])
-					modifyGameOption('Video.Border.Width', tonumber(ow))
-					modifyGameOption('Video.Border.Height', tonumber(oh))
-					modifyGameOption('Video.GameWidth', tonumber(gw))
-					modifyGameOption('Video.GameHeight', tonumber(gh))
-					modifyGameOption('Video.Border.Enabled', true)
-					modifyGameOption('Video.Border.GameOffsetX', 0)
-					modifyGameOption('Video.Border.GameOffsetY', 0)
-					options.modified = true
-					options.needReload = true
+					options.f_setBordered(ow, oh, gw, gh)
 					return false
 				end
 				return true
@@ -2568,7 +2616,7 @@ function options.f_start()
 	for i, suffix in ipairs(motif.option_info.menu.itemname_order) do
 		local parts = main.f_strsplit('_', suffix) --split using "_" delimiter
 		--a bordered resolution item is one name with "_" in it (outer WxH _ game WxH)
-		if suffix:match('_borderedresolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') then
+		if suffix:match('_borderedresolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') or suffix:match('_resolution_[0-9]+x[0-9]+_[0-9]+x[0-9]+$') then
 			parts[#parts - 1] = parts[#parts - 1] .. '_' .. table.remove(parts)
 		end
 		for j, c in ipairs(parts) do
