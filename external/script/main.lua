@@ -2219,6 +2219,18 @@ if main.t_selOptions.survivalmaxmatches == nil then main.t_selOptions.survivalma
 
 hook.run("main.selectDef.defaults", main.t_selOptions)
 
+-- True for a menu heading: a spacer item (spacer, spacer1, ...) whose name
+-- is a text other than "-". It is drawn in menu.item.heading's font (or
+-- the item font) over the items after it; like any spacer, the cursor
+-- skips it.
+function main.f_isMenuHeading(item)
+	if type(item) ~= 'table' or type(item.itemname) ~= 'string' or not item.itemname:match('^spacer%d*$') then
+		return false
+	end
+	local name = tostring(item.displayname or ''):match('^%s*(.-)%s*$')
+	return name ~= '' and name ~= '-'
+end
+
 --uppercase title
 function main.f_itemnameUpper(title, uppercase)
 	if title == nil then
@@ -4556,7 +4568,9 @@ function main.f_menuCommonDraw(t, item, cursorPosY, moveTxt, sec, bg, skipClear,
 		local itemData = t[i]
 		-- display name
 		local displayname = main.f_itemnameUpper(itemData.displayname, m.item.uppercase)
-		if itemData.itemname:match("^spacer%d*$") then
+		-- a spacer is a gap, or a heading when its name is a text (not "-")
+		local heading = main.f_isMenuHeading(itemData)
+		if itemData.itemname:match("^spacer%d*$") and not heading then
 			displayname = ""
 		end
 		-- shared position
@@ -4575,7 +4589,14 @@ function main.f_menuCommonDraw(t, item, cursorPosY, moveTxt, sec, bg, skipClear,
 		main.f_animPosDraw(params.AnimData, bgPosX, bgPosY)
 		-- text sprite for label
 		local labelSprite
-		if itemData.selected then
+		if heading then
+			local h = m.item.heading
+			if h ~= nil and h.TextSpriteData ~= nil and h.font ~= nil and (h.font[1] or -1) >= 0 then
+				labelSprite = h.TextSpriteData
+			else
+				labelSprite = m.item.TextSpriteData
+			end
+		elseif itemData.selected then
 			labelSprite = isActive and m.item.selected.active.TextSpriteData or m.item.selected.TextSpriteData
 		else
 			labelSprite = isActive and m.item.active.TextSpriteData or m.item.TextSpriteData

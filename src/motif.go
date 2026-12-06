@@ -338,6 +338,12 @@ type MenuProperties struct {
 			TextProperties
 			Active TextProperties `ini:"active"`
 		} `ini:"selected"`
+		// A heading: a spacer item (itemname spacer, spacer1, ...) whose name
+		// is a text other than "-" is drawn as a heading over the items
+		// after it, in this font (none set: the item font). The cursor
+		// skips it, as any spacer.
+		Heading TextProperties `ini:"heading"`
+
 		Value struct { // not used by [Title Info], [Replay Info], [Attract Mode]
 			TextProperties
 			Active   TextProperties `ini:"active"`
@@ -2899,6 +2905,7 @@ func (m *Motif) applyPostParsePosAdjustments() {
 			me.Item.TextSpriteData,
 			me.Item.Selected.TextSpriteData,
 			me.Item.Selected.Active.TextSpriteData,
+			me.Item.Heading.TextSpriteData,
 			me.Item.Active.TextSpriteData,
 			me.Item.Value.TextSpriteData,
 			me.Item.Value.Active.TextSpriteData,
