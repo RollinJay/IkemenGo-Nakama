@@ -784,6 +784,15 @@ end
 -- and no user ids but the organiser's: its setup list, and its request
 -- items, which it answers by user id with update {requests})
 
+-- The other player of set (or call) x than entrant id; nil while that slot
+-- is empty ("x.a == id and x.b or x.a" gives id back when x.b is nil).
+local function other_of(x, id)
+    if x.a == id then
+        return x.b
+    end
+    return x.a
+end
+
 local function person(L, id)
     local e = id and L.entrants[id]
     if not e then
@@ -889,7 +898,7 @@ function V.player_view(t, v, entrant_id, requested, now)
             local set = L.sets[c.set]
             local where = V.find_setup(v, c.setup) or {}
             out.call = {
-                set = c.set, gen = c.gen, round = set and L.round(set), opponent = person(L, c.a == e.id and c.b or c.a),
+                set = c.set, gen = c.gen, round = set and L.round(set), opponent = person(L, other_of(c, e.id)),
                 setup = { number = where.number, name = where.name }, state = c.state, waited = waited(c, now),
             }
         end
@@ -900,7 +909,7 @@ function V.player_view(t, v, entrant_id, requested, now)
     end
     local s = next_set(L, called, st.live, positions)
     if s then
-        local other = s.a == e.id and s.b or s.a
+        local other = other_of(s, e.id)
         out.next = {
             set = s.id, round = L.round(s), opponent = person(L, other),
             status = s.disputed and "disputed" or s.status, ahead = positions[s.id],
