@@ -2625,6 +2625,23 @@ func systemScriptInit(l *lua.LState) {
 		sys.setWatchWindow(rect, volume)
 		return 0
 	})
+	luaRegister(l, "setWatchWindowGame", func(l *lua.LState) int {
+		/*Watch the next match in the border's game rect (borderConfiguredGameRect):
+		as setWatchWindow, but the window is the rect a fight fills with the
+		configured border, so the watched match plays at full size, and the
+		border picture and the screenpack's border layers stay drawn around
+		it. The lobby draws in the strips beside it from the 'game.border_bg'
+		and 'game.border' hooks. Without a border the window is the whole
+		screen. Call it before the match starts; clearWatchWindow ends it.
+		@function setWatchWindowGame
+		@tparam[opt=50] int32 volume The watched match's music and sound volume, percent.*/
+		volume := int32(50)
+		if !nilArg(l, 1) {
+			volume = int32(numArg(l, 1))
+		}
+		sys.setWatchWindowGame(volume)
+		return 0
+	})
 	luaRegister(l, "clearWatchWindow", func(*lua.LState) int {
 		/*End the watch window (setWatchWindow), after its match.
 		@function clearWatchWindow*/
@@ -3143,6 +3160,11 @@ func systemScriptInit(l *lua.LState) {
 		sys.luaDiscardDrawQueue()
 		// A netplay match never runs in the lobby's watch window.
 		sys.watchSessionBackstop()
+		// A match that is played, not watched in the lobby's window, is
+		// followed by the game's own screens (results, select): with a
+		// border they draw in the game rect again, even when the lobby's
+		// canvas mode was left set (an error path that skipped its reset).
+		sys.resetPresentationSurfaceForMatch()
 		sys.gameRunning = true
 		sys.escPending = false
 		sys.motif.fadeIn.reset()
@@ -8994,6 +9016,22 @@ func triggerFunctions(l *lua.LState) {
 			l.Push(lua.LString("game"))
 		}
 		return 1
+	})
+	luaRegister(l, "borderConfiguredGameRect", func(l *lua.LState) int {
+		/*The game rect the configured border places in the canvas, in canvas
+		pixels (borderWidth by borderHeight): where fights and menus draw.
+		Unlike borderGameX/Y/Width/Height it stays the configured rect while a
+		watch window is set. Without a border it is the whole screen.
+		@function borderConfiguredGameRect
+		@treturn int32 x
+		@treturn int32 y
+		@treturn int32 width
+		@treturn int32 height*/
+		r := sys.borderConfiguredGameRect()
+		for _, v := range r {
+			l.Push(lua.LNumber(v))
+		}
+		return 4
 	})
 	luaRegister(l, "borderWidth", func(*lua.LState) int {
 		l.Push(lua.LNumber(sys.presentation.canvas[2]))

@@ -33,6 +33,19 @@ func (s *System) menuInGameRect() bool {
 	return s.borderConfigured() && s.presentation.surface == surfaceGame && !s.watchWindow.active
 }
 
+// resetPresentationSurfaceForMatch puts Lua screens back in the game rect
+// (surfaceGame) when a match starts that is not watched in the lobby's
+// window. The lobby sets the canvas surface for its room and restores it
+// itself (lobby.f_withSurface); this is the engine's backstop for a path
+// that left it set, so that the screens after a match never spread over
+// the whole canvas. A watched match keeps the lobby's surface: the room
+// goes on around it.
+func (s *System) resetPresentationSurfaceForMatch() {
+	if !s.watchWindow.active {
+		s.presentation.surface = surfaceGame
+	}
+}
+
 // idleSurfaceRect is the rect Lua screens draw in (refreshDraw), in canvas
 // pixels: the game rect when menuInGameRect, else the canvas, which is the
 // game size itself without a border. scrrect stays the canvas between

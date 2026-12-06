@@ -1074,9 +1074,10 @@ func (s *System) renderFrame() {
 // draws) belong to the game surface: they are set aside during both canvas
 // passes, which flush only what their hooks queue, and drawGame flushes
 // them on the game rect. While the lobby's watch window is set, the canvas
-// is the lobby's: the screenpack border layers are not drawn unless the
-// window keeps the border art (keepBorderArt), and the game rect is not
-// blackened under the lobby.
+// is the lobby's: the screenpack border layers are not drawn and the game
+// rect is not blackened under the lobby, unless the window is the border's
+// game rect (setWatchWindowGame, keepBorderArt): then the frame is the
+// border's, with the lobby's hooks in the strips.
 func (s *System) drawPresentationFrame(gameRect [4]int32, gameState drawAspectState, hooks bool, drawGame func()) {
 	watching := s.watchWindow.active
 	borderArt := !watching || s.watchWindow.keepBorderArt
@@ -1084,7 +1085,7 @@ func (s *System) drawPresentationFrame(gameRect [4]int32, gameState drawAspectSt
 
 	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
 	queued := s.takeLuaDrawQueue()
-	s.drawBorderBase(!watching)
+	s.drawBorderBase(borderArt)
 	if borderArt {
 		s.motif.drawBorderBackground()
 	}

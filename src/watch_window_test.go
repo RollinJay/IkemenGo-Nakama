@@ -148,6 +148,94 @@ func TestWatchWindowSetAndClear(t *testing.T) {
 
 func (s *System) watchWindowActiveForTest() bool { return s.watchWindow.active }
 
+// T5: with a border, the window is the configured game rect: the watched
+// match plays at the size a fight has, the border art stays, and clearing
+// restores the rect. borderConfiguredGameRect stays the configured rect
+// meanwhile; presentationGameRect is the fitted one.
+func TestSetWatchWindowGame(t *testing.T) {
+	withWatchWindowState(t)
+	for _, c := range []struct {
+		cw, ch, gw, gh int32
+		want           [4]int32
+	}{
+		{1920, 1080, 1280, 960, [4]int32{320, 60, 1280, 960}},
+		{960, 540, 640, 480, [4]int32{160, 30, 640, 480}},
+		{1280, 720, 960, 720, [4]int32{160, 0, 960, 720}},
+		{2560, 1440, 1920, 1440, [4]int32{320, 0, 1920, 1440}},
+		{3840, 2160, 2560, 1920, [4]int32{640, 120, 2560, 1920}},
+	} {
+		sys.watchWindow = watchWindowState{}
+		sys.cfg.Video.Border.Enabled = true
+		sys.cfg.Video.Border.Width, sys.cfg.Video.Border.Height = c.cw, c.ch
+		sys.cfg.Video.Border.GameOffsetX, sys.cfg.Video.Border.GameOffsetY = 0, 0
+		sys.configurePresentation(c.gw, c.gh)
+		if got := sys.borderConfiguredGameRect(); got != c.want {
+			t.Fatalf("%dx%d: configured rect %v, want %v", c.cw, c.ch, got, c.want)
+		}
+		sys.setWatchWindowGame(150)
+		w := sys.watchWindow
+		if !w.active || !w.keepBorderArt || w.pixels != c.want || w.savedGame != c.want || w.volume != 100 {
+			t.Errorf("%dx%d: window %+v", c.cw, c.ch, w)
+		}
+		// A 4:3 fight fills it; a 16:9 stage is letterboxed in it.
+		if got := sys.fitWatchGameRect(4.0 / 3.0); got != c.want {
+			t.Errorf("%dx%d: 4:3 fight in %v, want the whole rect", c.cw, c.ch, got)
+		}
+		wide := sys.fitWatchGameRect(16.0 / 9.0)
+		if wide[2] != c.want[2] || wide[3] >= c.want[3] {
+			t.Errorf("%dx%d: 16:9 fight in %v", c.cw, c.ch, wide)
+		}
+		if got := sys.borderConfiguredGameRect(); got != c.want {
+			t.Errorf("%dx%d: configured rect while watching %v, want %v", c.cw, c.ch, got, c.want)
+		}
+		if sys.presentationGameRect() != wide {
+			t.Errorf("%dx%d: presentationGameRect %v, want the fitted %v", c.cw, c.ch, sys.presentationGameRect(), wide)
+		}
+		// Lua screens draw on the canvas (the lobby's) while it is set.
+		if sys.menuInGameRect() {
+			t.Errorf("%dx%d: menus in the game rect while watching", c.cw, c.ch)
+		}
+		sys.clearWatchWindow()
+		if sys.watchWindow.active || sys.watchWindow.keepBorderArt || sys.presentation.game != c.want {
+			t.Errorf("%dx%d: after clear %+v game %v", c.cw, c.ch, sys.watchWindow, sys.presentation.game)
+		}
+	}
+
+	// setWatchWindow after it (or alone) never keeps the border art.
+	sys.setWatchWindowGame(50)
+	sys.setWatchWindow([4]float32{0, 0, 160, 120}, 50)
+	if sys.watchWindow.keepBorderArt {
+		t.Error("setWatchWindow kept the border art")
+	}
+	sys.clearWatchWindow()
+
+	// Without a border: the whole screen, and no border art.
+	sys.cfg.Video.Border.Enabled = false
+	sys.presentation = presentationGeometry{canvas: [4]int32{0, 0, 640, 480}, game: [4]int32{0, 0, 640, 480}}
+	sys.setWatchWindowGame(50)
+	if w := sys.watchWindow; !w.active || w.keepBorderArt || w.pixels != [4]int32{0, 0, 640, 480} {
+		t.Errorf("unbordered: window %+v", w)
+	}
+	sys.clearWatchWindow()
+}
+
+// A played match puts Lua screens back in the game rect; a watched one
+// keeps the lobby's canvas.
+func TestPresentationSurfaceResetForMatch(t *testing.T) {
+	withWatchWindowState(t)
+	sys.presentation.surface = surfaceCanvas
+	sys.setWatchWindowGame(50)
+	sys.resetPresentationSurfaceForMatch()
+	if sys.presentation.surface != surfaceCanvas {
+		t.Error("a watched match reset the lobby's canvas surface")
+	}
+	sys.clearWatchWindow()
+	sys.resetPresentationSurfaceForMatch()
+	if sys.presentation.surface != surfaceGame {
+		t.Error("a played match kept the canvas surface")
+	}
+}
+
 // Esc is the lobby's while the window is set: it never reaches the match
 // (sys.esc, escPending), and esc() reports it for one watch tick.
 func TestWatchWindowEscGating(t *testing.T) {

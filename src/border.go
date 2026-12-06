@@ -209,6 +209,8 @@ func (s *System) drawBorderBase(clearGame bool) {
 		}
 	}
 	if clearGame {
-		FillRect(s.presentationGameRect(), 0x000000, [2]int32{255, 0}, nil)
+		// The configured rect, also under a watch window that is the
+		// border's game rect: a fight letterboxed in it gets black bars.
+		FillRect(s.borderConfiguredGameRect(), 0x000000, [2]int32{255, 0}, nil)
 	}
 }

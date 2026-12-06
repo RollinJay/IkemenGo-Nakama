@@ -267,13 +267,30 @@ func fitAspectRect(rect [4]int32, aspect float32) [4]int32 {
 // localcoord units, before the match starts: the fight's aspect is applied to
 // it when the match has loaded (applyFightAspect).
 func (s *System) setWatchWindow(rect [4]float32, volume int32) {
+	pixels := watchWindowPixels(rect, s.motif.Info.Localcoord, s.presentation.canvas[2], s.presentation.canvas[3])
+	s.beginWatchWindow(pixels, volume, false)
+}
+
+// setWatchWindowGame sets the watch window to the configured game rect of a
+// border (borderConfiguredGameRect): the watched match plays at the size an
+// ordinary fight has, and the lobby uses the strips around it. The border's
+// picture and screenpack layers stay drawn behind and around it
+// (keepBorderArt). Without a border the game rect is the whole screen.
+func (s *System) setWatchWindowGame(volume int32) {
+	s.beginWatchWindow(s.borderConfiguredGameRect(), volume, s.borderConfigured())
+}
+
+// beginWatchWindow sets the window to pixels (canvas pixels): what
+// setWatchWindow and setWatchWindowGame share. The game viewport from before
+// the first window is kept for clearWatchWindow.
+func (s *System) beginWatchWindow(pixels [4]int32, volume int32, keepBorderArt bool) {
 	w := &s.watchWindow
 	if !w.active {
 		w.savedGame = s.presentation.game
 	}
-	w.pixels = watchWindowPixels(rect, s.motif.Info.Localcoord, s.presentation.canvas[2], s.presentation.canvas[3])
+	w.pixels = pixels
 	w.volume = Clamp(volume, 0, 100)
-	w.keepBorderArt = false
+	w.keepBorderArt = keepBorderArt
 	w.active = true
 	w.stop = false
 	w.escLatch, w.esc = false, false
@@ -281,6 +298,17 @@ func (s *System) setWatchWindow(rect [4]float32, volume int32) {
 	w.focused = false
 	s.presentation.game = w.pixels
 	s.resetWatchUILists()
+}
+
+// borderConfiguredGameRect is the game rect the configuration places in the
+// canvas (configurePresentation), in canvas pixels, whether or not a watch
+// window has replaced it for now (presentationGameRect returns the window's
+// fitted rect while one is set). Without a border it is the whole canvas.
+func (s *System) borderConfiguredGameRect() [4]int32 {
+	if s.watchWindow.active {
+		return s.watchWindow.savedGame
+	}
+	return s.presentation.game
 }
 
 // clearWatchWindow restores the presentation and input the window changed.
@@ -632,10 +660,20 @@ func (s *System) drawWatchCanvas() {
 	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
 	s.luaDiscardDrawQueue()
 	// With a configured border the picture stays behind the lobby between
-	// load and fight, as on the fight's frames (renderFrame).
-	s.drawBorderBase(false)
+	// load and fight, as on the fight's frames (drawPresentationFrame); a
+	// window that is the border's game rect (keepBorderArt) keeps the
+	// screenpack's border layers too, and its rect starts black as a
+	// fight's frame does.
+	keepArt := s.watchWindow.keepBorderArt
+	s.drawBorderBase(keepArt)
+	if keepArt {
+		s.motif.drawBorderBackground()
+	}
 	s.runWatchHook("game.border_bg")
 	s.luaFlushDrawQueue()
+	if keepArt {
+		s.motif.drawBorderForeground()
+	}
 	s.runWatchHook("game.border")
 	s.luaFlushDrawQueue()
 }
