@@ -2976,6 +2976,7 @@ func (m *Motif) applyPostParsePosAdjustments() {
 		&m.LobbyInfo.Room.Menu,
 		&m.LobbyInfo.Room.PlayerMenu,
 		&m.LobbyInfo.Tournament.Menu.MenuProperties,
+		&m.LobbyInfo.ServerPicker.Menu,
 	} {
 		shiftMenu(me)
 	}

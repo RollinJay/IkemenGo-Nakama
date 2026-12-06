@@ -38,6 +38,7 @@ end
 nk.localcache_put = function(key, value, ttl)
     cache[key] = { value = value, expires = (ttl ~= nil and ttl > 0) and now_ms + ttl * 1000 or 0 }
 end
+nk.localcache_delete = function(key) cache[key] = nil end
 
 local uuids = 0
 nk.uuid_v4 = function()

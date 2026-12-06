@@ -94,7 +94,7 @@ The host opens this screen from the room menu while no match is being played or 
 
 ### Match settings
 
-The match settings screen comes before a quick match search (title menu item `onlinematch`, title `matchsettings.title.text.quickmatch`) and before hosting a host/join netplay game (`serverhost`, title `matchsettings.title.text.host`): the casual rules both players play by. Before a ranked search (`onlineranked`, title `matchsettings.title.text.ranked`) it shows only the `matching` item, `confirm` and `back`: whom the search may meet, as the server sets ranked rules. It is not a lobby screen, but it is drawn in the lobby settings' style, with `settings.panel`, the fonts and positions of `settings.title`, `settings.menu` and `settings.info`, and `settings.menu`'s cursor and keys; only its texts are its own (`matchsettings.*`). A screenpack that styles lobby settings styles this screen too.
+The match settings screen comes before a quick match search (title menu item `onlinematch`, title `matchsettings.title.text.quickmatch`) and before hosting a host/join netplay game (`serverhost`, title `matchsettings.title.text.host`): the casual rules both players play by. Before a ranked search (`onlineranked`, title `matchsettings.title.text.ranked`) it shows only the `matching` and `region` items, `confirm` and `back`: whom the search may meet, as the server sets ranked rules. It is not a lobby screen, but it is drawn in the lobby settings' style, with `settings.panel`, the fonts and positions of `settings.title`, `settings.menu` and `settings.info`, and `settings.menu`'s cursor and keys; only its texts are its own (`matchsettings.*`). A screenpack that styles lobby settings styles this screen too.
 
 | Item | Rule | Values offered |
 |---|---|---|
@@ -105,12 +105,32 @@ The match settings screen comes before a quick match search (title menu item `on
 | `draws` | Draw games before a match ends in a draw | Not set, 0 to 3 |
 | `autoguard`, `guardbreak`, `dizzy`, `redlife` | The game options of those names | Not set, off, on |
 | `matching` | Ranked search only (always its first item): whom it may meet | Near my level (`valuename.matchnear`), open (`valuename.matchopen`) |
+| `region` | Quick match and ranked searches (on the ranked screen right after `matching`; never on the host's screen): where the search looks first | My region first (`valuename.regionpriority`), open (`valuename.regionopen`) |
 | `confirm` | Starts: hosts the game, or searches | |
 | `back` | Back to the title menu | |
 
-On the host's screen "not set" is **Default**, the host's own option, shown as `valuename.defaultvalue` (`DEFAULT (%s)`, with the option's value). On the quick match's it is **Any** (`valuename.any`): the player meets players whatever their value, and plays theirs (a rule both players leave at Any uses the host's option); players with different values never meet (see [README.md, Quick match rules](README.md#quick-match-rules)). The line at the bottom is `matchsettings.info.text.<item>`, with `matchsettings.info.text.default` (host) or `matchsettings.info.text.any` (quick match) under a rule's text. The screen remembers the last choices of each in `save/lobby.json`. Ranked searches show only `matching`, **Near my level** (players near the player's level, the default) or **Open** (any ranked player); the server decides how near is near and may turn open matching off (see [README.md, Ranked matching scope](README.md#ranked-matching-scope)); the choice is kept in `save/lobby.json` too. Joining a host/join game has no screen (the host decides), nor has the command line (`-ip`, `-nakama-match` and a `-menu` path that ends on one of these items start at once; a ranked search then searches near).
+On the host's screen "not set" is **Default**, the host's own option, shown as `valuename.defaultvalue` (`DEFAULT (%s)`, with the option's value). On the quick match's it is **Any** (`valuename.any`): the player meets players whatever their value, and plays theirs (a rule both players leave at Any uses the host's option); players with different values never meet (see [README.md, Quick match rules](README.md#quick-match-rules)). The line at the bottom is `matchsettings.info.text.<item>`, with `matchsettings.info.text.default` (host) or `matchsettings.info.text.any` (quick match) under a rule's text. The screen remembers the last choices of each in `save/lobby.json`. Ranked searches show only `matching` and `region`: `matching` is **Near my level** (players near the player's level, the default) or **Open** (any ranked player); the server decides how near is near and may turn open matching off (see [README.md, Ranked matching scope](README.md#ranked-matching-scope)); the choice is kept in `save/lobby.json` too. Quick match and ranked searches also show `region`: **My region first** (the default: players in the player's region, then also nearby regions, then worldwide) or **Open** (worldwide from the start). The server runner sets how long each stage lasts, and may turn Open off or make every search worldwide (see [README.md, Region priority](README.md#region-priority)); the choice is kept per mode in `save/lobby.json` (`region_search`). Joining a host/join game has no screen (the host decides), nor has the command line (`-ip` and `-nakama-match` start at once, a ranked search near and every search my region first; a `-menu` path that ends on one of these items starts at once with the last choices).
 
-An empty name hides an item. An empty `matchsettings.menu.itemname.confirm` turns the screen off: the items then start at once, with the host's options, as before the screen, and ranked searches near the player's level; an empty `matchsettings.menu.itemname.matching` turns off the ranked search's screen alone. Do not put a `;` in these texts: it starts an INI comment. The value lists come from `lobby.matchChoices` (see [Script hooks and tunables](#script-hooks-and-tunables)).
+An empty name hides an item; a hidden rule is not set (Any in a quick match, the host's option when hosting), and a value the player saved before it was hidden is not sent; a hidden `region` searches my region first, whatever was saved (the save is kept for when the item comes back). An empty `matchsettings.menu.itemname.confirm` turns the screen off: the items then start at once, with the host's options, as before the screen, ranked searches near the player's level and every search my region first; empty `matchsettings.menu.itemname.matching` and `matchsettings.menu.itemname.region` turn off the ranked search's screen alone. Since the default items are merged into a screenpack's menu, a screenpack that does not want the region choice sets `matchsettings.menu.itemname.region =`. Do not put a `;` in these texts: it starts an INI comment. The value lists come from `lobby.matchChoices` (see [Script hooks and tunables](#script-hooks-and-tunables)).
+
+### Server picker
+
+With `serverpicker.popup = 1`, choosing QUICK MATCH, RANKED MATCH, ONLINE LOBBIES or RANKINGS (`onlinematch`, `onlineranked`, `onlinelobby`, `onlinerankings`) first opens a small menu over the title menu, where the player chooses the server the mode runs on (see [README.md, Regional servers](README.md#regional-servers-the-signed-server-list)). The default, `serverpicker.popup = 0`, keeps the items as they were: they start the mode at once. The ONLINE SERVER screen changes either way (see below). It is not a lobby screen, but it is drawn from `[Lobby Info]` keys, in the lobby settings' style: the title menu behind it (inactive), `serverpicker.overlay`, the `serverpicker.panel.<name>` boxes, `serverpicker.title`, then the `serverpicker.menu` menu, the tags and `serverpicker.info`.
+
+The menu has one item per server, then `add` (ADD SERVER) and `back` (BACK); an empty item name hides `add` or `back` (the cancel key still backs out). A server's item shows its name, and as its value (`item.value`) its region and its ping (`menu.valuename.ping`, %d: ms; `menu.valuename.noping` while it is not known). Beside it, relative to the row, `serverpicker.official` tags the game's own servers (shipped, or in the creator's signed list: their ranking is the game's) and `serverpicker.unofficial` the servers the player added (each has its own ranking). The game's servers come first, by ping, then the added ones, by name. The cursor starts on the current server. `serverpicker.info.text.<row>` (`official`, `unofficial`, `add`, `back`) is a line about the highlighted row.
+
+| Key | Action |
+|---|---|
+| `menu.next.key`, `menu.previous.key` | Move through the rows. |
+| `menu.done.key` | On a server: play on it (another server becomes the chosen one; the current one stays chosen as it was, automatic included) and the mode starts. On `add`: text entry asks for the address (`textinput.text.serveraddress`), the server key (`textinput.text.serverkey`) and a name (`textinput.text.servername`, empty uses the address); a refusal shows in a message box. On `back`: back to the title menu. |
+| `remove.key` | On a server the player added: asks, then removes it. A key that is also one of `menu.done.key` confirms instead. The defaults are `s` (start) and `d`. |
+| `menu.cancel.key`, Esc | Back to the title menu, nothing started. |
+
+A server with region rows (one shipped profile per region at the same address, see [README.md, Region rows of one server](README.md#regional-servers-the-signed-server-list)) has a row per region, together in shipped order and sorted by that server's ping; its value shows the row's region. Choosing another row of the current server keeps the account. The ONLINE SERVER screen asks `servers.text.switch_region` there ("Play from %s first?\nSame account and ranking.", %s: the region's name) in place of `servers.text.switch` ("Switch to %s?\nYour account there is separate from this one."), and shows `servers.text.footer` ("Name, rating and friends are separate on each server.") only when the list has two servers or more. These texts are the script's (`external/script/servers.lua`, `servers.text`), not screenpack keys: a script can change them.
+
+`-nakama-server` and a `-menu` path that ends on the item skip the popup. The ONLINE SERVER screen (`onlineserver`), whatever `serverpicker.popup` is, shows the same OFFICIAL and UNOFFICIAL tags (drawn with `browser.list.phase`'s font, where lobby search shows a lobby's phase), ends with ADD SERVER and uses `serverpicker.remove.key` too, without the keys that confirm there (`browser.menu.done.key`): by default start picks a server there and `d` removes one, as the details of a server the player added say.
+
+Before a ranked search on a server the player added, a message box asks once per server per run whether to go on (`serverpicker.ranked.unofficial.text`): its ranked sets count on that server's own ranking only. On such a server the RANKINGS screen shows `rankings.unofficial` (see [Rankings](#rankings)).
 
 ### Lobby room
 
@@ -224,8 +244,8 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `status` | text | Full-screen message while waiting on the server or the other player. |
 | `status.text.<key>` | text map | `connecting`, `searching`, `creating`, `finding` (looking up a room ID), `joining`, `pairing` (%s: the opponent), `session` (%s: the opponent), `account` (saving the online name), `watching` (%s, %s: the two players, while watching waits for the match), `rankings` (loading a page of the RANKINGS screen), `tournaments`, `tournament`, `tournamentsend`, `tournamentsetup` (see [Tournaments](#tournaments)). |
 | `status.overlay.col`, `status.overlay.alpha` | | Overlay drawn under the message. |
-| `textinput` | text | Text entry for the lobby name, comment, room ID and online name. |
-| `textinput.text.<key>` | text map | Prompts: `name`, `comment`, `code`, `account` (a new online name), `firstaccount` (the online name, on the first visit), and the tournament screens' `entrant`, `setupname` (renaming a setup), `setupjoin` (the setup's name on USE AS SETUP), `tournamentname`. |
+| `textinput` | text | Text entry for the lobby name, comment, room ID and online name, for a server the player adds, and for the tournament screens. |
+| `textinput.text.<key>` | text map | Prompts: `name`, `comment`, `code`, `account` (a new online name), `firstaccount` (the online name, on the first visit), `serveraddress`, `serverkey`, `servername` (ADD SERVER, see [Server picker](#server-picker)), and the tournament screens' `entrant`, `setupname` (renaming a setup), `setupjoin` (the setup's name on USE AS SETUP), `tournamentname`. |
 | `textinput.overlay.col`, `textinput.overlay.alpha` | | Overlay drawn under the text entry. |
 | `textinput.confirm.keycode`, `.trim.keycode`, `.truncate.keycode`, `.paste.keycode` | key | Confirm, clear, delete a character, paste. Also used by chat. |
 | `valuename.<value>` | | Display names; see [Value names](#value-names). |
@@ -251,6 +271,7 @@ Menu items appear in the order the screenpack lists them, followed by any defaul
 | `size`, `maxgames`, `rounds`, `time`, `interval`, `watch` | Setting values (%d). |
 | `on`, `off`, `life` (%d), `normal`, `slow` (%d), `fast` (%d), `draws` (%d) | Match settings values: on/off rules, life in percent, game speed, draw games. |
 | `matchnear`, `matchopen` | The ranked search's matching values (NEAR MY LEVEL, OPEN). `open` is another value: the lobby search's filter. |
+| `regionpriority`, `regionopen` | The region values of quick match and ranked searches (MY REGION FIRST, OPEN). |
 | `defaultvalue` | A match setting left to the host's own option, with its value (%s). |
 | `streak_rule` (%d), `rounds_rule` (%d), `time_rule` (%d), `infinite_rule`, `single_rule`, `random_rule`, `private_rule`, `nowatch_rule`, `separator` | Parts of the rules summary. |
 
@@ -302,6 +323,21 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 | `matchsettings.menu.itemname.<item>` | | Items as listed under [Match settings](#match-settings), in the lobby settings' menu style (`settings.menu`). An empty `confirm` turns the screen off. |
 | `matchsettings.info.text.<item>` | | Description of the highlighted item, drawn with `settings.info`'s font. |
 | `matchsettings.info.text.default`, `matchsettings.info.text.any` | | Under a rule's description: what not set means on the host's screen and on the quick match's. |
+
+### Server picker
+
+| Key | Type | Meaning |
+|---|---|---|
+| `serverpicker.popup` | | 1: the popup before `onlinematch`, `onlineranked`, `onlinelobby` and `onlinerankings`. 0 (default): no popup. |
+| `serverpicker.overlay.col`, `serverpicker.overlay.alpha` | | Drawn over the title menu, under the panels. |
+| `serverpicker.panel.<name>` | box | Boxes drawn behind the popup in name order, in screen coordinates. |
+| `serverpicker.title` | text | The popup's title, in screen coordinates. Default `CHOOSE A SERVER`. |
+| `serverpicker.menu` | menu | One item per server, then `add` and `back` (`itemname.add`, `itemname.back`; empty hides them). `item.value` shows the region and the ping; `valuename.ping` (%d: ms) and `valuename.noping` are the ping. Keys `next.key`, `previous.key`, `done.key`, `cancel.key`. |
+| `serverpicker.official`, `serverpicker.unofficial` | text | The tags of the game's own servers and of the servers the player added, relative to the row. Defaults `OFFICIAL` and `UNOFFICIAL`. |
+| `serverpicker.info.text.<row>` | text map | A line about the highlighted row: `official`, `unofficial`, `add`, `back`. |
+| `serverpicker.remove.key` | | Removes the highlighted server the player added, after a question (default `s, d`). A key that is also a confirm key confirms instead: one of `menu.done.key` here, of `browser.menu.done.key` on the ONLINE SERVER screen, which uses this key too. |
+| `serverpicker.cursor.move.snd`, `serverpicker.cursor.done.snd`, `serverpicker.cancel.snd` | sound | The popup's sounds. |
+| `serverpicker.ranked.unofficial.text` | | The yes/no message before a ranked search on a server the player added, once per server per run. |
 
 ### Lobby room: header and menus
 
@@ -428,6 +464,7 @@ The RANKINGS screen (title menu item `onlinerankings`, see [README.md, Rankings]
 | `rankings.title` | text | Screen title. |
 | `rankings.page` | text | Page number (%d). |
 | `rankings.hint` | text | A line about the keys. |
+| `rankings.unofficial` | text | On a server the player added (an unofficial server): its ranking is that server's own (%s: its name), in screen coordinates. Default `UNOFFICIAL: RANKING OF %s ONLY`, top right. Not drawn on the game's own servers. |
 | `rankings.list.pos`, `rankings.list.spacing` | | The first row, and the step from one row to the next. |
 | `rankings.list.visibleitems` | | Players per page, 1 to 100 (default 10): each page asks the server for this many. |
 | `rankings.list.next.key`, `rankings.list.previous.key` | | Keys that show the next and the previous page (default `D, R` and `U, L`; empty: lobby search's list keys). |
@@ -479,7 +516,8 @@ HOW RANKING WORKS is a panel over the list with the game's placement, tiers and 
 | `rankings.info.tier` | text | A tier (%s, %s: its name, the level it starts at). |
 | `rankings.info.apex` | text | A tier for the top players (%s, %s, %d: name, level, the rank needed). |
 | `rankings.info.titleitem` | text | A title (%s, %s: its name, its conditions or description). Long lines are cut at the right edge. |
-| `rankings.info.empty` | text | Shown when the game has no placement, tiers or titles. |
+| `rankings.info.empty` | text | Shown when the game has no placement, tiers or titles (on a server the player added, with the unofficial line). |
+| `rankings.info.unofficial` | text | On a server the player added, the panel's first line: `rankings.unofficial`'s text in this font (a text set here replaces it). |
 
 The texts of the ranked search, found and result screens are `online.text` entries in `external/script/online.lua` (see [README.md, The screen after a ranked set](README.md#the-screen-after-a-ranked-set)), which a module can replace; those for tiers are `searching_tier`, `searching_placement`, `found_ranked`, `found_retry`, `ranked_placed`, `ranked_promoted`, `ranked_demoted`, `ranked_placement`, `ranked_title_earned`, `ranked_streak` and `ranked_damped`.
 
@@ -829,7 +867,7 @@ room.slot.ping.level.4.spr = 720, 4
 | `lobby.nameLength` | `{2, 16}` | Shortest and longest online name, checked before the name is sent; the server checks the same. The lifebar's name fonts decide which characters a name can have. |
 | `lobby.accountFrames` | 2100 | Frames to wait for the server to save a new online name. |
 | `lobby.watchFrames` | 1800 | Frames full-screen watching waits for the match's stream to become playable. |
-| `lobby.prefsPath` | `save/lobby.json` | Where this machine keeps WATCH AUTO / OFF. |
+| `lobby.prefsPath` | `save/lobby.json` | Where this machine keeps WATCH AUTO / OFF and the match settings' last choices (rules, ranked matching, region). |
 | `tournament.pollSeconds` | `{setup = 5, board = 5, organiser = 3, event = 10, online = 3}` | Seconds between the tournament screens' polls of the server (which allows 90 a minute per account); a tournament notification polls at once. `online` is the event screen's poll while the player has an online call. |
 | `tournament.onlineWaitFrames`, `tournament.onlineWaitSeconds` | 600, 10 | How long the screen after an online set waits for the answer to the claim: in session frames while both games are in the session, in seconds when this game waits alone. |
 | `tournament.onlineResultFrames` | 240 | Frames the screen after an online set shows the answer. |

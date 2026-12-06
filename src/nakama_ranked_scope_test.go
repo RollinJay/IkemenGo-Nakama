@@ -232,15 +232,15 @@ check(lobby.f_lastRankedMatching() == 'near', 'unknown saved as near')
 
 local order = {'rounds', 'time', 'confirm', 'back', 'matching'}
 local function join(t) return table.concat(t, ',') end
-check(join(lobby.f_matchSettingsOrder('ranked', order)) == 'matching,confirm,back', 'ranked items: ' .. join(lobby.f_matchSettingsOrder('ranked', order)))
+check(join(lobby.f_matchSettingsOrder('ranked', order)) == 'matching,region,confirm,back', 'ranked items: ' .. join(lobby.f_matchSettingsOrder('ranked', order)))
 check(join(lobby.f_matchSettingsOrder('quickmatch', order)) == 'rounds,time,confirm,back', 'quick match items')
 check(join(lobby.f_matchSettingsOrder('host', order)) == 'rounds,time,confirm,back', 'host items')
 
 motif.lobby_info.settings = {menu = {}}
 motif.lobby_info.matchsettings = {menu = {itemname = {confirm = 'START', back = 'BACK'}}}
 check(lobby.f_matchSettingsShown('host') and not lobby.f_matchSettingsShown('ranked'), 'ranked shown without the matching item')
-local r = lobby.f_matchSettings('ranked')
-check(type(r) == 'table' and r.matching == 'near', 'no ranked screen: near')
+local r, search = lobby.f_matchSettings('ranked')
+check(type(r) == 'table' and r.matching == 'near' and search.region == 'priority', 'no ranked screen: near, my region first')
 motif.lobby_info.matchsettings = {menu = {itemname = {matching = 'MATCHING', back = 'BACK'}}}
 check(not lobby.f_matchSettingsShown('ranked'), 'ranked shown without confirm')
 motif.lobby_info.matchsettings = {menu = {itemname = {matching = 'MATCHING', confirm = 'START'}}}
