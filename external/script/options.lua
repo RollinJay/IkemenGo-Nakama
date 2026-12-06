@@ -2279,11 +2279,17 @@ options.t_vardisplay = {
 		return gameOption('Video.RenderMode')
 	end,
 	['resolution'] = function()
-		-- A bordered resolution shows the canvas and the game in it:
-		-- "1920x1080 (1280x960)".
+		-- A bordered resolution shows the name the Resolution list gives it
+		-- ("1080p Bordered"), which fits beside the item where the sizes may
+		-- not; else the canvas and the game in it: "1920x1080 (1280x960)".
 		if gameOption('Video.Border.Enabled') then
-			return string.format('%dx%d (%dx%d)', gameOption('Video.Border.Width'), gameOption('Video.Border.Height'),
-				gameOption('Video.GameWidth'), gameOption('Video.GameHeight'))
+			local ow, oh = gameOption('Video.Border.Width'), gameOption('Video.Border.Height')
+			local gw, gh = gameOption('Video.GameWidth'), gameOption('Video.GameHeight')
+			local name = findItemnameBySuffix(string.format('_resolution_%dx%d_%dx%d$', ow, oh, gw, gh))
+			if name ~= nil and name ~= '' then
+				return name
+			end
+			return string.format('%dx%d (%dx%d)', ow, oh, gw, gh)
 		end
 		return gameOption('Video.GameWidth') .. 'x' .. gameOption('Video.GameHeight')
 	end,

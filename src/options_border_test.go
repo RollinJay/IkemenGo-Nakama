@@ -18,7 +18,7 @@ opts = {
 }
 gameOption = function(k) return opts[k] end
 modifyGameOption = function(k, v) opts[k] = v end
-motif = {option_info = {keymenu = {itemname_order = {}}, menu = {done = {key = {'a'}}, add = {key = {'R'}}, subtract = {key = {'L'}}, valuename = {yes = 'Yes', no = 'No'}},
+motif = {option_info = {keymenu = {itemname_order = {}}, menu = {itemname_order = {}, itemname = {}, done = {key = {'a'}}, add = {key = {'R'}}, subtract = {key = {'L'}}, valuename = {yes = 'Yes', no = 'No'}},
 	cursor = {move = {snd = {-1, 0}}, done = {snd = {-1, 0}}}}}
 main = {f_tableCopy = function(t) return t end}
 isUIKeyAction = function() return false end
@@ -86,6 +86,14 @@ func TestOptionsResolutionKeys(t *testing.T) {
 		check(not sub.items[1].selected and sub.items[2].selected and not sub.items[3].selected and not sub.items[4].selected,
 			'selection wrong with a border')
 		check(t.items[1].vardisplay == '1920x1080 (1280x960)', 'value ' .. tostring(t.items[1].vardisplay))
+		-- Named in the Resolution list: the name.
+		motif.option_info.menu.itemname_order = {'menuvideo_resolution_1920x1080_1280x960', 'menuvideo_menuborder_borderedresolution_960x540_640x480'}
+		motif.option_info.menu.itemname = {menuvideo_resolution_1920x1080_1280x960 = '1080p Bordered', menuvideo_menuborder_borderedresolution_960x540_640x480 = 'x'}
+		check(options.t_vardisplay.resolution() == '1080p Bordered', 'named value ' .. options.t_vardisplay.resolution())
+		options.f_setBordered(960, 540, 640, 480)
+		check(options.t_vardisplay.resolution() == '960x540 (640x480)', 'only the Resolution list names it: ' .. options.t_vardisplay.resolution())
+		options.f_setBordered(1920, 1080, 1280, 960)
+		motif.option_info.menu.itemname_order = {}
 		opts['Video.Border.Enabled'] = false
 		opts['Video.GameWidth'], opts['Video.GameHeight'] = 640, 480
 		options.t_itemname.resolution(t, 1)
