@@ -265,7 +265,9 @@ func loadFntV1(filename string) (*Fnt, error) {
 				ofs := uint16(0)
 				w := int32(0)
 				for ; i < len(lines); i++ {
-					if len(lines[i]) > 0 && lines[i][0] == '[' {
+					// A section header ends the map, not a map line for
+					// the '[' character itself ("[ 332 5").
+					if name, _ := SectionName(lines[i]); len(name) > 0 {
 						break
 					}
 					cap := re.FindStringSubmatch(strings.SplitN(lines[i], ";", 2)[0])
