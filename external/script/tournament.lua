@@ -2159,6 +2159,11 @@ function T.f_selectTitle(ls)
 	local text = fmt((ti().call.selecttitle or {}).text, T.selectTitleLabel(ls), w1, w2)
 	if motif.select_info ~= nil and motif.select_info.title ~= nil and motif.select_info.title.TextSpriteData ~= nil then
 		textImgSetText(motif.select_info.title.TextSpriteData, text)
+		-- A long round name (WINNERS QUARTER FINALS  1-0) in a big title
+		-- font is drawn smaller rather than off the screen.
+		if textImgFitWidth ~= nil then
+			textImgFitWidth(motif.select_info.title.TextSpriteData)
+		end
 	end
 	return text
 end

@@ -178,3 +178,35 @@ func TestTextSpriteLiteral(t *testing.T) {
 		t.Errorf("Reset keeps the literal flag")
 	}
 }
+
+// A text wider than the space a line has is drawn smaller, on both axes,
+// and comes back to the scale it was given once it fits again.
+func TestTextSpriteFitWidth(t *testing.T) {
+	saved := sys.motif.Info.Localcoord
+	defer func() { sys.motif.Info.Localcoord = saved }()
+	sys.motif.Info.Localcoord = [2]int32{320, 240}
+	f := bitmapFont("AB")
+	f.images[0]['A'].w = 10
+	f.images[0]['B'].w = 10
+	ts := NewTextSprite()
+	ts.fnt = f
+	ts.align = 0
+	ts.SetPos(160, 20)
+	ts.SetScale(2, 2)
+	ts.text = strings.Repeat("A", 8) // 80 wide at x2: fits in 320
+	if got := ts.FitWidth(); got != 1 || ts.xscl != 2 || ts.yscl != 2 {
+		t.Fatalf("a text that fits: factor %v, scale %v,%v", got, ts.xscl, ts.yscl)
+	}
+	ts.text = strings.Repeat("AB", 16) // 640 wide at x2: twice the screen
+	if got := ts.FitWidth(); got != 0.5 || ts.xscl != 1 || ts.yscl != 1 {
+		t.Fatalf("a text twice too wide: factor %v, scale %v,%v", got, ts.xscl, ts.yscl)
+	}
+	ts.text = "A\\n" + strings.Repeat("A", 32) // the widest line counts
+	if got := ts.FitWidth(); got != 0.5 {
+		t.Fatalf("two lines: factor %v", got)
+	}
+	ts.text = "AB"
+	if got := ts.FitWidth(); got != 1 || ts.xscl != 2 {
+		t.Fatalf("a short text after a long one: factor %v, scale %v", got, ts.xscl)
+	}
+}
