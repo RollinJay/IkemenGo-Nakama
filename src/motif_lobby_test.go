@@ -161,7 +161,10 @@ end
 now = 100
 os.clock = function() return now end
 motif = {lobby_info = {
-	room = {watch = {window = {156, 48, 160, 120}, volume = 50}},
+	room = {
+		watch = {window = {156, 48, 160, 120}, volume = 50},
+		bordered = {enabled = 1, localcoord = {1920, 1080}, minstrip = 240, column = {width = 224}, watch = {volume = 50}},
+	},
 	message = {},
 	textinput = {confirm = {keycode = 1}, truncate = {keycode = 2}, trim = {keycode = 3}, paste = {keycode = 4}},
 }}
@@ -172,6 +175,29 @@ online = {
 hook = {lists = {}, add = rec("hook.add"), stop = function(list, name) table.insert(calls, {name = "hook.stop", args = {list, name}}) hook.lists[list][name] = nil end}
 setWatchWindow = rec('setWatchWindow')
 clearWatchWindow = rec('clearWatchWindow')
+-- The border calls (bordered modes): no border unless a test sets
+-- bordered = true. lobby.lua must still run without them (an engine or
+-- harness that has none), so a test can also set them to nil.
+bordered = false
+borderEnabled = function() return bordered end
+setWatchWindowGame = rec('setWatchWindowGame')
+surface = 'game'
+setPresentationSurface = function(mode)
+	table.insert(calls, {name = 'setPresentationSurface', args = {mode}})
+	surface = mode
+end
+presentationSurface = function() return surface end
+borderConfiguredGameRect = function() return 320, 60, 1280, 960 end
+borderStrips = function()
+	if not bordered then
+		return nil
+	end
+	local function r(x, y, w, h) return {x, y, w, h, x = x, y = y, w = w, h = h} end
+	local game = r(320, 60, 1280, 960)
+	game.cx, game.cy = 960, 540
+	return {canvas = r(0, 0, 1920, 1080), game = game, leftstrip = r(0, 0, 320, 1080), rightstrip = r(1600, 0, 320, 1080),
+		left = r(48, 0, 224, 1080), right = r(1648, 0, 224, 1080)}
+end
 stopWatching = rec('stopWatching')
 watchActive = false
 watchWindowActive = function() return watchActive end
@@ -913,4 +939,22 @@ func TestLobbyBorderedDocumented(t *testing.T) {
 			t.Errorf("nakama/lobby-screenpack.md does not mention %s", fn)
 		}
 	}
+}
+
+// The harness's border stubs default to no border: the room watches in
+// its window with setWatchWindow, as before, and never takes the canvas.
+func TestLobbyUnborderedWatchesInWindow(t *testing.T) {
+	runLobbyLua(t, `
+		check(borderEnabled() == false and borderStrips(1920, 1080, 224, 240) == nil, 'harness bordered by default')
+		local rs = newRoom()
+		setState(playing(4, true))
+		lobby.f_poll()
+		stream = readyStream(4)
+		lobby.f_setupMatch = function() end
+		launchFight = function() return true end
+		I.watchInRoom(rs, 4)
+		check(count('setWatchWindow') == 1, 'not watched in the window')
+		check(count('setWatchWindowGame') == 0, 'setWatchWindowGame called without a border')
+		check(surface == 'game', 'surface left at ' .. tostring(surface))
+	`)
 }
