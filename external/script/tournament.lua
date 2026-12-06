@@ -23,7 +23,9 @@
 -- Every element comes from [Lobby Info] tournament.* (nakama/
 -- lobby-screenpack.md) and [LobbyBgDef]; the drawing, menu and input
 -- helpers are the lobby's (lobby.ui). Screens move with up/down only:
--- tournament.menu's next, previous, done, cancel and extra keys.
+-- tournament.menu's next, previous, done, cancel and extra keys (the
+-- bracket screen also follows the bracket with tournament.bracket's left
+-- and right keys, which a screenpack may empty).
 
 local T = {}
 
@@ -57,6 +59,8 @@ T.detailDelayFrames = 20
 local RPC_PREFIX = 'ikemen_tournament_'
 
 local ui = lobby ~= nil and lobby.ui or {}
+-- Bracket, pool and Swiss chart layouts (pure: the screens below draw them).
+local C = require('external.script.tournament_chart')
 
 local function info()
 	return ui.info()
@@ -1118,6 +1122,7 @@ function T.eventItems(view, floor)
 		checkin = linked and checkinOpen and not checkedIn and open,
 		sets = true,
 		standings = true,
+		bracket = true,
 		rules = true,
 		setup = view.state ~= 'finished',
 		board = true,
@@ -1620,6 +1625,8 @@ function T.f_event(id)
 				T.f_sets(id, view)
 			elseif name == 'standings' then
 				T.f_standings(view)
+			elseif name == 'bracket' then
+				T.f_bracket(id, view, floor)
 			elseif name == 'rules' then
 				T.f_rules(view)
 			elseif name == 'setup' then
@@ -1894,6 +1901,628 @@ function T.f_standings(view)
 			end, st.empty, st.panel)
 		end,
 	})
+end
+
+-- ---------------------------------------------------------------------------
+-- Charts: the bracket screen and the board's bracket pages
+--
+-- tournament_chart.lua lays brackets, pool grids and the Swiss chart out
+-- from the get view; these functions draw them in tournament.bracket's
+-- and tournament.pools' window, as filled rectangles (lines included) and
+-- texts, each clipped to the window.
+
+-- Frames a held move key waits before it repeats, then frames a step.
+T.repeatFrames = {20, 4}
+
+-- Whether a move key steps this frame: when it is pressed, then, once
+-- held T.repeatFrames[1] frames, every T.repeatFrames[2] frames. A column
+-- of 128 sets (256 entrants) is crossed by holding a key.
+function T.stepPressed(keys)
+	if not hasKeys(keys) then
+		return false
+	end
+	local t = tonumber(getInputTime(-1, keys)) or 0
+	local delay, rate = T.repeatFrames[1], T.repeatFrames[2]
+	if t >= delay then
+		return (t - delay) % rate == 0
+	end
+	-- The engine repeats a held direction by itself too: only its first
+	-- frame counts here.
+	return getInput(-1, keys) == true and t <= 1
+end
+
+-- The chart texts tournament_chart.lua takes: the bracket's (grid false)
+-- or the grids' (grid true: short texts that fit a cell).
+local function chartTexts(grid)
+	local bt, po = ti().bracket or {}, ti().pools or {}
+	local st = ti().sets.state.text or {}
+	local function text(el)
+		return type(el) == 'table' and el.text or ''
+	end
+	return {
+		round = T.roundText, hidden = T.hiddenText, setup = T.setupLabel, fmt = fmt,
+		bye = grid and text(po.bye) or text(bt.bye), tbd = text(bt.tbd), from = text(bt.from), dq = text(bt.dq),
+		noshow = text(bt.noshow), dead = grid and '' or (st.dead or ''),
+		win = text(po.win), loss = text(po.loss), won = text(po.won), lost = text(po.lost), pending = text(po.pending),
+		swisswin = text(po.swisswin), swissloss = text(po.swissloss),
+	}
+end
+
+-- A chart window from el (tournament.bracket or tournament.pools): win
+-- (x1, y1, x2, y2), the chart's origin (ox, oy) and the size inside the
+-- margin.
+local function chartWindow(el)
+	local w = type(el) == 'table' and el.window or nil
+	if type(w) ~= 'table' or tonumber(w[4]) == nil then
+		w = {6, 26, 313, 214}
+	end
+	local x1, y1, x2, y2 = tonumber(w[1]) or 0, tonumber(w[2]) or 0, tonumber(w[3]) or 0, tonumber(w[4]) or 0
+	local m = type(el) == 'table' and el.margin or nil
+	local mx, my = tonumber(m and m[1]) or 0, tonumber(m and m[2]) or 0
+	return {win = {x1, y1, x2, y2}, ox = x1 + mx, oy = y1 + my, innerW = x2 - x1 - mx, innerH = y2 - y1 - my}
+end
+
+local function bracketGeometry()
+	local bt = ti().bracket or {}
+	local size = type(bt.size) == 'table' and bt.size or {}
+	local sp = type(bt.spacing) == 'table' and bt.spacing or {}
+	return {w = tonumber(size[1]) or 64, h = tonumber(size[2]) or 15, gx = tonumber(sp[1]) or 12, gy = tonumber(sp[2]) or 4,
+		lw = tonumber(bt.linewidth) or 1}
+end
+
+-- The pool grid's geometry for C.gridCamera.
+local function gridGeometry()
+	local po = ti().pools or {}
+	local cs = type(po.cell) == 'table' and type(po.cell.size) == 'table' and po.cell.size or {}
+	local extra = 0
+	for _, el in ipairs({po.record, po.rank, po.buchholz}) do
+		if type(el) == 'table' and type(el.offset) == 'table' then
+			extra = math.max(extra, (tonumber(el.offset[1]) or 0) + 8)
+		end
+	end
+	return {namew = tonumber(po.namewidth) or 70, cw = tonumber(cs[1]) or 22, ch = tonumber(cs[2]) or 12, extra = extra}
+end
+
+-- The chart of a page ({kind, n} from C.pages) of view: {page, layout}
+-- for a bracket, {page, grid} for a pool or the Swiss chart, {} for none.
+-- floor: the board's floor (live sets); board: the venue board's chart
+-- (a redraw's players stay hidden until the call).
+local function buildChart(view, page, floor, board)
+	if page == nil then
+		return {}
+	end
+	if page.kind == 'pool' then
+		return {page = page, grid = C.poolGrid(view, page.n, chartTexts(true), floor)}
+	elseif page.kind == 'swiss' then
+		return {page = page, grid = C.swissGrid(view, chartTexts(true))}
+	end
+	return {page = page, layout = C.bracketLayout(view, page, bracketGeometry(), floor, chartTexts(false), board)}
+end
+
+-- x1, y1, x2, y2 of rectangle a cut to b, or nil.
+local function meet(a, b)
+	local x1, y1, x2, y2 = C.clip(a[1], a[2], a[3], a[4], b)
+	if x1 == nil then
+		return nil
+	end
+	return {x1, y1, x2, y2}
+end
+
+-- Fills x1, y1, x2, y2 (x2, y2 exclusive) with box (a LobbyBoxProperties),
+-- clipped to win. A box's pulse moves once a frame however often it is
+-- drawn (updated: the boxes drawn this frame).
+local function drawRectAt(box, x1, y1, x2, y2, win, updated)
+	if type(box) ~= 'table' or not box.visible or box.RectData == nil then
+		return
+	end
+	local a, b, c, d = C.clip(x1, y1, x2, y2, win)
+	if a == nil then
+		return
+	end
+	rectSetWindow(box.RectData, a, b, c, d)
+	if updated == nil or not updated[box] then
+		rectUpdate(box.RectData)
+		if updated ~= nil then
+			updated[box] = true
+		end
+	end
+	rectDraw(box.RectData)
+end
+
+-- Draws box over x, y, w, h, its coords moving the edges.
+local function drawBoxOver(box, x, y, w, h, win, updated)
+	if type(box) ~= 'table' then
+		return
+	end
+	local c = type(box.coords) == 'table' and box.coords or {}
+	drawRectAt(box, x + (tonumber(c[1]) or 0), y + (tonumber(c[2]) or 0), x + w + (tonumber(c[3]) or 0),
+		y + h + (tonumber(c[4]) or 0), win, updated)
+end
+
+-- Draws text with font's font at el's place when font has one, else with
+-- el (as T.drawAlert), clipped to win.
+local function drawTextAs(el, font, text, x, y, win)
+	if text == nil or text == '' then
+		return
+	end
+	if not hasFont(font) then
+		ui.drawText(el, text, x, y, win)
+		return
+	end
+	local eo, fo = el.offset or {}, font.offset or {}
+	ui.drawText(font, text, x + (tonumber(eo[1]) or 0) - (tonumber(fo[1]) or 0), y + (tonumber(eo[2]) or 0) - (tonumber(fo[2]) or 0), win)
+end
+
+-- The left edge of text drawn with el at x (its offset and alignment).
+local function textLeft(el, text, x)
+	local ox = (type(el.offset) == 'table' and tonumber(el.offset[1])) or 0
+	local align = (type(el.font) == 'table' and tonumber(el.font[3])) or 1
+	local w = ui.textWidth(el, text)
+	if align < 0 then
+		return x + ox - w
+	elseif align == 0 then
+		return x + ox - w / 2
+	end
+	return x + ox
+end
+
+-- A box's style: the cursor's, then disputed, live, the player's, never
+-- played, any set.
+local function boxStyle(bt, b, selId)
+	if selId ~= nil and b.id == selId then
+		return bt.active
+	elseif b.state == 'disputed' then
+		return bt.disputed
+	elseif b.state == 'live' then
+		return bt.live
+	elseif b.mine then
+		return bt.self
+	elseif b.state == 'dead' then
+		return bt.dead
+	end
+	return bt.set
+end
+
+-- A box's players and scores at x, y, clipped to the box (and the window):
+-- a name stops where its score starts.
+local function drawSlots(bt, b, x, y, clip)
+	if b.note ~= nil and b.note ~= '' then
+		drawTextAs(bt.p1, bt.loser, b.note, x, y, clip)
+		return
+	end
+	for i, key in ipairs({'a', 'b'}) do
+		local sl = b.slots[key] or {text = ''}
+		local nameEl = i == 1 and bt.p1 or bt.p2
+		local scoreEl = i == 1 and bt.score1 or bt.score2
+		local nameClip = clip
+		if sl.score ~= nil and sl.score ~= '' then
+			ui.drawText(scoreEl, sl.score, x, y, clip)
+			nameClip = meet({clip[1], clip[2], textLeft(scoreEl, sl.score, x) - 2, clip[4]}, clip)
+		end
+		local font
+		if b.state == 'disputed' then
+			font = bt.alert
+		elseif sl.win then
+			font = bt.winner
+		elseif b.state == 'done' then
+			font = bt.loser
+		end
+		if nameClip ~= nil then
+			drawTextAs(nameEl, font, sl.text, x, y, nameClip)
+		end
+	end
+end
+
+-- Draws a bracket layout scrolled to cam, selId highlighted (nil: no
+-- cursor): the lines, the boxes, their players, then the round names
+-- pinned to the window's top.
+local function drawBracket(layout, cam, selId)
+	local bt = ti().bracket
+	local cw = chartWindow(bt)
+	local win = cw.win
+	local body = {win[1], cw.oy, win[3], win[4]}
+	local ox, oy = cw.ox - cam.x, cw.oy - cam.y
+	local updated = {}
+	local line = bt.line or {}
+	for _, ln in ipairs(layout.lines) do
+		drawRectAt(ln.self and line.self or line, ox + ln[1], oy + ln[2], ox + ln[3], oy + ln[4], body, updated)
+	end
+	for _, b in ipairs(layout.boxes) do
+		local x, y = ox + b.x, oy + b.y
+		local clip = meet({x, y, x + b.w, y + b.h}, body)
+		if clip ~= nil then
+			local el = boxStyle(bt, b, selId)
+			if type(el) == 'table' then
+				drawBoxOver(el.box, x, y, b.w, b.h, body, updated)
+			end
+			drawSlots(bt, b, x, y, clip)
+			if b.state == 'live' and type(bt.live) == 'table' and (bt.live.text or '') ~= '' then
+				ui.drawText(bt.live, fmt(bt.live.text, b.setup or ''), x, y, clip)
+			end
+		end
+	end
+	local top = {win[1], win[2], win[3], cw.oy}
+	local pitch = layout.w + bracketGeometry().gx
+	for _, col in ipairs(layout.cols) do
+		local x = ox + col.x
+		local clip = meet({x, win[2], x + pitch - 2, cw.oy}, top)
+		if clip ~= nil then
+			ui.drawText(bt.header, col.header, x, cw.oy, clip)
+		end
+	end
+	for _, lb in ipairs(layout.labels or {}) do
+		local x, y = ox + lb.x, oy + lb.y
+		local clip = meet({x, y - 12, x + pitch - 2, y}, body)
+		if clip ~= nil then
+			ui.drawText(bt.header, lb.text, x, y, clip)
+		end
+	end
+end
+
+-- Draws a pool grid or the Swiss chart scrolled to cam (x: the cells;
+-- the names stay), sel ({row, col}) highlighted (nil: no cursor).
+local function drawGrid(grid, cam, sel)
+	local po = ti().pools
+	local gg = gridGeometry()
+	local cw = chartWindow(po)
+	local win = cw.win
+	local body = {win[1], cw.oy, win[3], win[4]}
+	local cellsLeft = cw.ox + gg.namew
+	local x0, y0 = cellsLeft - cam.x, cw.oy - cam.y
+	local updated = {}
+	local hdr = po.header or {}
+	local pattern = (hdr.text ~= nil and hdr.text ~= '') and hdr.text or '%d'
+	for j = 1, grid.cols do
+		local x = x0 + (j - 1) * gg.cw
+		local clip = meet({x, win[2], x + gg.cw, cw.oy}, {cellsLeft, win[2], win[3], cw.oy})
+		if clip ~= nil then
+			local text = grid.kind == 'swiss' and fmt((po.round or {}).text, j) or fmt(pattern, j)
+			ui.drawText(hdr, text, x, cw.oy, clip)
+		end
+	end
+	for i, r in ipairs(grid.rows) do
+		local y = y0 + (i - 1) * gg.ch
+		local rowClip = meet({win[1], y, win[3], y + gg.ch}, body)
+		if rowClip ~= nil then
+			local el = po.row
+			if sel ~= nil and sel.row == i then
+				el = po.active
+			elseif r.mine then
+				el = po.self
+			end
+			if type(el) == 'table' then
+				drawBoxOver(el.box, win[1], y, win[3] - win[1], gg.ch, body, updated)
+			end
+			local nameClip = meet({win[1], y, cellsLeft, y + gg.ch}, body)
+			if nameClip ~= nil then
+				ui.drawText(po.num, fmt(po.num.text, r.num), cw.ox, y, nameClip)
+				ui.drawText(po.name, fmt(po.name.text, r.name), cw.ox, y, nameClip)
+			end
+			local cells = meet({cellsLeft, y, win[3], y + gg.ch}, body)
+			if cells ~= nil then
+				for j = 1, grid.cols do
+					local cell = r.cells[j] or {kind = 'none', text = ''}
+					local x = x0 + (j - 1) * gg.cw
+					local clip = meet({x, y, x + gg.cw, y + gg.ch}, cells)
+					if clip ~= nil then
+						if cell.kind == 'diag' then
+							drawBoxOver(po.diagonal, x, y, gg.cw, gg.ch, cells, updated)
+						end
+						if sel ~= nil and sel.row == i and sel.col == j then
+							drawBoxOver(po.cursor, x, y, gg.cw, gg.ch, cells, updated)
+						end
+						local tel = po.pending
+						if cell.kind == 'win' then
+							tel = po.win
+						elseif cell.kind == 'loss' then
+							tel = po.loss
+						end
+						ui.drawText(tel, cell.text, x, y, clip)
+					end
+				end
+				local tx = x0 + grid.cols * gg.cw
+				ui.drawText(po.record, fmt(po.record.text, r.wins or 0, r.losses or 0), tx, y, cells)
+				if grid.kind == 'swiss' then
+					ui.drawText(po.buchholz, fmt(po.buchholz.text, r.buchholz or 0), tx, y, cells)
+				else
+					ui.drawText(po.rank, r.rank ~= nil and fmt(po.rank.text, r.rank) or '-', tx, y, cells)
+				end
+			end
+		end
+	end
+end
+
+-- Draws a chart ({page, layout | grid}) with its page name; an empty one
+-- as tournament.bracket.empty (tournament.pools.empty for a grid).
+function T.drawChart(ch, cam, sel, gsel)
+	local bt, po = ti().bracket, ti().pools
+	cam = cam or {x = 0, y = 0}
+	local page = ch and ch.page
+	if page ~= nil then
+		ui.drawText(bt.page, fmt((bt.page.text or {})[page.kind], page.n or 0))
+	end
+	if ch == nil or (ch.layout == nil and ch.grid == nil) then
+		ui.drawText(bt.empty, bt.empty.text)
+	elseif ch.layout ~= nil then
+		if #ch.layout.boxes == 0 then
+			ui.drawText(bt.empty, bt.empty.text)
+		else
+			drawBracket(ch.layout, cam, sel)
+		end
+	elseif #ch.grid.rows == 0 then
+		ui.drawText(po.empty, po.empty.text)
+	else
+		drawGrid(ch.grid, cam, gsel)
+	end
+end
+
+-- The view's set id, or nil.
+local function viewSet(view, id)
+	for _, s in ipairs(type(view) == 'table' and view.sets or {}) do
+		if s.id == id then
+			return s
+		end
+	end
+	return nil
+end
+
+-- The highlighted set of a chart, when it is a real set an organiser can
+-- act on (not a box of the draw preview, a bye or a grid's diagonal).
+local function chartSet(view, ch, sel, gsel)
+	local id
+	if ch.layout ~= nil then
+		local b = ch.layout.byId[sel]
+		if b == nil or b.preview or b.set.preview or b.set.kind == 'bye' then
+			return nil
+		end
+		id = b.id
+	elseif ch.grid ~= nil and gsel ~= nil then
+		local r = ch.grid.rows[gsel.row]
+		local cell = r and r.cells[gsel.col]
+		if cell == nil or cell.set == nil or cell.kind == 'diag' or cell.kind == 'bye' or cell.kind == 'none' then
+			return nil
+		end
+		id = cell.set
+	end
+	local s = id and viewSet(view, id)
+	if s == nil or s.kind == 'bye' then
+		return nil
+	end
+	return s
+end
+
+-- The line under the chart for set id: its ID, round and state (as the
+-- sets screen's row), and whether it is disputed; nil when there is none.
+function T.chartDetail(view, floor, id)
+	if id == nil then
+		return nil
+	end
+	for _, r in ipairs(T.setRows(view, 'all', floor)) do
+		if r.id == id then
+			local parts = {}
+			for _, p in ipairs({r.id, r.round, r.state}) do
+				if p ~= nil and p ~= '' then
+					table.insert(parts, p)
+				end
+			end
+			return {text = table.concat(parts, '  '), alert = r.alert == true}
+		end
+	end
+	return nil
+end
+
+-- A grid's first cell: the player's row (else the first), at its first
+-- set still to play (else its first set).
+local function firstCell(grid)
+	local row = 1
+	for i, r in ipairs(grid.rows) do
+		if r.mine then
+			row = i
+		end
+	end
+	local r = grid.rows[row]
+	local first
+	for j, cell in ipairs(r and r.cells or {}) do
+		if cell.kind == 'pending' and cell.set ~= nil then
+			return {row = row, col = j}
+		end
+		if first == nil and cell.kind ~= 'diag' and cell.kind ~= 'none' then
+			first = j
+		end
+	end
+	return {row = row, col = first or 1}
+end
+
+-- The bracket screen of tournament id (BRACKET on the event menu), from
+-- view (the get answer) and floor (the player's floor answer: the call
+-- the player has seen). Pages of C.pages: the extra key turns them; up
+-- and down step through a column and on to the next; left and right
+-- (tournament.bracket.left/right.key) follow the bracket; a held key
+-- repeats. An organiser's confirm on a set opens its actions
+-- (T.f_setActions); anyone else's goes back. The screen polls the view
+-- and the board's floor (the sets on the setups), as the sets screen, and
+-- returns 'called' when the player's set is called (a notification, or a
+-- set of theirs on a setup that was not when the screen opened), so that
+-- the event screen shows the call.
+function T.f_bracket(id, view, floor)
+	local bt = ti().bracket
+	local keys = menuKeys()
+	local vp = viewPoller(id)
+	vp.data, vp.since = view, view.since
+	vp.at = now() + vp.seconds
+	local bp = T.newPoller('floor', {id = id, as = 'board'}, T.pollSeconds.event, id)
+	local known = {}
+	if type(floor) == 'table' and type(floor.call) == 'table' and floor.call.set ~= nil then
+		known[floor.call.set] = true
+	end
+	-- The screen's state, in one table: this gopher-lua loses a write to a
+	-- local made outside the closures that capture it.
+	local S = {pages = {}, pi = nil, ch = {}, sel = nil, gsel = nil, cam = {x = 0, y = 0}, detail = nil}
+	local function focus()
+		if S.ch.layout ~= nil then
+			local cw = chartWindow(bt)
+			S.cam = C.camera(S.ch.layout, S.sel, S.cam, cw.innerW, cw.innerH)
+			S.detail = T.chartDetail(vp.data, bp.data, S.sel)
+		elseif S.ch.grid ~= nil then
+			local cw = chartWindow(ti().pools)
+			S.cam = C.gridCamera(S.ch.grid, S.gsel, S.cam, gridGeometry(), cw.innerW, cw.innerH)
+			local r = S.ch.grid.rows[S.gsel and S.gsel.row or 0]
+			local cell = r and r.cells[S.gsel.col]
+			S.detail = T.chartDetail(vp.data, bp.data, cell and cell.set)
+		else
+			S.detail = nil
+		end
+	end
+	-- Builds the chart again from the latest view: the same page and
+	-- selection when they still exist (keep), else the page and the set
+	-- that matter to the player.
+	local function rebuild(keep)
+		local v = vp.data
+		local old = S.ch.page
+		S.pages = C.pages(v)
+		local found = nil
+		if keep and old ~= nil then
+			for i, p in ipairs(S.pages) do
+				if p.kind == old.kind and p.n == old.n then
+					found = i
+				end
+			end
+		end
+		if found == nil then
+			S.pi = C.firstPage(v, S.pages)
+			S.sel, S.gsel, S.cam = nil, nil, {x = 0, y = 0}
+		else
+			S.pi = found
+		end
+		S.ch = buildChart(v, S.pi and S.pages[S.pi] or nil, bp.data, false)
+		if S.ch.layout ~= nil then
+			if S.sel == nil or S.ch.layout.byId[S.sel] == nil then
+				S.sel = C.firstSelection(S.ch.layout, v)
+				S.cam = {x = 0, y = 0}
+			end
+		elseif S.ch.grid ~= nil then
+			if S.gsel == nil or S.ch.grid.rows[S.gsel.row] == nil or S.gsel.col > S.ch.grid.cols then
+				S.gsel = firstCell(S.ch.grid)
+				S.cam = {x = 0, y = 0}
+			end
+		end
+		focus()
+	end
+	local function turnPage()
+		S.pi = S.pi % #S.pages + 1
+		S.ch = {page = S.pages[S.pi]}
+		S.sel, S.gsel = nil, nil
+		rebuild(true)
+	end
+	-- Whether the player's set was called since the screen opened.
+	local function called()
+		local n = T.notice
+		if n ~= nil and n.subject == 'ikemen_tournament_called' and type(n.content) == 'table' and tostring(n.content.id) == id then
+			return true
+		end
+		local v = vp.data
+		if v == nil or v.you == nil or type(bp.data) ~= 'table' then
+			return false
+		end
+		for _, c in ipairs(bp.data.on_setups or {}) do
+			local s = type(c) == 'table' and not known[c.set] and viewSet(v, c.set) or nil
+			if s ~= nil and (s.a == v.you or s.b == v.you) then
+				return true
+			end
+		end
+		return false
+	end
+	local function draw()
+		ui.drawPanels(bt.panel)
+		ui.drawText(bt.title, bt.title.text)
+		ui.drawText(bt.hint, bt.hint.text)
+		T.drawChart(S.ch, S.cam, S.sel, S.gsel)
+		if S.detail ~= nil then
+			if S.detail.alert then
+				T.drawAlert(bt.detail, bt.alert, S.detail.text)
+			else
+				ui.drawText(bt.detail, S.detail.text)
+			end
+		end
+	end
+	rebuild(false)
+	local guard = T.inputGuardFrames
+	local conn = {}
+	resetKey()
+	while true do
+		if not T.f_keepConnected(conn) then
+			return
+		end
+		if conn.reconnected then
+			conn.reconnected = false
+			T.pollNow(vp)
+			T.pollNow(bp)
+		end
+		local a = T.pollTick(vp)
+		local b = T.pollTick(bp)
+		if a or b then
+			rebuild(true)
+		end
+		if called() then
+			return 'called'
+		end
+		if guard > 0 then
+			guard = guard - 1
+		elseif ui.cancelPressed(keys) then
+			ui.snd(info().cancel.snd)
+			return
+		elseif pressedKeys(keys.extra.key) then
+			if #S.pages > 1 then
+				ui.snd(info().cursor.move.snd)
+				turnPage()
+			end
+		elseif pressedKeys(keys.done.key) then
+			if vp.data.organiser == true then
+				local s = chartSet(vp.data, S.ch, S.sel, S.gsel)
+				if s ~= nil and T.f_setActions ~= nil then
+					ui.snd(info().cursor.done.snd)
+					local nv = T.f_setActions(id, vp.data, s)
+					if nv ~= nil then
+						vp.data = nv
+					end
+					T.pollNow(vp)
+					rebuild(true)
+					guard = T.inputGuardFrames
+				end
+			else
+				ui.snd(info().cancel.snd)
+				return
+			end
+		else
+			local dir
+			if T.stepPressed(keys.next.key) then
+				dir = 'down'
+			elseif T.stepPressed(keys.previous.key) then
+				dir = 'up'
+			elseif T.stepPressed((bt.right or {}).key) then
+				dir = 'right'
+			elseif T.stepPressed((bt.left or {}).key) then
+				dir = 'left'
+			end
+			if dir ~= nil then
+				local moved = false
+				if S.ch.layout ~= nil and S.sel ~= nil then
+					local to = C.move(S.ch.layout, S.sel, dir)
+					moved = to ~= S.sel
+					S.sel = to
+				elseif S.ch.grid ~= nil and S.gsel ~= nil then
+					local to = C.gridMove(S.ch.grid, S.gsel, dir)
+					moved = to.row ~= S.gsel.row or to.col ~= S.gsel.col
+					S.gsel = to
+				end
+				if moved then
+					ui.snd(info().cursor.move.snd)
+					focus()
+				end
+			end
+		end
+		frame(draw)
+	end
 end
 
 -- The rules screen's lines: {kind = 'header'|'line', text}.
