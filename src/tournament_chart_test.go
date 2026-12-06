@@ -345,6 +345,14 @@ func TestTournamentChartDouble(t *testing.T) {
 		L = C.bracketLayout(v, pageOf(C.pages(v), 'finals'), G, nil, TXT)
 		local gf2 = L.byId['GF2']
 		check(gf2.state == 'dead' and gf2.slots.a.text == '' and gf2.slots.b.text == '' and gf2.note == 'NOT PLAYED', 'GF2 dead box')
+		-- The champion's path does not run on into the dead reset.
+		local champ = setOf(tt, 'GF1').winner
+		L = C.bracketLayout(viewOf(tt, false, champ), pageOf(C.pages(v), 'finals'), G, nil, TXT)
+		local resetElbow
+		for _, e in ipairs(L.elbows) do
+			if e.from == 'GF1' and e.to == 'GF2' then resetElbow = e end
+		end
+		check(resetElbow ~= nil and not resetElbow.self, 'dead reset elbow is not self')
 		-- The losers' side wins GF1: the reset is played.
 		tt = started('double', 8)
 		playUntil(tt, function(t) return setOf(t, 'GF1').status == 'ready' end)
@@ -358,6 +366,11 @@ func TestTournamentChartDouble(t *testing.T) {
 		gf2 = L.byId['GF2']
 		check(gf2.state == 'live' and gf2.live == 'called' and gf2.mine and gf2.slots.a.text ~= '' and gf2.slots.b.text ~= '', 'GF2 live')
 		check(C.firstSelection(L, v) == 'GF2', 'GF2 selected')
+		local played
+		for _, e in ipairs(L.elbows) do
+			if e.from == 'GF1' and e.to == 'GF2' then played = e end
+		end
+		check(played ~= nil and played.self, 'played reset elbow is self')
 		-- A player whose next set is in the losers' bracket opens that page.
 		tt = started('double', 8)
 		must(core.report(tt, 'W1-1', {winner = 'a'}))

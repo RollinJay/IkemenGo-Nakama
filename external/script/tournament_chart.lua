@@ -606,6 +606,11 @@ function C.bracketLayout(view, page, g, floor, txt, boardMode)
 			return
 		end
 		local self = you ~= nil and s.winner ~= nil and s.winner == you and not from.hidden or false
+		-- GF1's winner goes on to the reset only when it is played (the
+		-- winners' side winning GF1 ends the event: GF2 is dead).
+		if self and toId == s.reset_next and to.set ~= nil and to.set.status == 'dead' then
+			self = false
+		end
 		local xm = from.x + w + math.floor(gx / 2)
 		local y1, y2 = from.cy, to.cy
 		local rects = {
