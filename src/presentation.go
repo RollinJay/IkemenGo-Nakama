@@ -7,6 +7,10 @@ type presentationGeometry struct {
 	canvas [4]int32 // physical presentation canvas, normally [0,0,W,H]
 	game   [4]int32 // physical game viewport inside canvas
 	origin [2]int32 // current top-left render origin in canvas coordinates
+	// The configured game resolution (Video.GameWidth/GameHeight), which
+	// the fight aspect is based on in bordered modes: the canvas around it
+	// is render-only and never changes the fight (fightBaseAspect).
+	baseGame [2]int32
 }
 
 // presentationEnabled reports whether the game renders into its own viewport
@@ -55,7 +59,22 @@ func (s *System) configurePresentation(gameW, gameH int32) {
 
 	s.presentation.canvas = [4]int32{0, 0, canvasW, canvasH}
 	s.presentation.game = [4]int32{x, y, gw, gh}
+	s.presentation.baseGame = [2]int32{Max(1, gameW), Max(1, gameH)}
 	s.presentation.origin = [2]int32{0, 0}
+}
+
+// fightBaseAspect is the aspect a fight defaults to (FightAspect 0,0, or a
+// stage aspect with no stage localcoord): the screen's. With a border canvas
+// that is the configured game resolution, not the canvas: between frames
+// scrrect is the canvas (16:9 around a 4:3 game), and a fight based on it
+// would be squashed into the 4:3 game rect, see more of the stage, and
+// compute other camera bounds than an unbordered peer with the same
+// GameWidth/GameHeight (netplay compares only those).
+func (s *System) fightBaseAspect() float32 {
+	if s.borderConfigured() && s.presentation.baseGame[0] > 0 && s.presentation.baseGame[1] > 0 {
+		return CalculateAspect(s.presentation.baseGame[0], s.presentation.baseGame[1])
+	}
+	return s.getMotifAspect()
 }
 
 func (s *System) presentationGameRect() [4]int32 {

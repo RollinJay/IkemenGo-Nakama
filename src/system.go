@@ -630,7 +630,7 @@ func (s *System) getFightAspect() float32 {
 	// Default
 	// Using video options directly has unwanted behavior if those options are changed without restarting Ikemen
 	//return float32(s.cfg.Video.GameWidth) / float32(s.cfg.Video.GameHeight)
-	return s.getMotifAspect()
+	return s.fightBaseAspect()
 }
 
 func (s *System) getMotifAspect() float32 {
@@ -701,7 +701,7 @@ func (s *System) applyFightAspect() {
 		} else {
 			// Fallback
 			//aspectGame = CalculateAspect(s.cfg.Video.GameWidth, s.cfg.Video.GameHeight)
-			aspectGame = s.getMotifAspect()
+			aspectGame = s.fightBaseAspect()
 		}
 	} else {
 		aspectGame = s.getFightAspect()
