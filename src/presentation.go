@@ -1,5 +1,7 @@
 package main
 
+import "math"
+
 // presentationGeometry holds render-only layout information for the optional
 // widescreen border/presentation canvas. It must never be part of
 // SystemStateVars because changing it cannot affect deterministic gameplay.
@@ -187,4 +189,76 @@ func (s *System) borderGameWidth() int32 {
 
 func (s *System) borderGameHeight() int32 {
 	return s.presentation.game[3]
+}
+
+// canvasPixelsToLocal converts a rectangle in canvas pixels to a
+// localcoord's units: the inverse of watchWindowPixels, the way elements of
+// that localcoord are placed on a canvas of that size. On a 16:9 canvas a
+// 16:9 localcoord spans it exactly.
+func canvasPixelsToLocal(px [4]int32, localcoord [2]int32, canvasW, canvasH int32) [4]float32 {
+	lx, ly := float32(localcoord[0]), float32(localcoord[1])
+	if lx <= 0 || ly <= 0 {
+		lx, ly = 320, 240
+	}
+	v := lx
+	if lx*3 > ly*4 {
+		v = ly * 4 / 3
+	}
+	localScale := v / 320
+	offsetX := localcoordOffsetX(float64(lx), float64(v))
+	st := aspectStateForSize(Max(1, canvasW), Max(1, canvasH))
+	x := (float32(px[0])/st.widthScale - offsetX - (st.gameWidth-320)/2) * localScale
+	y := (float32(px[1])/st.heightScale - (st.gameHeight - 240)) * localScale
+	w := float32(px[2]) / st.widthScale * localScale
+	h := float32(px[3]) / st.heightScale * localScale
+	return [4]float32{x, y, w, h}
+}
+
+// borderStripLayout is where a layout for the side strips of a configured
+// border goes, in a localcoord's units (canvasPixelsToLocal): the canvas,
+// the configured game rect, the strips left and right of it (full canvas
+// height), and in each strip a column columnWidth wide, centered in it
+// (the whole strip when the strip is narrower, or columnWidth is 0).
+type borderStripLayout struct {
+	canvas, game          [4]float32
+	leftStrip, rightStrip [4]float32
+	left, right           [4]float32
+}
+
+// borderStrips lays out the side strips for a localcoord. ok is false
+// without a configured border, or when a strip is narrower than minStrip
+// units: a preset with no room beside the game (or one that leaves only a
+// sliver) keeps the screen's ordinary layout.
+func (s *System) borderStrips(localcoord [2]int32, columnWidth, minStrip float32) (l borderStripLayout, ok bool) {
+	if !s.borderConfigured() {
+		return l, false
+	}
+	cw, ch := s.presentation.canvas[2], s.presentation.canvas[3]
+	l.canvas = canvasPixelsToLocal(s.presentation.canvas, localcoord, cw, ch)
+	l.game = canvasPixelsToLocal(s.borderConfiguredGameRect(), localcoord, cw, ch)
+	// Rounded to 1/1000 of a unit: 1920 / 2560 * 320 must be 240, not
+	// 239.99998, against a minstrip of 240.
+	round := func(r [4]float32) [4]float32 {
+		for i := range r {
+			r[i] = float32(math.Round(float64(r[i])*1000) / 1000)
+		}
+		return r
+	}
+	l.canvas, l.game = round(l.canvas), round(l.game)
+	top, height := l.canvas[1], l.canvas[3]
+	l.leftStrip = [4]float32{l.canvas[0], top, l.game[0] - l.canvas[0], height}
+	gameRight := l.game[0] + l.game[2]
+	l.rightStrip = [4]float32{gameRight, top, l.canvas[0] + l.canvas[2] - gameRight, height}
+	column := func(strip [4]float32) [4]float32 {
+		w := columnWidth
+		if w <= 0 || w > strip[2] {
+			w = strip[2]
+		}
+		return [4]float32{strip[0] + (strip[2]-w)/2, strip[1], w, strip[3]}
+	}
+	l.left, l.right = column(l.leftStrip), column(l.rightStrip)
+	if l.leftStrip[2] <= 0 || l.rightStrip[2] <= 0 || l.leftStrip[2] < minStrip || l.rightStrip[2] < minStrip {
+		return l, false
+	}
+	return l, true
 }

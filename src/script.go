@@ -5003,6 +5003,8 @@ func systemScriptInit(l *lua.LState) {
 			{"matchsettings.menu.itemname.", []string{"lobby_info", "matchsettings", "menu"}},
 			{"room.menu.itemname.", []string{"lobby_info", "room", "menu"}},
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
+			{"room.bordered.menu.itemname.", []string{"lobby_info", "room", "bordered", "menu"}},
+			{"room.bordered.playermenu.itemname.", []string{"lobby_info", "room", "bordered", "playermenu"}},
 		} {
 			populateItemName("Lobby Info", s.path, s.prefix, "flat", lTable)
 			buildFlatOrder("Lobby Info", s.path, s.prefix, lTable)
@@ -9032,6 +9034,58 @@ func triggerFunctions(l *lua.LState) {
 			l.Push(lua.LNumber(v))
 		}
 		return 4
+	})
+	luaRegister(l, "borderStrips", func(l *lua.LState) int {
+		/*Lay out the side strips beside the configured border's game rect, in
+		the units of a localcoord (room.bordered: 1920, 1080 by default).
+		Returns nil without a configured border, or when a strip is narrower
+		than minStrip units. Each rect is a table {x, y, w, h} (1-based):
+		canvas, game (the configured game rect, also while watching;
+		cx and cy are its centre), leftstrip and rightstrip (full canvas
+		height), and left and right, a column columnWidth wide centered in
+		each strip.
+		@function borderStrips
+		@tparam int32 localcoordWidth
+		@tparam int32 localcoordHeight
+		@tparam[opt=0] float32 columnWidth 0: the whole strip.
+		@tparam[opt=0] float32 minStrip
+		@treturn table|nil layout*/
+		lc := [2]int32{int32(numArg(l, 1)), int32(numArg(l, 2))}
+		var colW, minStrip float32
+		if !nilArg(l, 3) {
+			colW = float32(numArg(l, 3))
+		}
+		if !nilArg(l, 4) {
+			minStrip = float32(numArg(l, 4))
+		}
+		layout, ok := sys.borderStrips(lc, colW, minStrip)
+		if !ok {
+			l.Push(lua.LNil)
+			return 1
+		}
+		rect := func(r [4]float32) *lua.LTable {
+			t := l.NewTable()
+			for _, v := range r {
+				t.Append(lua.LNumber(v))
+			}
+			t.RawSetString("x", lua.LNumber(r[0]))
+			t.RawSetString("y", lua.LNumber(r[1]))
+			t.RawSetString("w", lua.LNumber(r[2]))
+			t.RawSetString("h", lua.LNumber(r[3]))
+			return t
+		}
+		out := l.NewTable()
+		out.RawSetString("canvas", rect(layout.canvas))
+		game := rect(layout.game)
+		game.RawSetString("cx", lua.LNumber(layout.game[0]+layout.game[2]/2))
+		game.RawSetString("cy", lua.LNumber(layout.game[1]+layout.game[3]/2))
+		out.RawSetString("game", game)
+		out.RawSetString("leftstrip", rect(layout.leftStrip))
+		out.RawSetString("rightstrip", rect(layout.rightStrip))
+		out.RawSetString("left", rect(layout.left))
+		out.RawSetString("right", rect(layout.right))
+		l.Push(out)
+		return 1
 	})
 	luaRegister(l, "borderWidth", func(*lua.LState) int {
 		l.Push(lua.LNumber(sys.presentation.canvas[2]))

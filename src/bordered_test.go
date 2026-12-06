@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/png"
 	"math"
@@ -476,5 +477,74 @@ func TestPresentationFrameKeepsQueuedDrawsForGame(t *testing.T) {
 	}
 	if sys.scrrect != [4]int32{0, 0, 1920, 1080} || sys.presentation.origin != [2]int32{0, 0} {
 		t.Errorf("after the frame scrrect %v origin %v, want the canvas", sys.scrrect, sys.presentation.origin)
+	}
+}
+
+// The lobby's strips (room.bordered) are placed from the configured game
+// rect: for every HDBZ preset and the fork's 1440x1080 one, in 1920x1080
+// units, with a 224-unit column and a 240-unit minimum strip.
+func TestBorderStrips(t *testing.T) {
+	defer saveBorderState(t)()
+	lc := [2]int32{1920, 1080}
+	wide := [4]float32{320, 60, 1280, 960} // 4:3 with bands
+	tall := [4]float32{240, 0, 1440, 1080} // 4:3 full height
+	for _, c := range []struct {
+		cw, ch, gw, gh int32
+		game           [4]float32
+	}{
+		{960, 540, 640, 480, wide},
+		{1280, 720, 960, 720, tall},
+		{1920, 1080, 1280, 960, wide},
+		{2560, 1440, 1920, 1440, tall},
+		{3840, 2160, 2560, 1920, wide},
+		{1920, 1080, 1440, 1080, tall},
+	} {
+		initPresentation(c.gw, c.gh, c.cw, c.ch)
+		l, ok := sys.borderStrips(lc, 224, 240)
+		name := fmt.Sprintf("%dx%d_%dx%d", c.cw, c.ch, c.gw, c.gh)
+		if !ok {
+			t.Errorf("%s: layout off", name)
+			continue
+		}
+		if l.canvas != [4]float32{0, 0, 1920, 1080} || l.game != c.game {
+			t.Errorf("%s: canvas %v game %v, want 0,0,1920,1080 and %v", name, l.canvas, l.game, c.game)
+		}
+		sw := c.game[0]
+		if l.leftStrip != [4]float32{0, 0, sw, 1080} || l.rightStrip != [4]float32{1920 - sw, 0, sw, 1080} {
+			t.Errorf("%s: strips %v %v", name, l.leftStrip, l.rightStrip)
+		}
+		m := (sw - 224) / 2
+		if l.left != [4]float32{m, 0, 224, 1080} || l.right != [4]float32{1920 - sw + m, 0, 224, 1080} {
+			t.Errorf("%s: columns %v %v", name, l.left, l.right)
+		}
+		// The columns never reach the game rect.
+		if l.left[0]+l.left[2] > l.game[0] || l.right[0] < l.game[0]+l.game[2] {
+			t.Errorf("%s: columns %v %v overlap the game %v", name, l.left, l.right, l.game)
+		}
+		// A watch window does not move them.
+		sys.setWatchWindowGame(50)
+		sys.fitWatchGameRect(16.0 / 9.0)
+		if l2, ok := sys.borderStrips(lc, 224, 240); !ok || l2 != l {
+			t.Errorf("%s: watching moved the strips: %+v", name, l2)
+		}
+		sys.clearWatchWindow()
+		// Strips narrower than minstrip: off.
+		if _, ok := sys.borderStrips(lc, 224, sw+1); ok {
+			t.Errorf("%s: layout on with a minstrip wider than the strip", name)
+		}
+	}
+	// No border, or no room beside the game: off.
+	initPresentation(640, 480, 0, 0)
+	if _, ok := sys.borderStrips(lc, 224, 240); ok {
+		t.Error("unbordered: layout on")
+	}
+	initPresentation(1440, 1080, 1440, 1080)
+	if _, ok := sys.borderStrips(lc, 224, 0); ok {
+		t.Error("game as wide as the canvas: layout on")
+	}
+	// A column wider than its strip is the strip.
+	initPresentation(960, 720, 1280, 720)
+	if l, ok := sys.borderStrips(lc, 300, 0); !ok || l.left != l.leftStrip {
+		t.Errorf("wide column: %v in %v", l.left, l.leftStrip)
 	}
 }

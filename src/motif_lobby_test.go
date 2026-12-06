@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
@@ -784,4 +785,132 @@ func TestLobbyWatchFocusHDBZKeys(t *testing.T) {
 		-- There the room's cancel (m) exits, as before.
 		check(tick(rs, 'm') == true and rs.focus == 'menu', 'cancel did not exit')
 	`)
+}
+
+// room.bordered: complete defaults (nothing falls back to room.*), in
+// 1920x1080 units, with every column element inside the column and the
+// match selected with left (the game is left of the menu).
+func TestLobbyBorderedDefaults(t *testing.T) {
+	info := defaultLobbyInfo(t)
+	b := info.Room.Bordered
+	if !b.Enabled || b.Localcoord != [2]int32{1920, 1080} || b.MinStrip != 240 || b.Column.Width != 224 {
+		t.Fatalf("enabled %v localcoord %v minstrip %v column %v", b.Enabled, b.Localcoord, b.MinStrip, b.Column.Width)
+	}
+	if b.MinStrip < b.Column.Width {
+		t.Errorf("minstrip %v narrower than the column %v", b.MinStrip, b.Column.Width)
+	}
+	wantAnchor := map[string]string{
+		"title": "left", "comment": "left", "code": "left", "count": "left", "rules": "left",
+		"slot": "left", "status": "left", "menu": "right", "playermenu": "right", "match": "right",
+		"results": "game", "chat": "right", "transport": "right", "focus": "right",
+	}
+	if !reflect.DeepEqual(b.Anchor, wantAnchor) {
+		t.Errorf("anchors %v, want %v", b.Anchor, wantAnchor)
+	}
+	// The menus have every item and value the room's have, and their keys.
+	for _, pair := range []struct {
+		name      string
+		room, brd MenuProperties
+	}{{"menu", info.Room.Menu, b.Menu}, {"playermenu", info.Room.PlayerMenu, b.PlayerMenu}} {
+		for k := range pair.room.Itemname {
+			if pair.brd.Itemname[k] == "" {
+				t.Errorf("room.bordered.%s.itemname.%s is missing", pair.name, k)
+			}
+		}
+		for k := range pair.room.Valuename {
+			if pair.brd.Valuename[k] == "" {
+				t.Errorf("room.bordered.%s.valuename.%s is missing", pair.name, k)
+			}
+		}
+		if len(pair.brd.Next.Key) == 0 || len(pair.brd.Previous.Key) == 0 || len(pair.brd.Done.Key) == 0 || len(pair.brd.Cancel.Key) == 0 {
+			t.Errorf("room.bordered.%s keys missing", pair.name)
+		}
+		if !reflect.DeepEqual(pair.brd.Next.Key, []string{"D"}) || !reflect.DeepEqual(pair.brd.Previous.Key, []string{"U"}) {
+			t.Errorf("room.bordered.%s moves with %v/%v, want up/down", pair.name, pair.brd.Previous.Key, pair.brd.Next.Key)
+		}
+	}
+	for k := range info.Room.Status.Text {
+		if b.Status.Text[k] == "" {
+			t.Errorf("room.bordered.status.text.%s is missing", k)
+		}
+	}
+	// Column elements stay in the 224-unit column.
+	inColumn := func(name string, x1, x2 float32) {
+		if x1 < 0 || x2 > b.Column.Width {
+			t.Errorf("%s spans x %v..%v, outside the column 0..%v", name, x1, x2, b.Column.Width)
+		}
+	}
+	box := func(name string, pos [2]float32, c [4]int32) {
+		inColumn(name, pos[0]+float32(c[0]), pos[0]+float32(c[2]))
+	}
+	box("column.box", [2]float32{}, b.Column.Box.Coords)
+	box("slot.bg.member", b.Slot.Pos, b.Slot.Bg["member"].Box.Coords)
+	box("slot.cursor", b.Slot.Pos, b.Slot.Cursor.Box.Coords)
+	box("menu.boxcursor", b.Menu.Pos, b.Menu.BoxCursor.Coords)
+	box("match.bg", b.Match.Pos, b.Match.Bg.Box.Coords)
+	box("chat.box", b.Chat.Pos, b.Chat.Box.Coords)
+	box("watch.focus.bar", [2]float32{}, b.Watch.Focus.Bar.Coords)
+	// Slots fit above the status line; the chat entry in the column.
+	if bottom := b.Slot.Pos[1] + 7*b.Slot.Spacing[1] + float32(b.Slot.Bg["member"].Box.Coords[3]); bottom >= b.Status.Offset[1]-24 {
+		t.Errorf("eight slots end at y=%v, at the status line (%v)", bottom, b.Status.Offset[1])
+	}
+	if y := b.Chat.Pos[1] + b.Chat.Input.Offset[1]; y > 1064 {
+		t.Errorf("chat entry at y=%v below the column box", y)
+	}
+	// Even bitmap font scales (whole pixels at 960x540).
+	for name, sc := range map[string][2]float32{
+		"title": b.Title.Scale, "slot.name": b.Slot.Name.Scale, "menu.item": b.Menu.Item.Scale,
+		"status": b.Status.Scale, "match.p1": b.Match.P1.Scale, "results.title": b.Results.Title.Scale,
+	} {
+		if int(sc[0])%2 != 0 || sc[0] != sc[1] || sc[0] < 2 {
+			t.Errorf("%s scale %v, want an even whole scale", name, sc)
+		}
+	}
+	f := b.Watch.Focus
+	if !reflect.DeepEqual(f.Enter.Key, []string{"L"}) || !reflect.DeepEqual(f.Leave.Key, []string{"R"}) {
+		t.Errorf("watch.focus enter %v leave %v, want L and R", f.Enter.Key, f.Leave.Key)
+	}
+	if b.Watch.Rect != [4]float32{} || b.Watch.Volume != 50 {
+		t.Errorf("watch.window %v volume %v", b.Watch.Rect, b.Watch.Volume)
+	}
+	for _, key := range []string{"cursor", "focused", "ended"} {
+		if f.Hint.Text[key] == "" {
+			t.Errorf("room.bordered.watch.focus.hint.text.%s is missing", key)
+		}
+	}
+}
+
+// Every room.bordered key group in the defaults is documented.
+func TestLobbyBorderedDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../nakama/lobby-screenpack.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(defaultMotif), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "room.bordered.") {
+			continue
+		}
+		key := strings.TrimSpace(strings.SplitN(line, "=", 2)[0])
+		parts := strings.Split(key, ".")
+		group := strings.Join(parts[:3], ".")
+		if parts[2] == "watch" || parts[2] == "column" {
+			group = strings.Join(parts[:min(4, len(parts))], ".")
+		}
+		seen[group] = true
+	}
+	if len(seen) < 20 {
+		t.Fatalf("only %d room.bordered key groups found", len(seen))
+	}
+	for g := range seen {
+		if !strings.Contains(string(doc), "`"+g) {
+			t.Errorf("nakama/lobby-screenpack.md does not mention %s", g)
+		}
+	}
+	for _, fn := range []string{"setWatchWindowGame", "borderStrips", "borderConfiguredGameRect", "setPresentationSurface"} {
+		if !strings.Contains(string(doc), fn) {
+			t.Errorf("nakama/lobby-screenpack.md does not mention %s", fn)
+		}
+	}
 }
