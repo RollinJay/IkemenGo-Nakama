@@ -124,6 +124,8 @@ func TestStorageGuard(t *testing.T) {
 		{"write ranked set", write, "{}", `{objects = {{collection = "notes", key = "a"}, {collection = "ikemen_ranked_sets", key = "m"}}}`, server},
 		{"write other case", write, "{}", `{objects = {{collection = "IKEMEN_Rating", key = "mygame"}}}`, server},
 		{"delete rating", del, "{}", `{object_ids = {{collection = "ikemen_rating", key = "mygame"}}}`, server},
+		{"write tournament", write, "{}", `{objects = {{collection = "ikemen_tournament", key = "t1", value = "{}"}}}`, server},
+		{"delete tournament index", del, `{IKEMEN_STORAGE_GUARD = "server"}`, `{object_ids = {{collection = "ikemen_tournament_index", key = "t1"}}}`, server},
 		// server-network-2: the game stores nothing itself, so every other
 		// collection is refused too.
 		{"write own notes", write, "{}", `{objects = {{collection = "notes", key = "a", value = "{}"}}}`, other},

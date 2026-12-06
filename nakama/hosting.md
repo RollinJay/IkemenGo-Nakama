@@ -748,6 +748,10 @@ A game launched with `-netplay-ai <level>` lets the CPU AI play its characters i
 
 IKEMEN Server Host has no setting for these values yet. Run the tests on a scratch Nakama started with `--runtime.env "IKEMEN_TEST_AI_USERS=<id>,<id>"`. Or use `Ikemen_GO -server`, whose profile's own Nakama settings file (`nakama_config`) can hold `runtime.env` lines, or the server kit's Nakama configuration. Nakama needs a restart to read them.
 
+### Tournaments
+
+Your server can also hold tournaments: entrants, seeding that keeps teammates and top players apart, single and double elimination, pools into a bracket, Swiss, check-in and results, run through RPCs with `curl` or a tool of your own. There is no organiser screen in the game yet, and no link to start.gg or Challonge; tournament results never change ratings. A LAN venue or a community can run its own server for its events, which players add in the game's server picker; such a server is unofficial, and any ranking it keeps is its own. Tournaments are on by default; the `runtime.env` value `IKEMEN_TOURNAMENT=off` turns them off, and `IKEMEN_TOURNAMENT=list` with `IKEMEN_TOURNAMENT_ORGANISERS=<id>,<id>` lets only those accounts create them. IKEMEN Server Host has no setting for these values yet. Everything else, with examples, is in [README.md, Tournaments (phase 1)](README.md#tournaments-phase-1).
+
 ## The Linux alternative: the server kit
 
 [server-kit/](server-kit/README.md) is the older way to run a server, for Linux only: shell scripts, systemd services, a Caddyfile, a DuckDNS updater, a packager for the zip and a GTK window, around [Nakama Matchmaker](https://github.com/RollinJay/Nakama-Matchmaker)'s `nakama-matchmaker-server`. It stays for those who already run it or prefer its tools; it has no regional servers and no signed list, but a kit server can use them through [list-only mode](#8-already-run-a-server-list-only-mode). Moving a kit server's data into IKEMEN Server Host is not offered yet.

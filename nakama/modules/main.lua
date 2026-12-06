@@ -43,5 +43,10 @@ require("ikemen_moderation")
 require("ikemen_lobby")
 require("ikemen_account")
 require("ikemen_relay")
+-- ikemen_tournament (the tournament server's records and RPCs) keeps its
+-- brackets in ikemen_tournament_core (plain Lua, no Nakama calls). It reads
+-- no module's records except ratings, when an organiser seeds from them,
+-- and writes none: tournaments never change ratings.
+require("ikemen_tournament")
 
 nk.logger_info("IKEMEN GO Nakama modules loaded")
