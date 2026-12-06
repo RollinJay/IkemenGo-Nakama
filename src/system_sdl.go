@@ -92,7 +92,7 @@ func (s *System) newWindow(w, h int) (*Window, error) {
 			// keeps its size, only the last blit scales.
 			if b, err := sdl.GetDisplayUsableBounds(0); err == nil {
 				if nw, nh, changed := borderWindowSize(w2, h2, b.W, b.H); changed {
-					LogMessage("Border canvas %dx%d does not fit the display; window %dx%d (use 540p Bordered for pixel-exact output)", w2, h2, nw, nh)
+					LogMessage("Border canvas %dx%d does not fit the display (%dx%d usable); window %dx%d%s", w2, h2, b.W, b.H, nw, nh, borderFitHint(w2, h2, b.W, b.H))
 					w2, h2 = nw, nh
 				}
 			}
@@ -250,6 +250,31 @@ func borderWindowSize(cw, ch, uw, uh int32) (w, h int32, changed bool) {
 		w, h = int32(int64(uh)*int64(cw)/int64(ch)), uh
 	}
 	return Max(1, w), Max(1, h), true
+}
+
+// borderFitCanvases are the bordered canvases the stock screenpack and HDBZ
+// offer, largest first.
+var borderFitCanvases = [][2]int32{
+	{2560, 1440}, {1920, 1200}, {1920, 1080}, {1600, 900}, {1280, 720}, {960, 540},
+}
+
+// borderFitHint ends the log line for a border canvas cw x ch that does not
+// fit the usable display area uw x uh: the largest smaller canvas from
+// borderFitCanvases that fits, which is pixel exact there. It is empty when
+// none fits (the canvas is already the smallest one, or the display is tiny),
+// so the log does not suggest the setting that is already in use.
+func borderFitHint(cw, ch, uw, uh int32) string {
+	for _, c := range borderFitCanvases {
+		w, h := c[0], c[1]
+		if w > uw || h > uh || w > cw || h > ch || (w == cw && h == ch) {
+			continue
+		}
+		if w*9 == h*16 {
+			return fmt.Sprintf(" (use %dp Bordered, a %dx%d canvas, for pixel-exact output)", h, w, h)
+		}
+		return fmt.Sprintf(" (use a %dx%d bordered canvas for pixel-exact output)", w, h)
+	}
+	return ""
 }
 
 // integerViewport centres the canvas in the window at the largest whole
