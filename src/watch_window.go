@@ -734,13 +734,15 @@ func (s *System) cancelWatchedLoad() {
 
 // luaDrawQueue holds Lua draws set aside while others are flushed.
 type luaDrawQueue struct {
+	direct []func()
 	pre    []func()
 	layers [][]func()
 }
 
 func (s *System) takeLuaDrawQueue() luaDrawQueue {
-	q := luaDrawQueue{pre: s.luaDrawPreOps, layers: make([][]func(), len(s.luaDrawLayerOps))}
+	q := luaDrawQueue{direct: s.luaDrawDirectOps, pre: s.luaDrawPreOps, layers: make([][]func(), len(s.luaDrawLayerOps))}
 	copy(q.layers, s.luaDrawLayerOps[:])
+	s.luaDrawDirectOps = nil
 	s.luaDrawPreOps = nil
 	for i := range s.luaDrawLayerOps {
 		s.luaDrawLayerOps[i] = nil
@@ -750,6 +752,7 @@ func (s *System) takeLuaDrawQueue() luaDrawQueue {
 
 // restoreLuaDrawQueue puts set-aside draws back before any queued since.
 func (s *System) restoreLuaDrawQueue(q luaDrawQueue) {
+	s.luaDrawDirectOps = append(q.direct, s.luaDrawDirectOps...)
 	s.luaDrawPreOps = append(q.pre, s.luaDrawPreOps...)
 	for i := range s.luaDrawLayerOps {
 		if i < len(q.layers) {

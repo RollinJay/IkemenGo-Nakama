@@ -6197,9 +6197,11 @@ func systemScriptInit(l *lua.LState) {
 			}
 		}
 		if sys.motif.hi.active && !sys.frameSkip {
-			sys.motif.hi.draw(&sys.motif, 0)
-			sys.motif.hi.draw(&sys.motif, 1)
-			sys.motif.hi.draw(&sys.motif, 2)
+			sys.luaDrawDirect(func() {
+				sys.motif.hi.draw(&sys.motif, 0)
+				sys.motif.hi.draw(&sys.motif, 1)
+				sys.motif.hi.draw(&sys.motif, 2)
+			})
 		}
 		l.Push(lua.LBool(sys.motif.hi.active))
 		return 1
@@ -6248,9 +6250,11 @@ func systemScriptInit(l *lua.LState) {
 			}
 		}
 		if sys.storyboard.active && !sys.frameSkip {
-			sys.storyboard.draw(0)
-			sys.storyboard.draw(1)
-			sys.storyboard.draw(2)
+			sys.luaDrawDirect(func() {
+				sys.storyboard.draw(0)
+				sys.storyboard.draw(1)
+				sys.storyboard.draw(2)
+			})
 		}
 		l.Push(lua.LBool(sys.storyboard.active))
 		return 1

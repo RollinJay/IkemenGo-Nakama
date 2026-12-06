@@ -458,6 +458,82 @@ func TestRefreshDrawFlushesMenuInGameRect(t *testing.T) {
 	}
 }
 
+// Storyboards and the hiscore table draw at once from Lua (runStoryboard,
+// runHiscore), before refresh. With a border, refresh draws the border
+// base over the canvas first, so those draws are held (luaDrawDirect) and
+// run on the game rect, ahead of the frame's queued draws as before.
+// Unbordered they still draw at once.
+func TestRefreshDrawKeepsDirectDraws(t *testing.T) {
+	defer saveBorderState(t)()
+	defer sys.luaDiscardDrawQueue()
+	var order []string
+	var origin [2]int32
+	direct := func() {
+		order = append(order, "direct")
+		origin = sys.presentation.origin
+	}
+	queued := func() { order = append(order, "queued") }
+
+	for _, c := range []struct {
+		name           string
+		cw, ch, gw, gh int32
+		surface        presentationSurface
+		want           [2]int32
+	}{
+		{"1080p", 1920, 1080, 1280, 960, surfaceGame, [2]int32{320, 60}},
+		{"540p", 960, 540, 640, 480, surfaceGame, [2]int32{160, 30}},
+		{"canvas mode", 1920, 1080, 1280, 960, surfaceCanvas, [2]int32{0, 0}},
+	} {
+		initPresentation(c.gw, c.gh, c.cw, c.ch)
+		sys.presentation.surface = c.surface
+		order = nil
+		sys.luaQueueLayerDraw(0, queued)
+		sys.luaDrawDirect(direct)
+		if len(order) != 0 {
+			t.Errorf("%s: direct draw ran before refresh: %v", c.name, order)
+		}
+		sys.refreshDraw()
+		if len(order) != 2 || order[0] != "direct" || order[1] != "queued" {
+			t.Errorf("%s: draw order %v, want direct then queued", c.name, order)
+		}
+		if origin != c.want {
+			t.Errorf("%s: direct draw at origin %v, want %v", c.name, origin, c.want)
+		}
+		sys.presentation.surface = surfaceGame
+	}
+
+	// A held draw goes with the queue: set aside by a canvas pass and
+	// dropped on a skipped frame.
+	initPresentation(1280, 960, 1920, 1080)
+	order = nil
+	sys.luaDrawDirect(direct)
+	q := sys.takeLuaDrawQueue()
+	sys.luaFlushDrawQueue()
+	if len(order) != 0 {
+		t.Errorf("taken queue still flushed the direct draw: %v", order)
+	}
+	sys.restoreLuaDrawQueue(q)
+	sys.luaFlushDrawQueue()
+	if len(order) != 1 {
+		t.Errorf("restored queue: %v, want one direct draw", order)
+	}
+	order = nil
+	sys.luaDrawDirect(direct)
+	sys.luaDiscardDrawQueue()
+	sys.luaFlushDrawQueue()
+	if len(order) != 0 {
+		t.Errorf("discarded direct draw ran: %v", order)
+	}
+
+	// Unbordered: at once, as before.
+	initPresentation(640, 480, 0, 0)
+	order = nil
+	sys.luaDrawDirect(direct)
+	if len(order) != 1 || len(sys.luaDrawDirectOps) != 0 {
+		t.Errorf("unbordered: direct draw %v, held %d", order, len(sys.luaDrawDirectOps))
+	}
+}
+
 // A fight's queued Lua draws (training displays, round titles) are flushed
 // on the game rect, not on the canvas pass before it.
 func TestPresentationFrameKeepsQueuedDrawsForGame(t *testing.T) {

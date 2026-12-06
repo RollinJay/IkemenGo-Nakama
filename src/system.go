@@ -393,6 +393,9 @@ type System struct {
 
 	luaDrawPreOps   []func()
 	luaDrawLayerOps [3][]func()
+	// Direct draws of Lua calls (runStoryboard, runHiscore) held for the
+	// frame's flush in bordered modes (luaDrawDirect).
+	luaDrawDirectOps []func()
 
 	// UI repeat guard: avoid firing the same token multiple times in the same frame
 
@@ -2434,7 +2437,30 @@ func (s *System) luaQueueLayerDraw(layer int, fn func()) {
 	s.luaDrawLayerOps[layer] = append(s.luaDrawLayerOps[layer], fn)
 }
 
+// luaDrawDirect runs the draw of a Lua call that draws at once instead of
+// queueing (runStoryboard, runHiscore). Unbordered it draws at once, as it
+// always did. With a border, refresh draws the border base (black, the
+// picture, a black game rect) over the canvas before its game-rect pass,
+// which would wipe a draw made before refresh: the draw is held instead and
+// runs first when the queue is flushed, on the surface it is flushed on, so
+// it still comes before the frame's queued draws, as an immediate draw did.
+func (s *System) luaDrawDirect(fn func()) {
+	if fn == nil {
+		return
+	}
+	if !s.borderConfigured() {
+		fn()
+		return
+	}
+	s.luaDrawDirectOps = append(s.luaDrawDirectOps, s.wrapDrawWithAspectState(fn))
+}
+
 func (s *System) luaFlushDrawQueue() {
+	// Held direct draws (luaDrawDirect), in call order.
+	for _, fn := range s.luaDrawDirectOps {
+		fn()
+	}
+	s.luaDrawDirectOps = s.luaDrawDirectOps[:0]
 	// Pre-pass
 	for _, fn := range s.luaDrawPreOps {
 		fn()
@@ -2449,6 +2475,7 @@ func (s *System) luaFlushDrawQueue() {
 	}
 }
 func (s *System) luaDiscardDrawQueue() {
+	s.luaDrawDirectOps = s.luaDrawDirectOps[:0]
 	s.luaDrawPreOps = s.luaDrawPreOps[:0]
 	for i := range s.luaDrawLayerOps {
 		s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]
