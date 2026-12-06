@@ -48,6 +48,16 @@
 -- open from then on (with no write), and the server opens it for real
 -- (apply_window) on the tournament's next write.
 --
+-- A tournament may belong to a series (t.series, the series id): a named,
+-- ordered list of up to SERIES_EVENTS tournaments whose standings add up
+-- placement points over its finished events. places takes a finished
+-- tournament's snapshot (who placed where, keyed by account or by name),
+-- and series_standings adds the snapshots up with a points table
+-- (clean_points, series_points; SERIES_POINTS by default). The server
+-- stores the series and the snapshots; standings are worked out on every
+-- read and never stored, so a new points table scores every event again.
+-- Series points are not a rating.
+--
 -- Tournament results never touch ratings: nothing here reads or writes them.
 
 local M = {}
@@ -70,6 +80,25 @@ M.SEED_MAX = 9999
 M.CHECKIN_MINUTES_MAX = 240
 M.SCHEDULE_SLACK = 60
 M.POINTS_MAX = 1000000000
+-- Series: the most tournaments in one, the most rows (and the worst
+-- placement) a tournament's placement snapshot keeps, and the limits of a
+-- points table (rows, places, points).
+M.SERIES_EVENTS = 64
+M.SERIES_PLACES = 256
+M.POINTS_ROWS = 32
+M.POINTS_PLACE_MAX = 1024
+M.POINTS_VALUE_MAX = 10000
+-- The default points table: a placement scores the points of the last row
+-- whose place is at or above it (so 3rd and 4th score 60, 5th to 6th 40,
+-- and so on), and everyone placed down to 256th scores at least 1. It
+-- rewards turning up at grassroots sizes as well as winning.
+M.SERIES_POINTS = {
+    { place = 1, points = 100 }, { place = 2, points = 75 }, { place = 3, points = 60 },
+    { place = 4, points = 50 }, { place = 5, points = 40 }, { place = 7, points = 32 },
+    { place = 9, points = 24 }, { place = 13, points = 18 }, { place = 17, points = 12 },
+    { place = 25, points = 8 }, { place = 33, points = 5 }, { place = 49, points = 3 },
+    { place = 65, points = 2 }, { place = 97, points = 1 },
+}
 M.SCORE_MAX = 99
 M.CSV_MAX_BYTES = 1024 * 1024
 -- The most separation pairs placement looks at (a rule with more is relaxed).
@@ -421,6 +450,10 @@ local function ensure(t)
     -- check-in window.
     t.starts_at = tonumber(t.starts_at)
     t.checkin_minutes = tonumber(t.checkin_minutes) or 0
+    -- The series, for a record made before series: none ("" is none too).
+    if type(t.series) ~= "string" or t.series == "" then
+        t.series = nil
+    end
     -- A record from before set generations (or one such code changed
     -- since): its ready sets without one get theirs in the order of
     -- t.sets, so that a read and a later write agree.
@@ -4194,6 +4227,244 @@ function M.export_csv(t)
             "winner", "score_a", "score_b", "status", "kind" }, sets),
         standings = csv_lines({ "placement", "id", "name", "wins", "losses", "game_diff", "buchholz", "pool", "pool_rank" }, st),
     }
+end
+
+-- ---------------------------------------------------------------------------
+-- Series: placement points and standings
+
+-- clean_points checks a series points table: a list of 1 to POINTS_ROWS
+-- rows {place, points}, the places whole numbers from 1 to
+-- POINTS_PLACE_MAX going up row by row from place 1, the points whole
+-- numbers from 0 to POINTS_VALUE_MAX (they need not go down). Returns a
+-- clean copy (numbers, no other fields), or nil, a message and a kind.
+function M.clean_points(list)
+    local n = type(list) == "table" and #list or 0
+    if n < 1 or n > M.POINTS_ROWS then
+        return invalid(string.format("points_table must be a list of 1 to %d rows", M.POINTS_ROWS))
+    end
+    for k in pairs(list) do
+        if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+            return invalid(string.format("points_table must be a list of 1 to %d rows", M.POINTS_ROWS))
+        end
+    end
+    local out = {}
+    for i, row in ipairs(list) do
+        if type(row) ~= "table" or row.place == nil or row.points == nil then
+            return invalid(string.format("points_table row %d needs a place and points", i))
+        end
+        local place, err = whole(row.place, string.format("points_table row %d place", i), 1, M.POINTS_PLACE_MAX)
+        if place == nil then
+            return invalid(err)
+        end
+        local points
+        points, err = whole(row.points, string.format("points_table row %d points", i), 0, M.POINTS_VALUE_MAX)
+        if points == nil then
+            return invalid(err)
+        end
+        if i == 1 and place ~= 1 then
+            return invalid("points_table must start at place 1")
+        end
+        if i > 1 and place <= out[i - 1].place then
+            return invalid(string.format("points_table row %d place must be after row %d place", i, i - 1))
+        end
+        out[i] = { place = place, points = points }
+    end
+    return out
+end
+
+-- series_points: the points placement p scores with the points table tbl
+-- (SERIES_POINTS when nil): those of the last row whose place is p or
+-- better, so players tied on a placement score the same. 0 for no
+-- placement.
+function M.series_points(tbl, p)
+    p = tonumber(p)
+    if p == nil or p < 1 then
+        return 0
+    end
+    local points = 0
+    for _, row in ipairs(tbl or M.SERIES_POINTS) do
+        if row.place > p then
+            break
+        end
+        points = row.points
+    end
+    return points
+end
+
+-- The key a player's series results add up under: the account an entrant
+-- is linked to, otherwise the name without regard to case (players entered
+-- by name in one event and linked in another count as two).
+local function series_key(e)
+    if type(e.user_id) == "string" and e.user_id ~= "" then
+        return "u:" .. e.user_id
+    end
+    return "n:" .. lower(trim(type(e.name) == "string" and e.name or ""))
+end
+
+-- places: t's placement snapshot for its series, {id, series, finished,
+-- entrants (how many entered), rows}, the rows {k, n, g, p} (key, name,
+-- tag, placement) of the players placed SERIES_PLACES or better, best
+-- first and at most SERIES_PLACES of them; players tied on a placement
+-- share it, as standings gives it. Taken when t finishes (the server
+-- stores it with the finished tournament); the keys hold user ids, so a
+-- snapshot is never answered as it is (series_standings leaves them out).
+function M.places(t)
+    ensure(t)
+    local placed = {}
+    for i, r in ipairs(M.standings(t)) do
+        local p = tonumber(r.placement)
+        local e = entrant(t, r.id)
+        if p ~= nil and p >= 1 and p <= M.SERIES_PLACES and e ~= nil then
+            placed[#placed + 1] = { k = series_key(e), n = e.name, g = tag_of(e), p = p, i = i }
+        end
+    end
+    table.sort(placed, function(a, b)
+        if a.p ~= b.p then
+            return a.p < b.p
+        end
+        return a.i < b.i
+    end)
+    local rows = {}
+    for i = 1, math.min(#placed, M.SERIES_PLACES) do
+        local r = placed[i]
+        rows[i] = { k = r.k, n = r.n, g = r.g, p = r.p }
+    end
+    return { id = t.id, series = t.series, finished = t.finished, entrants = #t.entrants, rows = rows }
+end
+
+-- series_standings: the standings of series (its events in order, its
+-- points_table, SERIES_POINTS when it has none, and count_best) from
+-- places_by_event (event id -> its places snapshot, or just the rows) and
+-- index_by_event (event id -> its index row, for its state). Only the
+-- events in series.events whose index row says finished and that have a
+-- snapshot count: one undone back to running drops out until it finishes
+-- again. Each player (by key) gets points (the sum of the event scores
+-- that count: all of them, or with count_best > 0 only the best
+-- count_best), events (played), best (the best placement), firsts (events
+-- won) and results ({event, p, points, counted}, in series order), with the
+-- name and tag of the newest event that counts. The rows are in order of
+-- points, best, firsts and events (rows equal on those four share a rank),
+-- then name; each is {rank, name, tag, points, events, best, firsts,
+-- results, you}, you true on viewer's own row (viewer a user id, or nil).
+-- No key or user id is in the answer.
+function M.series_standings(series, places_by_event, index_by_event, viewer)
+    series = type(series) == "table" and series or {}
+    places_by_event = type(places_by_event) == "table" and places_by_event or {}
+    index_by_event = type(index_by_event) == "table" and index_by_event or {}
+    -- The stored table was checked when saved; a broken one scores as the
+    -- default rather than failing the read.
+    local tbl = (series.points_table ~= nil and M.clean_points(series.points_table)) or M.SERIES_POINTS
+    local best_n = tonumber(series.count_best) or 0
+    local players, list = {}, {}
+    local seen = {}
+    for order, tid in ipairs(type(series.events) == "table" and series.events or {}) do
+        local idx, snap = index_by_event[tid], places_by_event[tid]
+        if not seen[tid] and type(idx) == "table" and idx.state == "finished" and type(snap) == "table" then
+            seen[tid] = true
+            local rows = type(snap.rows) == "table" and snap.rows or snap
+            local when = tonumber(snap.finished) or tonumber(idx.finished) or 0
+            -- One result per player and event (the best, should a snapshot
+            -- hold a key twice).
+            local mine = {}
+            for _, r in ipairs(rows) do
+                local p = type(r) == "table" and tonumber(r.p) or nil
+                if p ~= nil and p >= 1 and type(r.k) == "string" then
+                    if mine[r.k] == nil or p < mine[r.k].p then
+                        mine[r.k] = { p = p, n = r.n, g = r.g }
+                    end
+                end
+            end
+            for k, r in pairs(mine) do
+                local pl = players[k]
+                if pl == nil then
+                    pl = { k = k, results = {} }
+                    players[k] = pl
+                    list[#list + 1] = pl
+                end
+                pl.results[#pl.results + 1] = {
+                    event = tid, p = r.p, points = M.series_points(tbl, r.p), counted = true,
+                    order = order, when = when, n = r.n, g = r.g,
+                }
+            end
+        end
+    end
+    for _, pl in ipairs(list) do
+        table.sort(pl.results, function(a, b) return a.order < b.order end)
+        if best_n > 0 and #pl.results > best_n then
+            -- Only the best scores count (the earlier event of two equal).
+            local by_score = {}
+            for i, r in ipairs(pl.results) do
+                by_score[i] = r
+            end
+            table.sort(by_score, function(a, b)
+                if a.points ~= b.points then
+                    return a.points > b.points
+                end
+                return a.order < b.order
+            end)
+            for i = best_n + 1, #by_score do
+                by_score[i].counted = false
+            end
+        end
+        pl.points, pl.events, pl.firsts = 0, #pl.results, 0
+        local newest
+        for _, r in ipairs(pl.results) do
+            if r.counted then
+                pl.points = pl.points + r.points
+                if newest == nil or r.when > newest.when or (r.when == newest.when and r.order > newest.order) then
+                    newest = r
+                end
+            end
+            if pl.best == nil or r.p < pl.best then
+                pl.best = r.p
+            end
+            if r.p == 1 then
+                pl.firsts = pl.firsts + 1
+            end
+        end
+        newest = newest or pl.results[#pl.results]
+        pl.name = type(newest.n) == "string" and newest.n or ""
+        pl.tag = type(newest.g) == "string" and newest.g or ""
+    end
+    local function ahead(a, b)
+        if a.points ~= b.points then
+            return a.points > b.points
+        end
+        if a.best ~= b.best then
+            return a.best < b.best
+        end
+        if a.firsts ~= b.firsts then
+            return a.firsts > b.firsts
+        end
+        return a.events > b.events
+    end
+    table.sort(list, function(a, b)
+        if ahead(a, b) or ahead(b, a) then
+            return ahead(a, b)
+        end
+        local la, lb = lower(a.name), lower(b.name)
+        if la ~= lb then
+            return la < lb
+        end
+        return a.k < b.k
+    end)
+    local me = (type(viewer) == "string" and viewer ~= "") and ("u:" .. viewer) or nil
+    local out = {}
+    for i, pl in ipairs(list) do
+        local rank = i
+        if i > 1 and not ahead(list[i - 1], pl) then
+            rank = out[i - 1].rank
+        end
+        local results = {}
+        for j, r in ipairs(pl.results) do
+            results[j] = { event = r.event, p = r.p, points = r.points, counted = r.counted }
+        end
+        out[i] = {
+            rank = rank, name = pl.name, tag = pl.tag, points = pl.points, events = pl.events,
+            best = pl.best, firsts = pl.firsts, results = results, you = me ~= nil and pl.k == me,
+        }
+    end
+    return out
 end
 
 -- ---------------------------------------------------------------------------
