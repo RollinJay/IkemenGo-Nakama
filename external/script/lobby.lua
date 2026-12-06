@@ -4554,4 +4554,37 @@ lobby.internal = {
 	drawWatchFocus = drawWatchFocus,
 }
 
+-- The screen helpers, for the screens that share [Lobby Info] and
+-- [LobbyBgDef] (external/script/tournament.lua): drawing, menus, input and
+-- dialogs, as the lobby screens use them.
+lobby.ui = {
+	-- drawing
+	info = info,
+	fmt = fmt,
+	snd = snd,
+	drawText = drawText,
+	textWidth = textWidth,
+	drawBox = drawBox,
+	drawElement = drawElement,
+	drawBackground = drawBackground,
+	drawPanels = drawPanels,
+	drawForeground = drawForeground,
+	drawStatus = drawStatus,
+	playMusic = playMusic,
+	-- menus
+	menuItems = menuItems,
+	newMenu = newMenu,
+	setMenuItems = setMenuItems,
+	menuMove = menuMove,
+	menuDraw = menuDraw,
+	settingsScreen = settingsScreen,
+	-- input and dialogs
+	pressed = pressed,
+	cancelPressed = cancelPressed,
+	warn = warn,
+	waitFor = waitFor,
+	editText = editText,
+	wrapText = wrapText,
+}
+
 return lobby

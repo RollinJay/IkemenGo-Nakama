@@ -219,6 +219,11 @@ end
 local function rematchmode(p)
 local result = false
 
+-- A tournament set (tournament.lua) runs its own games and result screen.
+if tournament ~= nil and tournament.playing then
+return false
+end
+
 if ik_rematch.sd.rematch.enabledmodes==nil then
 return true
 end

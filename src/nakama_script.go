@@ -1452,6 +1452,41 @@ func nakamaScriptInit(l *lua.LState) {
 		return 0
 	}))
 
+	// rpc(id, payload[, tag]) calls one of the server's tournament RPCs
+	// (ikemen_tournament_*, nakama/README.md, Tournaments) with payload (a
+	// table, sent as JSON: lists stay lists, so scores = {2, 1} arrives as
+	// [2, 1]); the "rpc" event brings the answer: payload {id, tag, answer,
+	// code} (code: the server's error code, 0 on success), and error when
+	// the call failed. Returns true, or false and why the call was not made:
+	// only tournament RPCs can be called this way, and only while connected.
+	api.RawSetString("rpc", l.NewFunction(func(l *lua.LState) int {
+		id := strArg(l, 1)
+		if !nakamaRPCAllowed(id) {
+			l.Push(lua.LFalse)
+			l.Push(lua.LString("nakama.rpc only calls ikemen_tournament_* RPCs"))
+			return 2
+		}
+		payload, err := nakamaRPCPayload(l.Get(2))
+		if err != nil {
+			l.Push(lua.LFalse)
+			l.Push(lua.LString(err.Error()))
+			return 2
+		}
+		if sys.nakama == nil || !sys.nakama.IsConnected() {
+			l.Push(lua.LFalse)
+			l.Push(lua.LString("nakama is not connected"))
+			return 2
+		}
+		tag := optionalLuaString(l, 3, "")
+		n := sys.nakama
+		SafeGo(func() {
+			body, err := n.CallRPC(context.Background(), id, payload)
+			n.emit(NakamaEvent{Type: "rpc", Payload: nakamaRPCEventPayload(id, tag, body, err), Error: err})
+		})
+		l.Push(lua.LTrue)
+		return 1
+	}))
+
 	api.RawSetString("submitResult", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.RaiseError("nakama is not connected")
@@ -1712,6 +1747,65 @@ func rpcAnswer(body []byte) any {
 		return nil
 	}
 	return v
+}
+
+// nakamaRPCPrefix is the only RPC id prefix scripts may call with
+// nakama.rpc: the tournament RPCs.
+const nakamaRPCPrefix = "ikemen_tournament_"
+
+// nakamaRPCAllowed reports whether a script may call RPC id: a tournament
+// RPC, named with lowercase letters, digits and underscores only, so that
+// the id cannot reach another path of the server's API.
+func nakamaRPCAllowed(id string) bool {
+	if !strings.HasPrefix(id, nakamaRPCPrefix) || len(id) == len(nakamaRPCPrefix) {
+		return false
+	}
+	for _, r := range id {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// nakamaRPCPayload is a script's RPC payload as JSON values: a table, with
+// lists kept as lists (luaToJsonValue, so that scores = {2, 1} is not lost
+// as luaTableToAny would lose it). The payload itself must be an object: a
+// list is refused, and an empty table is the empty object.
+func nakamaRPCPayload(v lua.LValue) (any, error) {
+	t, ok := v.(*lua.LTable)
+	if !ok {
+		return nil, fmt.Errorf("nakama.rpc payload must be a table")
+	}
+	out, err := luaToJsonValue(t, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch x := out.(type) {
+	case map[string]any:
+		return x, nil
+	case []any:
+		if len(x) == 0 {
+			return map[string]any{}, nil
+		}
+	}
+	return nil, fmt.Errorf("nakama.rpc payload must be an object, not a list")
+}
+
+// nakamaRPCEventPayload is the "rpc" event's payload: {id, tag, answer,
+// code}. answer is the RPC's JSON answer (left out when there is none),
+// code the server's error code (0 when the call succeeded, or failed
+// without one).
+func nakamaRPCEventPayload(id, tag string, body []byte, err error) map[string]any {
+	out := map[string]any{"id": id, "tag": tag, "code": int64(0)}
+	if err == nil {
+		if answer := rpcAnswer(body); answer != nil {
+			out["answer"] = answer
+		}
+	} else {
+		out["code"] = int64(nakamaRPCErrorCode(err))
+	}
+	return out
 }
 
 // rankedSetID is the id of a ranked session's set (as ikemen_ranked.lua's

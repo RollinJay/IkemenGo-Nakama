@@ -9,6 +9,9 @@ package main
 import (
 	"encoding/json"
 	"net"
+	"os"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -442,5 +445,105 @@ func TestMatchmakeTicketRankedClient(t *testing.T) {
 	}
 	if strings.Contains(env.Add.Query, "ranked_client") || !strings.Contains(env.Add.Query, "+properties.mode:ranked") {
 		t.Fatalf("query %q", env.Add.Query)
+	}
+}
+
+// A tournament set's rules on a setup (applyLocalMatchRules): applying them
+// and then nil gives this game's own options back; a second apply keeps the
+// options from before the first; a netplay session refuses them; and a
+// save while they apply writes the player's own options, not the rules.
+func TestApplyLocalMatchRules(t *testing.T) {
+	s := rulesTestSystem(2, 99, 100, false)
+	if err := s.cfg.SetValueUpdate("Options.Time", "99"); err != nil {
+		t.Fatal(err)
+	}
+	// As a loaded config is (this bare one settles in two passes).
+	s.cfg.normalize()
+	s.cfg.normalize()
+	before := syncTestSettings(t, s.cfg)
+	if changed, err := s.applyLocalMatchRules(nil); err != nil || changed {
+		t.Fatalf("nil with nothing applied: changed %v err %v", changed, err)
+	}
+	first := rulesFromMap(map[string]string{"rounds": "3", "time": "60", "guard_break": "true"})
+	if changed, err := s.applyLocalMatchRules(&first); err != nil || !changed {
+		t.Fatalf("apply: changed %v err %v", changed, err)
+	}
+	if o := s.cfg.Options; o.Match.Wins != 3 || o.Time != 60 || !o.GuardBreak || o.Life != 100 {
+		t.Fatalf("rules not applied: wins %d time %d guard break %v life %v", o.Match.Wins, o.Time, o.GuardBreak, o.Life)
+	}
+	// A save while the rules apply keeps the player's own options.
+	path := t.TempDir() + "/config.ini"
+	if err := s.cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), "99") || strings.Contains(string(saved), "60") {
+		t.Fatalf("the save wrote the rules:\n%s", saved)
+	}
+	// The second apply starts from the options before the first: rules it
+	// leaves out are the player's again.
+	second := rulesFromMap(map[string]string{"life": "150"})
+	if _, err := s.applyLocalMatchRules(&second); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.cfg.Options; o.Match.Wins != 2 || o.Time != 99 || o.GuardBreak || o.Life != 150 {
+		t.Fatalf("second apply: wins %d time %d guard break %v life %v", o.Match.Wins, o.Time, o.GuardBreak, o.Life)
+	}
+	if changed, err := s.applyLocalMatchRules(nil); err != nil || !changed {
+		t.Fatalf("restore: changed %v err %v", changed, err)
+	}
+	if after := syncTestSettings(t, s.cfg); !reflect.DeepEqual(after, before) {
+		t.Fatalf("options not restored:\nbefore %v\nafter  %v", before, after)
+	}
+	if s.localRulesSaved != nil {
+		t.Fatal("saved options kept after the restore")
+	}
+	// Refused while a netplay session's override applies.
+	s.netplayOverride.Active = true
+	if _, err := s.applyLocalMatchRules(&first); err == nil {
+		t.Fatal("rules applied during a netplay session")
+	}
+	if s.cfg.Options.Match.Wins != 2 {
+		t.Fatal("a refused apply changed the options")
+	}
+}
+
+// A game speed rule is not saved either: a save while it applies writes
+// the player's own GameSpeed and GameSpeedStep (normalize writes the
+// options it clamps into the INI file, so applying the rules must not
+// call it).
+func TestApplyLocalMatchRulesKeepsGameSpeedOutOfTheSave(t *testing.T) {
+	s := rulesTestSystem(2, 99, 100, false)
+	s.cfg.Options.GameSpeedStep = 3
+	s.cfg.normalize()
+	s.cfg.normalize()
+	rules := rulesFromMap(map[string]string{"game_speed": "-3"})
+	if _, err := s.applyLocalMatchRules(&rules); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.cfg.Options; o.GameSpeed != -3 || o.GameSpeedStep != defaultGameSpeedStep {
+		t.Fatalf("rules not applied: speed %d step %d", o.GameSpeed, o.GameSpeedStep)
+	}
+	path := t.TempDir() + "/config.ini"
+	if err := s.cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(saved)
+	if !regexp.MustCompile(`(?m)^\s*GameSpeed\s*=\s*0\s*$`).MatchString(text) ||
+		!regexp.MustCompile(`(?m)^\s*GameSpeedStep\s*=\s*3\s*$`).MatchString(text) {
+		t.Fatalf("the save wrote the game speed rule:\n%s", text)
+	}
+	if _, err := s.applyLocalMatchRules(nil); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.cfg.Options; o.GameSpeed != 0 || o.GameSpeedStep != 3 {
+		t.Fatalf("not restored: speed %d step %d", o.GameSpeed, o.GameSpeedStep)
 	}
 }

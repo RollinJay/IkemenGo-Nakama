@@ -21,15 +21,16 @@ import (
 
 // OnlineItems are the online menu items the screenpack check looks for (§1.1 step 10(f)),
 // in the order AddOnlineMenuItems inserts them.
-var OnlineItems = []string{"onlinematch", "onlineranked", "onlinelobby", "onlinerankings", "onlineserver"}
+var OnlineItems = []string{"onlinematch", "onlineranked", "onlinelobby", "onlinerankings", "onlinetournaments", "onlineserver"}
 
 // itemText is the default display text of each online item (the engine's defaultMotif.ini).
 var itemText = map[string]string{
-	"onlinematch":    "QUICK MATCH (ONLINE)",
-	"onlineranked":   "RANKED MATCH (ONLINE)",
-	"onlinelobby":    "ONLINE LOBBIES",
-	"onlinerankings": "RANKINGS",
-	"onlineserver":   "ONLINE SERVER",
+	"onlinematch":       "QUICK MATCH (ONLINE)",
+	"onlineranked":      "RANKED MATCH (ONLINE)",
+	"onlinelobby":       "ONLINE LOBBIES",
+	"onlinerankings":    "RANKINGS",
+	"onlinetournaments": "TOURNAMENTS",
+	"onlineserver":      "ONLINE SERVER",
 }
 
 // Engine binaries a game folder may hold, by platform.
@@ -49,7 +50,7 @@ type Report struct {
 	ForkEngine     bool            // external/script/online.lua contains nakama.connect
 	Motif          string          // the screenpack's system.def, relative to Dir ("/" separators)
 	MotifRead      bool            // Motif exists and was read (MenuItems is empty otherwise)
-	MenuItems      map[string]bool // onlinematch, onlineranked, onlinelobby, onlinerankings, onlineserver
+	MenuItems      map[string]bool // onlinematch, onlineranked, onlinelobby, onlinerankings, onlinetournaments, onlineserver
 	HasMenuNetwork bool            // the title menu has a menunetwork submenu
 	ServersJSON    *hostproto.ClientProfilesFile
 	Problems       []string

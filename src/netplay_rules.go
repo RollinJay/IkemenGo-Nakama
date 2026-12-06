@@ -377,3 +377,40 @@ func (r NetplayMatchRules) fields() map[string]any {
 	}
 	return out
 }
+
+// applyLocalMatchRules sets this game's options to rules for local matches
+// (a tournament set played on a setup, external/script/tournament.lua):
+// the options from before are kept, once, and come back with
+// applyLocalMatchRules(nil). Applying other rules over rules starts again
+// from the kept options. The options file is not changed: Config.Save
+// writes the INI file, which the rules leave alone (applySyncSettings and
+// normalize write only the player's own values into it), so a save while
+// the rules apply (the pause menu's key configuration) keeps the player's
+// own options. Refused during a netplay session, whose override
+// keeps options of its own. Reports whether the options changed.
+func (s *System) applyLocalMatchRules(rules *NetplayMatchRules) (bool, error) {
+	if s.netplayOverride.Active {
+		return false, Error("local match rules cannot be set during a netplay session")
+	}
+	if rules == nil {
+		if s.localRulesSaved == nil {
+			return false, nil
+		}
+		saved := s.localRulesSaved
+		s.localRulesSaved = nil
+		return true, applySyncSettings(&s.cfg, saved, false)
+	}
+	if s.localRulesSaved == nil {
+		saved, err := collectSyncSettings(&s.cfg, syncHost)
+		if err != nil {
+			return false, err
+		}
+		s.localRulesSaved = saved
+	} else if err := applySyncSettings(&s.cfg, s.localRulesSaved, false); err != nil {
+		return false, err
+	}
+	// Clamped here and not by normalize, which writes the options it
+	// clamps (game speed among them) into the INI file.
+	rules.clamped().applyTo(&s.cfg)
+	return true, nil
+}

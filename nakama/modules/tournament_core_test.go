@@ -7,7 +7,12 @@ package ikemenmodules
 // Every test stores the tournament as JSON between steps, as the server
 // does, so a table storage would break shows up here.
 
-import "testing"
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
 
 const tournamentCorePrelude = `
 core = require("ikemen_tournament_core")
@@ -515,6 +520,13 @@ check(drew[1] == "W2", "redrew %s", tostring(drew[1]))
 -- Once a set of the round has a result, there is nothing to redraw.
 must(core.report(t, "W2-1", { winner = core.find_set(t, "W2-1").a }))
 refused("nothing to redraw", core.redraw(t))
+-- Swiss round one drawn again: the round is made again, not lost.
+local sw = make("swiss", 8, { redraw = true, seed = 2 })
+must(core.start(sw))
+must(core.redraw(sw))
+sw = stored(sw)
+check(sw.swiss.round == 1 and #ready(sw) == 4 and sw.state == "running", "Swiss round one redrawn: round %d, %d ready",
+    sw.swiss.round, #ready(sw))
 -- Without the option, no redraw once running.
 local plain = make("single", 4)
 must(core.start(plain))
@@ -665,12 +677,18 @@ local d = make("double", 5)
 must(core.start(d))
 d = stored(d)
 local first = ready(d)[1]
-local before = nk.json_encode(d.sets)
+-- The sets without their generations (a set ready again has a new one).
+local function shape(sets)
+    local c = nk.json_decode(nk.json_encode(sets))
+    for _, s in ipairs(c) do s.gen, s.done_gen = nil, nil end
+    return nk.json_encode(c)
+end
+local before = shape(d.sets)
 must(core.report(d, first.id, { winner = first.a }))
 d = stored(d)
 must(core.undo(d, first.id))
 d = stored(d)
-check(nk.json_encode(d.sets) == before, "undo did not restore the sets")
+check(shape(d.sets) == before, "undo did not restore the sets")
 
 -- Claims: both players must agree.
 local c = make("single", 4)
@@ -1042,5 +1060,432 @@ local rows = must(core.parse_csv(csv.sets))
 check(#rows == #t.sets + 1 and rows[1].fields[1] == "id" and rows[1].fields[5] == "round_signed", "sets csv")
 local st = must(core.parse_csv(csv.standings))
 check(#st == 7 and st[2].fields[1] == "1", "standings csv first %s", st[2].fields[1])
+`)
+}
+
+// Set generations: every set that becomes ready gets a new one, so a set
+// that leaves ready (an undo, a redraw, a slot change) and comes back is a
+// new set to the venue's calls; done_gen keeps the generation a result was
+// recorded for.
+func TestTournamentGenerations(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- Every ready set has a generation, in the order the sets became ready.
+local t = make("single", 8)
+check(t.next_gen == 1, "a new tournament starts at 1")
+must(core.start(t))
+t = stored(t)
+local seen, last = {}, 0
+for _, s in ipairs(ready(t)) do
+    check(s.gen ~= nil and not seen[s.gen], "%s gen %s", s.id, tostring(s.gen))
+    seen[s.gen] = true
+    last = math.max(last, s.gen)
+end
+check(t.next_gen == last + 1, "next_gen %d after %d", t.next_gen, last)
+for _, s in ipairs(t.sets) do
+    if s.status ~= "ready" then check(s.gen == nil, "%s (%s) has a gen", s.id, s.status) end
+end
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+t = stored(t)
+local w21 = core.find_set(t, "W2-1")
+check(w21.status == "ready" and w21.gen > last, "W2-1 gen %s", tostring(w21.gen))
+check(core.find_set(t, "W1-1").done_gen == core.find_set(t, "W1-1").gen, "done_gen")
+
+-- An undo takes the set out of ready (gen gone); the refill gives a new one.
+local g = w21.gen
+must(core.undo(t, "W1-2"))
+t = stored(t)
+w21 = core.find_set(t, "W2-1")
+check(w21.status == "pending" and w21.gen == nil, "W2-1 after the undo: %s %s", w21.status, tostring(w21.gen))
+-- The undone set is ready again with a new gen, and its done_gen is gone.
+local w12 = core.find_set(t, "W1-2")
+check(w12.status == "ready" and w12.done_gen == nil and w12.gen > g, "W1-2 %s %s %s", w12.status,
+    tostring(w12.done_gen), tostring(w12.gen))
+must(core.report(t, "W1-2", { winner = "b" }))
+t = stored(t)
+w21 = core.find_set(t, "W2-1")
+check(w21.status == "ready" and w21.gen > g, "refilled W2-1 gen %s (was %d)", tostring(w21.gen), g)
+-- An override goes through the undo: a new gen again.
+local before = core.find_set(t, "W2-1").gen
+must(core.report(t, "W1-2", { winner = "a", override = true }))
+check(core.find_set(t, "W2-1").gen > before, "override kept the gen")
+
+-- A redraw of an unplayed round: new gens for the redrawn sets.
+local r = make("single", 8, { redraw = true, seed = 5 })
+must(core.start(r))
+for _ = 1, 4 do
+    local s = ready(r)[1]
+    must(core.report(r, s.id, { winner = s.a }))
+end
+r = stored(r)
+local old = {}
+for _, s in ipairs(ready(r)) do old[s.id] = s.gen end
+local top = r.next_gen
+must(core.redraw(r))
+r = stored(r)
+for _, s in ipairs(ready(r)) do
+    check(s.gen >= top, "%s kept gen %s after the redraw (old %s)", s.id, tostring(s.gen), tostring(old[s.id]))
+end
+
+-- Swiss: the redone round's sets (rebuilt with the same ids) get new gens.
+local sw = make("swiss", 8, { redraw = true, seed = 2 })
+must(core.start(sw))
+sw = stored(sw)
+local s1 = {}
+for _, s in ipairs(ready(sw)) do s1[s.id] = s.gen end
+top = sw.next_gen
+must(core.redraw(sw))
+sw = stored(sw)
+for _, s in ipairs(ready(sw)) do
+    check(s.gen >= top, "Swiss %s gen %s (was %s)", s.id, tostring(s.gen), tostring(s1[s.id]))
+end
+-- A Swiss undo of an earlier round rebuilds the later round: new gens.
+for _, s in ipairs(ready(sw)) do must(core.report(sw, s.id, { winner = "a" })) end
+sw = stored(sw)
+check(sw.swiss.round == 2, "Swiss round %d", sw.swiss.round)
+top = sw.next_gen
+must(core.undo(sw, "S1-1"))
+sw = stored(sw)
+check(core.find_set(sw, "S1-1").gen >= top and core.find_set(sw, "S2-1") == nil, "Swiss undo")
+
+-- An old record (before generations): its ready sets get gens in t.sets
+-- order, and the same ones on every read.
+local o = make("double", 8)
+must(core.start(o))
+must(core.report(o, "W1-1", { winner = "a" }))
+local raw = nk.json_decode(nk.json_encode(o))
+raw.next_gen = nil
+for _, s in ipairs(raw.sets) do s.gen, s.done_gen = nil, nil end
+local text = nk.json_encode(raw)
+local m1 = core.ensure(nk.json_decode(text))
+local m2 = core.ensure(nk.json_decode(text))
+local n = 0
+for i, s in ipairs(m1.sets) do
+    if s.status == "ready" then
+        n = n + 1
+        check(s.gen == n and m2.sets[i].gen == n, "migrated %s gen %s", s.id, tostring(s.gen))
+    else
+        check(s.gen == nil, "migrated %s (%s) has a gen", s.id, s.status)
+    end
+end
+check(n > 0 and m1.next_gen == n + 1, "migrated next_gen %d (%d ready)", m1.next_gen, n)
+-- Once migrated, a set that becomes ready continues from next_gen.
+local s = ready(m1)[1]
+must(core.report(m1, s.id, { winner = "a" }))
+for _, x in ipairs(ready(m1)) do check(x.gen ~= nil, "%s without a gen", x.id) end
+`)
+}
+
+// A setup's dispute: the set stays ready and disputed, the organiser's
+// report clears it, and so does any change of the set's players.
+func TestTournamentSetupDispute(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("single", 4, { best_of = 3 })
+must(core.start(t))
+refused("not waiting", core.flag_dispute(t, "W2-1", { setup = "s1", winner = "a" }))
+refused("no set", core.flag_dispute(t, "W9-1", { setup = "s1", winner = "a" }))
+refused("a or b", core.flag_dispute(t, "W1-1", { setup = "s1", winner = "e1" }))
+refused("two numbers", core.flag_dispute(t, "W1-1", { setup = "s1", winner = "a", scores = { 1 } }))
+-- A paused set's score (1-0 in a best of 3) can go to the organiser.
+must(core.flag_dispute(t, "W1-1", { setup = "s1", winner = "a", scores = { 1, 0 } }))
+t = stored(t)
+local s = core.find_set(t, "W1-1")
+check(s.status == "ready" and s.disputed and s.dispute.by == "setup" and s.dispute.setup == "s1"
+    and s.dispute.gen == s.gen and s.dispute.winner == "a" and s.dispute.scores[2] == 0, "dispute %s",
+    nk.json_encode(s.dispute))
+refused("disagree", (function() must(core.claim(t, "W1-1", s.a, { winner = s.a })); return core.confirm(t, "W1-1") end)())
+-- Players see the dispute, not the setup that sent it.
+for _, x in ipairs(core.view(t, false).sets) do
+    if x.id == "W1-1" then check(x.dispute and x.dispute.setup == nil and x.dispute.winner == "a", "player view") end
+end
+for _, x in ipairs(core.view(t, true).sets) do
+    if x.id == "W1-1" then check(x.dispute.setup == "s1", "organiser view") end
+end
+-- The organiser's report clears it.
+must(core.report(t, "W1-1", { winner = "b", scores = { 1, 2 } }))
+s = core.find_set(t, "W1-1")
+check(s.dispute == nil and not s.disputed and s.claims == nil and s.done_gen == s.gen, "after the report")
+
+-- A slot change (an undo before it) clears it.
+must(core.report(t, "W1-2", { winner = "a" }))
+must(core.flag_dispute(t, "W2-1", { setup = "s2", winner = "b" }))
+must(core.undo(t, "W1-2"))
+t = stored(t)
+s = core.find_set(t, "W2-1")
+check(s.dispute == nil and not s.disputed and s.gen == nil, "after the undo %s", nk.json_encode(s))
+
+-- A redraw clears the redrawn sets' disputes.
+local r = make("single", 8, { redraw = true, seed = 3 })
+must(core.start(r))
+for _ = 1, 4 do
+    local x = ready(r)[1]
+    must(core.report(r, x.id, { winner = x.a }))
+end
+local x = ready(r)[1]
+must(core.flag_dispute(r, x.id, { setup = "s1", winner = "a" }))
+must(core.redraw(r))
+r = stored(r)
+for _, y in ipairs(r.sets) do check(y.dispute == nil and not y.disputed, "%s keeps its dispute", y.id) end
+`)
+}
+
+// Claims and disputes are cleared in one place (clear_claims): no raw
+// "s.claims, s.disputed = nil, nil" is left in the core.
+func TestTournamentClearClaimsOnly(t *testing.T) {
+	b, err := os.ReadFile("ikemen_tournament_core.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := regexp.MustCompile(`\.claims\s*,\s*[\w.]+\.disputed\s*=\s*nil`)
+	if m := raw.FindAllString(string(b), -1); len(m) > 0 {
+		t.Errorf("raw claim clearing left in the core: %q", m)
+	}
+	if n := strings.Count(string(b), "clear_claims("); n < 8 {
+		t.Errorf("clear_claims used %d times, want the helper and its 7 sites", n)
+	}
+}
+
+// Best-of per stage: the top cut (top_size, top_best_of, grand finals
+// included) and pools (pools_best_of); round names; a player's status.
+func TestTournamentStages(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local function tops(t)
+    local out = {}
+    for _, s in ipairs(t.sets) do if s.top then out[#out + 1] = s.id end end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+local function rounds_top(t, side)
+    local r = {}
+    for _, s in ipairs(t.sets) do
+        if s.bracket == side then
+            r[s.round] = r[s.round] or { top = s.top == true, mixed = false }
+            if r[s.round].top ~= (s.top == true) then r[s.round].mixed = true end
+        end
+    end
+    local out = {}
+    for i, x in ipairs(r) do
+        check(not x.mixed, "%s round %d is partly top", side, i)
+        if x.top then out[#out + 1] = i end
+    end
+    return table.concat(out, ",")
+end
+
+-- Single elimination: rounds with at most top/2 sets.
+local s8 = make("single", 8, { top_size = 8 })
+must(core.start(s8))
+check(rounds_top(s8, "W") == "1,2,3", "single 8 top 8: %s", rounds_top(s8, "W"))
+local s16 = make("single", 16, { top_size = 8 })
+must(core.start(s16))
+check(rounds_top(s16, "W") == "2,3,4", "single 16 top 8: %s", rounds_top(s16, "W"))
+local s16b = make("single", 16, { top_size = 16 })
+must(core.start(s16b))
+check(rounds_top(s16b, "W") == "1,2,3,4", "single 16 top 16")
+local s16c = make("single", 16, { top_size = 4 })
+must(core.start(s16c))
+check(rounds_top(s16c, "W") == "3,4", "single 16 top 4: %s", rounds_top(s16c, "W"))
+
+-- Double elimination: rounds with at most top/4 sets a side, and the GF.
+local function double(n, top)
+    local d = make("double", n, { top_size = top })
+    must(core.start(d))
+    d = stored(d)
+    return rounds_top(d, "W"), rounds_top(d, "L"), core.find_set(d, "GF1").top and core.find_set(d, "GF2").top
+end
+local w, l, gf = double(16, 8)
+check(w == "3,4" and l == "3,4,5,6" and gf, "double 16 top 8: W %s L %s", w, l)
+w, l, gf = double(16, 16)
+check(w == "2,3,4" and l == "1,2,3,4,5,6" and gf, "double 16 top 16: W %s L %s", w, l)
+w, l, gf = double(32, 8)
+check(w == "4,5" and l == "5,6,7,8" and gf, "double 32 top 8: W %s L %s", w, l)
+w, l, gf = double(32, 16)
+check(w == "3,4,5" and l == "3,4,5,6,7,8" and gf, "double 32 top 16: W %s L %s", w, l)
+-- No top cut: nothing is top.
+local plain = make("double", 8)
+must(core.start(plain))
+check(tops(plain) == "", "no top_size: %s", tops(plain))
+
+-- Bo3 pools (4 of 5) into a double-elimination bracket of 16 with a Bo5 top 8.
+local p = make("pools", 20, { pools = 4, advance = 4, bracket = "double", best_of = 3, pools_best_of = 3, top_size = 8,
+    top_best_of = 5 })
+must(core.start(p))
+for _, s in ipairs(p.sets) do
+    check(s.phase == "pools" and not s.top and core.set_best_of(p, s) == 3, "pool set %s", s.id)
+end
+local first = ready(p)[1]
+refused("winner wins 2 games", core.report(p, first.id, { winner = "a", scores = { 3, 0 } }))
+must(core.report(p, first.id, { winner = "a", scores = { 2, 1 } }))
+p = play(p, nil) -- the pools and the bracket, no scores
+-- Play again, stopping at the bracket.
+p = make("pools", 20, { pools = 4, advance = 4, bracket = "double", best_of = 3, pools_best_of = 3, top_size = 8,
+    top_best_of = 5 })
+must(core.start(p))
+while p.phase == "pools" do
+    local s = ready(p)[1]
+    must(core.report(p, s.id, { winner = "a", scores = { 2, 0 } }))
+    p = stored(p)
+end
+check(rounds_top(p, "W") == "3,4" and rounds_top(p, "L") == "3,4,5,6" and core.find_set(p, "GF1").top,
+    "pools into double: W %s L %s", rounds_top(p, "W"), rounds_top(p, "L"))
+local w11 = core.find_set(p, "W1-1")
+check(core.set_best_of(p, w11) == 3, "W1-1 best of %s", tostring(core.set_best_of(p, w11)))
+must(core.report(p, "W1-1", { winner = "a", scores = { 2, 1 } }))
+-- Play to the winners' semis, then a top set wants 3 wins.
+while core.find_set(p, "W3-1").status ~= "ready" do
+    local s
+    for _, x in ipairs(ready(p)) do if not x.top then s = x break end end
+    must(core.report(p, s.id, { winner = "a", scores = core.set_best_of(p, s) == 3 and { 2, 0 } or { 3, 0 } }))
+end
+local w31 = core.find_set(p, "W3-1")
+check(core.set_best_of(p, w31) == 5, "W3-1 best of %s", tostring(core.set_best_of(p, w31)))
+refused("winner wins 3 games", core.report(p, "W3-1", { winner = "a", scores = { 2, 1 } }))
+must(core.report(p, "W3-1", { winner = "a", scores = { 3, 1 } }))
+-- The view and the export name each set's best-of and round.
+p = stored(p)
+for _, x in ipairs(core.view(p, false).sets) do
+    if x.id == "W3-2" then check(x.best_of == 5 and x.round_info.key == "winners_semis", "view W3-2") end
+    if x.id == "W1-2" then check(x.best_of == 3 and x.round_info.key == "winners" and x.round_info.n == 1, "view W1-2") end
+    if x.id == "P1-1-1" then check(x.best_of == 3 and x.round_info.key == "pool" and x.round_info.n == 1, "view pool") end
+end
+for _, x in ipairs(core.export(p).sets) do
+    if x.id == "GF1" then check(x.best_of == 5 and x.round_info.key == "grand_final", "export GF1") end
+end
+
+-- Option checks.
+refused("top_best_of needs top_size", core.new({ id = "x", name = "X", options = { top_best_of = 5 } }))
+refused("pools format only", core.new({ id = "x", name = "X", format = "single", options = { pools_best_of = 3 } }))
+refused("top_size must be", core.new({ id = "x", name = "X", options = { top_size = 6 } }))
+refused("top_best_of must be odd", core.new({ id = "x", name = "X", options = { top_size = 8, top_best_of = 4 } }))
+refused("pools_best_of must be odd", core.new({ id = "x", name = "X", format = "pools", options = { pools_best_of = 2 } }))
+refused("signup must be", core.new({ id = "x", name = "X", options = { signup = "maybe" } }))
+local n = must(core.new({ id = "x", name = "X" }))
+check(n.options.signup == "closed" and n.options.top_size == 0 and n.options.top_best_of == nil, "defaults")
+-- top_best_of without its top cut falls back to best_of; so does a top set
+-- with no top_best_of.
+local nb = make("single", 8, { best_of = 3, top_size = 4 })
+must(core.start(nb))
+check(core.set_best_of(nb, core.find_set(nb, "W3-1")) == 3, "top set without top_best_of")
+
+-- Round names.
+local function keys(t)
+    local out = {}
+    for _, s in ipairs(t.sets) do
+        local r = core.round_info(t, s)
+        out[s.id] = r.key .. (r.n and ("/" .. r.n) or "")
+    end
+    return out
+end
+local k = keys(s16)
+check(k["W1-1"] == "round/1" and k["W2-1"] == "quarters/2" and k["W3-1"] == "semis/3" and k["W4-1"] == "final/4",
+    "single 16 names %s %s %s %s", k["W1-1"], k["W2-1"], k["W3-1"], k["W4-1"])
+local d = make("double", 16)
+must(core.start(d))
+k = keys(d)
+check(k["W1-1"] == "winners/1" and k["W2-1"] == "winners_quarters/2" and k["W3-1"] == "winners_semis/3"
+    and k["W4-1"] == "winners_final/4", "winners names %s %s %s %s", k["W1-1"], k["W2-1"], k["W3-1"], k["W4-1"])
+check(k["L1-1"] == "losers/1" and k["L3-1"] == "losers/3" and k["L4-1"] == "losers_quarters/4" and k["L5-1"] == "losers_semis/5"
+    and k["L6-1"] == "losers_final/6", "losers names %s %s %s %s", k["L1-1"], k["L4-1"], k["L5-1"], k["L6-1"])
+check(k["GF1"] == "grand_final/1" and k["GF2"] == "grand_final_reset/2", "GF names %s %s", k["GF1"], k["GF2"])
+k = keys(p)
+check(k["P2-1-1"] == "pool/2", "pool name %s", k["P2-1-1"])
+local sw = make("swiss", 6)
+must(core.start(sw))
+check(keys(sw)["S1-1"] == "swiss/1", "swiss name")
+
+-- A player's status through a grand-final reset.
+local g = make("double", 4)
+must(core.start(g))
+g = stored(g)
+local function play_until(t, stop)
+    while not stop(t) do
+        local s = ready(t)[1]
+        local winner = s.bracket == "GF" and s.b or (seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b)
+        must(core.report(t, s.id, { winner = winner }))
+        t = stored(t)
+    end
+    return t
+end
+g = play_until(g, function(t) return core.find_set(t, "GF1").status == "done" end)
+local gf1 = core.find_set(g, "GF1")
+local champ_side, other = gf1.a, gf1.b
+local st = must(core.player_status(g, champ_side))
+check(not st.eliminated and #st.live == 1 and st.live[1] == "GF2", "after GF1 the winners' side player is still in: %s",
+    nk.json_encode(st))
+check(not must(core.player_status(g, other)).eliminated, "GF1's winner is in")
+-- Someone knocked out earlier.
+local out
+for _, e in ipairs(g.entrants) do
+    if e.id ~= champ_side and e.id ~= other then out = e.id end
+end
+st = must(core.player_status(g, out))
+check(st.eliminated and #st.live == 0 and st.place ~= nil, "knocked out: %s", nk.json_encode(st))
+g = play_until(g, function(t) return t.state == "finished" end)
+st = must(core.player_status(g, champ_side))
+local st2 = must(core.player_status(g, other))
+check(core.find_set(g, "GF2").winner == other, "GF2 winner")
+check(st.eliminated and st.place == 2 and not st2.eliminated and st2.place == 1, "after the reset: %s / %s",
+    nk.json_encode(st), nk.json_encode(st2))
+-- Without a reset, GF1's loser is out at once.
+local nr = make("double", 4, { grand_final_reset = false })
+must(core.start(nr))
+nr = play_until(nr, function(t) return t.state == "finished" end)
+check(must(core.player_status(nr, core.find_set(nr, "GF1").loser)).eliminated, "no reset: GF1's loser")
+-- Pools: those left out of the bracket are out; Swiss keeps everyone.
+local pp = make("pools", 8, { pools = 2, advance = 1 })
+must(core.start(pp))
+while pp.phase == "pools" do
+    local s = ready(pp)[1]
+    must(core.report(pp, s.id, { winner = seed_of(pp, s.a) < seed_of(pp, s.b) and s.a or s.b }))
+end
+local outs = 0
+for _, e in ipairs(pp.entrants) do
+    if must(core.player_status(pp, e.id)).eliminated then outs = outs + 1 end
+end
+check(outs == 6, "pools: %d out", outs)
+sw = play(sw, random_pick)
+for _, e in ipairs(sw.entrants) do check(not must(core.player_status(sw, e.id)).eliminated, "Swiss eliminated %s", e.id) end
+refused("no entrant", core.player_status(sw, "e99"))
+
+-- An old record (no new options, no rules): it reads and plays on.
+local o = make("single", 4, { best_of = 3 })
+must(core.start(o))
+local raw = nk.json_decode(nk.json_encode(o))
+raw.options.signup, raw.options.top_size, raw.rules, raw.requests = nil, nil, nil, nil
+local back = core.ensure(nk.json_decode(nk.json_encode(raw)))
+check(type(back.rules) == "table" and type(back.requests) == "table", "old record tables")
+local v = core.view(back, true)
+check(v.sets[1].best_of == 3 and v.sets[1].round_info.key == "semis", "old record view")
+refused("winner wins 2 games", core.report(back, "W1-1", { winner = "a", scores = { 3, 0 } }))
+back = play(back)
+check(back.state == "finished", "old record finishes")
+`)
+}
+
+// A record that code from before generations changed after newer code
+// ran (a downgrade, then an upgrade) has next_gen and ready sets without
+// one: ensure gives them theirs, in the order of t.sets, the same on every
+// read, so that they can be called and claimed again.
+func TestTournamentGenlessReadySets(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("single", 8)
+must(core.start(t))
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+t = stored(t)
+local next_gen = t.next_gen
+-- Old code: W2-1 became ready without a gen, W1-3 lost its gen.
+local w21, w13 = core.find_set(t, "W2-1"), core.find_set(t, "W1-3")
+w21.gen, w13.gen = nil, nil
+local text = nk.json_encode(t)
+local a = core.ensure(nk.json_decode(text))
+local b = core.ensure(nk.json_decode(text))
+check(core.find_set(a, "W1-3").gen == next_gen and core.find_set(a, "W2-1").gen == next_gen + 1
+    and a.next_gen == next_gen + 2, "gens %s %s", tostring(core.find_set(a, "W1-3").gen), tostring(core.find_set(a, "W2-1").gen))
+check(nk.json_encode(a) == nk.json_encode(b), "two reads disagree")
+must(core.claim(a, "W2-1", core.find_set(a, "W2-1").a, { winner = "a" }))
 `)
 }

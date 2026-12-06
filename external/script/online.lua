@@ -1190,7 +1190,8 @@ function online.f_lateLinePlace(c, lc)
 end
 
 -- The line of a late result on the menu with the online items.
-local onlineItems = {onlinematch = true, onlineranked = true, onlinelobby = true, onlinerankings = true}
+local onlineItems = {onlinematch = true, onlineranked = true, onlinelobby = true, onlinerankings = true,
+	onlinetournaments = true}
 hook.add('main.f_menuCommonDraw', 'online', function(t)
 	local text = online.f_lateResultText()
 	if text == nil or type(t) ~= 'table' or motif == nil or motif.title_info == nil then

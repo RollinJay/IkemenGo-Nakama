@@ -410,7 +410,11 @@ type System struct {
 	// from; synchronizeNetplayConfig uses them once (netplay_rules.go).
 	pendingMatchRules       *NetplayMatchRules
 	pendingMatchRulesSource string
-	sessionWarning          string
+	// localRulesSaved: this game's host settings from before
+	// applyLocalMatchRules set a local match's rules (a tournament set on
+	// a setup), put back when the rules are cleared; nil while none apply.
+	localRulesSaved []SyncSetting
+	sessionWarning  string
 	// testAIFlag is the -netplay-ai launch flag, and testAIApplied the
 	// players test AI drives in the current fight (netplay_testai.go).
 	testAIFlag    testAIFlag
