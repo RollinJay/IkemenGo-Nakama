@@ -404,7 +404,7 @@ With a configured border (`[Video] Border`: the game drawn at its own resolution
 - `room.bordered.enabled = 1`;
 - both strips are at least `room.bordered.minstrip` units wide (Lua `borderStrips` returns a layout).
 
-Otherwise the room keeps `room.*` and its match window as without a border. Keys `room.bordered.*` does not set are not taken from `room.*`; the built-in defaults are complete.
+Otherwise the room keeps `room.*` and its match window as without a border; with a border it then draws over the whole screen, where that window is placed, the whole time it is shown, so that it does not move when a match is watched. Keys `room.bordered.*` does not set are not taken from `room.*`; the built-in defaults are complete.
 
 **Coordinates.** `room.bordered.*` has its own `localcoord`, `1920, 1080` by default: one unit is one pixel of a 1920x1080 border and half a pixel of a 960x540 one, so the same numbers work in every 16:9 border. Positions are relative to an anchor, because the strips move with the preset: a 1280x960 game in 1920x1080 (or 640x480 in 960x540, 2560x1920 in 3840x2160) leaves strips 320 units wide, and a game as tall as the screen (960x720 in 1280x720, 1920x1440 in 2560x1440) 240 units. Each strip holds a column `room.bordered.column.width` units wide (224 by default), centered in it. `room.bordered.anchor.<element>` puts an element in a column or in the game rect:
 

@@ -1106,6 +1106,16 @@ func TestLobbyBorderedRoomSurface(t *testing.T) {
 		lobby.f_roomLoop = function() error('<game end>') end
 		local ok, err = pcall(lobby.f_room)
 		check(not ok and tostring(err):find('<game end>', 1, true) and surface == 'game', 'not restored after an error')
+		-- A border with room.* (room.bordered off): on the canvas as well,
+		-- where its watch window is, for the whole room.
+		lobby.f_roomLoop = function(rs)
+			seen = surface
+			return 'gone'
+		end
+		motif.lobby_info.room.bordered.enabled = 0
+		seen = nil
+		check(lobby.f_room() == 'gone' and seen == 'canvas' and surface == 'game', 'room.* with a border not on the canvas: ' .. tostring(seen))
+		motif.lobby_info.room.bordered.enabled = 1
 		lobby.f_roomLoop = loop
 		-- Requests the room runs from the canvas.
 		surface = 'canvas'

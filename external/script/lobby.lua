@@ -4135,10 +4135,14 @@ end
 function lobby.f_room()
 	local rs = lobby.newRoomState()
 	lobby.room = rs
-	if rs.B ~= nil then
-		-- The bordered layout: the room draws over the whole canvas, in the
-		-- strips beside the game rect, until it is left (also through an
-		-- error); what it opens draws in the game rect (f_withSurface).
+	if rs.B ~= nil or (borderEnabled ~= nil and borderEnabled()) then
+		-- With a border the room draws over the whole canvas until it is
+		-- left (also through an error); what it opens draws in the game rect
+		-- (f_withSurface). The bordered layout uses the strips beside the
+		-- game rect. A room that keeps room.* (room.bordered off, strips too
+		-- narrow) also stays on the canvas, where its watch window is
+		-- placed, so it does not jump from the game rect when a match is
+		-- watched.
 		return lobby.f_withSurface('canvas', lobby.f_roomLoop, rs)
 	end
 	return lobby.f_roomLoop(rs)
