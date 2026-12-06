@@ -247,6 +247,12 @@ nakama.joinMatch(lobby_id, nil, {code = "K7M2QX"})
 -- failure.
 nakama.rpc("ikemen_tournament_floor", {id = tournament_id, as = "board"}, "board:1")
 nakama.on("rpc", function(event, data) end, "mymod")
+-- The device's time zone offset in seconds at a Unix time (now when left
+-- out): time.Local's, or, where time.Local is UTC while the device names
+-- another zone (Android), that zone's; 0 when neither gives one. It needs
+-- no connection. The tournament screens show the server's start times in
+-- the player's zone with os.date("!*t", epoch + nakama.localOffset(epoch)).
+local offset = nakama.localOffset(starts_at)
 
 -- Nakama chat channels. Lobby rooms have their own chat (see Lobbies).
 nakama.joinChat(room_name)

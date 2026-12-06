@@ -101,6 +101,13 @@ func TestNakamaRPCRefusesOtherIDs(t *testing.T) {
 	if !nakamaRPCAllowed("ikemen_tournament_floor") {
 		t.Error("ikemen_tournament_floor refused")
 	}
+	// Phase 4's series RPCs need no change here.
+	for _, id := range []string{"ikemen_tournament_series_save", "ikemen_tournament_series_delete", "ikemen_tournament_series_get",
+		"ikemen_tournament_series_list", "ikemen_tournament_delete"} {
+		if !nakamaRPCAllowed(id) {
+			t.Errorf("%s refused", id)
+		}
+	}
 	prev := sys.nakama
 	sys.nakama = nil
 	defer func() { sys.nakama = prev }()

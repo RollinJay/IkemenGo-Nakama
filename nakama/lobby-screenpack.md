@@ -586,7 +586,7 @@ Names shared by the screens:
 | `tournament.round.text.<key>` | text map | Round names, by the server's `round_info` key (%d: the round or pool number): `round`, `quarters`, `semis`, `final`, `winners`, `winners_quarters`, `winners_semis`, `winners_final`, the same with `losers`, `grand_final`, `grand_final_reset`, `pool`, `swiss`. A key the screenpack does not name shows as the key. |
 | `tournament.bestof.text.<key>` | text map | Best-of per stage: `all` (%d), `pools` (%d), `top` (%d, %d: the cut and its best-of), `any` (no fixed score), `default` (%d: a setup's best-of when the event sets none). |
 | `tournament.menu` | menu | The event menu, and the keys of every tournament screen: `tournament.menu.next.key` (`D`), `tournament.menu.previous.key` (`U`), `tournament.menu.done.key` (`a, b, c, x, y, z`), `tournament.menu.cancel.key` (`m`), `tournament.menu.extra.key` (`s`), with the usual menu keys (`tournament.menu.pos`, `tournament.menu.item.*`, `tournament.menu.arrow.*`, `tournament.menu.boxcursor.*`, `tournament.menu.boxbg.*`). |
-| `tournament.ask` | text | Yes/no questions; `tournament.ask.text.<key>` holds the questions (`leave`, `setup`, `leavesetup`, `unregister`, `dispute`, `sendset`, `start`, `redraw`, `remove`, `dq`, `undo`) and the answers (`yes`, `no`). The cursor starts on the last answer (NO). |
+| `tournament.ask` | text | Yes/no questions; `tournament.ask.text.<key>` holds the questions (`leave`, `setup`, `leavesetup`, `unregister`, `dispute`, `sendset`, `start`, `redraw`, `remove`, `dq`, `undo`; phase 4: `delete`, `deleteagain`, `unlink`, `deleteseries`) and the answers (`yes`, `no`). The cursor starts on the last answer (NO). |
 | `tournament.ask.overlay` | box | Drawn under a question (`tournament.ask.overlay.col`, `.alpha`). |
 | `tournament.ask.item` | text | The answers, at `tournament.ask.item.offset`, one `tournament.ask.item.spacing` apart; `tournament.ask.item.active` draws the highlighted one. |
 
@@ -596,7 +596,7 @@ Names shared by the screens:
 |---|---|---|
 | `tournament.title` | text | Screen title. |
 | `tournament.count` | text | Number of tournaments listed (%d). |
-| `tournament.filter` | text | `tournament.filter.text.all`, `tournament.filter.text.mine`. |
+| `tournament.filter` | text | `tournament.filter.text.all`, `tournament.filter.text.mine` (and `upcoming`, phase 4). |
 | `tournament.list` | | `tournament.list.pos`, `tournament.list.spacing`, `tournament.list.visibleitems` (rows shown) and `tournament.list.box` (behind the list, relative to the first row). |
 | `tournament.list.next`, `tournament.list.previous` | | Keys that move in the list (`.key`; empty: `tournament.menu`'s). |
 | `tournament.list.row`, `tournament.list.active` | element | Behind each row, and behind the highlighted row instead; a visible box also clips the row's name and format. |
@@ -620,14 +620,14 @@ Names shared by the screens:
 | `tournament.event.name` | text | Event name (%s). |
 | `tournament.event.phase` | text | Format and phase (%s, %s). |
 | `tournament.event.entrants` | text | Players (%d). |
-| `tournament.event.status` | text map | `notentered` (sign-up is open), `watching` (not entered, no sign-up), `requested`, `checkin`, `checkedin`, `waiting`, `called` (%s: the setup), `playing`, `eliminated`, `finished` (%s: the winner). |
+| `tournament.event.status` | text map | `notentered` (sign-up is open), `watching` (not entered, no sign-up), `requested`, `checkin`, `checkedin`, `waiting`, `called` (%s: the setup), `playing`, `eliminated`, `finished` (%s: the winner), and `scheduled` (phase 4, %s: the time left). |
 | `tournament.event.next` | | The next set panel at `tournament.event.next.pos`; `tournament.event.next.text.<key>`: `called` (%s: the setup), `ahead` (%d: sets ahead in the queue), `waiting` (%s: the set it waits for), `eliminated` (%d: the place), `champion`, `none`. |
 | `tournament.event.next.bg` | element | Behind the panel. |
 | `tournament.event.next.title` | text | Panel title. |
 | `tournament.event.next.round` | text | Set and round (%s, %s). |
 | `tournament.event.next.opponent` | text | Opponent (%s). |
 | `tournament.event.next.setup` | text | Draws the `tournament.event.next.text` line. |
-| `tournament.menu.itemname.<item>` | | `signup` (shown while sign-up is open to the player), `leave` (the player's own sign-up or request), `checkin` (while check-in is open), `sets`, `standings`, `bracket` (the charts below), `rules`, `setup` (USE AS SETUP; not once finished), `board`, `organiser` (organisers only), `back`. An empty itemname hides an item. |
+| `tournament.menu.itemname.<item>` | | `signup` (shown while sign-up is open to the player), `leave` (the player's own sign-up or request), `checkin` (while check-in is open), `sets`, `standings`, `bracket` (the charts below), `series` (an event in a series, phase 4), `rules`, `setup` (USE AS SETUP; not once finished), `board`, `organiser` (organisers only), `back`. An empty itemname hides an item. |
 | `tournament.info` | text | The line at the bottom: `tournament.info.text.<item>`. |
 
 **Sets, standings and rules.** One row per set or player. On the sets screen the extra key cycles the filter (all, ready, the player's own), and an organiser's confirm on a set offers REPORT (the winner, then a score the best-of allows, or no score), UNDO and OVERRIDE (done sets) and DQ. The rules screen shows a page at a time; up and down turn pages.
@@ -759,13 +759,13 @@ For online events (phase 3) the TO menu adds:
 | Key | Type | Meaning |
 |---|---|---|
 | `tournament.organiser.title` | | `tournament.organiser.title.text`: the TO menu's title. |
-| `tournament.organiser.menu.itemname.<item>` | | `attention`, `calls`, `setups`, `players`, `event`, `checkin`, `autocall`, `callnext`, `start`, `redraw`, `board`, `back`. Items show when they apply (CALLS and CALL THE NEXT SETS while running, CHECK-IN and START while open, REDRAW with the redraw option); an empty itemname hides one. |
+| `tournament.organiser.menu.itemname.<item>` | | `attention`, `calls`, `setups`, `players`, `event`, `schedule` and `series` (phase 4), `checkin`, `autocall`, `callnext`, `start`, `redraw`, `board`, `site`, `delete` (phase 4), `back`. Items show when they apply (CALLS and CALL THE NEXT SETS while running, CHECK-IN and START while open, REDRAW with the redraw option); an empty itemname hides one. |
 | `tournament.organiser.info` | text map | `tournament.organiser.info.text.<item>`, drawn with `settings.info`. |
 | `tournament.organiser.valuename` | | Values: `on`, `off`, `open`, `closed`, `online`, `offline`, `pending`, `any`, `bestof` (%d), `topcut` (%d), `minutes` (%d), `number` (%d: a setup without a name), `seed` (%d), and the maps `signup.<mode>` (`closed`, `request`, `open`), `setup_mode.<mode>` (`approve`, `open`), `stream_takes.<mode>` (`any`, `marked`). |
 | `tournament.organiser.action` | | `tournament.organiser.action.text.<action>`: the action rows (`call` %s, `uncall`, `hold`, `unhold`, `mark`, `unmark`, `noshowp1` %s, `noshowp2` %s, `restart`, `report`, `confirm_a` %s, `confirm_b` %s, `approve`, `number`, `rename`, `stream`, `pause`, `remove`, `add`, `link` %s, `refuse`, `checkin`, `seed`, `dq`, `undo`, `override`, `winner` %s, `score` %d %d, `noscore`, `addplayer`, `requests` %d, `save`, `back`). |
 | `tournament.organiser.setting` | | `tournament.organiser.setting.text.<setting>`: `format`, `bestof`, `poolsbestof`, `topcut`, `topbestof`, `gfbestof`, `signup`, `autoconfirm`, `autonoshow`, `testai`, `hideopponents`, `rounds`, `time`, `life`, `speed`, `guardbreak`, `dizzy`, `redlife`, `draws`, `switchsides`, `winnerkeeps`, `noshow`, `setupmode`, `streamtakes`, `play`, `host`. |
 | `tournament.organiser.row` | | `tournament.organiser.row.text.<row>`: `upnext`, `onsetups`, `queue` (%s, %s, %s), `call` (%s, %s, %s, %s), `setup` (%s, %s), `player` (%s), `disputed` (%s, %s, %s), `claimed` (%s, %s, %s: a set one player claimed, waiting for the other), `late` (%s, %s), `offline` (%s, %s), `request` (%s), `setuprequest` (%s, %s), `none`, and the marks `held`, `marked`, `checkedin`, `linked`, `dropped`. |
-| `tournament.create` | | `tournament.create.text.<key>`: `title`, `name`, `format`, `bestof`, `signup`, `play`, `create`, `back`, and `default` (the name it starts with). |
+| `tournament.create` | | `tournament.create.text.<key>`: `title`, `name`, `format`, `bestof`, `signup`, `play`, `create`, `back`, and `default` (the name it starts with); phase 4 adds the rows below. |
 
 #### Online sets (phase 3)
 
@@ -795,6 +795,46 @@ An online event plays its sets between the two players' own games (see [README.m
 | `tournament.site.name.startgg`, `tournament.site.name.challonge` | | The sites' names. A site event's round names use `tournament.round.text.site` (%s); the organiser item is `tournament.organiser.menu.itemname.site`; the prompts are `textinput.text.sitetoken` and `textinput.text.siteref`. |
 
 The `status` texts `status.text.tournaments` (loading the list), `status.text.tournament` (loading an event), `status.text.tournamentsend` (sending a change) and `status.text.tournamentsetup` (joining as a setup) show while the screens wait for the server; `textinput.text.entrant`, `textinput.text.setupname`, `textinput.text.setupjoin` and `textinput.text.tournamentname` are the keyboard prompts; `message.tournamentoff` (the server has tournaments off), `message.tournamentjoined`, `message.tournamentrequested`, `message.tournamentclosed` and `message.tournamentfull` are sign-up messages. Other refusals show the server's own message.
+
+#### Start times and series (phase 4)
+
+A server with phase 4 (see [README.md, Tournaments (phase 4): schedules and series](README.md#tournaments-phase-4-schedules-and-series)) lets an event have a **start time**, with an optional **check-in window** that opens by itself before it, links events into a **series** with standings over its finished events, and lets the event's creator **delete** it. A host runs one tournament at a time (the server refuses a second START with `message.tournamentrunning`) and can have more scheduled. A start time never starts an event: the organiser presses START. The screens show these items only when the server's answers say it has them (`features`), so on an older server they look and send exactly as before.
+
+Start times come from the server as Unix time; the screens show them in the player's own time zone with `nakama.localOffset(epoch)` (the engine's zone offset in seconds, from the device's zone also on Android) and count down from the server's own clock, so a wrong device clock or zone setting does not move them. `{wd}`, `{d}`, `{mon}`, `{hh}`, `{mi}` and `{yyyy}` in the `tournament.time.text` texts are the weekday and month names below, the day, the hour and minute (two digits, 24-hour clock) and the year.
+
+- **List.** The extra key cycles all tournaments, the player's own and UPCOMING (open or running ones). Running events come first, then those with a start time (soonest first), then open ones without one, then finished ones. A row with a start time shows the time left (within a day) or its date in the state column; the detail panel adds the start time with the time left, and the series. Under NEW TOURNAMENT, SERIES opens the list of series.
+- **Event.** While the event is open with a start time, the line under the phase shows it, and the status line says STARTS (`tournament.event.status.text.scheduled`) until check-in opens. SERIES (between BRACKET and RULES) opens the event's series.
+- **NEW TOURNAMENT** adds START TIME (the time picker: DAY, HOUR, MINUTE, NO START TIME, SAVE, BACK), CHECK-IN (the window before the start: off, 15, 30 or 60 minutes, `tournament.organiser.valuename.minutes`) and SERIES (NONE, one of the player's series, or NEW SERIES).
+- **TO menu.** SCHEDULE (the start time and check-in window, while the event is open), SERIES (link the event to one of the organiser's series, or leave its series) and DELETE (the creator only, asked twice: `tournament.ask.text.delete`, then `tournament.ask.text.deleteagain`). START shows the time left when the event has a start time.
+- **Series.** The list of series (the extra key shows all or the player's own; NEW SERIES for a player who may create one), and a series: its standings by default (rank, name, tag, events played and points; `tournament.series.info` shows the highlighted player's results event by event), or its events (the extra key swaps them; confirm opens an event). The series' organisers get ORGANISER: RENAME, POINTS (STANDARD, FLAT, WINNER ONLY, or CUSTOM for a table a tool set), COUNT BEST (ALL, or the best 2 to 32 results), ADD EVENT, REMOVE EVENT and DELETE SERIES (asked first).
+
+| Key | Type | Meaning |
+|---|---|---|
+| `tournament.time.text.<key>` | text map | `date` (a start time in full), `short` (a date alone, on list rows more than a day away), `day` (the time picker's days), all with the `{...}` tokens; the time left: `days` (%d, %d: days, hours), `hours` (%d, %02d: hours, minutes), `minutes` (%d, rounded up); `due` (from the start time to an hour after it), `late` (after that); `wday1` to `wday7` (Sunday first) and `mon1` to `mon12`, the names `{wd}` and `{mon}` draw. |
+| `tournament.filter.text.upcoming` | | The list's UPCOMING filter (with `all` and `mine`). |
+| `tournament.list.series` | text | The SERIES row under NEW TOURNAMENT (drawn like `tournament.list.new`). |
+| `tournament.detail.when`, `tournament.detail.series` | text | The detail panel's start time with the time left (%s), and the series' name (%s). The default `tournament.detail.rules.offset` is 0, 48, under them. |
+| `tournament.event.when` | text | The start time with the time left (%s), under `tournament.event.phase`, while the event is open with a start time. |
+| `tournament.event.status.text.scheduled` | | The status line before check-in opens (%s: the time left). |
+| `tournament.menu.itemname.series`, `tournament.info.text.series` | | The event menu's SERIES item (only for an event in a series) and its description. |
+| `tournament.organiser.menu.itemname.schedule`, `.series`, `.delete` | | The TO menu's SCHEDULE (open events), SERIES and DELETE (the creator only) items, with `tournament.organiser.info.text.schedule`, `.series` and `.delete`. |
+| `tournament.organiser.setting.text.starts`, `.checkin_minutes`, `.series` | | The rows START TIME, CHECK-IN WINDOW and SERIES. |
+| `tournament.organiser.action.text.schedule`, `.linkseries`, `.leaveseries`, `.delete` | | Save the start time; link the event to a series, leave its series; delete the event. (`tournament.organiser.action.text.link` stays the sign-up request's LINK TO %s.) |
+| `tournament.create.text.<key>` | | NEW TOURNAMENT's `starts`, `checkin`, `series`, `none`, `newseries`, and the time picker's `day`, `hour`, `minute`, `nostart`, `save`. |
+| `tournament.ask.text.<key>` | | `delete`, `deleteagain` (asked after `delete`), `unlink` (leave the series), `deleteseries`. |
+| `tournament.series.panel.<name>` | box | Boxes behind the series screens (none by default), drawn in name order. |
+| `tournament.series.title`, `tournament.series.count` | text | The series' name (%s) and its number of events (%d). |
+| `tournament.series.filter` | text map | `standings`, `events` (a series), `all`, `mine` (the list of series). |
+| `tournament.series.info` | text | The highlighted standings row's results, event by event (%s; each place from `tournament.series.text.place`). |
+| `tournament.series` | | `tournament.series.pos`, `tournament.series.spacing`, `tournament.series.visibleitems` (9) and `tournament.series.box`, as the sets screen's. |
+| `tournament.series.row`, `tournament.series.self`, `tournament.series.active` | element | Behind each row, behind the player's own row, and behind the highlighted row. |
+| `tournament.series.rank`, `tournament.series.name`, `tournament.series.tag` | text | A standings row's rank (%d; tied players share it), name and tag (%s). |
+| `tournament.series.events`, `tournament.series.points` | text | Events played (%d) and points (%d). |
+| `tournament.series.eventname`, `tournament.series.eventwhen`, `tournament.series.eventstate` | text | An event row's name (%s), start time or winner (%s), and state (text map: `open`, `running`, `finished`). The list of series draws a series' name with `eventname` and its number of events with `tournament.series.events`. |
+| `tournament.series.empty` | text | Shown when there is nothing to list yet. |
+| `tournament.series.text.<key>` | | `new` (the NEW SERIES row); the organiser's rows `organiser`, `rename`, `points`, `best`, `add`, `remove`, `delete`; the POINTS presets `points_standard`, `points_flat`, `points_winner`, `points_custom`; `best_all` (COUNT BEST: every event); `place` (%d). |
+
+`status.text.tournamentseries` shows while a series loads, `textinput.text.seriesname` names a new or renamed series, and `message.tournamentrunning` says why START was refused while the host's other tournament runs (the server's own text in other cases).
 
 ## Background, music and related screens
 
