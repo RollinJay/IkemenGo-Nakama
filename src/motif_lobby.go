@@ -282,8 +282,10 @@ type LobbyRoomProperties struct {
 	Code    TextProperties                 `ini:"code"`    // %s: room ID
 	Rules   TextProperties                 `ini:"rules"`   // %s: rules summary
 	Count   TextProperties                 `ini:"count"`   // %d, %d: members, size
-	// Menu items: ready, chat, settings, start, autowatch, watch, players,
-	// leave. autowatch shows valuename.watchauto or valuename.watchoff.
+	// Menu items: ready, chat, settings, start, chart, autowatch, watch,
+	// players, leave. autowatch shows valuename.watchauto or
+	// valuename.watchoff; chart shows valuename.roundrobin in a round
+	// robin lobby.
 	Menu MenuProperties `ini:"menu"`
 	// Actions on a chosen member: mute, kick, host, back.
 	PlayerMenu MenuProperties      `ini:"playermenu"`
@@ -340,6 +342,24 @@ type LobbyRoomProperties struct {
 		Slots LobbySlotProperties    `ini:"slots"`
 		Menu  LobbyMenuBarProperties `ini:"menu"`
 	} `ini:"watching"`
+	// The tournament chart (the menu's chart item, in a round robin or
+	// bracket lobby once its tournament has started): the round-robin grid
+	// or the bracket, drawn in tournament.pools' and tournament.bracket's
+	// windows with their boxes, lines and texts. Its own: panel, title
+	// (text.bracket, text.roundrobin), status (text.bracket: %s, the
+	// current round; text.roundrobin: %d, %d, the match and the count;
+	// text.finished) and hint.
+	Chart struct {
+		Panel  map[string]*LobbyBoxProperties `ini:"panel"`
+		Title  TextMapProperties              `ini:"title"`
+		Status TextMapProperties              `ini:"status"`
+		Hint   TextProperties                 `ini:"hint"`
+	} `ini:"chart"`
+	// The select screen's title for a tournament lobby's match:
+	// text.bracket (%s: the round, from tournament.round.text) and
+	// text.roundrobin (%d, %d: the match and the count). Other lobbies
+	// keep [Select Info]'s title.text.netplaylobby.
+	SelectTitle LobbyTextMap `ini:"selecttitle"`
 }
 
 // LobbyRankingsColumns are the texts of one leaderboard row: rank (%d),

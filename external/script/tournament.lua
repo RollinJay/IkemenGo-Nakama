@@ -2232,13 +2232,17 @@ local function drawGrid(grid, cam, sel)
 	end
 end
 
--- Draws a chart ({page, layout | grid}) with its page name; an empty one
--- as tournament.bracket.empty (tournament.pools.empty for a grid).
-function T.drawChart(ch, cam, sel, gsel)
+-- Draws a chart ({page, layout | grid}) with its page name (pageText, when
+-- given, in its place: the lobby room's chart names its own pages); an
+-- empty one as tournament.bracket.empty (tournament.pools.empty for a
+-- grid).
+function T.drawChart(ch, cam, sel, gsel, pageText)
 	local bt, po = ti().bracket, ti().pools
 	cam = cam or {x = 0, y = 0}
 	local page = ch and ch.page
-	if page ~= nil then
+	if pageText ~= nil then
+		ui.drawText(bt.page, pageText)
+	elseif page ~= nil then
 		ui.drawText(bt.page, fmt((bt.page.text or {})[page.kind], page.n or 0))
 	end
 	if ch == nil or (ch.layout == nil and ch.grid == nil) then
@@ -2332,6 +2336,20 @@ local function firstCell(grid)
 	end
 	return {row = row, col = first or 1}
 end
+
+-- The chart pieces the lobby room's chart (external/script/lobby.lua) draws
+-- with: the layouts (tournament_chart.lua), the texts, geometry and
+-- windows of tournament.bracket and tournament.pools, a grid's first cell.
+T.chart = {
+	C = C,
+	texts = chartTexts,
+	window = function(grid)
+		return chartWindow(grid and ti().pools or ti().bracket)
+	end,
+	bracketGeometry = bracketGeometry,
+	gridGeometry = gridGeometry,
+	firstCell = firstCell,
+}
 
 -- The bracket screen of tournament id (BRACKET on the event menu), from
 -- view (the get answer) and floor (the player's floor answer: the call

@@ -145,12 +145,22 @@ The room menu:
 | `chat` | Opens chat entry at the bottom of the room. |
 | `settings` | Host only: lobby settings (see above for when it is offered). |
 | `start` | Host only. In the queue formats with the start setting host, begins pairing; offered until the host has used it. In the tournament formats, starts a tournament with the members who are ready; offered whenever no tournament is running, also when the start setting is auto. |
+| `chart` | The tournament chart (see [The tournament chart](#the-tournament-chart)): BRACKET in a bracket lobby, `room.menu.valuename.roundrobin` (ROUND ROBIN) in a round robin. Offered once the lobby's tournament has started, and after it has finished until the next one starts, when the server sends the chart (servers older than the chart send none, and the item is not offered). |
 | `autowatch` | Switches between WATCH AUTO (`room.menu.valuename.watchauto`) and WATCH OFF (`valuename.watchoff`); see [Watching a match](#watching-a-match). The choice is kept on this machine (`save/lobby.json`) and starts as AUTO. Offered when the screenpack has a match window. |
 | `watch` | Watches the match being played (see [Watching a match](#watching-a-match)): in the room's window when the screenpack has one (also with WATCH OFF, or for a match this player stopped watching), full screen otherwise. Offered to members who are not playing, once the match's fight has started, when the lobby's spectators setting is not off and the window does not show or wait for the match already. |
 | `players` | Moves a cursor over the member slots; confirm opens the player menu for that member. |
 | `leave` | Leaves the lobby. Cancel first moves the cursor to this item, and leaves when pressed on it. |
 
 The player menu (`room.playermenu`) has `mute` (hides that member's chat on this machine; shows `valuename.unmute` for a muted member), `kick` (host only: removes the member, who cannot rejoin this lobby), `host` (host only: hands the host role to the member) and `back`.
+
+#### The tournament chart
+
+In a round robin or bracket lobby, `chart` on the room menu shows the tournament's matches:
+
+- **Round robin:** a grid of every entrant against every other, in the order they entered; a cell shows W or L (`tournament.pools.won.text`, `lost.text`) from the row's side once that match has a result, and `pending.text` before; a match not played because an entrant left stays empty. After the cells, each row's record (`tournament.pools.record`) and place (`rank`), counted from the sets won.
+- **Bracket:** single elimination, one column per round, named by `tournament.round.text` (`round` ROUND %d, then `quarters`, `semis` and `final`, counted back from the last round), with lines from each match to the next. Later rounds are empty boxes until they are drawn. A bye shows `tournament.bracket.bye.text`; the match being played is drawn as `tournament.bracket.live`, the player's own matches as `self`, the winner's name with `winner` and the loser's with `loser`.
+
+The chart uses the tournament screens' chart elements (`tournament.bracket.*` for the bracket, `tournament.pools.*` for the grid: window, margin, size, spacing, boxes, lines, texts and `empty`), so a screenpack that styles the tournament bracket styles the room's too; only the title, status line, hint and panels are the room's (`room.chart`). Up and down (the room menu's `next.key` and `previous.key`) step through the boxes or the cells, going on to the next column at the end of one; `tournament.bracket.left.key` and `right.key` follow the bracket (left and right in the grid). A held key repeats. Confirm or cancel goes back to the room. The chart follows the lobby as it plays, and the room keeps running behind it: the screen closes by itself when this player's match starts or the room closes.
 
 #### What the room shows before, during and between matches
 
@@ -303,8 +313,20 @@ The rules summary is the format's name (with `streak_rule` added for winner stay
 | `room.code` | text | Room ID (%s). |
 | `room.count` | text | Members and size (%d, %d). |
 | `room.rules` | text | Rules summary (%s). |
-| `room.menu` | menu | Items `ready`, `chat`, `settings`, `start`, `autowatch`, `watch`, `players`, `leave`; `valuename.unready`, `valuename.watchauto`, `valuename.watchoff` (what `autowatch` shows). |
+| `room.menu` | menu | Items `ready`, `chat`, `settings`, `start`, `chart`, `autowatch`, `watch`, `players`, `leave`; `valuename.unready`, `valuename.watchauto`, `valuename.watchoff` (what `autowatch` shows), `valuename.roundrobin` (what `chart` shows in a round robin lobby; empty: the item's own name). |
 | `room.playermenu` | menu | Items `mute`, `kick`, `host`, `back`; `valuename.unmute`. Drawn in place of the room menu. |
+
+### Lobby room: tournament chart and select title
+
+The chart screen (`chart` on the room menu, see [The tournament chart](#the-tournament-chart)). Everything inside the chart is drawn with `tournament.bracket.*` and `tournament.pools.*`; these are the screen's own elements.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `room.chart.panel.<name>` | box | Boxes drawn behind the chart in name order, in screen coordinates (none by default). |
+| `room.chart.title.text.<key>` | text map | The screen's title: `bracket` (BRACKET), `roundrobin` (ROUND ROBIN). |
+| `room.chart.status.text.<key>` | text map | Where the tournament is: `bracket` (%s: the current round's name), `roundrobin` (%d, %d: the match being played or due, the number of matches; MATCH %d OF %d), `finished` (FINISHED). |
+| `room.chart.hint` | text | A line for the keys (empty by default). |
+| `room.selecttitle.text.<key>` | text map | The character select title of a tournament lobby's match, in place of `[Select Info]`'s `title.text.netplaylobby`: `bracket` (%s: the round's name, as the chart's column, `QUARTER-FINALS`), `roundrobin` (%d, %d: the match and the number of matches). Drawn with the select screen's title font; a title too wide for the screen is drawn smaller. Empty: the usual title. |
 
 ### Lobby room: member slots
 
