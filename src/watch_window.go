@@ -58,6 +58,9 @@ type watchWindowState struct {
 	// had before it, restored when the window is cleared.
 	pixels    [4]int32
 	savedGame [4]int32
+	// The window is the configured game rect of a border: the border's
+	// screenpack layers stay drawn behind and around it (drawPresentationFrame).
+	keepBorderArt bool
 	// The watched match's volume, percent.
 	volume int32
 	// The room asked to stop watching (stopWatching).
@@ -270,6 +273,7 @@ func (s *System) setWatchWindow(rect [4]float32, volume int32) {
 	}
 	w.pixels = watchWindowPixels(rect, s.motif.Info.Localcoord, s.presentation.canvas[2], s.presentation.canvas[3])
 	w.volume = Clamp(volume, 0, 100)
+	w.keepBorderArt = false
 	w.active = true
 	w.stop = false
 	w.escLatch, w.esc = false, false
@@ -288,6 +292,7 @@ func (s *System) clearWatchWindow() {
 		s.presentation.game = w.savedGame
 	}
 	w.active = false
+	w.keepBorderArt = false
 	w.focused = false
 	w.stop = false
 	w.escLatch, w.esc = false, false

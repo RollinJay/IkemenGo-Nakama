@@ -759,8 +759,9 @@ func (s *System) wrapDrawWithAspectState(fn func()) func() {
 	st := s.captureAspectState()
 	return func() {
 		drawState := st
-		// Resolve late activation before executing a queued draw.
-		if s.shouldComposeFullResolution() {
+		// Resolve late activation before executing a queued draw. A
+		// bordered menu (refreshDraw) always resolves to its flush surface.
+		if s.shouldComposeFullResolution() || s.presentation.resolveAtFlush {
 			drawState = aspectStateForSize(s.scrrect[2], s.scrrect[3])
 		}
 		s.withAspectState(drawState, fn)
@@ -1030,41 +1031,17 @@ func (s *System) renderFrame() {
 		return
 	}
 
-	// Border mode uses an outer presentation canvas and a separate game render
-	// surface. The outer surface remains intact while the game is rendered into
-	// its own viewport, so border pixels are never part of gameplay state.
-	// While the lobby's watch window is set, the canvas is the lobby's: the
-	// screenpack border is not drawn, and draws queued for the fight (the
-	// per-frame Lua) are kept for the game surface instead of being flushed
-	// on the canvas with the lobby's.
-	watching := s.watchWindow.active
-	outer := s.captureRenderSurfaceState()
-	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
-	s.drawBorderBase(!watching)
-	var fightDraws luaDrawQueue
-	if watching {
-		fightDraws = s.takeLuaDrawQueue()
-	} else {
-		s.motif.drawBorderBackground()
-	}
-	if s.luaLState != nil {
-		s.runRenderHook("game.border_bg")
-		s.luaFlushDrawQueue()
-	}
-	if watching {
-		s.restoreLuaDrawQueue(fightDraws)
-	}
-
 	gameRect := s.presentationGameRect()
 	gameDrawState := logicState
 	if s.shouldComposeFullResolution() {
 		gameDrawState = aspectStateForSize(gameRect[2], gameRect[3])
 	}
-	s.beginRenderSurface(gameRect, gameDrawState)
-	if s.nakamaSpectatorLoading {
-		s.luaDiscardDrawQueue()
-		s.drawNakamaSpectatorLoading()
-	} else {
+	s.drawPresentationFrame(gameRect, gameDrawState, true, func() {
+		if s.nakamaSpectatorLoading {
+			s.luaDiscardDrawQueue()
+			s.drawNakamaSpectatorLoading()
+			return
+		}
 		x, y, scl := s.cam.Pos[0], s.cam.Pos[1], s.cam.Scale/s.cam.BaseScale()
 		dx, dy, dscl := s.zoom.drawCamera(x, y, scl)
 		s.draw(dx, dy, dscl)
@@ -1072,25 +1049,103 @@ func (s *System) renderFrame() {
 		s.fightScreen.drawFade()
 		s.motif.drawFade()
 		s.drawTop()
-	}
-
-	// The foreground is authored in canvas space: re-enter the canvas surface with
-	// the canvas aspect state (outer holds the fight's logical aspect).
-	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
-	if !watching {
-		s.motif.drawBorderForeground()
-	}
-	if s.luaLState != nil {
-		s.runRenderHook("game.border")
-		s.luaFlushDrawQueue()
-	}
-	s.restoreRenderSurface(outer)
+	})
 
 	if s.debugDisplay {
 		s.drawDebugText(logicState)
 	} else {
 		s.drawTestAINotice()
 	}
+}
+
+// drawPresentationFrame draws one frame with a presentation canvas: a
+// configured border, or the lobby's watch window.
+//
+// Border mode uses an outer presentation canvas and a separate game render
+// surface. The outer surface remains intact while the game is rendered into
+// its own viewport, so border pixels are never part of gameplay state:
+//
+//  1. canvas: the border base (black, picture), the screenpack's background
+//     layer and, with hooks, the 'game.border_bg' hook;
+//  2. game rect (gameRect, drawn at gameState): drawGame;
+//  3. canvas: the foreground layer and, with hooks, the 'game.border' hook.
+//
+// Draws queued before the frame (the fight's per-frame Lua, the menu's
+// draws) belong to the game surface: they are set aside during both canvas
+// passes, which flush only what their hooks queue, and drawGame flushes
+// them on the game rect. While the lobby's watch window is set, the canvas
+// is the lobby's: the screenpack border layers are not drawn unless the
+// window keeps the border art (keepBorderArt), and the game rect is not
+// blackened under the lobby.
+func (s *System) drawPresentationFrame(gameRect [4]int32, gameState drawAspectState, hooks bool, drawGame func()) {
+	watching := s.watchWindow.active
+	borderArt := !watching || s.watchWindow.keepBorderArt
+	outer := s.captureRenderSurfaceState()
+
+	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
+	queued := s.takeLuaDrawQueue()
+	s.drawBorderBase(!watching)
+	if borderArt {
+		s.motif.drawBorderBackground()
+	}
+	if hooks && s.luaLState != nil {
+		s.runRenderHook("game.border_bg")
+		s.luaFlushDrawQueue()
+	}
+	s.restoreLuaDrawQueue(queued)
+
+	s.beginRenderSurface(gameRect, gameState)
+	drawGame()
+
+	// The foreground is authored in canvas space: re-enter the canvas surface with
+	// the canvas aspect state (outer holds the fight's logical aspect).
+	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
+	queued = s.takeLuaDrawQueue()
+	if borderArt {
+		s.motif.drawBorderForeground()
+	}
+	if hooks && s.luaLState != nil {
+		s.runRenderHook("game.border")
+		s.luaFlushDrawQueue()
+	}
+	s.restoreLuaDrawQueue(queued)
+	s.restoreRenderSurface(outer)
+}
+
+// refreshDraw draws a Lua screen's frame (refresh): its queued draws and
+// the motif's fades. Unbordered they draw on the screen as they always did.
+// With a border, menus, select, VS and options draw in the game rect at the
+// game's own resolution, inside the border, as fights do; in the lobby's
+// canvas mode (setPresentationSurface) they draw on the whole canvas over
+// the border picture, so the room can use the strips.
+func (s *System) refreshDraw() {
+	drawUI := func() {
+		s.luaFlushDrawQueue()
+		if s.motif.fadeOut.isActive() {
+			s.motif.fadeOut.draw()
+		} else if s.motif.fadeIn.isActive() {
+			s.motif.fadeIn.draw()
+		}
+	}
+	if !s.borderConfigured() {
+		drawUI()
+		return
+	}
+	// Queued draws took the aspect state of the canvas between frames:
+	// they resolve to the surface they are flushed on instead.
+	prev := s.presentation.resolveAtFlush
+	s.presentation.resolveAtFlush = true
+	defer func() { s.presentation.resolveAtFlush = prev }()
+	if !s.menuInGameRect() {
+		outer := s.captureRenderSurfaceState()
+		s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
+		s.drawBorderBase(false)
+		drawUI()
+		s.restoreRenderSurface(outer)
+		return
+	}
+	game := s.idleSurfaceRect()
+	s.drawPresentationFrame(game, aspectStateForSize(game[2], game[3]), false, drawUI)
 }
 
 func (s *System) beginNakamaSpectatorLoading() {

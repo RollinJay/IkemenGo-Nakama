@@ -11,6 +11,37 @@ type presentationGeometry struct {
 	// the fight aspect is based on in bordered modes: the canvas around it
 	// is render-only and never changes the fight (fightBaseAspect).
 	baseGame [2]int32
+	// Where Lua screens draw between fights with a configured border
+	// (refreshDraw): the game rect, or the canvas for the lobby.
+	surface presentationSurface
+	// Set while refreshDraw flushes bordered menu draws: they resolve
+	// their aspect state to the surface they are flushed on.
+	resolveAtFlush bool
+}
+
+type presentationSurface int
+
+const (
+	surfaceGame presentationSurface = iota
+	surfaceCanvas
+)
+
+// menuInGameRect reports whether Lua screens draw in the game rect inside
+// the border (refreshDraw): a border is configured, the lobby has not taken
+// the canvas, and no watch window is set.
+func (s *System) menuInGameRect() bool {
+	return s.borderConfigured() && s.presentation.surface == surfaceGame && !s.watchWindow.active
+}
+
+// idleSurfaceRect is the rect Lua screens draw in (refreshDraw), in canvas
+// pixels: the game rect when menuInGameRect, else the canvas, which is the
+// game size itself without a border. scrrect stays the canvas between
+// frames either way: the renderers size the FBO and frame from it.
+func (s *System) idleSurfaceRect() [4]int32 {
+	if s.menuInGameRect() {
+		return s.presentation.game
+	}
+	return s.presentation.canvas
 }
 
 // presentationEnabled reports whether the game renders into its own viewport

@@ -338,3 +338,143 @@ func TestBorderImageDefaults(t *testing.T) {
 		t.Errorf("[Border] image = %+v", got)
 	}
 }
+
+// T1: where Lua screens draw between fights.
+func TestIdleSurfaceRect(t *testing.T) {
+	defer saveBorderState(t)()
+	// No border: the canvas is the game size, menus draw on it as before.
+	for _, c := range [][2]int32{{640, 480}, {1280, 960}, {1280, 720}} {
+		initPresentation(c[0], c[1], 0, 0)
+		want := [4]int32{0, 0, c[0], c[1]}
+		if got := sys.idleSurfaceRect(); got != want || sys.menuInGameRect() {
+			t.Errorf("unbordered %v: idle rect %v (in game rect %v), want %v", c, got, sys.menuInGameRect(), want)
+		}
+	}
+	// Bordered: the game rect, pixel exact, for every HDBZ preset.
+	for _, c := range []struct {
+		cw, ch, gw, gh int32
+		want           [4]int32
+	}{
+		{1920, 1080, 1280, 960, [4]int32{320, 60, 1280, 960}},
+		{960, 540, 640, 480, [4]int32{160, 30, 640, 480}},
+		{1280, 720, 960, 720, [4]int32{160, 0, 960, 720}},
+		{2560, 1440, 1920, 1440, [4]int32{320, 0, 1920, 1440}},
+		{3840, 2160, 2560, 1920, [4]int32{640, 120, 2560, 1920}},
+	} {
+		initPresentation(c.gw, c.gh, c.cw, c.ch)
+		if got := sys.presentationGameRect(); got != c.want {
+			t.Errorf("%dx%d in %dx%d: game rect %v, want %v", c.gw, c.gh, c.cw, c.ch, got, c.want)
+		}
+		if got := sys.idleSurfaceRect(); got != c.want || !sys.menuInGameRect() {
+			t.Errorf("%dx%d in %dx%d: idle rect %v, want %v", c.gw, c.gh, c.cw, c.ch, got, c.want)
+		}
+		// scrrect stays the canvas between frames (the renderers' FBO size).
+		if sys.scrrect != [4]int32{0, 0, c.cw, c.ch} {
+			t.Errorf("%dx%d in %dx%d: scrrect %v between frames", c.gw, c.gh, c.cw, c.ch, sys.scrrect)
+		}
+	}
+	// The lobby's canvas mode, or a watch window: the canvas.
+	initPresentation(1280, 960, 1920, 1080)
+	sys.presentation.surface = surfaceCanvas
+	if got := sys.idleSurfaceRect(); got != sys.presentation.canvas || sys.menuInGameRect() {
+		t.Errorf("canvas mode: idle rect %v", got)
+	}
+	sys.presentation.surface = surfaceGame
+	sys.watchWindow.active = true
+	if got := sys.idleSurfaceRect(); got != sys.presentation.canvas || sys.menuInGameRect() {
+		t.Errorf("watching: idle rect %v", got)
+	}
+	sys.watchWindow.active = false
+}
+
+// A menu draw queued before refresh() is flushed on the game rect of a
+// bordered mode, at the game's own aspect state, not on the canvas; the
+// surface is the canvas again after the frame. Unbordered, it is flushed
+// on the screen as before.
+func TestRefreshDrawFlushesMenuInGameRect(t *testing.T) {
+	defer saveBorderState(t)()
+	defer sys.luaDiscardDrawQueue()
+	type seen struct {
+		origin  [2]int32
+		scrrect [4]int32
+		aspect  drawAspectState
+	}
+	queue := func(out *[]seen) {
+		sys.luaQueueLayerDraw(0, func() {
+			*out = append(*out, seen{sys.presentation.origin, sys.scrrect, sys.captureAspectState()})
+		})
+	}
+	sys.cfg.Video.KeepAspect = false // resolveAtFlush must work without KeepAspect too
+
+	initPresentation(1280, 960, 1920, 1080)
+	var got []seen
+	queue(&got)
+	sys.refreshDraw()
+	if len(got) != 1 {
+		t.Fatalf("bordered: draw ran %d times, want 1", len(got))
+	}
+	if got[0].origin != [2]int32{320, 60} || got[0].scrrect != [4]int32{0, 0, 1280, 960} {
+		t.Errorf("bordered: draw ran at origin %v scrrect %v, want 320,60 and 1280x960", got[0].origin, got[0].scrrect)
+	}
+	if want := aspectStateForSize(1280, 960); got[0].aspect != want {
+		t.Errorf("bordered: draw aspect %+v, want %+v", got[0].aspect, want)
+	}
+	if sys.scrrect != [4]int32{0, 0, 1920, 1080} || sys.presentation.origin != [2]int32{0, 0} {
+		t.Errorf("bordered: after the frame scrrect %v origin %v, want the canvas", sys.scrrect, sys.presentation.origin)
+	}
+	if sys.presentation.resolveAtFlush {
+		t.Error("resolveAtFlush left set")
+	}
+
+	// 540p.
+	initPresentation(640, 480, 960, 540)
+	got = nil
+	queue(&got)
+	sys.refreshDraw()
+	if len(got) != 1 || got[0].origin != [2]int32{160, 30} || got[0].scrrect != [4]int32{0, 0, 640, 480} {
+		t.Errorf("540p: %+v, want one draw at 160,30 in 640x480", got)
+	}
+
+	// Canvas mode: the whole canvas.
+	initPresentation(1280, 960, 1920, 1080)
+	sys.presentation.surface = surfaceCanvas
+	got = nil
+	queue(&got)
+	sys.refreshDraw()
+	if len(got) != 1 || got[0].origin != [2]int32{0, 0} || got[0].scrrect != [4]int32{0, 0, 1920, 1080} {
+		t.Errorf("canvas mode: %+v, want one draw on the 1920x1080 canvas", got)
+	}
+	sys.presentation.surface = surfaceGame
+
+	// Unbordered: as before, on the screen, with the queue-time aspect.
+	initPresentation(640, 480, 0, 0)
+	before := sys.captureAspectState()
+	got = nil
+	queue(&got)
+	sys.refreshDraw()
+	if len(got) != 1 || got[0].origin != [2]int32{0, 0} || got[0].scrrect != [4]int32{0, 0, 640, 480} || got[0].aspect != before {
+		t.Errorf("unbordered: %+v", got)
+	}
+}
+
+// A fight's queued Lua draws (training displays, round titles) are flushed
+// on the game rect, not on the canvas pass before it.
+func TestPresentationFrameKeepsQueuedDrawsForGame(t *testing.T) {
+	defer saveBorderState(t)()
+	defer sys.luaDiscardDrawQueue()
+	initPresentation(1280, 960, 1920, 1080)
+	var origins [][2]int32
+	sys.luaQueueLayerDraw(0, func() { origins = append(origins, sys.presentation.origin) })
+	game := sys.presentationGameRect()
+	gameDraws := 0
+	sys.drawPresentationFrame(game, aspectStateForSize(1280, 960), false, func() {
+		gameDraws++
+		sys.luaFlushDrawQueue()
+	})
+	if gameDraws != 1 || len(origins) != 1 || origins[0] != [2]int32{320, 60} {
+		t.Errorf("game draws %d, queued draw origins %v, want one at 320,60", gameDraws, origins)
+	}
+	if sys.scrrect != [4]int32{0, 0, 1920, 1080} || sys.presentation.origin != [2]int32{0, 0} {
+		t.Errorf("after the frame scrrect %v origin %v, want the canvas", sys.scrrect, sys.presentation.origin)
+	}
+}

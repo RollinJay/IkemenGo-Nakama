@@ -5968,12 +5968,7 @@ func systemScriptInit(l *lua.LState) {
 		@function refresh*/
 		sys.tickSound()
 		if !sys.frameSkip {
-			sys.luaFlushDrawQueue()
-			if sys.motif.fadeOut.isActive() {
-				sys.motif.fadeOut.draw()
-			} else if sys.motif.fadeIn.isActive() {
-				sys.motif.fadeIn.draw()
-			}
+			sys.refreshDraw()
 		} else {
 			// On skipped frames, discard queued draws to avoid buildup.
 			sys.luaDiscardDrawQueue()
@@ -8973,6 +8968,31 @@ func triggerFunctions(l *lua.LState) {
 		// The configured border only: the lobby's watch window uses the
 		// border path too, but its canvas is the lobby's, not a border's.
 		l.Push(lua.LBool(sys.borderConfigured()))
+		return 1
+	})
+	luaRegister(l, "setPresentationSurface", func(*lua.LState) int {
+		/*Choose where Lua screens draw with a configured border: "game"
+		(the default: in the game rect, inside the border) or "canvas" (the
+		whole canvas over the border picture, for the lobby's side strips).
+		Call it between frames, before the screen's first draw.
+		@function setPresentationSurface
+		@tparam string mode "game" or "canvas".*/
+		switch strings.ToLower(strArg(l, 1)) {
+		case "canvas":
+			sys.presentation.surface = surfaceCanvas
+		case "game":
+			sys.presentation.surface = surfaceGame
+		default:
+			l.RaiseError("setPresentationSurface: unknown mode %q (game or canvas)", strArg(l, 1))
+		}
+		return 0
+	})
+	luaRegister(l, "presentationSurface", func(*lua.LState) int {
+		if sys.presentation.surface == surfaceCanvas {
+			l.Push(lua.LString("canvas"))
+		} else {
+			l.Push(lua.LString("game"))
+		}
 		return 1
 	})
 	luaRegister(l, "borderWidth", func(*lua.LState) int {
