@@ -30,8 +30,10 @@
 -- API: they read through ikemen_tournament_get):
 --   ikemen_tournament         <id>       the tournament (the core's table)
 --   ikemen_tournament_index   <id>       a small summary, for the list
---   ikemen_tournament_owners  <user id>  the organiser's open tournaments
---                             server     every open tournament
+--   ikemen_tournament_owners  <user id>  the host's tournaments: {open (the
+--                                        open or running ones), running,
+--                                        seq (one more on every write)}
+--                             server     every open or running tournament
 --   ikemen_tournament_venue   <id>       the tournament's venue
 -- Changes read the tournament and its venue, change copies and write them
 -- over the versions read (with its summary, in the same write); another
@@ -53,8 +55,14 @@
 --                                  http_key) create tournaments. Any other
 --                                  value is off, with a warning.
 --   IKEMEN_TOURNAMENT_ORGANISERS   comma-separated user IDs (list mode)
---   IKEMEN_TOURNAMENT_PER_ORGANISER  open or running tournaments one
---                                  organiser may have (3; 0: no limit)
+--   IKEMEN_TOURNAMENT_PER_ORGANISER  open (scheduled or not) or running
+--                                  tournaments one host may have (10; 0:
+--                                  no limit)
+--   IKEMEN_TOURNAMENT_RUNNING      running tournaments one host may have
+--                                  (1; 0 to 100; 0: no limit). The host is
+--                                  the creator: admins help run an event
+--                                  but hold no slot, and the http_key's
+--                                  own events are exempt
 --   IKEMEN_TOURNAMENT_MAX          open or running tournaments on the
 --                                  server (100; 0: no limit)
 --   IKEMEN_TOURNAMENT_ENTRANTS     entrants per tournament (256; 2-1024)
@@ -107,6 +115,13 @@ M.OFF = "Tournaments are off on this server"
 M.NOT_ORGANISER = "Only the tournament's organisers can do that"
 M.CREATE_DENIED = "Only the server's organisers can create tournaments on this server"
 M.NOT_LINKED = "No entrant of this tournament is linked to your account: ask an organiser"
+-- The running slot's refusal (code 9), with the name of the host's other
+-- running event (at most 32 characters). No colon or apostrophe: some
+-- games' fonts have neither, and the game shows the text as it comes. New
+-- clients match the text before " (".
+M.RUNNING_DENIED = "You already have a tournament running (%s). Finish it before you start another"
+-- The pending cap's refusal (code 8), with the count.
+M.PER_ORGANISER_DENIED = "You have %d tournaments scheduled or running, the most this server allows. Finish or delete one first"
 
 -- Storage pages one list call reads at most.
 local LIST_PAGES = 20
@@ -203,7 +218,8 @@ end
 -- settings: the caps of runtime.env, with their defaults.
 function M.settings(context)
     return {
-        per_organiser = number_setting(context, "IKEMEN_TOURNAMENT_PER_ORGANISER", 3, 0, 1000),
+        per_organiser = number_setting(context, "IKEMEN_TOURNAMENT_PER_ORGANISER", 10, 0, 1000),
+        running = number_setting(context, "IKEMEN_TOURNAMENT_RUNNING", 1, 0, 100),
         max = number_setting(context, "IKEMEN_TOURNAMENT_MAX", 100, 0, 100000),
         entrants = number_setting(context, "IKEMEN_TOURNAMENT_ENTRANTS", 256, 2, core.MAX_ENTRANTS),
         request_bytes = number_setting(context, "IKEMEN_TOURNAMENT_REQUEST_BYTES", 128 * 1024, 1024, 2 * 1024 * 1024),
@@ -519,11 +535,14 @@ local function owner_of(t)
 end
 
 local send_notifications
+local claim_running
 
 -- update_both changes tournament id and its venue together: fn(t, v, ctl)
 -- gets the tournament and the venue (nil when there is none yet) and
 -- returns result, t_changed, v_changed and v_new (a venue it made); it may
--- set ctl.force (assign even with auto_call off) and add ctl.events. (fn
+-- set ctl.force (assign even with auto_call off), add ctl.events, and add
+-- storage writes of its own to ctl.writes (other records that must change
+-- with this one, each over the version it read). (fn
 -- returns its values rather than setting a variable: gopher-lua, like
 -- Nakama's runtime, can lose a local that a closure changed.) Raising an
 -- error writes nothing. Then the venue is reconciled with the tournament
@@ -534,11 +553,18 @@ local send_notifications
 -- fails its version check and starts again, at most 8 times. The
 -- server's timers (apply_due) run in the same write. Returns t, result and
 -- v; the notifications of the events go out once written.
+--
+-- The state's transitions are watched here, whatever path made them, so
+-- that no RPC can forget a rule: a host's tournament going into running
+-- (a start, or an undo that takes a finished event back) claims the
+-- host's running slot (claim_running), whose owners write goes in the
+-- same storage write, over the version read.
 function M.update_both(id, fn)
     for _ = 1, RETRIES do
         local t, tv = read(id)
+        local before = t.state
         local v, vv = read_venue(id)
-        local ctl = { events = {} }
+        local ctl = { events = {}, writes = {} }
         local result, t_changed, v_changed, v_new = fn(t, v, ctl)
         if v_new then
             v = v_new
@@ -567,6 +593,13 @@ function M.update_both(id, fn)
                 end
             end
         end
+        -- The transition hook: a host's event going into running claims
+        -- the host's slot (refused, raising, when a start finds it taken).
+        local hook_writes = {}
+        if t_changed and type(t.creator) == "string" and t.creator ~= "" and t.state == "running"
+            and before ~= "running" then
+            hook_writes[#hook_writes + 1] = claim_running(t, before)
+        end
         local writes = {}
         if t_changed then
             stamp(t)
@@ -575,6 +608,12 @@ function M.update_both(id, fn)
         if v and (t_changed or v_changed or #events > 0 or vv == nil) then
             writes[#writes + 1] = { collection = M.VENUE, key = id, value = v, version = vv or "*", permission_read = 0,
                 permission_write = 0 }
+        end
+        for _, w in ipairs(ctl.writes) do
+            writes[#writes + 1] = w
+        end
+        for _, w in ipairs(hook_writes) do
+            writes[#writes + 1] = w
         end
         if #writes == 0 then
             if v then
@@ -594,13 +633,15 @@ function M.update_both(id, fn)
     fail("The tournament kept changing; try again", ABORTED)
 end
 
--- update changes tournament id: fn(t) changes it (raising an error writes
--- nothing) and returns what the RPC answers, which update returns after t.
--- It goes through update_both, so the venue follows every change (a start
--- calls the first sets in the same write).
+-- update changes tournament id: fn(t, ctl) changes it (raising an error
+-- writes nothing) and returns what the RPC answers, which update returns
+-- after t; ctl is update_both's (ctl.writes: other records written with
+-- it). It goes through update_both, so the venue follows every change (a
+-- start calls the first sets in the same write) and the transition hook
+-- sees every change of state.
 function M.update(id, fn)
-    return M.update_both(id, function(t)
-        return fn(t), true
+    return M.update_both(id, function(t, _, ctl)
+        return fn(t, ctl), true
     end)
 end
 
@@ -786,12 +827,167 @@ local function prune(ids)
     return out
 end
 
-local function owners_object(key)
+-- owners_record: a copy of the whole owners object of key ({open,
+-- running, seq}, and any field a later version adds, which every write
+-- keeps) and its version, or {open = {}}, "*". An object stored before the
+-- running slot has only open: it reads as no running list and seq 0.
+local function owners_record(key)
     local records = nk.storage_read({ { collection = M.OWNERS, key = key } })
     if #records == 0 or type(records[1].value) ~= "table" then
-        return {}, "*"
+        return { open = {} }, "*"
     end
-    return records[1].value.open or {}, records[1].version
+    local rec = {}
+    for k, x in pairs(records[1].value) do
+        rec[k] = x
+    end
+    if type(rec.open) ~= "table" then
+        rec.open = {}
+    end
+    return rec, records[1].version
+end
+
+-- The id lists of an owners object, without anything that is not an id.
+local function id_list(list)
+    local out = {}
+    for _, id in ipairs(type(list) == "table" and list or {}) do
+        if type(id) == "string" and id ~= "" then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+-- cut: s at most n characters (UTF-8: never half a character).
+local function cut(s, n)
+    s = tostring(s or "")
+    local chars, i = 0, 1
+    while i <= #s do
+        local b = s:byte(i)
+        if b < 0x80 or b >= 0xC0 then
+            chars = chars + 1
+            if chars > n then
+                return s:sub(1, i - 1)
+            end
+        end
+        i = i + 1
+    end
+    return s
+end
+
+-- claim_running(t, before): the running slot of t's host (t.creator, never
+-- "": the http_key's own events are exempt), for t going into running from
+-- before. Called by update_both's transition hook, inside its retry loop.
+--
+-- The host's tournaments are the ids of their owners object's running and
+-- open lists (open too: every create put its id there, so an event that
+-- was running before the slot existed is found, and counts), read in one
+-- batch from their index rows (a row that is gone, a deleted event, is
+-- skipped). A start (before "open") is refused (code 9, M.RUNNING_DENIED)
+-- when IKEMEN_TOURNAMENT_RUNNING of them other than t already run; an undo
+-- that takes a finished event back to running is never refused (results
+-- must always be correctable), and is registered all the same, so that the
+-- host's next start waits until it finishes again. Admins never hold a
+-- slot, and whoever presses START (an admin, the http_key) is bound by the
+-- host's.
+--
+-- Returns the owners write: the object kept whole, open pruned of finished
+-- events (as prune) with t added, running set to those still running and
+-- t, and seq one more, over the version read. seq is what makes the
+-- version move: Nakama's version is a hash of the value, so a write that
+-- left the value as it was (an undo whose lists come out the same) would
+-- keep the version, and another start that read the same version would
+-- pass its check. With seq, every claim moves it, so of two claims that
+-- read the same version only the first is written; the other's whole
+-- write fails, update_both starts it again, and it sees the first.
+claim_running = function(t, before)
+    local rec, version = owners_record(t.creator)
+    local candidates, seen = {}, {}
+    for _, list in ipairs({ id_list(rec.open), id_list(rec.running) }) do
+        for _, id in ipairs(list) do
+            if not seen[id] then
+                seen[id] = true
+                candidates[#candidates + 1] = id
+            end
+        end
+    end
+    local reads = {}
+    for _, id in ipairs(candidates) do
+        if id ~= t.id then
+            reads[#reads + 1] = { collection = M.INDEX, key = id }
+        end
+    end
+    local rows = {}
+    if #reads > 0 then
+        for _, o in ipairs(nk.storage_read(reads)) do
+            if type(o.value) == "table" then
+                rows[o.key] = o.value
+            end
+        end
+    end
+    -- In the order of the lists, t kept in its place (so that a claim that
+    -- changes nothing else leaves the lists as they were: only seq moves).
+    local busy, kept_open, has_t = {}, {}, false
+    for _, id in ipairs(candidates) do
+        local row = rows[id]
+        if id == t.id then
+            kept_open[#kept_open + 1] = id
+            has_t = true
+        elseif row ~= nil and row.state ~= "finished" then
+            kept_open[#kept_open + 1] = id
+            if row.state == "running" then
+                busy[#busy + 1] = id
+            end
+        end
+    end
+    local s = active_settings()
+    if before == "open" and s.running > 0 and #busy >= s.running then
+        fail(string.format(M.RUNNING_DENIED, cut(rows[busy[1]].name, 32)), FAILED_PRECONDITION)
+    end
+    if not has_t then
+        kept_open[#kept_open + 1] = t.id
+    end
+    busy[#busy + 1] = t.id
+    rec.open = kept_open
+    rec.running = busy
+    rec.seq = (tonumber(rec.seq) or 0) + 1
+    return { collection = M.OWNERS, key = t.creator, value = rec, version = version, permission_read = 0,
+        permission_write = 0 }
+end
+
+-- forget_owned takes tournament id off the owners object key (open and
+-- running), seq one more, over the version read: best effort, a write that
+-- keeps failing is logged. Nothing is written when key does not list id.
+local function forget_owned(key, id)
+    for _ = 1, RETRIES do
+        local rec, version = owners_record(key)
+        if version == "*" then
+            return
+        end
+        local found = false
+        for _, field in ipairs({ "open", "running" }) do
+            if type(rec[field]) == "table" then
+                local kept = {}
+                for _, x in ipairs(rec[field]) do
+                    if x == id then
+                        found = true
+                    else
+                        kept[#kept + 1] = x
+                    end
+                end
+                rec[field] = kept
+            end
+        end
+        if not found then
+            return
+        end
+        rec.seq = (tonumber(rec.seq) or 0) + 1
+        if pcall(nk.storage_write, { { collection = M.OWNERS, key = key, value = rec, version = version,
+            permission_read = 0, permission_write = 0 } }) then
+            return
+        end
+    end
+    nk.logger_warn(string.format("ikemen tournament: %s: could not take it off the owners of %s", tostring(id),
+        tostring(key)))
 end
 
 -- ---------------------------------------------------------------------------
@@ -889,24 +1085,29 @@ function M.create(context, data, s, user_id)
             writes[#writes + 1] = { collection = M.VENUE, key = t.id, value = made_venue, version = "*", permission_read = 0,
                 permission_write = 0 }
         end
+        -- The owners objects are written whole (running, seq and any other
+        -- field kept; only open changes), with seq one more.
         if user_id ~= "" then
-            local own, own_version = owners_object(user_id)
-            own = prune(own)
+            local rec, own_version = owners_record(user_id)
+            local own = prune(rec.open)
             if s.per_organiser > 0 and #own >= s.per_organiser then
-                fail(string.format("you have %d tournaments open or running, the most this server allows: finish or delete one first",
-                    #own), RESOURCE_EXHAUSTED)
+                fail(string.format(M.PER_ORGANISER_DENIED, #own), RESOURCE_EXHAUSTED)
             end
             own[#own + 1] = t.id
-            writes[#writes + 1] = { collection = M.OWNERS, key = user_id, value = { open = own }, version = own_version,
+            rec.open = own
+            rec.seq = (tonumber(rec.seq) or 0) + 1
+            writes[#writes + 1] = { collection = M.OWNERS, key = user_id, value = rec, version = own_version,
                 permission_read = 0, permission_write = 0 }
         end
-        local all, all_version = owners_object(M.SERVER_KEY)
-        all = prune(all)
+        local server_rec, all_version = owners_record(M.SERVER_KEY)
+        local all = prune(server_rec.open)
         if s.max > 0 and #all >= s.max then
             fail(string.format("this server has %d tournaments open or running, the most it allows", #all), RESOURCE_EXHAUSTED)
         end
         all[#all + 1] = t.id
-        writes[#writes + 1] = { collection = M.OWNERS, key = M.SERVER_KEY, value = { open = all }, version = all_version,
+        server_rec.open = all
+        server_rec.seq = (tonumber(server_rec.seq) or 0) + 1
+        writes[#writes + 1] = { collection = M.OWNERS, key = M.SERVER_KEY, value = server_rec, version = all_version,
             permission_read = 0, permission_write = 0 }
         if pcall(nk.storage_write, writes) then
             nk.logger_info(string.format("ikemen tournament: %s (%s) created by %s", t.id, t.name,
@@ -1501,7 +1702,11 @@ function M.export(context, data, s, user_id)
 end
 
 -- delete {id} -> {deleted}. The creator (or the http_key) only. The venue
--- goes too.
+-- goes too. Then, best effort (each over the version read, a failure
+-- logged), the id leaves its host's owners object (open and running: a
+-- deleted running event frees the host's running slot at once) and the
+-- server's. Readers never need it: prune and claim_running skip an id
+-- whose index row is gone.
 function M.delete(context, data, s, user_id)
     local t = read(data.id)
     if user_id ~= "" and user_id ~= t.creator then
@@ -1509,6 +1714,10 @@ function M.delete(context, data, s, user_id)
     end
     nk.storage_delete({ { collection = M.COLLECTION, key = t.id }, { collection = M.INDEX, key = t.id },
         { collection = M.VENUE, key = t.id } })
+    if type(t.creator) == "string" and t.creator ~= "" then
+        forget_owned(t.creator, t.id)
+    end
+    forget_owned(M.SERVER_KEY, t.id)
     -- Its online calls no longer count against the server's cap.
     limits.cache_put(online_key(t.id), "0", ONLINE_TTL)
     nk.logger_info(string.format("ikemen tournament: %s deleted by %s", t.id, user_id ~= "" and user_id or "the server"))

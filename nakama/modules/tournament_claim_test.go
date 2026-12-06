@@ -503,6 +503,9 @@ func TestTournamentOnlineReady(t *testing.T) {
 	h := tournamentOnlineHarness(t)
 	h.run(t, `
 written = {}
+-- alice runs several of these events at once (not the subject here; see
+-- tournament_running_test.go): no running slot.
+ENV.IKEMEN_TOURNAMENT_RUNNING = "0"
 denied(3, "venue takes online_calls and host", "alice", "create", { name = "X", venue = { auto_call = false } })
 denied(3, "online_calls must be off, all or overflow", "alice", "create", { name = "X", venue = { online_calls = "web" } })
 local id = online_event(4, { best_of = 5 }, { online_calls = "all", host = "b" })
@@ -644,6 +647,9 @@ func TestTournamentOnlineClaims(t *testing.T) {
 	h := tournamentOnlineHarness(t)
 	h.run(t, `
 written = {}
+-- alice runs several of these events at once (not the subject here; see
+-- tournament_running_test.go): no running slot.
+ENV.IKEMEN_TOURNAMENT_RUNNING = "0"
 local id = online_event(8, { best_of = 3, confirm_seconds = 60 })
 ok("alice", "update", { id = id, admins = { "adam" } })
 ok("alice", "start", { id = id })
@@ -874,6 +880,9 @@ func TestTournamentOnlineTimers(t *testing.T) {
 	h := tournamentOnlineHarness(t)
 	h.run(t, `
 written = {}
+-- alice runs several of these events at once (not the subject here; see
+-- tournament_running_test.go): no running slot.
+ENV.IKEMEN_TOURNAMENT_RUNNING = "0"
 -- auto_no_show: neither here is never automatic; one here is.
 local id = online_event(4, { best_of = 3, auto_no_show = true })
 ok("alice", "call", { id = id, action = "settings", settings = { noshow_seconds = 60 } })
@@ -945,6 +954,9 @@ func TestTournamentOnlineOrganiser(t *testing.T) {
 	h := tournamentOnlineHarness(t)
 	h.run(t, `
 written = {}
+-- alice runs several of these events at once (not the subject here; see
+-- tournament_running_test.go): no running slot.
+ENV.IKEMEN_TOURNAMENT_RUNNING = "0"
 local id = event(4)
 ok("alice", "start", { id = id })
 denied(3, "online_calls must be off, all or overflow", "alice", "call", { id = id, action = "settings",
