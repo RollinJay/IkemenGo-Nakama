@@ -10,9 +10,15 @@
 -- self sign-up (join, leave), the event's match rules, setups (setup), the
 -- call queue (call), the floor every screen polls (floor: a setup, a
 -- player, the venue board or the organiser desk) and the setups' reports
--- (ready, claim). There is no bracket-site sync: the export keeps stable
--- ids so that a later sync can map entrants, sets, rounds and scores to
--- start.gg or Challonge.
+-- (ready, claim). Phase 3 adds online sets: the venue calls a set to its
+-- two players' own games (venue setting online_calls), both players say
+-- they are ready (ready), the server makes an ikemen_session match in
+-- mode "tournament" for them, and both games claim the result (claim).
+-- The server's timers (one claim alone counts after confirm_seconds, an
+-- automatic no-show, a lost session) run on the next write or poll.
+-- There is no bracket-site sync yet: the export keeps stable ids so that
+-- a later sync can map entrants, sets, rounds and scores to start.gg or
+-- Challonge.
 --
 -- Tournament results never change ranked ratings, and there is no
 -- tournament rating: nothing here writes outside the ikemen_tournament
@@ -71,12 +77,21 @@
 --                                  local cache: one Nakama node, as
 --                                  ikemen-host, the server kit and the
 --                                  HDBZ servers run.
+--   IKEMEN_TOURNAMENT_ONLINE_CALLS online sets running at once on the
+--                                  server, over all its tournaments (64; 0
+--                                  to 1024; 0: no online sets on this
+--                                  server; the local cache, as setups)
+--   IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS  a player is present while they
+--                                  polled in the last this many seconds
+--                                  (30; 10 to 600; the local cache, as
+--                                  setups)
 
 local nk = require("nakama")
 local limits = require("ikemen_limits")
 local core = require("ikemen_tournament_core")
 local match_rules = require("ikemen_match_rules")
 local venue = require("ikemen_tournament_venue")
+local test_ai = require("ikemen_test_ai")
 
 local M = {}
 
@@ -199,7 +214,20 @@ function M.settings(context)
         pending_setups = number_setting(context, "IKEMEN_TOURNAMENT_PENDING_SETUPS", 8, 1, 64),
         polls_per_minute = number_setting(context, "IKEMEN_TOURNAMENT_POLLS_PER_MINUTE", 90, 0, 100000),
         seen_seconds = number_setting(context, "IKEMEN_TOURNAMENT_SETUP_SEEN_SECONDS", 30, 10, 600),
+        online_calls = number_setting(context, "IKEMEN_TOURNAMENT_ONLINE_CALLS", venue.ONLINE_CALLS, 0, 1024),
+        player_seen_seconds = number_setting(context, "IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS", 30, 10, 600),
     }
+end
+
+-- The settings of the RPC (or session note) running now: update_both's
+-- online call cap. Nakama runs one call at a time in a Lua runtime.
+local active
+
+local function active_settings()
+    if active == nil then
+        active = M.settings(nil)
+    end
+    return active
 end
 
 local function now()
@@ -329,6 +357,154 @@ local function online_map(tid, v)
     return out
 end
 
+-- Players' presence (shown to organisers; online calls never wait for it).
+local function player_key(tid, entrant_id)
+    return "ikemen_tplayer:" .. tostring(tid) .. ":" .. tostring(entrant_id)
+end
+
+local function player_seen(tid, entrant_id, seen_seconds)
+    if entrant_id then
+        limits.cache_put(player_key(tid, entrant_id), now(), seen_seconds)
+    end
+end
+
+-- present_map: the entrants of v's online calls who polled lately.
+local function present_map(tid, v)
+    local out = {}
+    for _, c in ipairs(v.calls) do
+        if c.online then
+            for _, id in ipairs({ c.a or false, c.b or false }) do
+                if id then
+                    out[id] = limits.cache_get(player_key(tid, id)) ~= nil
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- session_alive: whether match id still runs (nk.match_get), cached for
+-- 5 seconds per id.
+local function session_alive(id)
+    local key = "ikemen_tsession:" .. tostring(id)
+    local cached = limits.cache_get(key)
+    if cached ~= nil then
+        return cached == "yes"
+    end
+    local ok, match = pcall(nk.match_get, id)
+    local alive = ok and match ~= nil
+    limits.cache_put(key, alive and "yes" or "no", 5)
+    return alive
+end
+
+M.session_alive = session_alive
+
+-- The online call cap (IKEMEN_TOURNAMENT_ONLINE_CALLS) is the server's:
+-- every open tournament's online calls count. Each venue's count is kept
+-- in the node's local cache (one node, as presence), written with each
+-- write or read of the venue in update_both, and read from storage when
+-- it is missing. Two tournaments calling sets in the same moment may
+-- pass the cap by a few.
+local ONLINE_TTL = 60
+
+local function online_key(tid)
+    return "ikemen_tonline:" .. tostring(tid)
+end
+
+local function count_online(v)
+    local n = 0
+    local calls = type(v) == "table" and type(v.calls) == "table" and v.calls or {}
+    for _, c in ipairs(calls) do
+        if type(c) == "table" and c.online then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function note_online(tid, v)
+    limits.cache_put(online_key(tid), tostring(count_online(v)), ONLINE_TTL)
+end
+
+-- online_elsewhere: the online calls of the server's open tournaments
+-- other than tid (the server's list of open tournaments).
+local function online_elsewhere(tid)
+    local records = nk.storage_read({ { collection = M.OWNERS, key = M.SERVER_KEY } })
+    local list = #records > 0 and type(records[1].value) == "table" and records[1].value.open
+    local n, reads = 0, {}
+    for _, id in ipairs(type(list) == "table" and list or {}) do
+        if type(id) == "string" and id ~= tid then
+            local cached = tonumber(limits.cache_get(online_key(id)))
+            if cached then
+                n = n + cached
+            else
+                reads[#reads + 1] = { collection = M.VENUE, key = id }
+            end
+        end
+    end
+    if #reads > 0 then
+        local found = {}
+        for _, o in ipairs(nk.storage_read(reads)) do
+            local k = count_online(o.value)
+            found[o.key] = true
+            n = n + k
+            limits.cache_put(online_key(o.key), tostring(k), ONLINE_TTL)
+        end
+        for _, r in ipairs(reads) do
+            if not found[r.key] then
+                limits.cache_put(online_key(r.key), "0", ONLINE_TTL)
+            end
+        end
+    end
+    return n
+end
+
+M.online_elsewhere = online_elsewhere
+
+-- The kinds of venue.due the server acts on (noresult is for the
+-- organisers only).
+local DUE_ACTS = { confirm = true, no_show = true, lost = true, late = true }
+
+-- apply_due runs the server's timers on t and v (venue.due): a single
+-- claim confirmed by auto, an automatic no-show, a lost session's call
+-- back to called, a late player told once. Returns t_changed, v_changed
+-- and adds the events.
+local function apply_due(t, v, n, events)
+    local t_changed, v_changed = false, false
+    for _, d in ipairs(venue.due(t, v, n, { session_alive = session_alive })) do
+        local c = venue.call_for_set(v, d.set)
+        if DUE_ACTS[d.kind] and c and c.gen == d.gen then
+            if d.kind == "confirm" then
+                local ok = core.confirm(t, d.set, "auto")
+                if ok then
+                    t_changed = true
+                    nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d confirmed by auto (one claim)", t.id,
+                        d.set, d.gen))
+                end
+            elseif d.kind == "no_show" then
+                local winner = d.absent == "a" and "b" or "a"
+                local ok = core.report(t, d.set, { winner = winner, no_show = true }, "auto")
+                if ok then
+                    t_changed = true
+                    events[#events + 1] = { kind = "late", set = d.set, gen = d.gen, entrant = c[d.absent], auto = true }
+                    nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: no-show of %s by auto", t.id, d.set,
+                        d.gen, tostring(c[d.absent])))
+                end
+            elseif d.kind == "lost" then
+                venue.back_to_called(c, n, false)
+                v_changed = true
+                nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: the session ended unplayed", t.id, d.set,
+                    d.gen))
+            elseif d.kind == "late" then
+                c.late_told = true
+                v_changed = true
+                events[#events + 1] = { kind = "late", set = d.set, gen = d.gen, entrant = c[d.absent], auto = false }
+            end
+        end
+    end
+    return t_changed, v_changed
+end
+
 -- owner_of(t)(entrant id): the user an entrant is linked to, or nil (from
 -- t's index: core.find_entrant would rebuild it on every call).
 local function owner_of(t)
@@ -355,8 +531,9 @@ local send_notifications
 -- everything changed goes in one storage write (Nakama's is atomic), over
 -- the versions read. While a venue exists every write of the tournament
 -- rewrites it too, so a venue-only write made against a stale tournament
--- fails its version check and starts again, at most 8 times. Returns t,
--- result and v; the notifications of the events go out once written.
+-- fails its version check and starts again, at most 8 times. The
+-- server's timers (apply_due) run in the same write. Returns t, result and
+-- v; the notifications of the events go out once written.
 function M.update_both(id, fn)
     for _ = 1, RETRIES do
         local t, tv = read(id)
@@ -373,11 +550,19 @@ function M.update_both(id, fn)
         end
         if v then
             local n = now()
+            if t.state == "running" then
+                local tc, vc = apply_due(t, v, n, events)
+                t_changed = t_changed or tc
+                v_changed = v_changed or vc
+            end
             for _, e in ipairs(venue.reconcile(t, v, n)) do
                 events[#events + 1] = e
             end
             if (t.state == "running" and v.settings.auto_call) or ctl.force then
-                for _, e in ipairs(venue.assign(t, v, n, online_map(t.id, v), owner_of(t))) do
+                local opts = { cap = active_settings().online_calls, elsewhere = function()
+                    return online_elsewhere(id)
+                end }
+                for _, e in ipairs(venue.assign(t, v, n, online_map(t.id, v), owner_of(t), opts)) do
                     events[#events + 1] = e
                 end
             end
@@ -392,9 +577,15 @@ function M.update_both(id, fn)
                 permission_write = 0 }
         end
         if #writes == 0 then
+            if v then
+                note_online(id, v)
+            end
             return t, result, v
         end
         if pcall(nk.storage_write, writes) then
+            if v then
+                note_online(id, v)
+            end
             send_notifications(t, v, events)
             return t, result, v
         end
@@ -470,40 +661,54 @@ end
 -- ---------------------------------------------------------------------------
 -- The event's match rules
 
--- The match rule fields (the lobby's), and the set fields, which are the
--- tournament's options or come later.
+-- The match rule fields (the lobby's), the set fields that are the
+-- tournament's options, and the set rules kept with the match rules
+-- (switch_sides and winner_keeps_selection: online sets play them through
+-- the ranked set's flow).
 local RULE_FIELDS = {}
 for _, f in ipairs(match_rules.FIELDS) do
     RULE_FIELDS[f.name] = true
 end
 local SET_RULES = {
-    best_of = "best_of is an option of the tournament (options.best_of, pools_best_of and top_best_of)",
-    switch_sides = "switch_sides on setups comes in phase 3",
-    winner_keeps_selection = "winner_keeps_selection on setups comes in phase 3",
+    best_of = "best_of is an option of the tournament (options.best_of, pools_best_of, top_best_of and gf_best_of)",
 }
+local SIDE_RULES = { switch_sides = true, winner_keeps_selection = true }
 
 -- clean_rules checks the event's match rules: the lobby's match fields,
--- clamped to their ranges (match_rules.normalize_lobby); set fields,
+-- clamped to their ranges (match_rules.normalize_lobby), and the set rules
+-- switch_sides and winner_keeps_selection (true or false); best_of,
 -- unknown fields and values that are no value of their field are refused.
 local function clean_rules(input)
     if type(input) ~= "table" then
         fail("rules must be an object of match rules")
     end
-    for k in pairs(input) do
+    local match_input = {}
+    for k, x in pairs(input) do
         if type(k) ~= "string" then
             fail("rules must be an object of match rules")
         end
         if SET_RULES[k] then
             fail(SET_RULES[k])
         end
-        if k ~= "v" and not RULE_FIELDS[k] then
+        if SIDE_RULES[k] then
+            if type(x) ~= "boolean" then
+                fail(string.format("rules.%s must be true or false", k))
+            end
+        elseif k ~= "v" and not RULE_FIELDS[k] then
             fail("unknown rule " .. k)
+        else
+            match_input[k] = x
         end
     end
-    local out = match_rules.normalize_lobby(input) or {}
-    for k in pairs(input) do
+    local out = match_rules.normalize_lobby(match_input) or {}
+    for k in pairs(match_input) do
         if k ~= "v" and out[k] == nil then
             fail(string.format("rules.%s is not a value of that rule", k))
+        end
+    end
+    for k in pairs(SIDE_RULES) do
+        if input[k] ~= nil then
+            out[k] = input[k]
         end
     end
     return out
@@ -525,9 +730,23 @@ local function own_request(t, user_id)
     return nil
 end
 
+-- called_sets: the set ids the venue of t has called (a set), for the
+-- hidden draw; nil when t's draw is not hidden.
+local function called_sets(t)
+    if not core.hides(t) then
+        return nil
+    end
+    local out = {}
+    local v = read_venue(t.id)
+    for _, c in ipairs(v and v.calls or {}) do
+        out[c.set] = true
+    end
+    return out
+end
+
 local function view(t, user_id, extra)
     local organiser = is_organiser(t, user_id)
-    local v = core.view(t, organiser)
+    local v = core.view(t, organiser, { called = not organiser and called_sets(t) or nil })
     local e = linked_entrant(t, user_id)
     v.you = e and e.id or nil
     if not organiser and own_request(t, user_id) then
@@ -602,6 +821,7 @@ local function rpc(fn, class)
             fail(M.OFF, FAILED_PRECONDITION)
         end
         local s = M.settings(context)
+        active = s
         if payload ~= nil and #payload > s.request_bytes then
             fail(string.format("the request is larger than this server takes (%d bytes)", s.request_bytes))
         end
@@ -615,11 +835,26 @@ local function rpc(fn, class)
     end
 end
 
--- create {name, game, format, options, rules_text, rules, admins, entrants}
--- -> the tournament's view.
+local clean_venue_settings
+
+-- create {name, game, format, options, rules_text, rules, admins, entrants,
+-- venue} -> the tournament's view. venue ({online_calls, host}) makes the
+-- venue record at once, so an online event has its settings from the
+-- start.
 function M.create(context, data, s, user_id)
     if not M.may_create(context, user_id) then
         fail(M.CREATE_DENIED, PERMISSION_DENIED)
+    end
+    local made_venue
+    if data.venue ~= nil then
+        if type(data.venue) ~= "table" then
+            fail("venue must be an object: {online_calls, host}")
+        end
+        for k in pairs(data.venue) do
+            if k ~= "online_calls" and k ~= "host" then
+                fail("venue takes online_calls and host")
+            end
+        end
     end
     local t = must(core.new({
         id = nk.uuid_v4(), name = data.name, game = data.game, format = data.format, options = data.options,
@@ -644,8 +879,16 @@ function M.create(context, data, s, user_id)
     end
     core.refresh(t)
     stamp(t)
+    if data.venue ~= nil then
+        made_venue = venue.new(t.id)
+        clean_venue_settings(made_venue, data.venue)
+    end
     for _ = 1, RETRIES do
         local writes = objects(t, "*")
+        if made_venue then
+            writes[#writes + 1] = { collection = M.VENUE, key = t.id, value = made_venue, version = "*", permission_read = 0,
+                permission_write = 0 }
+        end
         if user_id ~= "" then
             local own, own_version = owners_object(user_id)
             own = prune(own)
@@ -679,6 +922,12 @@ end
 -- stored version.
 function M.get(context, data, s, user_id)
     local t, version = read(data.id)
+    -- With the draw hidden, a call (a venue write) shows a set to its
+    -- players: since follows the venue too.
+    if core.hides(t) and not is_organiser(t, user_id) then
+        local _, vv = read_venue(data.id)
+        version = tostring(version) .. "/" .. tostring(vv or "-")
+    end
     if data.since ~= nil and data.since == version then
         return { unchanged = true, since = version }
     end
@@ -1065,7 +1314,7 @@ function M.report(context, data, s, user_id)
         if set and set.a ~= e.id and set.b ~= e.id then
             fail("only the set's players can claim its result", PERMISSION_DENIED)
         end
-        return must(core.claim(t, data.set, e.id, { winner = data.winner, scores = data.scores }))
+        return must(core.claim(t, data.set, e.id, { winner = data.winner, scores = data.scores }, now()))
     end)
     return view(t, user_id, { result = result })
 end
@@ -1232,11 +1481,16 @@ function M.leave(context, data, s, user_id)
     return result
 end
 
+M.HIDDEN_DRAW = "The organiser keeps the draw hidden"
+
 -- export {id, format} -> {json} (format "json", the default: the export
 -- table) or {entrants, sets, standings} (format "csv": three CSV texts).
--- No user IDs.
+-- No user IDs. While a running event hides its draw, only organisers.
 function M.export(context, data, s, user_id)
     local t = read(data.id)
+    if t.state == "running" and core.hides(t) and not is_organiser(t, user_id) then
+        fail(M.HIDDEN_DRAW, PERMISSION_DENIED)
+    end
     local format = data.format or "json"
     if format == "csv" then
         return core.export_csv(t)
@@ -1255,6 +1509,8 @@ function M.delete(context, data, s, user_id)
     end
     nk.storage_delete({ { collection = M.COLLECTION, key = t.id }, { collection = M.INDEX, key = t.id },
         { collection = M.VENUE, key = t.id } })
+    -- Its online calls no longer count against the server's cap.
+    limits.cache_put(online_key(t.id), "0", ONLINE_TTL)
     nk.logger_info(string.format("ikemen tournament: %s deleted by %s", t.id, user_id ~= "" and user_id or "the server"))
     return { deleted = t.id }
 end
@@ -1264,14 +1520,19 @@ end
 
 -- Notifications: only nudges ("poll now": a client cannot list the ones
 -- it missed, so the floor is the truth), sent once a change is written,
--- with ids and small fields and never a user id. 4115-4119 are kept for
--- phase 3.
+-- with ids and small fields and never a user id. 4115-4118 are online
+-- sets' (phase 3); 4119 is kept for the bracket sites' sync.
 M.NOTIFY = {
     call = { code = 4110, subject = "ikemen_tournament_call" },
     called = { code = 4111, subject = "ikemen_tournament_called" },
     ended = { code = 4112, subject = "ikemen_tournament_ended" },
     disputed = { code = 4113, subject = "ikemen_tournament_disputed" },
     setup = { code = 4114, subject = "ikemen_tournament_setup" },
+    session = { code = 4115, subject = "ikemen_tournament_session" },
+    claimed = { code = 4116, subject = "ikemen_tournament_claimed" },
+    result = { code = 4117, subject = "ikemen_tournament_result" },
+    late = { code = 4118, subject = "ikemen_tournament_late" },
+    site = { code = 4119, subject = "ikemen_tournament_site" },
 }
 
 local function notify(user_id, what, content)
@@ -1300,24 +1561,57 @@ local function organisers(t)
 end
 
 send_notifications = function(t, v, events)
+    local _, entrants = core.index(t)
+    -- The user an entrant is linked to, or nil.
+    local function user(id)
+        local e = id and entrants[id]
+        return e and e.user_id ~= "" and e.user_id or nil
+    end
     for _, e in ipairs(events) do
         if e.kind == "call" then
-            notify(e.user_id, "call", { id = t.id, set = e.set, gen = e.gen })
-            local _, entrants = core.index(t)
+            if not e.online then
+                notify(e.user_id, "call", { id = t.id, set = e.set, gen = e.gen })
+            end
             for _, pair in ipairs({ { e.a, e.b }, { e.b, e.a } }) do
                 local p = pair[1] and entrants[pair[1]]
                 local o = pair[2] and entrants[pair[2]]
                 if p and p.user_id ~= "" then
-                    notify(p.user_id, "called", { id = t.id, set = e.set, setup = { number = e.number, name = e.name },
-                        opponent = o and o.name or nil })
+                    if e.online then
+                        notify(p.user_id, "called", { id = t.id, set = e.set, gen = e.gen, online = true,
+                            opponent = o and o.name or nil })
+                    else
+                        notify(p.user_id, "called", { id = t.id, set = e.set, setup = { number = e.number, name = e.name },
+                            opponent = o and o.name or nil })
+                    end
                 end
             end
         elseif e.kind == "ended" then
             notify(e.user_id, "ended", { id = t.id, set = e.set, gen = e.gen, reason = e.reason })
+        elseif e.kind == "result" and e.online then
+            for _, id in ipairs({ e.a or false, e.b or false }) do
+                notify(user(id), "result", { id = t.id, set = e.set, result = "recorded", by = e.by })
+            end
         elseif e.kind == "disputed" then
             for _, u in ipairs(organisers(t)) do
                 notify(u, "disputed", { id = t.id, set = e.set })
             end
+            if e.online then
+                for _, id in ipairs({ e.a or false, e.b or false }) do
+                    notify(user(id), "result", { id = t.id, set = e.set, result = "disputed" })
+                end
+            end
+        elseif e.kind == "conflict" then
+            for _, u in ipairs(organisers(t)) do
+                notify(u, "disputed", { id = t.id, set = e.set, conflict = true })
+            end
+        elseif e.kind == "session" then
+            for _, id in ipairs({ e.a or false, e.b or false }) do
+                notify(user(id), "session", { id = t.id, set = e.set, gen = e.gen })
+            end
+        elseif e.kind == "claimed" then
+            notify(user(e.entrant), "claimed", { id = t.id, set = e.set, gen = e.gen, confirm_in = e.confirm_in })
+        elseif e.kind == "late" then
+            notify(user(e.entrant), "late", { id = t.id, set = e.set, gen = e.gen, auto = e.auto == true })
         elseif e.kind == "setup" then
             for _, u in ipairs(organisers(t)) do
                 notify(u, "setup", { id = t.id, setup = e.setup, check = e.check })
@@ -1335,7 +1629,8 @@ local function floor_view(t, v, as, user_id, since, extra)
     if as == "setup" then
         body = venue.setup_view(t, v, venue.setup_of(v, user_id), n)
     elseif as == "organiser" then
-        body = venue.organiser_view(t, v, n, v and online_map(t.id, v) or {})
+        body = venue.organiser_view(t, v, n, v and online_map(t.id, v) or {},
+            { present = v and present_map(t.id, v) or {}, session_alive = session_alive })
     elseif as == "player" then
         local e = linked_entrant(t, user_id)
         body = venue.player_view(t, v, e and e.id or nil, own_request(t, user_id) ~= nil, n)
@@ -1471,10 +1766,13 @@ function M.setup(context, data, s, user_id)
     return floor_view(t, v, "organiser", user_id)
 end
 
-local CALL_KEYS = { id = true, action = true, set = true, setup = true, on = true, absent = true, settings = true, hold = true }
-local VENUE_SETTINGS = { auto_call = true, noshow_seconds = true, setup_mode = true, stream_takes = true }
+local CALL_KEYS = { id = true, action = true, set = true, setup = true, on = true, absent = true, settings = true, hold = true,
+    online = true, conflict = true }
+local VENUE_SETTINGS = {
+    auto_call = true, noshow_seconds = true, setup_mode = true, stream_takes = true, online_calls = true, host = true,
+}
 
-local function clean_venue_settings(v, input)
+clean_venue_settings = function(v, input)
     if type(input) ~= "table" then
         fail("settings must be an object")
     end
@@ -1499,7 +1797,13 @@ local function clean_venue_settings(v, input)
     if input.stream_takes ~= nil and input.stream_takes ~= "any" and input.stream_takes ~= "marked" then
         fail("stream_takes must be any or marked")
     end
-    for _, k in ipairs({ "auto_call", "setup_mode", "stream_takes" }) do
+    if input.online_calls ~= nil and (type(input.online_calls) ~= "string" or not venue.ONLINE_MODES[input.online_calls]) then
+        fail("online_calls must be off, all or overflow")
+    end
+    if input.host ~= nil and input.host ~= "a" and input.host ~= "b" then
+        fail("host must be a or b")
+    end
+    for _, k in ipairs({ "auto_call", "setup_mode", "stream_takes", "online_calls", "host" }) do
         if input[k] ~= nil then
             v.settings[k] = input[k]
         end
@@ -1517,11 +1821,13 @@ local function need_set(t, id)
     return set
 end
 
--- call {id, action, set, setup, on, absent, settings, hold}: the
--- organisers' calls: call (a set to a setup), uncall (hold: true by
--- default), hold, mark (for the stream setup), restart_timer, no_show
--- (absent: "a" or "b"), settings and run (call the next sets now, even
--- with auto_call off). Answers the organiser's floor.
+-- call {id, action, set, setup, on, absent, settings, hold, online,
+-- conflict}: the organisers' calls: call (a set to a setup, or online =
+-- true: to its players' own games), uncall (hold: true by default), hold,
+-- mark (for the stream setup), restart_timer, no_show (absent: "a" or
+-- "b"), reset_session (an online call back to called), dismiss (conflict:
+-- the set whose conflict rows go), settings and run (call the next sets
+-- now, even with auto_call off). Answers the organiser's floor.
 function M.call(context, data, s, user_id)
     check_keys(data, CALL_KEYS)
     local action = data.action
@@ -1533,7 +1839,23 @@ function M.call(context, data, s, user_id)
         if data.on ~= nil and type(data.on) ~= "boolean" then
             fail("on must be true or false")
         end
-        if action == "call" then
+        if data.online ~= nil and type(data.online) ~= "boolean" then
+            fail("online must be true or false")
+        end
+        if action == "call" and data.online == true then
+            need_set(t, data.set)
+            if data.setup ~= nil then
+                fail("an online call has no setup")
+            end
+            local made, events, kind = venue.manual_online_call(t, v, data.set, now(), { cap = s.online_calls,
+                elsewhere = function()
+                    return online_elsewhere(data.id)
+                end })
+            must(made, events, kind)
+            for _, e in ipairs(events) do
+                ctl.events[#ctl.events + 1] = e
+            end
+        elseif action == "call" then
             need_set(t, data.set)
             if type(data.setup) ~= "string" then
                 fail("setup must be a setup id")
@@ -1584,6 +1906,21 @@ function M.call(context, data, s, user_id)
             must(core.report(t, set.id, { winner = data.absent == "a" and "b" or "a", no_show = true },
                 user_id ~= "" and "organiser" or "server"))
             return nil, true, true, v_new
+        elseif action == "reset_session" then
+            local c = venue.call_for_set(v, data.set)
+            if not c or not c.online then
+                fail(string.format("set %s has no online call", tostring(data.set)), FAILED_PRECONDITION)
+            end
+            -- A fresh start: the failed attempts are forgotten too.
+            venue.back_to_called(c, now(), false)
+            c.attempts = 0
+            nk.logger_info(string.format("ikemen tournament: %s: set %s: session reset by %s", t.id, tostring(c.set),
+                user_id ~= "" and user_id or "the server"))
+        elseif action == "dismiss" then
+            if type(data.conflict) ~= "string" or data.conflict == "" or #data.conflict > 32 then
+                fail("conflict must be a set id")
+            end
+            must(venue.dismiss_conflict(v, data.conflict))
         elseif action == "settings" then
             clean_venue_settings(v, data.settings)
         elseif action == "run" then
@@ -1592,14 +1929,21 @@ function M.call(context, data, s, user_id)
             end
             ctl.force = true
         else
-            fail("action must be call, uncall, hold, mark, restart_timer, no_show, settings or run")
+            fail("action must be call, uncall, hold, mark, restart_timer, no_show, reset_session, dismiss, settings or run")
         end
         return nil, false, true, v_new
     end)
     return floor_view(t, v, "organiser", user_id)
 end
 
-local READY_KEYS = { id = true, set = true, gen = true, a_here = true, b_here = true, playing = true }
+local READY_KEYS = {
+    id = true, set = true, gen = true, a_here = true, b_here = true, playing = true, here = true, test_ai = true,
+    failed = true, session = true, score = true,
+}
+local SETUP_READY_KEYS = { a_here = true, b_here = true, playing = true }
+local PLAYER_READY_KEYS = { here = true, test_ai = true, failed = true, session = true }
+-- Why an online set's session did not come up (the games' words).
+local FAILED = { p2p = true, p2p_old = true, session_failed = true, cancel = true }
 
 -- The caller's ready setup, or a refusal.
 local function need_ready_setup(v, user_id)
@@ -1619,6 +1963,15 @@ local function over_reason(v, setup, set, gen)
     return "changed"
 end
 
+-- Why the online call of (set, gen) is over: its ended reason, or changed.
+local function online_over_reason(v, set, gen)
+    local e = v and v.ended["o:" .. tostring(set)]
+    if type(e) == "table" and e.set == set and e.gen == gen then
+        return e.reason
+    end
+    return "changed"
+end
+
 local function check_set_gen(data)
     if type(data.set) ~= "string" or data.set == "" or #data.set > 32 then
         fail("set must be a set id")
@@ -1628,23 +1981,217 @@ local function check_set_gen(data)
     end
 end
 
--- ready {id, set, gen, a_here, b_here, playing}: the setup holding the
--- call of (set, gen) marks its players here (a_here, b_here, while
--- called) and starts the set (playing: both must be here). Answers
--- {result = "ok", call} or, when that call is over, {result =
--- "superseded", reason} (a final answer, not an error).
+-- clean_score: a live score {a's games, b's games}, or nil.
+local function clean_score(value)
+    if value == nil then
+        return nil
+    end
+    if type(value) ~= "table" or #value ~= 2 or core.whole(value[1], "a score", 0, core.SCORE_MAX) == nil
+        or core.whole(value[2], "a score", 0, core.SCORE_MAX) == nil then
+        fail("score must be two whole numbers: the games of a, then of b")
+    end
+    return { value[1], value[2] }
+end
+
+-- set_score writes the live score of set and its call (while called or
+-- playing). Returns whether it changed.
+local function set_score(t, c, score)
+    if score == nil or (c.state ~= "called" and c.state ~= "playing") then
+        return false
+    end
+    local set = core.find_set(t, c.set)
+    if not set then
+        return false
+    end
+    local same = type(c.games) == "table" and c.games[1] == score[1] and c.games[2] == score[2]
+    c.games = { score[1], score[2] }
+    set.games = { score[1], score[2] }
+    return not same
+end
+
+-- The user name of an account, for a session's expected users ("" when
+-- it cannot be read).
+local function username_of(user_id)
+    local ok, users = pcall(nk.users_get_id, { user_id })
+    if ok and type(users) == "table" and type(users[1]) == "table" and type(users[1].username) == "string" then
+        return users[1].username
+    end
+    return ""
+end
+
+-- make_session makes the ikemen_session match of online call c of
+-- tournament t (mode "tournament", the two players expected, the host
+-- first) and returns its id.
+local function make_session(t, c)
+    local owner = owner_of(t)
+    local host = c.host == "b" and "b" or "a"
+    local guest = host == "a" and "b" or "a"
+    local users = {}
+    for _, side in ipairs({ host, guest }) do
+        local uid = owner(c[side]) or ""
+        users[#users + 1] = { presence = { user_id = uid, username = username_of(uid) } }
+    end
+    local any_ai = false
+    for _, side in ipairs({ "a", "b" }) do
+        if type(c.test_ai) == "table" and c.test_ai[side] ~= nil then
+            any_ai = true
+        end
+    end
+    local sides = type(c.sides) == "table" and c.sides or {}
+    return nk.match_create("ikemen_session", {
+        mode = "tournament",
+        tournament = { id = t.id, set = c.set, gen = c.gen },
+        game = t.game or "",
+        ranked_best_of = tostring(c.best_of or 3),
+        ranked_switch_sides = sides.switch and "true" or "false",
+        ranked_winner_keeps_selection = sides.keep and "true" or "false",
+        ranked_rules = core.copy(c.rules or {}),
+        test_ai = any_ai or nil,
+        expected_users = users,
+    })
+end
+
+-- ready_player: the player path of ready (inside update_both): entrant e
+-- of online call (set, gen). Returns the result, t_changed, v_changed.
+local function ready_player(context, t, v, e, data, score, user_id)
+    local c = v and venue.call_for_set(v, data.set)
+    if not c or not c.online or c.gen ~= data.gen or (c.a ~= e.id and c.b ~= e.id) then
+        return { result = "superseded", reason = online_over_reason(v, data.set, data.gen) }, false, false
+    end
+    local side = c.a == e.id and "a" or "b"
+    local changed, t_changed = false, false
+    if data.test_ai ~= nil then
+        local level = test_ai.level(data.test_ai)
+        if level == nil then
+            fail("test_ai must be a level from 0 to " .. tostring(test_ai.MAX_LEVEL))
+        end
+        if not t.options.test_ai or not test_ai.allowed(context, user_id) then
+            fail(test_ai.DENIED, PERMISSION_DENIED)
+        end
+    end
+    if data.here ~= nil and c.state == "called" then
+        local key = side .. "_here"
+        if c[key] ~= data.here then
+            c[key] = data.here
+            changed = true
+        end
+        -- The levels are the server's: written with each READY, cleared
+        -- by a READY without one.
+        c.test_ai = type(c.test_ai) == "table" and c.test_ai or {}
+        local level = data.here and data.test_ai ~= nil and test_ai.level(data.test_ai) or nil
+        if c.test_ai[side] ~= level then
+            c.test_ai[side] = level
+            changed = true
+        end
+    end
+    -- A failed session: only the session in place now (a late report of
+    -- an earlier attempt changes nothing), and only once both players
+    -- said so, or the session is gone. One player alone cannot end a
+    -- session the other is still playing in.
+    if data.failed ~= nil and c.state == "playing" and c.session ~= nil and data.session == c.session then
+        local set = core.find_set(t, c.set)
+        local claimed = set and type(set.claims) == "table" and next(set.claims) ~= nil
+        if not claimed then
+            local failed = type(c.failed) == "table" and c.failed.session == c.session and c.failed
+                or { session = c.session }
+            if failed[side] ~= true then
+                failed[side] = true
+                c.failed = failed
+                changed = true
+            end
+            if (failed.a and failed.b) or not session_alive(c.session) then
+                venue.back_to_called(c, now(), true)
+                changed = true
+                nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: session failed (%s), attempt %d", t.id,
+                    c.set, c.gen, data.failed, c.attempts))
+            end
+        end
+    end
+    -- A game was played in the session in place once both players' games
+    -- sent a live score of at least one game from it (between the games
+    -- of a set the games go straight back to character select: no
+    -- rematch choice tells the session). One game's word alone, or a
+    -- score from an earlier session, is no evidence.
+    if score ~= nil and c.state == "playing" and c.session ~= nil and data.session == c.session
+        and score[1] + score[2] >= 1 then
+        local scored = type(c.scored) == "table" and c.scored.session == c.session and c.scored
+            or { session = c.session }
+        if scored[side] ~= true then
+            scored[side] = true
+            c.scored = scored
+            changed = true
+        end
+        if scored.a and scored.b and not c.played then
+            c.played = true
+            changed = true
+            nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: played (both games sent a score)", t.id,
+                c.set, c.gen))
+        end
+    end
+    if set_score(t, c, score) then
+        changed, t_changed = true, true
+    end
+    local make = c.state == "called" and c.a_here and c.b_here and c.session == nil
+    return { result = "ok", entrant = e.id, make_session = make or nil }, t_changed, changed
+end
+
+-- ready {id, set, gen, a_here, b_here, playing, here, test_ai, failed,
+-- session, score}. A setup holding the call of (set, gen) marks its players here
+-- (a_here, b_here, while called), starts the set (playing: both must be
+-- here) and sends the live score (score: {a's games, b's games}). A
+-- player of the online call of (set, gen) says they are ready (here),
+-- with the test AI level their game will use (test_ai: only when the
+-- tournament and the server allow it), that the session failed (failed:
+-- p2p, p2p_old, session_failed or cancel, with session: its id; the call
+-- goes back to called once both players said so for the call's current
+-- session, or that session is gone) and the live score (with session:
+-- the id of the session it is from; once both games sent a score of at
+-- least one game from the call's current session, a game was played in
+-- it). Once both players are ready the server makes the
+-- set's session (ikemen_session, mode "tournament"). Answers {result =
+-- "ok", call} or, when that call is over, {result = "superseded", reason}
+-- (a final answer, not an error).
 function M.ready(context, data, s, user_id)
     check_keys(data, READY_KEYS)
     check_set_gen(data)
-    for _, k in ipairs({ "a_here", "b_here", "playing" }) do
+    for _, k in ipairs({ "a_here", "b_here", "playing", "here" }) do
         if data[k] ~= nil and type(data[k]) ~= "boolean" then
             fail(k .. " must be true or false")
         end
     end
+    if data.failed ~= nil and (type(data.failed) ~= "string" or not FAILED[data.failed]) then
+        fail("failed must be p2p, p2p_old, session_failed or cancel")
+    end
+    if (data.failed ~= nil and data.session == nil) or (data.session ~= nil and data.failed == nil and data.score == nil) then
+        fail("failed and session go together: session is the id of the session that failed (or that a score is from)")
+    end
+    if data.session ~= nil and (type(data.session) ~= "string" or data.session == "" or #data.session > 128) then
+        fail("session must be the id of the session that failed")
+    end
+    local score = clean_score(data.score)
     if user_id == "" then
         fail("Only an approved setup of this tournament can do that", PERMISSION_DENIED)
     end
     local t, result, v = M.update_both(data.id, function(t, v)
+        local mine = v and venue.setup_of(v, user_id)
+        if not (mine and mine.state == "ready") then
+            local e = linked_entrant(t, user_id)
+            if not e then
+                need_ready_setup(v, user_id)
+            end
+            for k in pairs(SETUP_READY_KEYS) do
+                if data[k] ~= nil then
+                    fail("unknown field " .. k .. " (a player sends here)")
+                end
+            end
+            player_seen(t.id, e.id, s.player_seen_seconds)
+            return ready_player(context, t, v, e, data, score, user_id)
+        end
+        for k in pairs(PLAYER_READY_KEYS) do
+            if data[k] ~= nil then
+                fail("unknown field " .. k .. " (a setup sends a_here, b_here and playing)")
+            end
+        end
         local setup = need_ready_setup(v, user_id)
         -- Online before this write's calls go out.
         seen(t.id, setup.id, s.seen_seconds)
@@ -1669,10 +2216,34 @@ function M.ready(context, data, s, user_id)
                 changed = true
             end
         end
-        return { result = "ok", setup = setup.id }, false, changed
+        local t_changed = set_score(t, c, score)
+        return { result = "ok", setup = setup.id }, t_changed, changed or t_changed
     end)
+    if result.make_session then
+        -- Outside the write: making a match is a side effect. A second
+        -- write stores it only if the call still waits for one; another
+        -- request's match, made first, wins, and this one ends by itself
+        -- after 60 seconds empty.
+        local c = venue.call_for_set(v, data.set)
+        local id = make_session(t, c)
+        local after_t, _, after_v = M.update_both(data.id, function(t2, v2, ctl)
+            local c2 = v2 and venue.call_for_set(v2, data.set)
+            if not c2 or not c2.online or c2.gen ~= data.gen or c2.session ~= nil or c2.state ~= "called"
+                or not (c2.a_here and c2.b_here) then
+                return nil, false, false
+            end
+            local n = now()
+            c2.session, c2.session_at, c2.state, c2.started = id, n, "playing", n
+            ctl.events[#ctl.events + 1] = { kind = "session", set = c2.set, gen = c2.gen, a = c2.a, b = c2.b }
+            nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: session %s", t2.id, c2.set, c2.gen, id))
+            return nil, false, true
+        end)
+        t, v = after_t, after_v
+    end
     local out = { result = result.result, reason = result.reason, set = data.set, gen = data.gen }
-    if result.result == "ok" then
+    if result.result == "ok" and result.entrant then
+        out.call = venue.player_view(t, v, result.entrant, false, now()).call
+    elseif result.result == "ok" then
         local view = venue.setup_view(t, v, venue.find_setup(v, result.setup), now())
         out.call = view.call
     end
@@ -1691,10 +2262,12 @@ end
 -- claim {id, set, gen, winner ("a" | "b"), scores, disputed}: the setup
 -- that holds the call of (set, gen) reports its result (it counts at once)
 -- or disputes it (the organisers decide); a set's players may claim it
--- (phase 3's path: both claims must agree). Idempotent: a repeat answers
--- what the first did; a claim of a call that is over answers superseded
--- (with the reason, and the result recorded when there is one). Every
--- answer is {result, set, gen, ...}, without a view.
+-- (both claims must agree), and a player of an online call may dispute it
+-- (REPORT A PROBLEM). Idempotent: a repeat answers what the first did; a
+-- claim of a call that is over answers superseded (with the reason, and
+-- the result recorded when there is one). A player's late claim against a
+-- result the server made (by auto) also goes to the organisers as a
+-- conflict. Every answer is {result, set, gen, ...}, without a view.
 function M.claim(context, data, s, user_id)
     check_keys(data, CLAIM_KEYS)
     check_set_gen(data)
@@ -1717,7 +2290,7 @@ function M.claim(context, data, s, user_id)
         fail("organisers use ikemen_tournament_report", PERMISSION_DENIED)
     end
     local gen = data.gen
-    local t, result = M.update_both(data.id, function(t, v)
+    local t, result = M.update_both(data.id, function(t, v, ctl)
         local set = core.find_set(t, data.set)
         local setup = v and venue.setup_of(v, user_id)
         local sid = setup and setup.id or nil
@@ -1727,6 +2300,10 @@ function M.claim(context, data, s, user_id)
             -- it plays.
             seen(t.id, sid, s.seen_seconds)
         end
+        local me = linked_entrant(t, user_id)
+        if me then
+            player_seen(t.id, me.id, s.player_seen_seconds)
+        end
         if not set then
             return { result = "superseded", reason = "changed", setup = sid }, false, false
         end
@@ -1735,11 +2312,32 @@ function M.claim(context, data, s, user_id)
             if side == data.winner and same_scores(scores, set.scores) then
                 return { result = "recorded", already = true, setup = sid }, false, false
             end
-            return { result = "superseded", reason = "recorded", winner = side, scores = set.scores, setup = sid }, false, false
+            local answer = { result = "superseded", reason = "recorded", winner = side, scores = set.scores, setup = sid }
+            -- The safety net of auto_confirm_single: a player's claim of
+            -- the other winner, after the server counted one claim alone.
+            -- REPORT A PROBLEM that came too late counts too: it names the
+            -- other winner (disputed: the organisers see it was a dispute).
+            if set.by == "auto" and side ~= data.winner and v and me and not setup and (set.a == me.id or set.b == me.id) then
+                local fresh = venue.add_conflict(v, {
+                    set = set.id, gen = gen, entrant = me.id, winner = data.winner, scores = scores, at = now(),
+                    disputed = data.disputed == true or nil,
+                })
+                if fresh then
+                    ctl.events[#ctl.events + 1] = { kind = "conflict", set = set.id }
+                    nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: late claim by %s against the auto result",
+                        t.id, set.id, gen, me.id))
+                    return answer, false, true
+                end
+            end
+            return answer, false, false
         end
         if set.disputed and type(set.dispute) == "table" and set.dispute.gen == gen and sid ~= nil
             and set.dispute.setup == sid then
             return { result = "disputed", already = true, setup = sid }, false, false
+        end
+        if set.disputed and type(set.dispute) == "table" and set.dispute.gen == gen and set.dispute.by == "player"
+            and me and set.dispute.entrant == me.id and data.disputed then
+            return { result = "disputed", already = true }, false, false
         end
         if set.gen ~= gen or set.status ~= "ready" then
             return { result = "superseded", reason = "changed", setup = sid }, false, false
@@ -1767,17 +2365,33 @@ function M.claim(context, data, s, user_id)
         if setup then
             return { result = "superseded", reason = "uncalled", setup = sid }, false, false
         end
-        local e = linked_entrant(t, user_id)
+        local e = me
         if e and (set.a == e.id or set.b == e.id) then
+            local c = v and venue.call_for_set(v, set.id)
+            local online = c and c.online and c.gen == gen
             if data.disputed then
-                fail("players claim a result; organisers settle disputes")
+                if not online then
+                    fail("players claim a result; organisers settle disputes")
+                end
+                must(core.flag_dispute(t, set.id, { by = "player", entrant = e.id, winner = data.winner, scores = scores }))
+                nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d disputed by player %s", t.id, set.id, gen,
+                    e.id))
+                return { result = "disputed" }, true
             end
             local winner = data.winner == "a" and set.a or set.b
             local mine = type(set.claims) == "table" and set.claims[e.id]
             if mine and mine.winner == winner and same_scores(scores, mine.scores) and same_scores(mine.scores, scores) then
                 return { result = set.disputed and "disputed" or "waiting", already = true }, false, false
             end
-            return { result = must(core.claim(t, set.id, e.id, { winner = winner, scores = scores })) }, true
+            local what = must(core.claim(t, set.id, e.id, { winner = winner, scores = scores }, now()))
+            if what == "waiting" and online then
+                -- The other player is asked: CONFIRM or REPORT A PROBLEM.
+                ctl.events[#ctl.events + 1] = {
+                    kind = "claimed", set = set.id, gen = gen, entrant = set.a == e.id and set.b or set.a,
+                    confirm_in = venue.confirm_in(t, set, c, now()),
+                }
+            end
+            return { result = what }, true
         end
         fail("Only the setup holding this set's call, or its players, can claim its result", PERMISSION_DENIED)
     end)
@@ -1787,14 +2401,60 @@ function M.claim(context, data, s, user_id)
     }
 end
 
+-- note_session: what a tournament session (ikemen_session.lua, mode
+-- "tournament", match_id) saw of online set (set, gen) of tournament tid:
+-- what = "played" (a game was played: auto_confirm_single may count one
+-- claim) or "left" (user_id left the other player before the set was
+-- decided). Written on the online call when it still has this gen and
+-- this session; anything else is ignored. Errors are raised (the session
+-- logs them).
+function M.note_session(context, tid, set, gen, what, user_id, match_id)
+    if what ~= "played" and what ~= "left" then
+        return false
+    end
+    active = M.settings(context)
+    local _, noted = M.update_both(tid, function(t, v)
+        local c = v and venue.call_for_set(v, set)
+        if not c or not c.online or c.gen ~= gen or c.session == nil or c.session ~= match_id then
+            return false, false, false
+        end
+        if what == "played" then
+            if c.played then
+                return false, false, false
+            end
+            c.played = true
+        else
+            local owner = owner_of(t)
+            local side
+            if owner(c.a) == user_id then
+                side = "a"
+            elseif owner(c.b) == user_id then
+                side = "b"
+            end
+            c.left = type(c.left) == "table" and c.left or {}
+            if not side or c.left[side] then
+                return false, false, false
+            end
+            c.left[side] = true
+        end
+        nk.logger_info(string.format("ikemen tournament: %s: set %s gen %d: %s %s", tostring(tid), tostring(set), gen,
+            what, tostring(user_id)))
+        return true, false, true
+    end)
+    return noted
+end
+
 local FLOOR_AS = { setup = true, player = true, board = true, organiser = true }
 
 -- floor {id, as, since}: what a setup, a player, the venue board or an
 -- organiser shows (as: by default organiser, else setup, else player,
 -- else board), with since: {unchanged, since} while nothing changed. A
--- setup's poll is its heartbeat; a setup's or organiser's poll calls the
--- next sets when a free online setup and a set to call wait (a write only
--- then: free setups polling an empty queue never write).
+-- setup's poll is its heartbeat, and a player's poll their presence; a
+-- setup's or organiser's poll calls the next sets when a free online
+-- setup and a set to call wait (an organiser's also when online calls
+-- are on, for the sets the server's online call cap held back), and any
+-- poll runs the server's timers when one is due (venue.due) (a write
+-- only then: free setups polling an empty queue never write).
 function M.floor(context, data, s, user_id)
     check_keys(data, { id = true, as = true, since = true })
     local t, tv = read(data.id)
@@ -1821,6 +2481,11 @@ function M.floor(context, data, s, user_id)
     end
     if as == "setup" then
         seen(t.id, mine.id, s.seen_seconds)
+    elseif as == "player" then
+        local e = linked_entrant(t, user_id)
+        if e then
+            player_seen(t.id, e.id, s.player_seen_seconds)
+        end
     end
     local n = now()
     local copy
@@ -1828,7 +2493,15 @@ function M.floor(context, data, s, user_id)
         copy = venue.ensure(core.copy(v))
         venue.reconcile(t, copy, n)
     end
-    if (as == "setup" or as == "organiser") and copy and copy.settings.auto_call and t.state == "running" then
+    local due = false
+    if copy and t.state == "running" then
+        for _, d in ipairs(venue.due(t, copy, n, { session_alive = session_alive })) do
+            if DUE_ACTS[d.kind] then
+                due = true
+            end
+        end
+    end
+    if copy and t.state == "running" and (due or ((as == "setup" or as == "organiser") and copy.settings.auto_call)) then
         local online = online_map(t.id, copy)
         local free = false
         for _, x in ipairs(copy.setups) do
@@ -1836,7 +2509,10 @@ function M.floor(context, data, s, user_id)
                 free = true
             end
         end
-        if free and #venue.queue(t, copy) > 0 then
+        -- The organiser's desk also retries the online calls the server's
+        -- cap held back: another tournament's call may have ended.
+        local online_room = as == "organiser" and copy.settings.auto_call and copy.settings.online_calls ~= "off"
+        if due or ((free or online_room) and #venue.queue(t, copy) > 0) then
             M.update_both(data.id, function()
                 return nil, false, false
             end)

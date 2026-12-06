@@ -127,6 +127,16 @@ func nakamaScriptInit(l *lua.LState) {
 			log.Printf("Nakama main-thread event queue is full; dropping %q", ev.Type)
 		}
 	})
+	// The answers to tournament sets' claims reach Lua as
+	// "tournament_result".
+	tournamentClaims.setListener(func(a rankedAnswer) {
+		ev := NakamaEvent{Type: "tournament_result", Payload: a.tournamentLuaPayload(), Error: a.Err}
+		select {
+		case sys.mainThreadTask <- func() { nakamaDispatchLuaEvent(l, callbacks, ev) }:
+		default:
+			log.Printf("Nakama main-thread event queue is full; dropping %q", ev.Type)
+		}
+	})
 
 	api.RawSetString("connect", l.NewFunction(func(l *lua.LState) int {
 		cfg := NakamaConfig{
@@ -217,6 +227,7 @@ func nakamaScriptInit(l *lua.LState) {
 			n.emit(NakamaEvent{Type: "connected"})
 			// Claims that wait for an answer go again at once.
 			rankedClaims.reconnected()
+			tournamentClaims.reconnected()
 		})
 		return 0
 	}))
@@ -890,7 +901,102 @@ func nakamaScriptInit(l *lua.LState) {
 		state.RawSetString("last_winner", lua.LNumber(sys.rankedSet.LastWinner()+1))
 		state.RawSetString("set", lua.LNumber(sys.rankedSet.Number()))
 		state.RawSetString("match_id", lua.LString(sys.rankedSet.MatchID()))
+		// kind: "ranked" or "tournament" for an active set, "" for none.
+		// A tournament set also has tournament = {id, set, gen}, and local
+		// when it is played on a setup.
+		if sys.rankedSet.Active() {
+			if sys.rankedSet.IsTournament() {
+				state.RawSetString("kind", lua.LString(rankedSetKindTournament))
+				ts := sys.rankedSet.Tournament()
+				tt := l.NewTable()
+				tt.RawSetString("id", lua.LString(ts.ID))
+				tt.RawSetString("set", lua.LString(ts.Set))
+				tt.RawSetString("gen", lua.LNumber(ts.Gen))
+				state.RawSetString("tournament", tt)
+				state.RawSetString("local", lua.LBool(sys.rankedSet.Local()))
+			} else {
+				state.RawSetString("kind", lua.LString("ranked"))
+			}
+		} else {
+			state.RawSetString("kind", lua.LString(""))
+		}
 		l.Push(state)
+		return 1
+	}))
+
+	// beginSet{kind = "tournament", id, set, gen, players = {a_user,
+	// b_user}, host = "a" | "b", best_of, switch_sides, winner_keeps,
+	// rules, local} begins a tournament set in the ranked set
+	// (nakama/README.md, Tournaments (phase 3)): the set is counted,
+	// sides are switched and the winner keeps their pick as in a ranked
+	// set, and the guest checks that the host plays by rules (the call's
+	// frozen rules). host is the player on side 1 (the session's host),
+	// "a" by default. Call it after joining the call's session (joinMatch)
+	// and before enterNetPlay. local = true is a set played on a setup: no
+	// session, no claim. Returns true, or false and why.
+	api.RawSetString("beginSet", l.NewFunction(func(l *lua.LState) int {
+		fail := func(msg string) int {
+			l.Push(lua.LFalse)
+			l.Push(lua.LString(msg))
+			return 2
+		}
+		t, ok := l.Get(1).(*lua.LTable)
+		if !ok {
+			return fail("beginSet takes a table")
+		}
+		if luaStringField(t, "kind", "") != rankedSetKindTournament {
+			return fail("beginSet begins tournament sets only")
+		}
+		ts := RankedSetTournament{ID: luaStringField(t, "id", ""), Set: luaStringField(t, "set", "")}
+		if ts.ID == "" || ts.Set == "" {
+			return fail("beginSet needs the tournament id and the set id")
+		}
+		gen, ok := t.RawGetString("gen").(lua.LNumber)
+		if !ok || gen < 1 || float64(gen) != float64(int(gen)) {
+			return fail("beginSet needs the set's gen, a whole number from 1")
+		}
+		ts.Gen = int(gen)
+		var players [2]string
+		if pt, ok := t.RawGetString("players").(*lua.LTable); ok {
+			players[0] = lua.LVAsString(pt.RawGetInt(1))
+			players[1] = lua.LVAsString(pt.RawGetInt(2))
+		}
+		if players[0] == "" || players[1] == "" || players[0] == players[1] {
+			return fail("beginSet needs two players, a then b")
+		}
+		host := luaStringField(t, "host", "a")
+		if host != "a" && host != "b" {
+			return fail("host must be a or b")
+		}
+		local := lua.LVAsBool(t.RawGetString("local"))
+		rules := RankedSetRules{
+			BestOf:               int(lua.LVAsNumber(t.RawGetString("best_of"))),
+			SwitchSides:          lua.LVAsBool(t.RawGetString("switch_sides")),
+			WinnerKeepsSelection: lua.LVAsBool(t.RawGetString("winner_keeps")),
+		}
+		matchID := ""
+		if !local {
+			if sys.nakama == nil || sys.nakama.Session() == nil || sys.nakama.Session().UserID == "" {
+				return fail("nakama is not connected")
+			}
+			if matchID = sys.nakama.CurrentMatchID(); matchID == "" {
+				return fail("not in the set's session")
+			}
+			if me := sys.nakama.Session().UserID; me != players[0] && me != players[1] {
+				return fail("this account does not play the set")
+			}
+			// The call's frozen rules: the host plays by them and the
+			// guest checks it (netplay_rules.go).
+			rules.FromServer = true
+			if rt, ok := t.RawGetString("rules").(*lua.LTable); ok {
+				rules.Match = netplayMatchRulesFromLua(rt)
+			}
+		}
+		sys.rankedSet.BeginTournament(players, rules, ts, host == "b", local)
+		sys.rankedSet.SetMatchID(matchID)
+		log.Printf("Nakama tournament set %s: begun (best of %d, switch sides %v, winner keeps selection %v, host %s, local %v)",
+			tournamentSetID(ts), sys.rankedSet.BestOf(), rules.SwitchSides, rules.WinnerKeepsSelection, host, local)
+		l.Push(lua.LTrue)
 		return 1
 	}))
 
@@ -905,6 +1011,13 @@ func nakamaScriptInit(l *lua.LState) {
 	// server's answer}, status settled, disputed, void, refused, open (the
 	// other player's claim has not come), error (no answer: error says why)
 	// or expired (a day old, no longer sent).
+	//
+	// For a tournament set (beginSet) it claims with the tournament
+	// instead (ikemen_tournament_claim {id, set, gen, winner, scores}),
+	// test AI or not, and returns true and "t:<id>:<set>:<gen>"; a local
+	// set is never claimed. Each answer emits "tournament_result": {set_id,
+	// id, set, gen, status, final, sends, answer}, status recorded,
+	// disputed, superseded, waiting (not final), refused, error or expired.
 	api.RawSetString("submitRankedSet", l.NewFunction(func(l *lua.LState) int {
 		if sys.nakama == nil {
 			l.Push(lua.LFalse)
@@ -915,6 +1028,31 @@ func nakamaScriptInit(l *lua.LState) {
 		if session == nil || session.UserID == "" {
 			l.Push(lua.LFalse)
 			return 1
+		}
+		// A tournament set is claimed with the tournament
+		// (ikemen_tournament_claim), never as a ranked set. Test AI may
+		// play it: the server allowed it at READY.
+		if sys.rankedSet.IsTournament() {
+			winner, scores, ok := sys.rankedSet.ClaimTournament()
+			if !ok {
+				l.Push(lua.LFalse)
+				return 1
+			}
+			ts := sys.rankedSet.Tournament()
+			setID := tournamentSetID(ts)
+			log.Printf("Nakama tournament set %s: claiming %s %v", setID, winner, scores)
+			tournamentClaims.add(rankedPendingClaim{
+				SetID:      setID,
+				MatchID:    ts.ID,
+				Winner:     winner,
+				UserID:     session.UserID,
+				Server:     pendingServerOf(n),
+				Kind:       rankedSetKindTournament,
+				Tournament: &tournamentClaimInfo{ID: ts.ID, Set: ts.Set, Gen: ts.Gen, Winner: winner, Scores: scores},
+			}, n)
+			l.Push(lua.LTrue)
+			l.Push(lua.LString(setID))
+			return 2
 		}
 		// Never a ranked result with test AI (netplay_testai.go).
 		if sys.testAIInSession() {
@@ -947,6 +1085,41 @@ func nakamaScriptInit(l *lua.LState) {
 		l.Push(lua.LTrue)
 		l.Push(lua.LString(setID))
 		return 2
+	}))
+
+	// tournamentClaims() lists the tournament claims that wait for a final
+	// answer: {set_id, id, set, gen, created (Unix time), sends, next
+	// (seconds until sent again)}.
+	api.RawSetString("tournamentClaims", l.NewFunction(func(l *lua.LState) int {
+		t := l.NewTable()
+		now := time.Now()
+		for _, c := range tournamentClaims.pending() {
+			e := l.NewTable()
+			e.RawSetString("set_id", lua.LString(c.SetID))
+			if c.Tournament != nil {
+				e.RawSetString("id", lua.LString(c.Tournament.ID))
+				e.RawSetString("set", lua.LString(c.Tournament.Set))
+				e.RawSetString("gen", lua.LNumber(c.Tournament.Gen))
+			}
+			e.RawSetString("created", lua.LNumber(c.Created))
+			e.RawSetString("sends", lua.LNumber(c.Sends))
+			next := c.next.Sub(now).Seconds()
+			if next < 0 {
+				next = 0
+			}
+			e.RawSetString("next", lua.LNumber(next))
+			t.Append(e)
+		}
+		l.Push(t)
+		return 1
+	}))
+
+	// resumeTournamentClaims() reads the tournament claims an earlier run
+	// left in save/tournament_claims.json (the first time) and sends every
+	// claim now. online.lua calls it next to resumeRankedClaims.
+	api.RawSetString("resumeTournamentClaims", l.NewFunction(func(l *lua.LState) int {
+		tournamentClaims.resume()
+		return 0
 	}))
 
 	// rankedClaims() lists the claims that wait for a final answer: {set_id,
@@ -982,7 +1155,9 @@ func nakamaScriptInit(l *lua.LState) {
 	}))
 
 	api.RawSetString("rankedSetRecordMatch", l.NewFunction(func(l *lua.LState) int {
-		if !sys.rankedSet.Active() || sys.testAIInSession() {
+		// Test AI never plays a ranked set; a tournament set records its
+		// games with it (the server allowed it at READY).
+		if !sys.rankedSet.Active() || (!sys.rankedSet.IsTournament() && sys.testAIInSession()) {
 			l.Push(lua.LBool(false))
 			return 1
 		}

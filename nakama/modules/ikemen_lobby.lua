@@ -549,6 +549,11 @@ local function start_next_bracket_round(state)
     state.tournament.round = state.tournament.round + 1
     state.tournament.match_index = 1
     state.tournament.bracket_round = make_bracket_round(winners)
+    -- The chart keeps every round (t.rounds[r] is round r's table, the
+    -- current one included); a bracket of MAX_PLAYERS has 3.
+    local rounds = state.tournament.rounds or {}
+    rounds[#rounds + 1] = state.tournament.bracket_round
+    state.tournament.rounds = rounds
 end
 
 -- Moves the bracket forward past byes and departed entrants and returns the
@@ -616,6 +621,8 @@ local function round_robin_due(state)
         if state.players[match.player1] and state.players[match.player2] then
             return match
         end
+        -- An entrant has left: the match is not played.
+        match.skipped = true
         t.schedule_index = t.schedule_index + 1
     end
 end
@@ -652,10 +659,12 @@ local function start_tournament(state)
     t.schedule_index = 1
     t.entrants = entrants
     t.attempts = 0
+    t.rounds = nil
     if state.settings.format == "round_robin" then
         t.schedule = make_round_robin(entrants)
     else
         t.bracket_round = make_bracket_round(entrants)
+        t.rounds = { t.bracket_round }
     end
     return true
 end
@@ -867,6 +876,10 @@ local function advance_lobby_result(state, winner_id, loser_id, tick)
     elseif format == "round_robin" then
         t.points = t.points or {}
         t.points[winner_id] = (t.points[winner_id] or 0) + 1
+        local match = t.schedule[t.schedule_index]
+        if match ~= nil then
+            match.winner = winner_id
+        end
         t.schedule_index = t.schedule_index + 1
         t.attempts = 0
     else
@@ -928,6 +941,11 @@ local function no_contest(state, reason, connection, tick)
     elseif format == "round_robin" then
         t.attempts = (t.attempts or 0) + 1
         if t.attempts >= MAX_ATTEMPTS then
+            -- Given up on: not played.
+            local match = t.schedule[t.schedule_index]
+            if match ~= nil then
+                match.skipped = true
+            end
             t.schedule_index = t.schedule_index + 1
             t.attempts = 0
         end
@@ -1055,6 +1073,68 @@ local function broadcast_pairing(dispatcher, state)
     end
 end
 
+-- The chart of a running or finished tournament, for the room's chart
+-- (external/script/lobby.lua): entrant_names (in entrants' order, kept for
+-- entrants who left), and per match the entrants' indices in entrants
+-- (a, b; b is absent for a bye) and the winner's (absent until decided).
+-- Round robin: schedule in playing order (skipped: an entrant left, or the
+-- match was given up on) and schedule_index (the match being played or
+-- due). Bracket: rounds, round 1 first. A lobby has at most MAX_PLAYERS
+-- entrants, so at most 28 matches or 3 rounds; the limits below only
+-- guard the message size.
+local CHART_MATCHES_MAX = 64
+local CHART_ROUNDS_MAX = 8
+
+local function chart_match(index, match)
+    local out = { a = index[match.player1], b = match.player2 and index[match.player2] or nil }
+    if match.winner ~= nil then
+        out.winner = index[match.winner]
+    end
+    if match.skipped then
+        out.skipped = true
+    end
+    return out
+end
+
+local function add_chart(state, t, out)
+    if not t.started or type(t.entrants) ~= "table" then
+        return
+    end
+    local index, names = {}, {}
+    for i, user_id in ipairs(t.entrants) do
+        index[user_id] = i
+        names[i] = name_of(state, user_id)
+    end
+    out.entrant_names = names
+    if state.settings.format == "round_robin" then
+        local schedule = {}
+        for i, match in ipairs(t.schedule or {}) do
+            if i > CHART_MATCHES_MAX then
+                break
+            end
+            schedule[i] = chart_match(index, match)
+        end
+        out.schedule = schedule
+        out.schedule_index = t.schedule_index
+    elseif state.settings.format == "bracket" then
+        local rounds = {}
+        for r, round in ipairs(t.rounds or {}) do
+            if r > CHART_ROUNDS_MAX then
+                break
+            end
+            local matches = {}
+            for m, match in ipairs(round) do
+                if m > CHART_MATCHES_MAX then
+                    break
+                end
+                matches[m] = chart_match(index, match)
+            end
+            rounds[r] = matches
+        end
+        out.rounds = rounds
+    end
+end
+
 local function state_payload(state, tick)
     local remaining = 0
     if state.phase == "results" and state.results_until ~= nil then
@@ -1122,6 +1202,7 @@ local function state_payload(state, tick)
             tied_names = tied_names,
             entrants = t.entrants or {},
         }
+        add_chart(state, t, tournament)
     end
     state.version = (state.version or 0) + 1
     return {

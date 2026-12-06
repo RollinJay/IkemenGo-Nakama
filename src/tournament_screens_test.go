@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -67,7 +68,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 			t.Errorf("tournament.format.text.%s is missing", f)
 		}
 	}
-	for _, s := range []string{"notentered", "requested", "checkin", "checkedin", "waiting", "called", "playing", "eliminated", "finished"} {
+	for _, s := range []string{"notentered", "watching", "requested", "checkin", "checkedin", "waiting", "called", "playing", "eliminated", "finished"} {
 		if tr.Event.Status.Text[s] == "" {
 			t.Errorf("tournament.event.status.text.%s is missing", s)
 		}
@@ -86,7 +87,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 		}
 	}
 	c := tr.Call
-	if c.Check.Text != "CHECK %s" || c.Timer.Text != "WAITING %d MIN %02d" || c.Selecttitle.Text != "SET %s  %d-%d" || c.Paused.Text != "SET PAUSED %d-%d" ||
+	if c.Check.Text != "CHECK %s" || c.Timer.Text != "WAITING %d MIN %02d" || c.Selecttitle.Text != "%s  %d-%d" || c.Selectset.Text != "SET %s" || c.Paused.Text != "SET PAUSED %d-%d" ||
 		c.Bestof.Text != "BEST OF %d" || c.Wait.Text == "" || c.Swap.Text == "" {
 		t.Errorf("call texts %+v", c)
 	}
@@ -126,6 +127,167 @@ func TestDefaultMotifTournament(t *testing.T) {
 	}
 	if !strings.Contains(string(defaultMotif), "\t;menu.itemname.onlinetournaments = TOURNAMENTS\n") {
 		t.Error("no commented onlinetournaments item")
+	}
+
+	// Phase 3: online sets and bracket sites (spec section 7).
+	on := tr.Online
+	for key, got := range map[string]string{
+		"online.title": on.Title.Text, "online.ready": on.Ready.Text, "online.here": on.Here.Text,
+		"online.waiting": on.Waiting.Text, "online.late": on.Late.Text, "online.joining": on.Joining.Text,
+		"online.failed": on.Failed.Text, "online.setup": on.Setup.Text,
+	} {
+		want := map[string]string{
+			"online.title": "YOUR SET IS CALLED", "online.ready": "PRESS CONFIRM WHEN READY", "online.here": "READY",
+			"online.waiting": "WAITING FOR %s", "online.late": "NO-SHOW IN %d MIN %02d", "online.joining": "JOINING THE SET...",
+			"online.failed": "CANNOT CONNECT. PRESS CONFIRM TO TRY AGAIN", "online.setup": "ONLINE",
+		}[key]
+		if got != want {
+			t.Errorf("tournament.%s.text = %q, want %q", key, got, want)
+		}
+	}
+	cl := tr.Claim
+	for key, c := range map[string][2]string{
+		"theirs":     {cl.Theirs.Text, "OPPONENT CLAIMED A WIN %d-%d"},
+		"theirslost": {cl.Theirslost.Text, "OPPONENT CLAIMED A LOSS %d-%d"},
+		"counts":     {cl.Counts.Text, "COUNTS IN %d SECONDS"},
+		"waiting":    {cl.Waiting.Text, "WAITING FOR YOUR OPPONENT"},
+		"recorded":   {cl.Recorded.Text, "RECORDED"},
+		"disputed":   {cl.Disputed.Text, "DISPUTED, THE ORGANISER DECIDES"},
+		"saved":      {cl.Saved.Text, "SAVED, WILL SEND"},
+		"conflict":   {cl.Conflict.Text, `THE SERVER HAS ANOTHER RESULT.\nASK THE ORGANISER`},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("tournament.claim.%s.text = %q, want %q", key, c[0], c[1])
+		}
+	}
+	if m.Itemname["confirmclaim"] != "CONFIRM" || m.Itemname["problem"] != "REPORT A PROBLEM" ||
+		tr.Info.Text["confirmclaim"] == "" || tr.Info.Text["problem"] == "" {
+		t.Errorf("claim items %q %q", m.Itemname["confirmclaim"], m.Itemname["problem"])
+	}
+	if tr.Hidden.Text != "???" || tr.Board.Games.Text != "%d-%d" {
+		t.Errorf("hidden %q games %q", tr.Hidden.Text, tr.Board.Games.Text)
+	}
+	if !reflect.DeepEqual(ov.Play, map[string]string{"off": "VENUE", "all": "ONLINE", "overflow": "SETUPS FIRST"}) ||
+		!reflect.DeepEqual(ov.Host, map[string]string{"a": "TOP", "b": "BOTTOM"}) {
+		t.Errorf("play %v host %v", ov.Play, ov.Host)
+	}
+	for key, want := range map[string]string{"resetsession": "RESET SESSION", "confirmclaim": "CONFIRM CLAIM", "dismiss": "DISMISS"} {
+		if got := tr.Organiser.Action.Text[key]; got != want {
+			t.Errorf("tournament.organiser.action.text.%s = %q, want %q", key, got, want)
+		}
+	}
+	for key, want := range map[string]string{
+		"claimed": "%s CLAIMED SET %s", "noconnect": "SET %s CANNOT CONNECT", "noresult": "SET %s ENDED WITH NO RESULT",
+		"conflict": "SET %s HAS A LATE CLAIM", "unlinked": "%s HAS NO ACCOUNT",
+	} {
+		if got := tr.Organiser.Attention.Text[key]; got != want {
+			t.Errorf("tournament.organiser.attention.text.%s = %q, want %q", key, got, want)
+		}
+	}
+	if tr.Round.Text["site"] != "%s" || tr.Site.Credit.Text != "BRACKET ON %s" || tr.Site.Name["startgg"] != "START.GG" ||
+		tr.Site.Name["challonge"] != "CHALLONGE" || tr.Organiser.Menu.Itemname["site"] != "BRACKET SITE" ||
+		tr.Organiser.Info.Text["site"] == "" {
+		t.Errorf("site keys: round %q credit %q names %v item %q", tr.Round.Text["site"], tr.Site.Credit.Text, tr.Site.Name,
+			tr.Organiser.Menu.Itemname["site"])
+	}
+	for key, want := range map[string]string{"sitetoken": "PASTE THE API TOKEN", "siteref": "ENTER THE EVENT LINK"} {
+		if got := li.TextInput.Text[key]; got != want {
+			t.Errorf("textinput.text.%s = %q, want %q", key, got, want)
+		}
+	}
+	// Every phase 3 key is written out (defaultLobbyInfo does not apply
+	// struct defaults): each panel line has its font and offset.
+	ini := string(defaultMotif)
+	for _, line := range []string{"title", "ready", "here", "waiting", "late", "joining", "failed"} {
+		for _, part := range []string{"font", "offset", "text"} {
+			if !strings.Contains(ini, "\ttournament.online."+line+"."+part+" = ") {
+				t.Errorf("tournament.online.%s.%s is not written out", line, part)
+			}
+		}
+	}
+	for _, line := range []string{"theirs", "theirslost", "counts", "waiting", "recorded", "disputed", "saved", "conflict"} {
+		for _, part := range []string{"font", "offset", "text"} {
+			if !strings.Contains(ini, "\ttournament.claim."+line+"."+part+" = ") {
+				t.Errorf("tournament.claim.%s.%s is not written out", line, part)
+			}
+		}
+	}
+}
+
+// The online call and claim panels fit the next set's box, which fits the
+// 320x240 screen: every line, at its widest (a 16-character name, two-digit
+// numbers), starts and ends inside the box. A 4x6 character is at most 5
+// pixels wide and a 6x9 one 7, and a line 7 pixels high.
+func TestDefaultMotifTournamentOnlineLayout(t *testing.T) {
+	tr := defaultLobbyInfo(t).Tournament
+	fonts := map[string]string{}
+	for _, line := range strings.Split(NormalizeNewlines(string(defaultMotif)), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if ok && strings.HasPrefix(k, "tournament.") && strings.HasSuffix(k, ".font") {
+			fonts[strings.TrimSuffix(k, ".font")] = strings.TrimSpace(strings.Split(v, ",")[0])
+		}
+	}
+	next := tr.Event.Next
+	box := next.Bg.Box.Coords
+	bx1, by1 := next.Pos[0]+float32(box[0]), next.Pos[1]+float32(box[1])
+	bx2, by2 := next.Pos[0]+float32(box[2]), next.Pos[1]+float32(box[3])
+	if bx1 < 0 || by1 < 0 || bx2 > 320 || by2 > 240 {
+		t.Fatalf("the next set's box (%v,%v)-(%v,%v) leaves the screen", bx1, by1, bx2, by2)
+	}
+	widest := strings.NewReplacer("%s", "WWWWWWWWWWWWWWWW", "%02d", "59", "%d", "99")
+	check := func(key string, p TextProperties) {
+		font := fonts["tournament."+key]
+		charW := map[string]float32{"f-4x6.def": 5, "f-6x9.def": 7}[font]
+		if charW == 0 {
+			t.Errorf("tournament.%s: font %q", key, font)
+			return
+		}
+		// A screenpack text's \n starts a new line.
+		lines := strings.Split(widest.Replace(p.Text), `\n`)
+		w := float32(0)
+		for _, l := range lines {
+			w = max(w, float32(len(l))*charW)
+		}
+		x, y := next.Pos[0]+p.Offset[0], next.Pos[1]+p.Offset[1]
+		var x1, x2 float32
+		switch p.Font[2] {
+		case 1:
+			x1, x2 = x, x+w
+		case -1:
+			x1, x2 = x-w, x
+		default:
+			x1, x2 = x-w/2, x+w/2
+		}
+		top, bottom := y-7, y+float32(len(lines)-1)*7
+		if x1 < bx1 || x2 > bx2 || top < by1 || bottom > by2 {
+			t.Errorf("tournament.%s (%v,%v)-(%v,%v) leaves the next set's box (%v,%v)-(%v,%v)", key, x1, top, x2, bottom, bx1, by1, bx2, by2)
+		}
+	}
+	on := tr.Online
+	for key, p := range map[string]TextProperties{
+		"online.title": on.Title, "online.ready": on.Ready, "online.here": on.Here, "online.waiting": on.Waiting,
+		"online.late": on.Late, "online.joining": on.Joining, "online.failed": on.Failed,
+	} {
+		check(key, p)
+	}
+	cl := tr.Claim
+	for key, p := range map[string]TextProperties{
+		"claim.theirs": cl.Theirs, "claim.theirslost": cl.Theirslost, "claim.counts": cl.Counts, "claim.waiting": cl.Waiting,
+		"claim.recorded": cl.Recorded, "claim.disputed": cl.Disputed, "claim.saved": cl.Saved, "claim.conflict": cl.Conflict,
+	} {
+		check(key, p)
+	}
+	// The status lines sit below the opponent line, and the second line
+	// (no-show, countdown) below them.
+	if on.Ready.Offset[1] <= next.Opponent.Offset[1] || on.Late.Offset[1] <= on.Ready.Offset[1] ||
+		cl.Counts.Offset[1] <= cl.Theirs.Offset[1] {
+		t.Errorf("line order: opponent %v ready %v late %v theirs %v counts %v", next.Opponent.Offset[1], on.Ready.Offset[1],
+			on.Late.Offset[1], cl.Theirs.Offset[1], cl.Counts.Offset[1])
+	}
+	// The board's credit line is on screen, right of the title.
+	c := tr.Site.Credit
+	if c.Offset[0] > 320 || c.Offset[0]-float32(len("BRACKET ON CHALLONGE"))*5 < 160 || c.Offset[1] < 6 || c.Offset[1] >= tr.Board.Live.Header.Offset[1] {
+		t.Errorf("site credit at %v", c.Offset)
 	}
 }
 
@@ -196,6 +358,66 @@ func TestDefaultMotifTournamentLayout(t *testing.T) {
 	if end := b.Recent.Pos[1] + 7*b.Live.Spacing[1]; end > bottom {
 		t.Errorf("recent results end at y=%v", end)
 	}
+	// Charts: the bracket and pools windows are on screen and end above
+	// the info line (where the highlighted set's line is); the 16-player
+	// single elimination bracket (4 columns, 8 boxes in the first) fits
+	// the bracket window without scrolling, the 8-player one too.
+	br, po := tr.Bracket, tr.Pools
+	for name, w := range map[string][4]float32{"bracket": br.Area, "pools": po.Area} {
+		inside(name+" window", w[0], w[1], w[2], w[3])
+		if w[3] >= bottom {
+			t.Errorf("the %s window ends at y=%v, the info line starts at %v", name, w[3], bottom)
+		}
+		if w[1] <= tr.Bracket.Title.Offset[1] {
+			t.Errorf("the %s window starts at y=%v, over the title", name, w[1])
+		}
+	}
+	if br.Detail.Offset[1] != tr.Info.Offset[1] {
+		t.Errorf("the bracket's detail line is at y=%v, not on the info line (%v)", br.Detail.Offset[1], tr.Info.Offset[1])
+	}
+	w, h, gx, gy := br.Size[0], br.Size[1], br.Spacing[0], br.Spacing[1]
+	innerW, innerH := br.Area[2]-br.Area[0]-br.Margin[0], br.Area[3]-br.Area[1]-br.Margin[1]
+	for _, n := range []float32{8, 16} {
+		cols := float32(math.Log2(float64(n)))
+		// Height: the last first-round box's bottom, (m-0.5)*unit + h/2
+		// (as tournament_chart.lua lays it out).
+		width, height := cols*(w+gx)-gx, (n/2)*(h+gy)-gy/2
+		if width > innerW || height > innerH {
+			t.Errorf("a %v-player bracket (%vx%v) does not fit the window's %vx%v", n, width, height, innerW, innerH)
+		}
+	}
+	// The boxes fill the layout's size (review: one size, not two): every
+	// style's coords only move the edges, by default not at all.
+	for name, el := range map[string]LobbyElementProperties{"set": br.Set, "self": br.Self, "live": br.Live,
+		"active": br.Active, "dead": br.Dead, "disputed": br.Disputed} {
+		if !el.Box.Visible || el.Box.Coords != [4]int32{} {
+			t.Errorf("bracket.%s.box: visible %v coords %v, want a visible box filling the size", name, el.Box.Visible, el.Box.Coords)
+		}
+	}
+	// The scores sit inside the box, right of the names' start.
+	for _, sc := range []TextProperties{br.Score1, br.Score2} {
+		if sc.Offset[0] <= br.P1.Offset[0] || sc.Offset[0] > w || sc.Offset[1] > h {
+			t.Errorf("bracket score at %v, outside the %vx%v box", sc.Offset, w, h)
+		}
+	}
+	if br.P2.Offset[1] > h || br.P1.Offset[1] >= br.P2.Offset[1] {
+		t.Errorf("bracket names at %v and %v in a box %v high", br.P1.Offset, br.P2.Offset, h)
+	}
+	// A 14-row pool fits the pools window; a 6-player pool's cells and
+	// totals fit beside the names.
+	cw, ch := po.Cell.Size[0], po.Cell.Size[1]
+	if rows := (po.Area[3] - po.Area[1] - po.Margin[1]) / ch; rows < 14 {
+		t.Errorf("the pools window shows %v rows, want 14", rows)
+	}
+	if width := po.Namewidth + 6*cw + po.Rank.Offset[0] + 8; width > po.Area[2]-po.Area[0] {
+		t.Errorf("a 6-player pool is %v wide", width)
+	}
+	if !br.Line.Visible || !br.Line.Self.Visible || br.Line.Col == br.Line.Self.Col || br.Linewidth != 1 {
+		t.Errorf("bracket lines: %+v, self %+v, width %v", br.Line.Col, br.Line.Self.Col, br.Linewidth)
+	}
+	if tr.Board.Bracketpages != 3 {
+		t.Errorf("board.bracketpages = %v", tr.Board.Bracketpages)
+	}
 }
 
 // The menus' order and hiding follow the INI, as in [Title Info]: the
@@ -203,12 +425,12 @@ func TestDefaultMotifTournamentLayout(t *testing.T) {
 func TestTournamentMenuOrder(t *testing.T) {
 	defs := collectMenuOrderEntries(defaultMotifINI(t), "Lobby Info", "tournament.menu.itemname.")
 	final, _ := menuItemOrder(nil, defs)
-	if want := []string{"signup", "leave", "checkin", "sets", "standings", "rules", "setup", "board", "organiser", "back"}; !reflect.DeepEqual(final, want) {
+	if want := []string{"confirmclaim", "problem", "signup", "leave", "checkin", "sets", "standings", "bracket", "rules", "setup", "board", "organiser", "back"}; !reflect.DeepEqual(final, want) {
 		t.Errorf("event menu %v, want %v", final, want)
 	}
 	odefs := collectMenuOrderEntries(defaultMotifINI(t), "Lobby Info", "tournament.organiser.menu.itemname.")
 	ofinal, _ := menuItemOrder(nil, odefs)
-	if want := []string{"attention", "calls", "setups", "players", "event", "checkin", "autocall", "callnext", "start", "redraw", "board", "back"}; !reflect.DeepEqual(ofinal, want) {
+	if want := []string{"attention", "calls", "setups", "players", "event", "checkin", "autocall", "callnext", "start", "redraw", "board", "site", "back"}; !reflect.DeepEqual(ofinal, want) {
 		t.Errorf("organiser menu %v, want %v", ofinal, want)
 	}
 	user := collectMenuOrderEntries(menuOrderINI(t, "[Lobby Info]\ntournament.menu.itemname.board =\ntournament.menu.itemname.back = BACK\ntournament.menu.itemname.sets = SETS\n"),
