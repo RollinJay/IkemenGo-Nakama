@@ -456,3 +456,270 @@ func TestTournamentListDetailWaits(t *testing.T) {
 		check(table.concat(gets, ' ') == 't3 t2', 'gets: ' .. table.concat(gets, ' '))
 	`)
 }
+
+// tournamentTimeTexts sets tournament.time.text and the list's state
+// texts as defaultMotif.ini has them, and stubs nakama.localOffset with
+// offset (a number, or a function of the epoch).
+const tournamentTimeTexts = `
+local tr = motif.lobby_info.tournament
+tr.time = {text = {date = '{wd} {d} {mon} {hh}:{mi}', short = '{d} {mon}', day = '{wd} {d} {mon}', days = 'IN %dD %dH',
+	hours = 'IN %dH %02dM', minutes = 'IN %d MIN', due = 'STARTING', late = 'LATE',
+	wday1 = 'SUN', wday2 = 'MON', wday3 = 'TUE', wday4 = 'WED', wday5 = 'THU', wday6 = 'FRI', wday7 = 'SAT',
+	mon1 = 'JAN', mon2 = 'FEB', mon3 = 'MAR', mon4 = 'APR', mon5 = 'MAY', mon6 = 'JUN',
+	mon7 = 'JUL', mon8 = 'AUG', mon9 = 'SEP', mon10 = 'OCT', mon11 = 'NOV', mon12 = 'DEC'}}
+tr.list = {state = {text = {open = 'SIGN-UP', running = 'RUNNING', finished = 'FINISHED', checkin = 'CHECK-IN', you = 'YOU ARE IN'}}}
+offset = 0
+nakama.localOffset = function(e)
+	if type(offset) == 'function' then
+		return offset(e)
+	end
+	return offset
+end
+`
+
+// Start times (phase 4): the time left by its boundaries, the local date
+// and time at a stubbed zone offset with the weekday and month names, and
+// T.epochOf back from a local date across a DST change.
+func TestTournamentTimeHelpers(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+`
+		local cases = {{86401, 'IN 1D 0H'}, {86400, 'IN 24H 00M'}, {3601, 'IN 1H 00M'}, {3600, 'IN 60 MIN'}, {61, 'IN 2 MIN'},
+			{60, 'IN 1 MIN'}, {1, 'IN 1 MIN'}, {0, 'STARTING'}, {-3599, 'STARTING'}, {-3600, 'LATE'}, {2 * 86400 + 5 * 3600 + 7, 'IN 2D 5H'},
+			{3 * 3600 + 5 * 60, 'IN 3H 05M'}}
+		for _, c in ipairs(cases) do
+			check(T.timeLeft(c[1]) == c[2], c[1] .. ': ' .. T.timeLeft(c[1]))
+		end
+		-- 2025-12-05 23:46:40 UTC, a Friday.
+		local e = 1764978400
+		local function text(off)
+			offset = off
+			return T.timeText('{wd} {d} {mon} {hh}:{mi} {yyyy}', T.timeFields(e))
+		end
+		check(text(0) == 'FRI 5 DEC 23:46 2025', 'UTC: ' .. text(0))
+		check(text(3600) == 'SAT 6 DEC 00:46 2025', '+1: ' .. text(3600))
+		check(text(-18000) == 'FRI 5 DEC 18:46 2025', '-5: ' .. text(-18000))
+		offset = 0
+		local f = T.timeFields(0)
+		check(f.year == 1970 and f.month == 1 and f.day == 1 and f.wday == 5 and f.hour == 0, 'epoch 0')
+		f = T.timeFields(1835478900)
+		check(f.year == 2028 and f.month == 2 and f.day == 29 and f.hour == 23 and f.min == 15 and f.wday == 3, 'leap day')
+		check(T.epochOf(2028, 2, 29, 23, 15) == 1835478900, 'leap day back')
+		check(T.epochOf(2028, 2, 30, 0, 0) == T.epochOf(2028, 3, 1, 0, 0), 'day past the month')
+		-- New York: EST until 2026-03-08 07:00 UTC, EDT from then.
+		offset = function(x)
+			return x < 1772953200 and -18000 or -14400
+		end
+		check(T.epochOf(2026, 3, 8, 1, 30) == 1772951400, 'before the change: ' .. T.epochOf(2026, 3, 8, 1, 30))
+		check(T.epochOf(2026, 3, 8, 3, 30) == 1772955000, 'after the change: ' .. T.epochOf(2026, 3, 8, 3, 30))
+		for _, x in ipairs({{2026, 3, 7, 22, 0}, {2026, 3, 8, 1, 45}, {2026, 3, 8, 3, 0}, {2026, 3, 9, 12, 15}}) do
+			local g = T.timeFields(T.epochOf(x[1], x[2], x[3], x[4], x[5]))
+			check(g.year == x[1] and g.month == x[2] and g.day == x[3] and g.hour == x[4] and g.min == x[5],
+				'round trip ' .. table.concat(x, '-'))
+		end
+		-- Without the binding (an older engine): UTC.
+		nakama.localOffset = nil
+		check(T.localOffset(e) == 0 and T.timeText('{hh}', T.timeFields(e)) == '23', 'no binding')
+	`)
+}
+
+// The list (phase 4): running first, then scheduled events (the soonest
+// first), events without a start time, then finished ones; a row's state
+// line shows the time left within a day, the date further ahead, LATE an
+// hour after the start time, and CHECK-IN and YOU ARE IN before either.
+func TestTournamentListSchedule(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+`
+		local n = 1796552400
+		T.clock = {now = n, at = now}
+		local rows = T.listRows({tournaments = {
+			{id = 'f1', state = 'finished', updated = 9},
+			{id = 'u1', state = 'open', updated = 5},
+			{id = 's1', state = 'open', starts_at = n + 7200, updated = 1},
+			{id = 'u2', state = 'open', updated = 7},
+			{id = 's2', state = 'open', starts_at = n + 600, updated = 2},
+			{id = 'r1', state = 'running', updated = 3},
+		}})
+		local ids = {}
+		for _, r in ipairs(rows) do
+			table.insert(ids, r.id)
+		end
+		check(table.concat(ids, ' ') == 'r1 s2 s1 u2 u1 f1', 'order: ' .. table.concat(ids, ' '))
+		local function st(r)
+			return T.rowState(r)
+		end
+		check(st({state = 'open', starts_at = n + 3 * 3600 + 300}) == 'IN 3H 05M', 'time left: ' .. st({state = 'open', starts_at = n + 3 * 3600 + 300}))
+		check(st({state = 'open', starts_at = n + 10 * 86400}) == '16 DEC', 'short date: ' .. st({state = 'open', starts_at = n + 10 * 86400}))
+		check(st({state = 'open', starts_at = n - 4000}) == 'LATE', 'late')
+		check(st({state = 'open', starts_at = n + 600, checkin = true}) == 'CHECK-IN', 'check-in first')
+		check(st({state = 'open', starts_at = n + 600, you = 'entrant'}) == 'YOU ARE IN', 'you first')
+		check(st({state = 'open'}) == 'SIGN-UP', 'no start time')
+		check(st({state = 'running', starts_at = n - 600}) == 'RUNNING', 'running')
+		-- The clock moves on with this game's time.
+		now = now + 300
+		check(st({state = 'open', starts_at = n + 900}) == 'IN 10 MIN', 'after 5 minutes: ' .. st({state = 'open', starts_at = n + 900}))
+		-- Without the server's clock, starts_in counts.
+		T.clock = nil
+		check(st({state = 'open', starts_at = n, starts_in = 120}) == 'IN 2 MIN', 'starts_in')
+		-- An answer with now sets the clock.
+		autoReply = function() return {tournaments = {}, now = n} end
+		T.call('list', {})
+		check(T.clock ~= nil and T.clock.now == n and T.serverNow() == n, 'clock from an answer')
+	`)
+}
+
+// The list's extra key cycles all, mine and upcoming (only on a server
+// with start times), and the list remembers the server's features and
+// default rules.
+func TestTournamentListFilters(t *testing.T) {
+	runTournamentLua(t, `
+		check(T.nextFilter('all') == 'mine' and T.nextFilter('mine') == 'all', 'old server')
+		T.features = {schedule = true}
+		check(T.nextFilter('mine') == 'upcoming' and T.nextFilter('upcoming') == 'all', 'new server')
+		local p = T.listPayload('upcoming')
+		check(p.upcoming == true and p.mine == nil and p.state == 'all' and p.limit == 100, 'upcoming payload')
+		p = T.listPayload('all')
+		check(p.upcoming == nil and p.mine == nil, 'all payload')
+		T.features = nil
+		local tr = motif.lobby_info.tournament
+		tr.list = auto()
+		tr.list.visibleitems = 6
+		tr.list.pos = {0, 0}
+		tr.list.spacing = {0, 10}
+		tr.detail = auto()
+		tr.detail.pos = {0, 0}
+		tr.title, tr.count, tr.filter, tr.panel = auto(), auto(), auto(), auto()
+		for _, el in ipairs({tr.list.row, tr.list.active}) do
+			el.offset = {0, 0}
+			rawset(el, 'box', {visible = false, coords = {0, 0, 0, 0}})
+		end
+		rawset(tr.detail, 'box', {visible = false, coords = {0, 0, 0, 0}})
+		online.f_ensureConnected = function() return true end
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_list' then
+				return {tournaments = {}, features = {schedule = true, series = true, schedule_days = 90}, now = 1796552400,
+					default_rules = {rounds = 3, time = 99}, default_best_of = 3}
+			end
+			return {}
+		end
+		frameNo = 0
+		onFrame = {
+			[13] = function() inputs['-1:s'] = true end,
+			[30] = function() inputs['-1:s'] = true end,
+			[47] = function() inputs['-1:s'] = true end,
+			[64] = function() inputs['-1:m'] = true end,
+		}
+		T.f_list()
+		local sent = {}
+		for _, r in ipairs(rpcs) do
+			if r.id == 'ikemen_tournament_list' then
+				table.insert(sent, r.payload.upcoming and 'upcoming' or (r.payload.mine and 'mine' or 'all'))
+			end
+		end
+		check(table.concat(sent, ' ') == 'all mine upcoming all', 'filters: ' .. table.concat(sent, ' '))
+		check(T.features.series == true and T.defaults.best_of == 3 and T.defaults.rules.time == 99, 'features and defaults')
+		-- An older server's answer clears them.
+		T.noteList({tournaments = {}})
+		check(T.features == nil and T.defaults == nil, 'old answer kept the features')
+	`)
+}
+
+// START refused because the host runs another tournament shows
+// message.tournamentrunning; other refusals keep the server's text.
+func TestTournamentRunningMessage(t *testing.T) {
+	runTournamentLua(t, `
+		motif.lobby_info.message.tournamentrunning = 'FINISH YOUR RUNNING TOURNAMENT FIRST.'
+		local denied = 'You already have a tournament running (FRIDAY). Finish it before you start another'
+		check(T.serverError(denied, 9) == 'FINISH YOUR RUNNING TOURNAMENT FIRST.', 'mapped')
+		check(T.serverError('Not enough entrants', 9) == 'Not enough entrants', 'other code 9')
+		check(T.serverError(denied, 8) == denied, 'other code')
+		autoReply = function() return nil, denied, 9 end
+		local warned = nil
+		main.f_warning = function(text) warned = text end
+		T.f_orgAction('t1', 'start')
+		check(warned == 'FINISH YOUR RUNNING TOURNAMENT FIRST.', 'start: ' .. tostring(warned))
+	`)
+}
+
+// The event screen (phase 4): the status line says when an open event
+// starts until check-in opens, and SERIES shows for a linked event once
+// the game has the series screen.
+func TestTournamentEventSchedule(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+`
+		local n = 1796552400
+		T.clock = {now = n, at = now}
+		local view = {state = 'open', options = {signup = 'closed'}, checkin = {open = false}, starts_at = n + 7200}
+		local key, arg = T.eventStatus(view, {})
+		check(key == 'scheduled' and arg == 'IN 2H 00M', 'watching: ' .. tostring(key) .. ' ' .. tostring(arg))
+		view.you = 'e1'
+		key, arg = T.eventStatus(view, {you = {entrant = 'e1'}})
+		check(key == 'scheduled' and arg == 'IN 2H 00M', 'entrant: ' .. tostring(key))
+		view.starts_at = n + 3 * 86400
+		key, arg = T.eventStatus(view, {you = {entrant = 'e1'}})
+		check(key == 'scheduled' and arg == 'WED 9 DEC 10:20', 'far ahead: ' .. tostring(arg))
+		view.checkin = {open = true}
+		check(T.eventStatus(view, {you = {entrant = 'e1'}}) == 'checkin', 'check-in open')
+		key = T.eventStatus({state = 'open', options = {signup = 'open'}, checkin = {open = false}, starts_at = n + 7200}, {})
+		check(key == 'notentered', 'sign-up still asked')
+		check(T.eventStatus({state = 'open', options = {}, checkin = {open = false}}, {}) == 'watching', 'no start time')
+		local linked = {state = 'open', options = {}, series = 's1', series_name = 'WINTER'}
+		check(not T.eventItems(linked, {}).series, 'SERIES without the series screen')
+		T.f_series = function() end
+		check(T.eventItems(linked, {}).series and not T.eventItems({state = 'open', options = {}}, {}).series, 'SERIES')
+		check(not T.eventItems({state = 'open', options = {}, series = 's1'}, {}).series, 'SERIES of a deleted series')
+	`)
+}
+
+// tournamentListScreenStubs lets a test drive T.f_listScreen: D moves
+// down a row.
+const tournamentListScreenStubs = `
+motif.lobby_info.settings = {menu = {window = {visibleitems = 10}}, title = {}, info = {}}
+main.f_menuSnap = function() end
+main.f_menuCommonDraw = function() end
+main.f_menuCommonCalc = function(t, item, y, mt, sec)
+	if getInput(-1, {'D'}) and item < #t then
+		return y + 1, mt, item + 1
+	end
+	return y, mt, item
+end
+-- presses(steps) presses steps[i] at frame 16 * i.
+function presses(steps)
+	frameNo = 0
+	tick = function()
+		local i = frameNo / 16
+		if steps[i] ~= nil then
+			inputs['-1:' .. steps[i]] = true
+		end
+	end
+end
+`
+
+// The time picker starts on tomorrow at the next whole hour (the server's
+// clock, the player's zone), SAVE gives that time, NO START TIME gives 0,
+// cancel nil, and a start time already set comes back as it was.
+func TestTournamentPickWhen(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+tournamentListScreenStubs+`
+		-- 2026-12-06 10:20 UTC.
+		T.clock = {now = 1796552400, at = now}
+		T.features = {schedule = true, schedule_days = 90}
+		presses({'D', 'D', 'D', 'D', 'a'})
+		local e = T.f_pickWhen('START TIME', 0)
+		-- 2026-12-07 11:00 UTC.
+		check(e == 1796641200, 'UTC default: ' .. tostring(e))
+		-- New York: 05:20 local, so 06:00 tomorrow, which is 11:00 UTC too.
+		offset = -18000
+		presses({'D', 'D', 'D', 'D', 'a'})
+		e = T.f_pickWhen('START TIME', 0)
+		check(e == 1796641200, 'New York default: ' .. tostring(e))
+		presses({'D', 'D', 'D', 'a'})
+		check(T.f_pickWhen('START TIME', 1796641200) == 0, 'NO START TIME')
+		presses({'m'})
+		check(T.f_pickWhen('START TIME', 0) == nil, 'cancel')
+		local set = 1796641200 + 3 * 86400 + 1800
+		presses({'D', 'D', 'D', 'D', 'a'})
+		check(T.f_pickWhen('START TIME', set) == set, 'a start time already set')
+		-- HOUR: + once, SAVE, then SAVE: an hour later.
+		offset = 0
+		presses({'D', 'a', 'a', 'D', 'D', 'a', 'D', 'D', 'D', 'a'})
+		e = T.f_pickWhen('START TIME', 0)
+		tick = nil
+		check(e == 1796641200 + 3600, 'hour + 1: ' .. tostring(e))
+	`)
+}

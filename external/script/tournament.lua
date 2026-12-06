@@ -15,6 +15,13 @@
 --     confirmed it on their own controllers;
 --   * the venue board, read only, for a screen at the venue;
 --   * the organiser (TO) menu.
+-- On a server with phase 4 (its answers carry features), an event can
+-- have a start time, shown in the player's own zone and counted down from
+-- the server's clock (nothing starts by itself: the organiser presses
+-- START), with a check-in window that opens by itself before it; it can
+-- be linked to a series; and its creator can delete it from the TO menu.
+-- A host runs one tournament at a time: START while another of theirs
+-- runs shows message.tournamentrunning.
 -- Screens poll the server (the floor RPC) every few seconds, and at once
 -- when a tournament notification nudges them; notifications are only
 -- nudges, the poll is the truth. A setup's reports wait in a file
@@ -114,6 +121,27 @@ local tagCounter = 0
 T.nudge = {}
 -- The last tournament notification: {subject, content}.
 T.notice = nil
+-- The server's clock: {now (the server's Unix time in an answer), at
+-- (this game's now() when that answer came)}, from the last answer that
+-- carried now (phase 4 servers' get, list and series answers); nil until
+-- one did. Start times are the server's Unix times, so the screens count
+-- from the server's clock, never the device's (T.serverNow).
+T.clock = nil
+-- What the server answered in its last list (phase 4): features
+-- ({schedule, series, running, schedule_days}; nil on an older server,
+-- which hides every schedule, series and delete screen) and defaults
+-- ({rules, best_of}: the rules a new event gets when NEW TOURNAMENT
+-- leaves them out, the server's ranked rules; nil on a server without
+-- them).
+T.features = nil
+T.defaults = nil
+
+-- Takes the server's clock from an answer that carries now.
+function T.noteClock(answer)
+	if type(answer) == 'table' and tonumber(answer.now) ~= nil then
+		T.clock = {now = tonumber(answer.now), at = now()}
+	end
+end
 
 if nakama ~= nil and nakama.on ~= nil then
 	nakama.on('rpc', function(_, ev)
@@ -123,6 +151,7 @@ if nakama ~= nil and nakama.on ~= nil then
 		end
 		awaiting[p.tag] = nil
 		T.replies[p.tag] = {answer = p.answer, err = ev.error, code = tonumber(p.code) or 0}
+		T.noteClock(p.answer)
 	end, 'tournament')
 	nakama.on('notification', function(_, ev)
 		local p = ev.payload
@@ -691,6 +720,164 @@ function T.hiddenText()
 end
 
 -- ---------------------------------------------------------------------------
+-- Start times (phase 4)
+--
+-- A start time is the server's Unix time (starts_at). The screens show it
+-- in the player's own zone, at the offset nakama.localOffset gives (the
+-- device zone's UTC offset at that time, which time.Local or, on Android,
+-- the device's named zone knows), and count down to it from the server's
+-- clock (T.serverNow), so a device whose clock or zone is wrong still
+-- shows the right time left. The dates are worked out here in plain Lua
+-- (days from the civil date and back), not with os.date and os.time,
+-- whose %a, %x and local time are not to be trusted in every engine.
+
+-- The device zone's UTC offset in seconds at epoch (0 without the
+-- binding).
+function T.localOffset(epoch)
+	if nakama == nil or nakama.localOffset == nil then
+		return 0
+	end
+	local ok, off = pcall(nakama.localOffset, math.floor(tonumber(epoch) or 0))
+	return ok and tonumber(off) or 0
+end
+
+-- The server's Unix time now: the last answer's now plus the time since
+-- it came (nil before an answer carried one).
+function T.serverNow()
+	if T.clock == nil then
+		return nil
+	end
+	return T.clock.now + (now() - T.clock.at)
+end
+
+-- Seconds from now to x.starts_at (x: a view, a list row), by the
+-- server's clock; x.starts_in (the seconds the answer gave) when no answer
+-- carried the clock. nil without a start time.
+function T.secondsTo(x)
+	if type(x) ~= 'table' or tonumber(x.starts_at) == nil or tonumber(x.starts_at) <= 0 then
+		return nil
+	end
+	local n = T.serverNow()
+	if n ~= nil then
+		return tonumber(x.starts_at) - n
+	end
+	return tonumber(x.starts_in)
+end
+
+-- Days since 1970-01-01 of the civil date y-m-d (any d: day 0 or 32
+-- rolls into the month next to it), and back (Howard Hinnant's
+-- algorithms).
+local function daysFromCivil(y, m, d)
+	if m <= 2 then
+		y = y - 1
+	end
+	local era = math.floor(y / 400)
+	local yoe = y - era * 400
+	local mp = (m + 9) % 12
+	local doy = math.floor((153 * mp + 2) / 5) + d - 1
+	local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+	return era * 146097 + doe - 719468
+end
+
+local function civilFromDays(z)
+	z = z + 719468
+	local era = math.floor(z / 146097)
+	local doe = z - era * 146097
+	local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524) - math.floor(doe / 146096)) / 365)
+	local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+	local mp = math.floor((5 * doy + 2) / 153)
+	local d = doy - math.floor((153 * mp + 2) / 5) + 1
+	local m = mp < 10 and mp + 3 or mp - 9
+	local y = yoe + era * 400
+	if m <= 2 then
+		y = y + 1
+	end
+	return y, m, d
+end
+
+-- The local date and time of epoch: {year, month, day, hour, min, sec,
+-- wday (1: Sunday), days (days since 1970-01-01, local)}.
+function T.timeFields(epoch)
+	local e = math.floor(tonumber(epoch) or 0)
+	local l = e + T.localOffset(e)
+	local days = math.floor(l / 86400)
+	local secs = l - days * 86400
+	local y, m, d = civilFromDays(days)
+	return {year = y, month = m, day = d, hour = math.floor(secs / 3600), min = math.floor(secs % 3600 / 60), sec = secs % 60,
+		wday = (days + 4) % 7 + 1, days = days}
+end
+
+-- The Unix time of the local date and time y-m-d hh:mi (d and hh may
+-- run over: day 32, hour 24). The offset is taken at the time it gives
+-- and once more there, which settles a time near a DST change.
+function T.epochOf(y, m, d, hh, mi)
+	local u = daysFromCivil(y, m, d) * 86400 + (hh or 0) * 3600 + (mi or 0) * 60
+	local e = u - T.localOffset(u)
+	return u - T.localOffset(e)
+end
+
+-- fmt (tournament.time.text.date, short, day) with the tokens {wd} {d}
+-- {mon} {hh} {mi} {yyyy} filled from f (T.timeFields); the names come
+-- from tournament.time.text.wday1..7 and mon1..12.
+function T.timeText(format, f)
+	local tt = (ti().time or {}).text or {}
+	local values = {
+		wd = tt['wday' .. f.wday] or '', d = tostring(f.day), mon = tt['mon' .. f.month] or tostring(f.month),
+		hh = string.format('%02d', f.hour), mi = string.format('%02d', f.min), yyyy = tostring(f.year),
+	}
+	return (string.gsub(format or '', '{(%w+)}', function(k)
+		return values[k]
+	end))
+end
+
+-- The time left to a start, secs from now: IN 2D 5H, IN 3H 05M, IN 12
+-- MIN (rounded up), then STARTING from the start time to an hour after
+-- it, and LATE after that (tournament.time.text.days, hours, minutes,
+-- due, late).
+function T.timeLeft(secs)
+	local tt = (ti().time or {}).text or {}
+	secs = tonumber(secs) or 0
+	if secs > 86400 then
+		return fmt(tt.days, math.floor(secs / 86400), math.floor(secs % 86400 / 3600))
+	elseif secs > 3600 then
+		return fmt(tt.hours, math.floor(secs / 3600), math.floor(secs % 3600 / 60))
+	elseif secs > 0 then
+		return fmt(tt.minutes, math.ceil(secs / 60))
+	elseif secs > -3600 then
+		return tt.due or ''
+	end
+	return tt.late or ''
+end
+
+-- x's start time in full (tournament.time.text.date), with the time
+-- left after it; '' without a start time.
+function T.whenText(x)
+	local secs = T.secondsTo(x)
+	if secs == nil then
+		return ''
+	end
+	local text = T.timeText(((ti().time or {}).text or {}).date, T.timeFields(x.starts_at))
+	local left = T.timeLeft(secs)
+	if left ~= '' then
+		text = text .. '  ' .. left
+	end
+	return text
+end
+
+-- x's start time short: the time left within a day of it (and after
+-- it), the date (tournament.time.text.short) further ahead.
+function T.whenShort(x)
+	local secs = T.secondsTo(x)
+	if secs == nil then
+		return ''
+	end
+	if secs <= 86400 then
+		return T.timeLeft(secs)
+	end
+	return T.timeText(((ti().time or {}).text or {}).short, T.timeFields(x.starts_at))
+end
+
+-- ---------------------------------------------------------------------------
 -- Screens: shared parts
 
 local function frame(draw)
@@ -704,12 +891,22 @@ local function warn(text)
 	ui.warn(text)
 end
 
+-- The server refuses START (code 9) while the event's host has another
+-- tournament running (phase 4); it is the only code 9 refusal that starts
+-- with these words. Other code 9 refusals show the server's own text.
+T.runningDenied = 'You already have a tournament running'
+
 local function serverError(err, code)
 	if code == 5 or code == 12 then
 		return message('tournamentoff')
 	end
+	if code == 9 and type(err) == 'string' and string.find(err, T.runningDenied, 1, true) ~= nil then
+		return message('tournamentrunning')
+	end
 	return tostring(err or '')
 end
+
+T.serverError = serverError
 
 -- A yes/no question (tournament.ask.text.<key>); choices are other answers
 -- (their texts tournament.ask.text.<choice>). Starts on the last choice
@@ -851,8 +1048,21 @@ end
 
 local stateOrder = {running = 1, open = 2, finished = 3}
 
--- The list's rows from a list answer, running first, then open, then
--- finished (each newest first).
+-- A row's group in the list: running, open with a start time, open
+-- without one, finished.
+local function listGroup(x)
+	local g = stateOrder[x.state] or 4
+	if g == 1 then
+		return 1
+	elseif g == 2 then
+		return (tonumber(x.starts_at) or 0) > 0 and 2 or 3
+	end
+	return g + 1
+end
+
+-- The list's rows from a list answer: running first, then open events
+-- with a start time (the soonest first), open events without one, then
+-- finished ones (the newest first in the other groups).
 function T.listRows(answer)
 	local rows = {}
 	for _, x in ipairs(type(answer) == 'table' and answer.tournaments or {}) do
@@ -861,9 +1071,12 @@ function T.listRows(answer)
 		end
 	end
 	table.sort(rows, function(a, b)
-		local sa, sb = stateOrder[a.state] or 4, stateOrder[b.state] or 4
+		local sa, sb = listGroup(a), listGroup(b)
 		if sa ~= sb then
 			return sa < sb
+		end
+		if sa == 2 and tonumber(a.starts_at) ~= tonumber(b.starts_at) then
+			return tonumber(a.starts_at) < tonumber(b.starts_at)
 		end
 		local ua, ub = tonumber(a.updated or a.created) or 0, tonumber(b.updated or b.created) or 0
 		if ua ~= ub then
@@ -874,8 +1087,10 @@ function T.listRows(answer)
 	return rows
 end
 
--- A list row's state line: YOU ARE IN when the player is in it, else its
--- state (CHECK-IN while check-in is open, when the list knows it).
+-- A list row's state line: YOU ARE IN when the player is in it, else
+-- CHECK-IN while check-in is open (when the list knows it), else, for an
+-- open event with a start time, the time left within a day of it or its
+-- date further ahead (T.whenShort), else its state.
 local function rowState(r)
 	local st = ti().list.state.text or {}
 	if r.you ~= nil and st.you ~= nil and r.state ~= 'finished' then
@@ -884,8 +1099,16 @@ local function rowState(r)
 	if r.state == 'open' and r.checkin == true then
 		return st.checkin or ''
 	end
+	if r.state == 'open' then
+		local when = T.whenShort(r)
+		if when ~= '' then
+			return when
+		end
+	end
 	return st[r.state or ''] or ''
 end
+
+T.rowState = rowState
 
 local function drawList(rows, sel, top, filter, newRow, detail)
 	local tr = ti()
@@ -937,6 +1160,16 @@ local function drawList(rows, sel, top, filter, newRow, detail)
 		ui.drawText(d.name, fmt(d.name.text, r.name or ''), x, y, window)
 		ui.drawText(d.format, fmt(d.format.text, formatText(r.format) .. '  ' .. phaseText(r.state, r.phase)), x, y, window)
 		ui.drawText(d.you, (d.you.text or {})[r.you or ''] or '', x, y, window)
+		-- The start time of an open event and the series (phase 4), from
+		-- the row, or from the details once they came.
+		local dx = (detail ~= nil and detail.id == r.id) and detail or r
+		if d.when ~= nil and r.state == 'open' then
+			ui.drawText(d.when, fmt(d.when.text, T.whenText(dx)), x, y, window)
+		end
+		local series = dx.series_name or r.series_name
+		if d.series ~= nil and type(series) == 'string' and series ~= '' then
+			ui.drawText(d.series, fmt(d.series.text, series), x, y, window)
+		end
 		if detail ~= nil and detail.id == r.id then
 			ui.drawText(d.rules, fmt(d.rules.text, table.concat(T.ruleLines(detail.rules), '\n')), x, y, window)
 			ui.drawText(d.bestof, fmt(d.bestof.text, table.concat(T.bestOfLines(detail.options), '\n')), x, y, window)
@@ -944,24 +1177,61 @@ local function drawList(rows, sel, top, filter, newRow, detail)
 	end
 end
 
+-- The list's filters, in the order the extra key cycles them: all, the
+-- player's own (mine), and open or running events (upcoming, only on a
+-- server with start times: an older one would ignore the filter).
+function T.nextFilter(filter)
+	if filter == 'all' then
+		return 'mine'
+	elseif filter == 'mine' and type(T.features) == 'table' and T.features.schedule then
+		return 'upcoming'
+	end
+	return 'all'
+end
+
+-- The list's payload for filter.
+function T.listPayload(filter)
+	local payload = {state = 'all', limit = 100}
+	if filter == 'mine' then
+		payload.mine = true
+	elseif filter == 'upcoming' then
+		payload.upcoming = true
+	end
+	return payload
+end
+
+-- Takes what a list answer says of the server: its features and the
+-- rules a new event gets (T.features, T.defaults); an answer without them
+-- (an older server, or one without ranked rules) clears them.
+function T.noteList(answer)
+	T.features = type(answer.features) == 'table' and answer.features or nil
+	if type(answer.default_rules) == 'table' or tonumber(answer.default_best_of) ~= nil then
+		T.defaults = {rules = type(answer.default_rules) == 'table' and answer.default_rules or nil,
+			best_of = tonumber(answer.default_best_of)}
+	else
+		T.defaults = nil
+	end
+end
+
 -- The list screen. Returns when the player backs out.
+--
+-- What load changes is kept in st, a table, not in locals: gopher-lua
+-- closes every open upvalue whenever an error is raised, even one a pcall
+-- catches (a screenpack text that is no format for ui.fmt, a file that is
+-- not there), after which load would no longer share the loop's locals
+-- (it kept reading the first filter, and the loop never saw the rows a
+-- reload gave: TestTournamentListFilters). A table's fields stay shared.
 function T.f_list()
-	local filter = 'all'
-	local rows = {}
+	local st = {filter = 'all', rows = {}, details = {}, detailFor = nil}
 	local sel, top = 1, 1
 	local newRow = T.f_create ~= nil
 	local detail = nil
-	local detailFor = nil
 	local detailWait = 0
-	-- Details by tournament id, read once per load of the list.
-	local details = {}
+	-- Details by tournament id (st.details), read once per load of the
+	-- list.
 	local function load()
-		local payload = {state = 'all', limit = 100}
-		if filter == 'mine' then
-			payload.mine = true
-		end
-		local answer, err, code = T.call('list', payload, function()
-			drawList(rows, sel, top, filter, newRow, detail)
+		local answer, err, code = T.call('list', T.listPayload(st.filter), function()
+			drawList(st.rows, sel, top, st.filter, newRow, detail)
 		end, 'tournaments')
 		if answer == nil then
 			if err ~= 'cancel' then
@@ -969,9 +1239,10 @@ function T.f_list()
 			end
 			return false
 		end
-		rows = T.listRows(answer)
-		details = {}
-		detailFor = nil
+		T.noteList(answer)
+		st.rows = T.listRows(answer)
+		st.details = {}
+		st.detailFor = nil
 		return true
 	end
 	if not load() then
@@ -984,6 +1255,7 @@ function T.f_list()
 	local nextKeys = hasKeys(li.next.key) and li.next.key or m.next.key
 	local previousKeys = hasKeys(li.previous.key) and li.previous.key or m.previous.key
 	while true do
+		local rows = st.rows
 		local visible = math.max(1, li.visibleitems or 6)
 		local total = #rows + (newRow and 1 or 0)
 		if not T.f_keepConnected(conn) then
@@ -994,12 +1266,12 @@ function T.f_list()
 		-- tournament, after the row stayed highlighted T.detailDelayFrames.
 		local r = rows[sel - (newRow and 1 or 0)]
 		local rid = r and r.id or nil
-		if rid ~= detailFor then
-			detailFor = rid
+		if rid ~= st.detailFor then
+			st.detailFor = rid
 			detailWait = T.detailDelayFrames
 		end
-		if rid ~= nil and details[rid] ~= nil then
-			detail = details[rid]
+		if rid ~= nil and st.details[rid] ~= nil then
+			detail = st.details[rid]
 		elseif rid ~= nil then
 			if detailWait > 0 then
 				detailWait = detailWait - 1
@@ -1010,7 +1282,7 @@ function T.f_list()
 		end
 		local answer = T.response('detail')
 		if answer ~= nil and answer.id ~= nil then
-			details[answer.id] = answer
+			st.details[answer.id] = answer
 			detail = answer
 		end
 		if guard > 0 then
@@ -1019,7 +1291,7 @@ function T.f_list()
 			ui.snd(info().cancel.snd)
 			return
 		elseif pressedKeys(m.extra.key) then
-			filter = filter == 'all' and 'mine' or 'all'
+			st.filter = T.nextFilter(st.filter)
 			ui.snd(info().cursor.move.snd)
 			sel, top = 1, 1
 			if not load() then
@@ -1054,6 +1326,8 @@ function T.f_list()
 			end
 			guard = T.inputGuardFrames
 		end
+		rows = st.rows
+		total = #rows + (newRow and 1 or 0)
 		if sel > total then
 			sel = math.max(1, total)
 		end
@@ -1063,7 +1337,7 @@ function T.f_list()
 			top = sel - visible + 1
 		end
 		frame(function()
-			drawList(rows, sel, top, filter, newRow, detail)
+			drawList(rows, sel, top, st.filter, newRow, detail)
 		end)
 	end
 end
@@ -1123,6 +1397,10 @@ function T.eventItems(view, floor)
 		sets = true,
 		standings = true,
 		bracket = true,
+		-- The series the event counts toward (phase 4), in a game that has
+		-- the series screen.
+		series = T.f_series ~= nil and type(view.series) == 'string' and view.series ~= ''
+			and type(view.series_name) == 'string' and view.series_name ~= '',
 		rules = true,
 		setup = view.state ~= 'finished',
 		board = true,
@@ -1132,7 +1410,10 @@ function T.eventItems(view, floor)
 end
 
 -- The status line's key and argument for view and floor ('online': the
--- player's online call, not started yet).
+-- player's online call, not started yet). An open event with a start time
+-- says when it starts (scheduled: the time left within a day of it, else
+-- its start time in full) to a player who is in it or watches, until
+-- check-in opens.
 function T.eventStatus(view, floor)
 	view = view or {}
 	floor = floor or {}
@@ -1140,6 +1421,16 @@ function T.eventStatus(view, floor)
 	if view.state == 'finished' then
 		local first = type(view.standings) == 'table' and view.standings[1] or nil
 		return 'finished', first and first.name or ''
+	end
+	local checkinOpen = type(view.checkin) == 'table' and view.checkin.open == true
+	local secs = view.state == 'open' and not checkinOpen and T.secondsTo(view) or nil
+	local scheduled = nil
+	if secs ~= nil then
+		if secs > 0 and secs <= 86400 then
+			scheduled = T.timeLeft(secs)
+		else
+			scheduled = T.timeText(((ti().time or {}).text or {}).date, T.timeFields(view.starts_at))
+		end
 	end
 	if type(floor.call) == 'table' then
 		if floor.call.state == 'playing' then
@@ -1160,6 +1451,9 @@ function T.eventStatus(view, floor)
 		if view.state == 'open' and o.signup ~= nil and o.signup ~= 'closed' then
 			return 'notentered'
 		end
+		if scheduled ~= nil then
+			return 'scheduled', scheduled
+		end
 		return 'watching'
 	end
 	if you.eliminated then
@@ -1168,8 +1462,10 @@ function T.eventStatus(view, floor)
 	if view.state == 'open' then
 		if you.checked_in then
 			return 'checkedin'
-		elseif type(view.checkin) == 'table' and view.checkin.open then
+		elseif checkinOpen then
 			return 'checkin'
+		elseif scheduled ~= nil then
+			return 'scheduled', scheduled
 		end
 	end
 	return 'waiting'
@@ -1324,6 +1620,10 @@ local function drawEvent(m, view, floor, st)
 	if view ~= nil then
 		ui.drawText(ev.name, fmt(ev.name.text, view.name or ''))
 		ui.drawText(ev.phase, fmt(ev.phase.text, formatText(view.format), phaseText(view.state, view.phase)))
+		-- The start time under the phase while the event is open with one.
+		if ev.when ~= nil and view.state == 'open' and T.secondsTo(view) ~= nil then
+			ui.drawText(ev.when, fmt(ev.when.text, T.whenText(view)))
+		end
 		ui.drawText(ev.entrants, fmt(ev.entrants.text, #(view.entrants or {})))
 		local key, arg = T.eventStatus(view, floor)
 		local text = (ev.status.text or {})[key]
@@ -1627,6 +1927,8 @@ function T.f_event(id)
 				T.f_standings(view)
 			elseif name == 'bracket' then
 				T.f_bracket(id, view, floor)
+			elseif name == 'series' and T.f_series ~= nil then
+				T.f_series(view.series)
 			elseif name == 'rules' then
 				T.f_rules(view)
 			elseif name == 'setup' then
@@ -1636,7 +1938,10 @@ function T.f_event(id)
 			elseif name == 'board' then
 				T.f_board(id)
 			elseif name == 'organiser' then
-				T.f_organiser(id)
+				-- DELETE in the TO menu: the event is gone, back to the list.
+				if T.f_organiser(id) == 'deleted' then
+					return
+				end
 			end
 			if not status().connected then
 				warn(online.f_reasonText('service'))
@@ -4362,25 +4667,31 @@ end
 
 -- The TO menu's items that apply (tournament.organiser.menu.itemname.*)
 -- for view (the get answer) and desk (the floor as organiser): a set of
--- names.
+-- names. SCHEDULE (while open) and SERIES show only when the server says
+-- it has them (view.features, phase 4); DELETE only to whoever may
+-- delete the event (view.can_delete: its creator).
 function T.organiserItems(view, desk)
 	view = view or {}
 	local open = view.state == 'open'
 	local running = view.state == 'running'
 	local live = open or running
 	local redraw = type(view.options) == 'table' and view.options.redraw == true
+	local features = type(view.features) == 'table' and view.features or {}
 	return {
 		attention = live,
 		calls = running,
 		setups = live,
 		players = live,
 		event = live,
+		schedule = open and features.schedule == true,
+		series = features.series == true,
 		checkin = open,
 		autocall = live,
 		callnext = running,
 		start = open,
 		redraw = live and redraw,
 		board = true,
+		delete = view.can_delete == true,
 		back = true,
 	}
 end
@@ -4476,8 +4787,35 @@ T.orgActions = {
 	save = function(id, a)
 		return 'update', {id = id, rules = a.rules, format = a.format, options = a.options}
 	end,
+	-- The start time (a Unix time; 0 clears it) and the check-in window
+	-- that opens by itself before it (minutes; 0: none).
+	schedule = function(id, a)
+		return 'update', {id = id, starts_at = a.starts_at or 0, checkin_minutes = a.checkin_minutes or 0}
+	end,
+	-- Links the event to series a.series ('' leaves the series).
+	link = function(id, a)
+		return 'update', {id = id, series = a.series or ''}
+	end,
+	delete = function(id)
+		return 'delete', {id = id}
+	end,
+	-- The phase 4 fields go only when they are set, so that a create
+	-- without them is the one an older server takes.
 	create = function(_, a)
-		return 'create', {name = a.name, format = a.format, options = a.options, venue = a.venue}
+		local p = {name = a.name, format = a.format, options = a.options, venue = a.venue}
+		if (tonumber(a.starts_at) or 0) > 0 then
+			p.starts_at = tonumber(a.starts_at)
+			if (tonumber(a.checkin_minutes) or 0) > 0 then
+				p.checkin_minutes = tonumber(a.checkin_minutes)
+			end
+		end
+		if type(a.series) == 'string' and a.series ~= '' then
+			p.series = a.series
+		end
+		if type(a.rules) == 'table' then
+			p.rules = a.rules
+		end
+		return 'create', p
 	end,
 }
 
@@ -4493,51 +4831,221 @@ function T.f_orgAction(id, name, a, draw)
 end
 
 -- Picks one of rows ({name, text, value}); nil when cancelled.
+--
+-- What a screen's closures hand back lives in a table (out, below), not
+-- in a local: gopher-lua closes every open upvalue when an error is
+-- raised, even one a pcall catches, after which a closure's writes to a
+-- local of the function that made it are no longer seen there (see
+-- T.f_list).
 function T.f_choose(title, rows, infoText)
-	local picked = nil
+	local out = {}
 	T.f_listScreen({
 		title = title,
 		items = function()
 			return rows
 		end,
 		select = function(name)
-			picked = name
+			out.picked = name
 			return 'done'
 		end,
 		info = function()
 			return infoText or ''
 		end,
 	})
-	return picked
+	return out.picked
 end
 
 -- A number from lo to hi: confirm on + adds one (back to lo past hi), on
 -- - takes one away; SAVE takes it. nil when cancelled.
 function T.f_pickNumber(title, value, lo, hi, text)
-	local v = tonumber(value) or lo
+	local n = {v = tonumber(value) or lo}
 	local done = T.f_listScreen({
 		title = title,
 		items = function()
 			return {
-				{name = 'up', text = '+', value = fmt(text, v)},
-				{name = 'down', text = '-', value = fmt(text, v)},
+				{name = 'up', text = '+', value = fmt(text, n.v)},
+				{name = 'down', text = '-', value = fmt(text, n.v)},
 				{name = 'save', text = actionText('save'), value = ''},
 			}
 		end,
 		select = function(name)
 			if name == 'up' then
-				v = v >= hi and lo or v + 1
+				n.v = n.v >= hi and lo or n.v + 1
 			elseif name == 'down' then
-				v = v <= lo and hi or v - 1
+				n.v = n.v <= lo and hi or n.v - 1
 			elseif name == 'save' then
 				return 'done'
 			end
 		end,
 	})
 	if done then
-		return v
+		return n.v
 	end
 	return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Start times and series links (phase 4): the pickers NEW TOURNAMENT and
+-- the TO menu share
+
+-- NEW TOURNAMENT's and SCHEDULE's texts (tournament.create.text.*).
+local function createText()
+	return (ti().create or {}).text or {}
+end
+
+-- The check-in window choices, in minutes before the start time (0: no
+-- window; the organiser opens check-in by hand, as without a start time).
+T.checkinMinutes = {0, 15, 30, 60}
+
+-- A start time as a value (tournament.time.text.date), or NONE.
+function T.whenValue(epoch)
+	if (tonumber(epoch) or 0) <= 0 then
+		return createText().none or ''
+	end
+	return T.timeText(((ti().time or {}).text or {}).date, T.timeFields(epoch))
+end
+
+-- A check-in window as a value: 30 MIN, or OFF.
+function T.checkinValue(minutes)
+	if (tonumber(minutes) or 0) <= 0 then
+		return (ov().valuename or {}).off or ''
+	end
+	return valueName('minutes', tonumber(minutes))
+end
+
+-- The time picker: DAY (today to features.schedule_days ahead, by
+-- tournament.time.text.day), HOUR (0 to 23), MINUTE (00, 15, 30, 45),
+-- NO START TIME, SAVE and BACK, in the player's own zone. It starts on
+-- epoch, or, without one, on tomorrow at the next whole hour, both from
+-- the server's clock. Returns the Unix time picked, 0 for NO START TIME,
+-- or nil when cancelled.
+function T.f_pickWhen(title, epoch)
+	local ct = createText()
+	local tt = (ti().time or {}).text or {}
+	local base = T.serverNow() or os.time()
+	local today = T.timeFields(base)
+	local ahead = tonumber(type(T.features) == 'table' and T.features.schedule_days) or 90
+	local p
+	if (tonumber(epoch) or 0) > 0 then
+		local f = T.timeFields(epoch)
+		p = {day = math.max(0, math.min(ahead, f.days - today.days)), hour = f.hour, min = f.min}
+	else
+		p = {day = 1, hour = today.hour + 1, min = 0}
+		if p.hour > 23 then
+			p.day, p.hour = 2, 0
+		end
+	end
+	local function dayFields(i)
+		local y, m, d = civilFromDays(today.days + i)
+		return {year = y, month = m, day = d, hour = 0, min = 0, wday = (today.days + i + 4) % 7 + 1}
+	end
+	local function dayText(i)
+		return T.timeText(tt.day, dayFields(i))
+	end
+	local function picked()
+		local f = dayFields(p.day)
+		return T.epochOf(f.year, f.month, f.day, p.hour, p.min)
+	end
+	T.f_listScreen({
+		title = title,
+		items = function()
+			return {
+				{name = 'day', text = ct.day or 'DAY', value = dayText(p.day)},
+				{name = 'hour', text = ct.hour or 'HOUR', value = string.format('%02d', p.hour)},
+				{name = 'minute', text = ct.minute or 'MINUTE', value = string.format('%02d', p.min)},
+				{name = 'nostart', text = ct.nostart or 'NO START TIME', value = ''},
+				{name = 'save', text = ct.save or 'SAVE', value = T.whenValue(picked())},
+				{name = 'back', text = ct.back or 'BACK', value = ''},
+			}
+		end,
+		select = function(name)
+			if name == 'back' then
+				return 'back'
+			elseif name == 'nostart' then
+				p.result = 0
+				return 'done'
+			elseif name == 'save' then
+				p.result = picked()
+				return 'done'
+			elseif name == 'day' then
+				local rows = {}
+				for i = 0, ahead do
+					table.insert(rows, {name = 'd' .. i, text = dayText(i), value = ''})
+				end
+				local d = T.f_choose(ct.day or 'DAY', rows)
+				if d ~= nil then
+					p.day = tonumber(d:sub(2)) or p.day
+				end
+			elseif name == 'hour' then
+				local h = T.f_pickNumber(ct.hour or 'HOUR', p.hour, 0, 23, '%02d')
+				if h ~= nil then
+					p.hour = h
+				end
+			elseif name == 'minute' then
+				local rows = {}
+				for _, mi in ipairs({0, 15, 30, 45}) do
+					table.insert(rows, {name = 'm' .. mi, text = string.format('%02d', mi), value = ''})
+				end
+				local mi = T.f_choose(ct.minute or 'MINUTE', rows)
+				if mi ~= nil then
+					p.min = tonumber(mi:sub(2)) or p.min
+				end
+			end
+		end,
+	})
+	return p.result
+end
+
+-- Picks one of the series the player organises (series_list {mine}) or
+-- NEW SERIES (a name, then series_save makes it), with NONE first when
+-- none is true. Returns {id, name}, false for NONE, or nil when
+-- cancelled or refused.
+function T.f_pickSeries(title, none)
+	local ct = createText()
+	local answer, err, code = T.call('series_list', {mine = true, limit = 100}, nil, 'tournamentseries')
+	if answer == nil then
+		if err ~= 'cancel' then
+			warn(serverError(err, code))
+		end
+		return nil
+	end
+	local rows, by = {}, {}
+	if none then
+		table.insert(rows, {name = 'none', text = ct.none or 'NONE', value = ''})
+	end
+	local count = ((ti().series or {}).count or {}).text
+	for _, x in ipairs(type(answer.series) == 'table' and answer.series or {}) do
+		if type(x) == 'table' and type(x.id) == 'string' and x.organiser ~= false then
+			local key = 's:' .. x.id
+			by[key] = x
+			table.insert(rows, {name = key, text = tostring(x.name or ''), value = fmt(count, tonumber(x.events) or 0)})
+		end
+	end
+	table.insert(rows, {name = 'new', text = ct.newseries or 'NEW SERIES', value = ''})
+	local pick = T.f_choose(title, rows)
+	if pick == nil then
+		return nil
+	elseif pick == 'none' then
+		return false
+	elseif pick == 'new' then
+		local n = lobby.f_input('seriesname', '', 32)
+		if n == nil or n == '' then
+			return nil
+		end
+		local a, e, c = T.call('series_save', {name = n}, nil, 'tournamentsend')
+		if a == nil then
+			if e ~= 'cancel' then
+				warn(serverError(e, c))
+			end
+			return nil
+		end
+		if type(a.id) ~= 'string' then
+			return nil
+		end
+		return {id = a.id, name = tostring(a.name or n)}
+	end
+	local x = by[pick]
+	return {id = x.id, name = tostring(x.name or '')}
 end
 
 -- The best-of of set id in view (nil: no fixed best-of).
@@ -5387,7 +5895,90 @@ local function orgRowsScreen(org, title, rows, act)
 	})
 end
 
--- The TO menu of tournament id.
+-- SCHEDULE's rows for s = {starts_at, checkin_minutes}: START TIME, the
+-- CHECK-IN WINDOW (with a start time), SAVE and BACK.
+function T.scheduleRows(s)
+	local st = (ov().setting or {}).text or {}
+	local rows = {{name = 'starts', text = st.starts or 'START TIME', value = T.whenValue(s.starts_at)}}
+	if (tonumber(s.starts_at) or 0) > 0 then
+		table.insert(rows, {name = 'checkin_minutes', text = st.checkin_minutes or 'CHECK-IN WINDOW',
+			value = T.checkinValue(s.checkin_minutes)})
+	end
+	table.insert(rows, {name = 'save', text = actionText('schedule'), value = ''})
+	table.insert(rows, {name = 'back', text = actionText('back'), value = ''})
+	return rows
+end
+
+-- SCHEDULE: the start time and the check-in window, saved with update
+-- {starts_at, checkin_minutes} (0 and 0 take the start time away).
+local function scheduleScreen(org)
+	local view = org.view or {}
+	local s = {starts_at = tonumber(view.starts_at) or 0, checkin_minutes = tonumber(view.checkin_minutes) or 0}
+	local st = (ov().setting or {}).text or {}
+	T.f_listScreen({
+		title = (ov().menu.itemname or {}).schedule or '',
+		items = function()
+			return T.scheduleRows(s)
+		end,
+		select = function(name)
+			if name == 'back' then
+				return 'back'
+			elseif name == 'starts' then
+				local e = T.f_pickWhen(st.starts or 'START TIME', s.starts_at)
+				if e ~= nil then
+					s.starts_at = e
+					if e == 0 then
+						s.checkin_minutes = 0
+					end
+				end
+			elseif name == 'checkin_minutes' then
+				s.checkin_minutes = cycle(T.checkinMinutes, tonumber(s.checkin_minutes) or 0)
+				ui.snd(info().cursor.move.snd)
+			elseif name == 'save' then
+				if T.f_orgAction(org.id, 'schedule', s) ~= nil then
+					return 'done'
+				end
+			end
+		end,
+	})
+end
+
+-- SERIES: links the event to one of the player's series (or a new one);
+-- a linked event can also move to another series or leave its own.
+local function seriesScreen(org)
+	local view = org.view or {}
+	local title = (ov().menu.itemname or {}).series or ''
+	if type(view.series) == 'string' and view.series ~= '' then
+		local pick = T.f_choose(title, {
+			{name = 'linkseries', text = actionText('linkseries'), value = ''},
+			{name = 'leaveseries', text = actionText('leaveseries'), value = view.series_name or ''},
+		}, view.series_name)
+		if pick == 'leaveseries' then
+			if T.f_ask('unlink') == 'yes' then
+				T.f_orgAction(org.id, 'link', {series = ''})
+			end
+			return
+		elseif pick ~= 'linkseries' then
+			return
+		end
+	end
+	local x = T.f_pickSeries(title, false)
+	if type(x) == 'table' then
+		T.f_orgAction(org.id, 'link', {series = x.id})
+	end
+end
+
+-- DELETE: asked twice (tournament.ask.text.delete, then deleteagain),
+-- then delete {id}. Returns whether the tournament is gone.
+local function deleteEvent(org)
+	if T.f_ask('delete') ~= 'yes' or T.f_ask('deleteagain') ~= 'yes' then
+		return false
+	end
+	return T.f_orgAction(org.id, 'delete') ~= nil
+end
+
+-- The TO menu of tournament id. Returns 'deleted' once DELETE deleted the
+-- tournament (the screens behind it go back to the list).
 function T.f_organiser(id)
 	local org = newOrg(id)
 	local view, err, code = T.call('get', {id = id}, function() end, 'tournament')
@@ -5422,6 +6013,17 @@ function T.f_organiser(id)
 						value = (org.view.checkin or {}).open and vn.open or vn.closed
 					elseif name == 'autocall' then
 						value = settings.auto_call and vn.on or vn.off
+					elseif name == 'schedule' then
+						value = T.whenShort(org.view)
+						if value == '' then
+							value = createText().none or ''
+						end
+					elseif name == 'series' then
+						value = org.view.series_name or createText().none or ''
+					elseif name == 'start' then
+						-- The time left to the start time, when it has one.
+						local secs = T.secondsTo(org.view)
+						value = secs ~= nil and T.timeLeft(secs) or ''
 					end
 					table.insert(rows, {name = name, text = text, value = value or ''})
 				end
@@ -5491,6 +6093,15 @@ function T.f_organiser(id)
 				end)
 			elseif name == 'event' then
 				eventSettings(org)
+			elseif name == 'schedule' then
+				scheduleScreen(org)
+			elseif name == 'series' then
+				seriesScreen(org)
+			elseif name == 'delete' then
+				if deleteEvent(org) then
+					org.deleted = true
+					return 'back'
+				end
 			elseif name == 'checkin' then
 				T.f_orgAction(id, 'checkinwindow', {open = not (org.view.checkin or {}).open})
 			elseif name == 'autocall' then
@@ -5512,6 +6123,10 @@ function T.f_organiser(id)
 			org.refresh()
 		end,
 	})
+	if org.deleted then
+		return 'deleted'
+	end
+	return nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -5520,25 +6135,77 @@ end
 -- NEW TOURNAMENT: the name (keyboard), format, best-of, sign-up and PLAY
 -- (VENUE, ONLINE or SETUPS FIRST: the venue's online_calls), then create;
 -- the creator lands in the TO menu. Returns the new tournament's id, or
--- nil.
+-- nil (also when the TO menu deleted it at once).
+--
+-- Phase 4 servers add rows, each only when the server has it:
+--   * ROUNDS and TIME, filled in with the rules a new event gets when the
+--     create leaves them out (T.defaults: the server's ranked rules), and
+--     BEST OF filled in with their best-of; rules go in the create only
+--     when the organiser changed them, and BEST OF has no ANY then (the
+--     server would fill its own in);
+--   * START TIME (T.f_pickWhen) and, with one, CHECK-IN (the window that
+--     opens by itself before it), when T.features.schedule;
+--   * SERIES (T.f_pickSeries: NONE, one of the player's series or a new
+--     one), when T.features.series.
+-- Without them the create is the one an older server takes.
 function T.f_create()
 	local ct = ti().create.text or {}
 	local vn = ov().valuename or {}
-	local s = {name = ct.default or 'TOURNAMENT', format = 'single', options = {signup = 'closed'}, play = 'off'}
-	local created = nil
+	local features = type(T.features) == 'table' and T.features or {}
+	local defaults = type(T.defaults) == 'table' and T.defaults or {}
+	local s = {name = ct.default or 'TOURNAMENT', format = 'single', options = {signup = 'closed', best_of = defaults.best_of},
+		play = 'off', starts_at = 0, checkin_minutes = 0, series = nil, seriesName = nil, rules = nil, rulesChanged = false,
+		created = nil}
+	if type(defaults.rules) == 'table' then
+		s.rules = copy(defaults.rules)
+	end
+	-- BEST OF's choices: no ANY when the server fills its default in.
+	local bestOfs = T.bestOfChoices
+	if defaults.best_of ~= nil then
+		bestOfs = {}
+		local has = false
+		for _, b in ipairs(T.bestOfChoices) do
+			if b then
+				table.insert(bestOfs, b)
+				has = has or b == defaults.best_of
+			end
+		end
+		if not has then
+			table.insert(bestOfs, defaults.best_of)
+			table.sort(bestOfs)
+		end
+	end
+	local st = (ov().setting or {}).text or {}
 	T.f_listScreen({
 		title = ct.title or '',
 		items = function()
 			local bo = tonumber(s.options.best_of)
-			return {
+			local rows = {
 				{name = 'name', text = ct.name or 'NAME', value = s.name},
 				{name = 'format', text = ct.format or 'FORMAT', value = formatText(s.format)},
 				{name = 'bestof', text = ct.bestof or 'BEST OF', value = bo and valueName('bestof', bo) or (vn.any or '')},
-				{name = 'signup', text = ct.signup or 'SIGN-UP', value = (vn.signup or {})[s.options.signup] or s.options.signup},
-				{name = 'play', text = ct.play or 'PLAY', value = (vn.play or {})[s.play] or s.play},
-				{name = 'create', text = ct.create or 'CREATE', value = ''},
-				{name = 'back', text = ct.back or 'BACK', value = ''},
 			}
+			if s.rules ~= nil then
+				for _, item in ipairs({'rounds', 'time'}) do
+					local key = lobby.matchRuleItems[item]
+					local v = s.rules[key]
+					table.insert(rows, {name = item, text = st[item] or item, value = v == nil and (vn.any or '') or lobby.f_ruleText(key, v)})
+				end
+			end
+			table.insert(rows, {name = 'signup', text = ct.signup or 'SIGN-UP', value = (vn.signup or {})[s.options.signup] or s.options.signup})
+			table.insert(rows, {name = 'play', text = ct.play or 'PLAY', value = (vn.play or {})[s.play] or s.play})
+			if features.schedule then
+				table.insert(rows, {name = 'starts', text = ct.starts or 'START TIME', value = T.whenValue(s.starts_at)})
+				if s.starts_at > 0 then
+					table.insert(rows, {name = 'checkin', text = ct.checkin or 'CHECK-IN', value = T.checkinValue(s.checkin_minutes)})
+				end
+			end
+			if features.series then
+				table.insert(rows, {name = 'series', text = ct.series or 'SERIES', value = s.seriesName or ct.none or ''})
+			end
+			table.insert(rows, {name = 'create', text = ct.create or 'CREATE', value = ''})
+			table.insert(rows, {name = 'back', text = ct.back or 'BACK', value = ''})
+			return rows
 		end,
 		select = function(name)
 			if name == 'back' then
@@ -5551,28 +6218,48 @@ function T.f_create()
 			elseif name == 'format' then
 				s.format = cycle(T.formats, s.format)
 			elseif name == 'bestof' then
-				s.options.best_of = cycle(T.bestOfChoices, tonumber(s.options.best_of) or false) or nil
+				s.options.best_of = cycle(bestOfs, tonumber(s.options.best_of) or false) or nil
+			elseif (name == 'rounds' or name == 'time') and s.rules ~= nil then
+				if lobby.f_cycleRule(s.rules, lobby.matchRuleItems[name], 1) then
+					s.rulesChanged = true
+				end
 			elseif name == 'signup' then
 				s.options.signup = cycle(T.signupModes, s.options.signup)
 			elseif name == 'play' then
 				s.play = cycle(T.playModes, s.play)
+			elseif name == 'starts' then
+				local e = T.f_pickWhen(ct.starts or 'START TIME', s.starts_at)
+				if e ~= nil then
+					s.starts_at = e
+				end
+			elseif name == 'checkin' then
+				s.checkin_minutes = cycle(T.checkinMinutes, s.checkin_minutes)
+			elseif name == 'series' then
+				local x = T.f_pickSeries(ct.series or 'SERIES', true)
+				if x == false then
+					s.series, s.seriesName = nil, nil
+				elseif type(x) == 'table' then
+					s.series, s.seriesName = x.id, x.name
+				end
 			elseif name == 'create' then
 				local venue = nil
 				if s.play ~= 'off' then
 					venue = {online_calls = s.play}
 				end
-				local answer = T.f_orgAction(nil, 'create', {name = s.name, format = s.format, options = s.options, venue = venue})
+				local answer = T.f_orgAction(nil, 'create', {name = s.name, format = s.format, options = s.options, venue = venue,
+					starts_at = s.starts_at, checkin_minutes = s.checkin_minutes, series = s.series,
+					rules = s.rulesChanged and s.rules or nil})
 				if answer ~= nil and type(answer.id) == 'string' then
-					created = answer.id
+					s.created = answer.id
 					return 'done'
 				end
 			end
 		end,
 	})
-	if created ~= nil then
-		T.f_organiser(created)
+	if s.created ~= nil and T.f_organiser(s.created) == 'deleted' then
+		return nil
 	end
-	return created
+	return s.created
 end
 
 -- ---------------------------------------------------------------------------
