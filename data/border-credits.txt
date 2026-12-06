@@ -1,0 +1,3 @@
+data/border.png: the bordered-mode background ("ikemen GO" outline pattern, 1280x720)
+by Omega Shiraneko, shared for use in the official IKEMEN GO screenpack.
+It is drawn behind the 4:3 game in bordered resolutions ([Border] image.file).

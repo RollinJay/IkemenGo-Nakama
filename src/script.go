@@ -2625,6 +2625,23 @@ func systemScriptInit(l *lua.LState) {
 		sys.setWatchWindow(rect, volume)
 		return 0
 	})
+	luaRegister(l, "setWatchWindowGame", func(l *lua.LState) int {
+		/*Watch the next match in the border's game rect (borderConfiguredGameRect):
+		as setWatchWindow, but the window is the rect a fight fills with the
+		configured border, so the watched match plays at full size, and the
+		border picture and the screenpack's border layers stay drawn around
+		it. The lobby draws in the strips beside it from the 'game.border_bg'
+		and 'game.border' hooks. Without a border the window is the whole
+		screen. Call it before the match starts; clearWatchWindow ends it.
+		@function setWatchWindowGame
+		@tparam[opt=50] int32 volume The watched match's music and sound volume, percent.*/
+		volume := int32(50)
+		if !nilArg(l, 1) {
+			volume = int32(numArg(l, 1))
+		}
+		sys.setWatchWindowGame(volume)
+		return 0
+	})
 	luaRegister(l, "clearWatchWindow", func(*lua.LState) int {
 		/*End the watch window (setWatchWindow), after its match.
 		@function clearWatchWindow*/
@@ -3143,6 +3160,11 @@ func systemScriptInit(l *lua.LState) {
 		sys.luaDiscardDrawQueue()
 		// A netplay match never runs in the lobby's watch window.
 		sys.watchSessionBackstop()
+		// A match that is played, not watched in the lobby's window, is
+		// followed by the game's own screens (results, select): with a
+		// border they draw in the game rect again, even when the lobby's
+		// canvas mode was left set (an error path that skipped its reset).
+		sys.resetPresentationSurfaceForMatch()
 		sys.gameRunning = true
 		sys.escPending = false
 		sys.motif.fadeIn.reset()
@@ -4981,6 +5003,8 @@ func systemScriptInit(l *lua.LState) {
 			{"matchsettings.menu.itemname.", []string{"lobby_info", "matchsettings", "menu"}},
 			{"room.menu.itemname.", []string{"lobby_info", "room", "menu"}},
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
+			{"room.bordered.menu.itemname.", []string{"lobby_info", "room", "bordered", "menu"}},
+			{"room.bordered.playermenu.itemname.", []string{"lobby_info", "room", "bordered", "playermenu"}},
 		} {
 			populateItemName("Lobby Info", s.path, s.prefix, "flat", lTable)
 			buildFlatOrder("Lobby Info", s.path, s.prefix, lTable)
@@ -5968,12 +5992,7 @@ func systemScriptInit(l *lua.LState) {
 		@function refresh*/
 		sys.tickSound()
 		if !sys.frameSkip {
-			sys.luaFlushDrawQueue()
-			if sys.motif.fadeOut.isActive() {
-				sys.motif.fadeOut.draw()
-			} else if sys.motif.fadeIn.isActive() {
-				sys.motif.fadeIn.draw()
-			}
+			sys.refreshDraw()
 		} else {
 			// On skipped frames, discard queued draws to avoid buildup.
 			sys.luaDiscardDrawQueue()
@@ -6178,9 +6197,11 @@ func systemScriptInit(l *lua.LState) {
 			}
 		}
 		if sys.motif.hi.active && !sys.frameSkip {
-			sys.motif.hi.draw(&sys.motif, 0)
-			sys.motif.hi.draw(&sys.motif, 1)
-			sys.motif.hi.draw(&sys.motif, 2)
+			sys.luaDrawDirect(func() {
+				sys.motif.hi.draw(&sys.motif, 0)
+				sys.motif.hi.draw(&sys.motif, 1)
+				sys.motif.hi.draw(&sys.motif, 2)
+			})
 		}
 		l.Push(lua.LBool(sys.motif.hi.active))
 		return 1
@@ -6229,9 +6250,11 @@ func systemScriptInit(l *lua.LState) {
 			}
 		}
 		if sys.storyboard.active && !sys.frameSkip {
-			sys.storyboard.draw(0)
-			sys.storyboard.draw(1)
-			sys.storyboard.draw(2)
+			sys.luaDrawDirect(func() {
+				sys.storyboard.draw(0)
+				sys.storyboard.draw(1)
+				sys.storyboard.draw(2)
+			})
 		}
 		l.Push(lua.LBool(sys.storyboard.active))
 		return 1
@@ -8973,6 +8996,99 @@ func triggerFunctions(l *lua.LState) {
 		// The configured border only: the lobby's watch window uses the
 		// border path too, but its canvas is the lobby's, not a border's.
 		l.Push(lua.LBool(sys.borderConfigured()))
+		return 1
+	})
+	luaRegister(l, "setPresentationSurface", func(*lua.LState) int {
+		/*Choose where Lua screens draw with a configured border: "game"
+		(the default: in the game rect, inside the border) or "canvas" (the
+		whole canvas over the border picture, for the lobby's side strips).
+		Call it between frames, before the screen's first draw.
+		@function setPresentationSurface
+		@tparam string mode "game" or "canvas".*/
+		switch strings.ToLower(strArg(l, 1)) {
+		case "canvas":
+			sys.presentation.surface = surfaceCanvas
+		case "game":
+			sys.presentation.surface = surfaceGame
+		default:
+			l.RaiseError("setPresentationSurface: unknown mode %q (game or canvas)", strArg(l, 1))
+		}
+		return 0
+	})
+	luaRegister(l, "presentationSurface", func(*lua.LState) int {
+		if sys.presentation.surface == surfaceCanvas {
+			l.Push(lua.LString("canvas"))
+		} else {
+			l.Push(lua.LString("game"))
+		}
+		return 1
+	})
+	luaRegister(l, "borderConfiguredGameRect", func(l *lua.LState) int {
+		/*The game rect the configured border places in the canvas, in canvas
+		pixels (borderWidth by borderHeight): where fights and menus draw.
+		Unlike borderGameX/Y/Width/Height it stays the configured rect while a
+		watch window is set. Without a border it is the whole screen.
+		@function borderConfiguredGameRect
+		@treturn int32 x
+		@treturn int32 y
+		@treturn int32 width
+		@treturn int32 height*/
+		r := sys.borderConfiguredGameRect()
+		for _, v := range r {
+			l.Push(lua.LNumber(v))
+		}
+		return 4
+	})
+	luaRegister(l, "borderStrips", func(l *lua.LState) int {
+		/*Lay out the side strips beside the configured border's game rect, in
+		the units of a localcoord (room.bordered: 1920, 1080 by default).
+		Returns nil without a configured border, or when a strip is narrower
+		than minStrip units. Each rect is a table {x, y, w, h} (1-based):
+		canvas, game (the configured game rect, also while watching;
+		cx and cy are its centre), leftstrip and rightstrip (full canvas
+		height), and left and right, a column columnWidth wide centered in
+		each strip.
+		@function borderStrips
+		@tparam int32 localcoordWidth
+		@tparam int32 localcoordHeight
+		@tparam[opt=0] float32 columnWidth 0: the whole strip.
+		@tparam[opt=0] float32 minStrip
+		@treturn table|nil layout*/
+		lc := [2]int32{int32(numArg(l, 1)), int32(numArg(l, 2))}
+		var colW, minStrip float32
+		if !nilArg(l, 3) {
+			colW = float32(numArg(l, 3))
+		}
+		if !nilArg(l, 4) {
+			minStrip = float32(numArg(l, 4))
+		}
+		layout, ok := sys.borderStrips(lc, colW, minStrip)
+		if !ok {
+			l.Push(lua.LNil)
+			return 1
+		}
+		rect := func(r [4]float32) *lua.LTable {
+			t := l.NewTable()
+			for _, v := range r {
+				t.Append(lua.LNumber(v))
+			}
+			t.RawSetString("x", lua.LNumber(r[0]))
+			t.RawSetString("y", lua.LNumber(r[1]))
+			t.RawSetString("w", lua.LNumber(r[2]))
+			t.RawSetString("h", lua.LNumber(r[3]))
+			return t
+		}
+		out := l.NewTable()
+		out.RawSetString("canvas", rect(layout.canvas))
+		game := rect(layout.game)
+		game.RawSetString("cx", lua.LNumber(layout.game[0]+layout.game[2]/2))
+		game.RawSetString("cy", lua.LNumber(layout.game[1]+layout.game[3]/2))
+		out.RawSetString("game", game)
+		out.RawSetString("leftstrip", rect(layout.leftStrip))
+		out.RawSetString("rightstrip", rect(layout.rightStrip))
+		out.RawSetString("left", rect(layout.left))
+		out.RawSetString("right", rect(layout.right))
+		l.Push(out)
 		return 1
 	})
 	luaRegister(l, "borderWidth", func(*lua.LState) int {

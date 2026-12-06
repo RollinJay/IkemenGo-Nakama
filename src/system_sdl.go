@@ -86,6 +86,16 @@ func (s *System) newWindow(w, h int) (*Window, error) {
 		// Override default sizes if config specifies
 		if sys.cfg.Video.WindowWidth > 0 || sys.cfg.Video.WindowHeight > 0 {
 			w2, h2 = int32(sys.cfg.Video.WindowWidth), int32(sys.cfg.Video.WindowHeight)
+		} else if !fullscreen && s.borderConfigured() {
+			// A border canvas larger than the display (1080p Bordered on a
+			// 1366x768 laptop) opens a window that fits: the canvas itself
+			// keeps its size, only the last blit scales.
+			if b, err := sdl.GetDisplayUsableBounds(0); err == nil {
+				if nw, nh, changed := borderWindowSize(w2, h2, b.W, b.H); changed {
+					LogMessage("Border canvas %dx%d does not fit the display; window %dx%d (use 540p Bordered for pixel-exact output)", w2, h2, nw, nh)
+					w2, h2 = nw, nh
+				}
+			}
 		}
 
 		x, y = (desktopW-w2)/2, (desktopH-h2)/2
@@ -221,32 +231,88 @@ func (w *Window) GetSize() (int, int) {
 // Calculates a position and size for the viewport to fill the window while centered (see render_gl.go)
 // Returns x, y, width, height respectively
 func (w *Window) GetScaledViewportSize() (int32, int32, int32, int32) {
-	winWidth, winHeight := w.GetDrawablePixelSize() //w.GetSize()
+	x, y, width, height, _ := w.ScaledViewport()
+	return x, y, width, height
+}
 
+// borderWindowSize is the window size for a canvas of cw x ch on a display
+// whose usable area is uw x uh: the canvas when it fits, else half of it,
+// else the largest size of the canvas's aspect that fits.
+func borderWindowSize(cw, ch, uw, uh int32) (w, h int32, changed bool) {
+	if uw <= 0 || uh <= 0 || cw <= 0 || ch <= 0 || (cw <= uw && ch <= uh) {
+		return cw, ch, false
+	}
+	if cw/2 <= uw && ch/2 <= uh {
+		return cw / 2, ch / 2, true
+	}
+	w, h = uw, int32(int64(uw)*int64(ch)/int64(cw))
+	if h > uh {
+		w, h = int32(int64(uh)*int64(cw)/int64(ch)), uh
+	}
+	return Max(1, w), Max(1, h), true
+}
+
+// integerViewport centres the canvas in the window at the largest whole
+// multiple of its size that fits (Border.IntegerScale). ok is false when not
+// even 1x fits, and the caller fits the canvas to the window instead.
+func integerViewport(winW, winH, canvasW, canvasH int32) (x, y, w, h int32, ok bool) {
+	if winW <= 0 || winH <= 0 || canvasW <= 0 || canvasH <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	k := Min(winW/canvasW, winH/canvasH)
+	if k < 1 {
+		return 0, 0, 0, 0, false
+	}
+	w, h = canvasW*k, canvasH*k
+	return (winW - w) / 2, (winH - h) / 2, w, h, true
+}
+
+// ScaledViewport is GetScaledViewportSize, and whether the canvas is scaled
+// by a whole multiple (Border.IntegerScale), which the renderers' last pass
+// draws with nearest filtering so that it stays pixel exact.
+func (w *Window) ScaledViewport() (int32, int32, int32, int32, bool) {
+	winWidth, winHeight := w.GetDrawablePixelSize() //w.GetSize()
+	_, vulkan := gfx.(*Renderer_VK)
+	return sys.scaledViewportIn(winWidth, winHeight, keyboardCover.Load(), !vulkan)
+}
+
+// scaledViewportIn is ScaledViewport for a drawable of winWidth x
+// winHeight pixels whose bottom cover pixels the on-screen keyboard covers;
+// coverFromBottom is true where the viewport's y counts from the bottom.
+func (s *System) scaledViewportIn(winWidth, winHeight, cover int32, coverFromBottom bool) (int32, int32, int32, int32, bool) {
 	// The game fits in the part of the window the on-screen keyboard leaves
 	// (Android). OpenGL counts the viewport's y from the bottom, so the game
 	// moves up by the keyboard's height; Vulkan counts it from the top, where
 	// that part already starts.
 	var bottom int32
-	if cover := keyboardCover.Load(); cover > 0 && cover < winHeight {
+	if cover > 0 && cover < winHeight {
 		winHeight -= cover
-		if _, vulkan := gfx.(*Renderer_VK); !vulkan {
+		if coverFromBottom {
 			bottom = cover
 		}
 	}
 
+	// A bordered canvas snapped to a whole multiple of its size: before the
+	// KeepAspect early return, which would otherwise skip it.
+	if s.borderConfigured() && s.cfg.Video.Border.IntegerScale {
+		if x, y, iw, ih, ok := integerViewport(winWidth, winHeight,
+			s.presentation.canvas[2], s.presentation.canvas[3]); ok {
+			return x, y + bottom, iw, ih, true
+		}
+	}
+
 	// If aspect ratio should not be kept, just return full window
-	if !sys.cfg.Video.KeepAspect {
-		return 0, bottom, int32(winWidth), int32(winHeight)
+	if !s.cfg.Video.KeepAspect {
+		return 0, bottom, int32(winWidth), int32(winHeight), false
 	}
 
 	var x, y, resizedWidth, resizedHeight int32 = 0, 0, int32(winWidth), int32(winHeight)
 
 	// Select stage or default aspect ratio. With a border canvas the window shows
 	// the whole canvas, so keep the canvas aspect instead of the fight aspect.
-	aspectGame := sys.getCurrentAspect()
-	if sys.presentationEnabled() {
-		aspectGame = CalculateAspect(sys.presentation.canvas[2], sys.presentation.canvas[3])
+	aspectGame := s.getCurrentAspect()
+	if s.presentationEnabled() {
+		aspectGame = CalculateAspect(s.presentation.canvas[2], s.presentation.canvas[3])
 	}
 	aspectWindow := float32(winWidth) / float32(winHeight)
 
@@ -265,7 +331,7 @@ func (w *Window) GetScaledViewportSize() (int32, int32, int32, int32) {
 		y = (int32(winHeight) - resizedHeight) / 2
 	}
 
-	return x, y + bottom, resizedWidth, resizedHeight
+	return x, y + bottom, resizedWidth, resizedHeight, false
 }
 
 func (w *Window) GetClipboardString() string {

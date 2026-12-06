@@ -947,25 +947,30 @@ func (s *Sprite) SetPxl(px []byte) {
 	}
 }
 
+// premultiplyRGBA converts straight RGBA to premultiplied in place, which
+// the renderer expects. This also lets bilinear filtering blend sprite edges
+// correctly. Fully transparent pixels are zeroed so their RGB can't bleed
+// into visible pixels.
+func premultiplyRGBA(data []byte) {
+	for i := 0; i+3 < len(data); i += 4 {
+		a := data[i+3]
+		if a == 255 {
+			continue
+		}
+		if a == 0 {
+			data[i], data[i+1], data[i+2] = 0, 0, 0
+			continue
+		}
+		// Matches Go's color.NRGBA to color.RGBA conversion
+		data[i] = uint8((uint32(data[i]) * 0x101 * uint32(a) / 0xff) >> 8)
+		data[i+1] = uint8((uint32(data[i+1]) * 0x101 * uint32(a) / 0xff) >> 8)
+		data[i+2] = uint8((uint32(data[i+2]) * 0x101 * uint32(a) / 0xff) >> 8)
+	}
+}
+
 func (s *Sprite) SetRaw(data []byte, sprWidth int32, sprHeight int32, sprDepth int32) {
 	if sprDepth == 32 {
-		// Convert straight RGBA to premultiplied, which the renderer expects
-		// This also lets bilinear filtering blend sprite edges correctly
-		// Fully transparent pixels are zeroed so their RGB can't bleed into visible pixels
-		for i := 0; i+3 < len(data); i += 4 {
-			a := data[i+3]
-			if a == 255 {
-				continue
-			}
-			if a == 0 {
-				data[i], data[i+1], data[i+2] = 0, 0, 0
-				continue
-			}
-			// Matches Go's color.NRGBA to color.RGBA conversion
-			data[i] = uint8((uint32(data[i]) * 0x101 * uint32(a) / 0xff) >> 8)
-			data[i+1] = uint8((uint32(data[i+1]) * 0x101 * uint32(a) / 0xff) >> 8)
-			data[i+2] = uint8((uint32(data[i+2]) * 0x101 * uint32(a) / 0xff) >> 8)
-		}
+		premultiplyRGBA(data)
 	}
 	sys.mainThreadTask <- func() {
 		if s.textureAtlas != nil && int32(sprWidth) < s.textureAtlas.textureSize/2 && int32(sprHeight) < s.textureAtlas.textureSize/2 {
