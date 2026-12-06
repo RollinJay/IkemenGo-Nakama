@@ -994,6 +994,7 @@ func systemScriptInit(l *lua.LState) {
 	nakamaScriptInit(l)
 	matchReplayScriptInit(l)
 	localReplayScriptInit(l)
+	videoRecordScriptInit(l)
 	mathLib := l.GetGlobal("math")
 	l.SetField(mathLib, "random", l.NewFunction(func(l *lua.LState) int { return luaRandom(l, Random) }))
 	// The engine owns the synchronized seed; scripts cannot reseed it.

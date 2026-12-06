@@ -669,7 +669,9 @@ function build_libvpx() {
 		prefix="$IOS_DEPS_PATH"
 	fi
 
-	if [[ -f "$prefix/lib/pkgconfig/vpx.pc" ]]; then
+	# A copy from before the VP8 encoder was switched on (Record a Trial's
+	# videos) has no vp8cx.h: build it again.
+	if [[ -f "$prefix/lib/pkgconfig/vpx.pc" && -f "$prefix/include/vpx/vp8cx.h" ]]; then
 		#echo "==> Found local libvpx in $prefix"
 		if [[ "$GOOS" != "android" ]]; then
 			export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -677,7 +679,7 @@ function build_libvpx() {
 		return 0
 	fi
 
-	echo "==> Building decoder-only libvpx $LIBVPX_REV to $prefix"
+	echo "==> Building libvpx $LIBVPX_REV (VP8/VP9 decoders, VP8 encoder) to $prefix"
 	if [[ ! -d "$LIBVPX_SRCDIR/.git" ]]; then
 		git_fetch_rev https://github.com/webmproject/libvpx.git "$LIBVPX_REV" "$LIBVPX_SRCDIR" "$LIBVPX_COMMIT"
 	fi
@@ -719,7 +721,8 @@ function build_libvpx() {
 		"--enable-static" "--disable-shared"
 		"--disable-examples" "--disable-tools" "--disable-docs" "--disable-unit-tests"
 		"--disable-install-bins" "--disable-install-docs"
-		"--disable-vp8-encoder" "--disable-vp9-encoder"
+		# The VP8 encoder makes the game's own .webm videos (videoRecordStart).
+		"--enable-vp8-encoder" "--disable-vp9-encoder"
 		"--enable-vp8-decoder" "--enable-vp9-decoder"
 		"--disable-webm-io"
 	)
@@ -768,6 +771,14 @@ function build_libvpx() {
 	fi
 }
 
+# The engine's video recorder (src/video_record.go) writes WebM: VP8 through
+# libvpx, Opus through FFmpeg's own encoder.
+function ffmpeg_has_recorder() {
+	grep -q '^#define CONFIG_LIBVPX_VP8_ENCODER 1' "$1" &&
+		grep -q '^#define CONFIG_OPUS_ENCODER 1' "$1" &&
+		grep -q '^#define CONFIG_WEBM_MUXER 1' "$1"
+}
+
 function build_ffmpeg() {
 	# WebM alpha is stored as a second VP8/VP9 payload. FFmpeg's libvpx
 	# wrappers decode that payload; the native vp8/vp9 decoders do not.
@@ -781,7 +792,8 @@ function build_ffmpeg() {
 	fi
 	if [[ -f "$ffmpeg_pc" && -f "$FFMPEG_SRCDIR/config_components.h" ]] &&
 		grep -q '^#define CONFIG_LIBVPX_VP8_DECODER 1' "$FFMPEG_SRCDIR/config_components.h" &&
-		grep -q '^#define CONFIG_LIBVPX_VP9_DECODER 1' "$FFMPEG_SRCDIR/config_components.h"; then
+		grep -q '^#define CONFIG_LIBVPX_VP9_DECODER 1' "$FFMPEG_SRCDIR/config_components.h" &&
+		ffmpeg_has_recorder "$FFMPEG_SRCDIR/config_components.h"; then
 		#echo "==> Alpha-capable FFmpeg already exists in $FFMPEG_PREFIX, skipping rebuild"
 		ensure_pkg_config_path
 		return 0
@@ -823,6 +835,7 @@ function build_ffmpeg() {
 			"--enable-protocol=file"
 			"--enable-demuxer=matroska,webm"
 			"--enable-decoder=libvpx_vp8,libvpx_vp9,opus,vorbis"
+			"--enable-encoder=libvpx_vp8,opus" "--enable-muxer=webm"
 			"--enable-parser=vp8,vp9,opus,vorbis"
 			"--enable-jni" "--enable-mediacodec"
 			"--pkg-config=$(which pkg-config)"
@@ -859,6 +872,7 @@ function build_ffmpeg() {
 			"--enable-protocol=file"
 			"--enable-demuxer=matroska,webm"
 			"--enable-decoder=libvpx_vp8,libvpx_vp9,opus,vorbis"
+			"--enable-encoder=libvpx_vp8,opus" "--enable-muxer=webm"
 			"--enable-parser=vp8,vp9,opus,vorbis"
 		)
 	else
@@ -875,6 +889,7 @@ function build_ffmpeg() {
 			"--enable-protocol=file"
 			"--enable-demuxer=matroska,webm"
 			"--enable-decoder=libvpx_vp8,libvpx_vp9,opus,vorbis"
+			"--enable-encoder=libvpx_vp8,opus" "--enable-muxer=webm"
 			"--enable-parser=vp8,vp9,opus,vorbis"
 	)
 	fi
@@ -905,6 +920,13 @@ function build_ffmpeg() {
 		grep -E \
 			'libvpx_vp[89]_decoder|vpx_codec_vp[89]_dx|ERROR|error:' \
 			ffbuild/config.log >&2 || true
+		popd >/dev/null
+		return 1
+	fi
+
+	if ! ffmpeg_has_recorder config_components.h; then
+		echo "ERROR: FFmpeg configured without the VP8 (libvpx) and Opus encoders or the WebM muxer (videoRecordStart)." >&2
+		grep -E 'libvpx_vp8_encoder|vpx_codec_vp8_cx|opus_encoder|webm_muxer|ERROR|error:' ffbuild/config.log >&2 || true
 		popd >/dev/null
 		return 1
 	fi

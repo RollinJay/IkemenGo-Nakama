@@ -1907,6 +1907,22 @@ func (r *Renderer_GL33) ReadPixels(data []uint8, width, height int) {
 	gl.ReadPixels(0, 0, int32(width), int32(height), gl.RGBA, gl.UNSIGNED_BYTE, unsafe.Pointer(&data[0]))
 }
 
+func (r *Renderer_GL33) ReadGameFrame(data []uint8, width, height int) (bool, frameLayout) {
+	if len(data) < 4*width*height || width <= 0 || height <= 0 {
+		return false, frameLayout{}
+	}
+	// The canvas FBO keeps the frame until the next BeginFrame clears it; a
+	// multisampled one was resolved into fbo_f by EndFrame.
+	fbo := r.fbo
+	if sys.msaa > 0 {
+		fbo = r.fbo_f
+	}
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, fbo)
+	gl.ReadPixels(0, 0, int32(width), int32(height), gl.RGBA, gl.UNSIGNED_BYTE, unsafe.Pointer(&data[0]))
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, 0)
+	return true, frameLayout{bottomUp: true}
+}
+
 func (r *Renderer_GL33) SetViewport(x, y, width, height int32) {
 	// System coordinates use a top-left origin; OpenGL uses bottom-left.
 	realY := sys.presentation.canvas[3] - (y + height)
