@@ -86,7 +86,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 		}
 	}
 	c := tr.Call
-	if c.Check.Text != "CHECK %s" || c.Timer.Text != "WAITING %d MIN %02d" || c.Selecttitle.Text != "SET %s  %d-%d" || c.Paused.Text != "SET PAUSED %d-%d" ||
+	if c.Check.Text != "CHECK %s" || c.Timer.Text != "WAITING %d MIN %02d" || c.Selecttitle.Text != "%s  %d-%d" || c.Selectset.Text != "SET %s" || c.Paused.Text != "SET PAUSED %d-%d" ||
 		c.Bestof.Text != "BEST OF %d" || c.Wait.Text == "" || c.Swap.Text == "" {
 		t.Errorf("call texts %+v", c)
 	}

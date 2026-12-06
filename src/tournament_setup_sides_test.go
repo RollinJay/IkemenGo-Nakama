@@ -59,7 +59,7 @@ start.p = {{}, {}}
 t_reservedChars = {{}, {}}
 titles = {}
 motif.select_info = {title = {TextSpriteData = true}}
-motif.lobby_info.tournament.call = {selecttitle = {text = 'SET %s %d-%d'}}
+motif.lobby_info.tournament.call = {selecttitle = {text = '%s %d-%d'}}
 textImgSetText = function(_, text) table.insert(titles, text) end
 script = {}
 games = {}

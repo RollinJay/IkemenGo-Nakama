@@ -2017,7 +2017,7 @@ end
 function T.newLocalSet(id, call, swapped)
 	local bo = tonumber(call.best_of) or 3
 	local switchSides, winnerKeeps = T.localSideRules(call)
-	return {id = id, set = call.set, gen = tonumber(call.gen), wins = {0, 0}, need = math.floor(bo / 2) + 1,
+	return {id = id, set = call.set, round = call.round, gen = tonumber(call.gen), wins = {0, 0}, need = math.floor(bo / 2) + 1,
 		bestOf = bo, swapped = swapped == true, decided = false, aborted = false, names = {T.sideNames(call, swapped)},
 		switchSides = switchSides, winnerKeeps = winnerKeeps, games = {}}
 end
@@ -2138,8 +2138,17 @@ function T.f_recordGame(winner)
 	return ls.decided
 end
 
--- The select screen's title: SET W2-1  1-0, the games of the player on
--- side 1 first.
+-- The select screen's title: the set's round (WINNERS ROUND 1  1-0), or
+-- SET W2-1  1-0 when the set has no round name, the games of the player
+-- on side 1 first.
+function T.selectTitleLabel(ls)
+	local round = T.roundText(ls.round)
+	if round ~= '' then
+		return round
+	end
+	return fmt((ti().call.selectset or {}).text or 'SET %s', ls.set or '')
+end
+
 function T.f_selectTitle(ls)
 	-- Two plain assignments: gopher-lua can get a, b = b, a wrong.
 	local w1, w2 = ls.wins[1], ls.wins[2]
@@ -2147,7 +2156,7 @@ function T.f_selectTitle(ls)
 		w1 = ls.wins[2]
 		w2 = ls.wins[1]
 	end
-	local text = fmt((ti().call.selecttitle or {}).text, ls.set or '', w1, w2)
+	local text = fmt((ti().call.selecttitle or {}).text, T.selectTitleLabel(ls), w1, w2)
 	if motif.select_info ~= nil and motif.select_info.title ~= nil and motif.select_info.title.TextSpriteData ~= nil then
 		textImgSetText(motif.select_info.title.TextSpriteData, text)
 	end
@@ -3170,7 +3179,7 @@ function T.f_onlineSelectTitle()
 			wins = {tonumber(rs.p1_wins) or 0, tonumber(rs.p2_wins) or 0}
 		end
 	end
-	T.f_selectTitle({set = os_.set, wins = wins})
+	T.f_selectTitle({set = os_.set, round = os_.round, wins = wins})
 end
 
 if hook ~= nil and hook.add ~= nil then
@@ -3385,7 +3394,7 @@ function T.f_playOnline(id, call, you, drawBehind)
 	end
 	T.onlineJoining = nil
 	-- 6. The set, through the ranked flow.
-	T.onlineSet = {id = id, set = call.set, gen = call.gen, session = call.session}
+	T.onlineSet = {id = id, set = call.set, round = call.round, gen = call.gen, session = call.session}
 	local okSync, synced = pcall(synchronize)
 	if not okSync then
 		print('Tournament set ' .. tostring(call.set) .. ': ' .. tostring(synced))

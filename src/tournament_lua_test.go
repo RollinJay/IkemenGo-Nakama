@@ -210,6 +210,11 @@ func TestTournamentRoundText(t *testing.T) {
 		-- A key the screenpack does not name shows as itself; nothing, as nothing.
 		check(T.roundText({key = 'mystery', n = 1}) == 'mystery', 'unknown key')
 		check(T.roundText(nil) == '', 'nil round')
+		-- The character select title names the round; a set without one, by its id.
+		motif.lobby_info.tournament.call = {selecttitle = {text = '%s  %d-%d'}, selectset = {text = 'SET %s'}}
+		check(T.f_selectTitle({set = 'W1-1', round = {key = 'winners', n = 1}, wins = {1, 0}}) == 'WINNERS ROUND 1  1-0', 'title with a round')
+		check(T.f_selectTitle({set = 'GF-1', round = {key = 'grand_final', n = 1}, wins = {0, 2}}) == 'GRAND FINAL  0-2', 'grand final title')
+		check(T.f_selectTitle({set = 'W1-1', wins = {0, 0}}) == 'SET W1-1  0-0', 'title without a round')
 		-- The sets screen reads round_info (the view's field).
 		local rows = T.setRows({sets = {{id = 'W1-1', a = 'e1', b = 'e2', status = 'ready', round_info = {key = 'winners', n = 1}}},
 			entrants = {{id = 'e1', name = 'ANNA'}, {id = 'e2', name = 'BEN'}}}, 'all', {on_setups = {{set = 'W1-1', number = 2, name = '', state = 'called'}}})

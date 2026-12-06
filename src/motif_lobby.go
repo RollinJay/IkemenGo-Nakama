@@ -649,8 +649,11 @@ type LobbyTournamentProperties struct {
 		// Under paused: confirm goes on, the extra key sends it to the
 		// organiser; text.level when the score is level.
 		Resume TextMapProperties `ini:"resume"`
-		// The select screen's title during a set: %s, %d, %d.
+		// The select screen's title during a set: %s, %d, %d (the set's
+		// round name, or selectset when it has none; the score).
 		Selecttitle LobbyTextOnly `ini:"selecttitle"`
+		// The set's label when it has no round name: %s, the set.
+		Selectset LobbyTextOnly `ini:"selectset"`
 		// text.<reason>: why the last call ended (%s: the set).
 		Ended TextMapProperties `ini:"ended"`
 	} `ini:"call"`

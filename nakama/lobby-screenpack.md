@@ -565,7 +565,8 @@ Names shared by the screens:
 | `tournament.call.swap`, `tournament.call.hint` | text | Lines about the keys (the swap line until both players are here). |
 | `tournament.call.paused` | text | The paused set's score (%d, %d). |
 | `tournament.call.resume` | text map | `both` (the score has a leader), `level`. |
-| `tournament.call.selecttitle` | | `tournament.call.selecttitle.text`: the character select title during a set (%s, %d, %d: set and score). |
+| `tournament.call.selecttitle` | | `tournament.call.selecttitle.text`: the character select title during a set (%s, %d, %d: the set's round name from `tournament.round.text.<key>`, such as WINNERS ROUND 1 or GRAND FINAL, and the score). |
+| `tournament.call.selectset` | | `tournament.call.selectset.text`: the set's label in that title when the set has no round name (%s: the set, e.g. SET W1-1). |
 | `tournament.call.ended` | text map | Why the last call ended (%s: the set): `recorded`, `organiser`, `disputed`, `uncalled`, `removed`, `changed`. |
 | `tournament.result.panel.<name>` | box | Boxes behind the result screen. |
 | `tournament.result.hold` | number | Frames a player must hold a done key to confirm (default 60, one second). A key already down when the screen opens counts only after it is let go, so a player mashing through the end of the fight never confirms by accident. 0 confirms on a press. |
