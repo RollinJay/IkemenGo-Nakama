@@ -16,6 +16,19 @@ type menuOrderEntry struct {
 	parents    []string // lowercased submenu names above the item
 	depth      int      // number of names in the path
 	disabled   bool     // empty value: hidden
+	// The lowercased dotted path where the item ends up (moved into a
+	// screenpack's own submenu, it is that submenu's). Unlike flat it
+	// tells a submenu's items from item names with "_" in them: a hidden
+	// resolution.1280x720 does not hide resolution.1280x720_960x720.
+	dotted string
+}
+
+// dottedPath is e.dotted, or the dotted path it was collected under.
+func (e menuOrderEntry) dottedPath() string {
+	if e.dotted != "" {
+		return e.dotted
+	}
+	return strings.ToLower(strings.Join(e.path, "."))
 }
 
 // collectMenuOrderEntries returns the keys of section sec (and its
@@ -86,6 +99,7 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 	seenFlat := map[string]bool{}     // exact items we've added (e.g. "menuversus_back")
 	seenBase := map[string]bool{}     // leafs seen among added items (e.g. "arcade", "survival")
 	disabledFlat := map[string]bool{} // exact items disabled
+	disabledPath := map[string]bool{} // their dotted paths (submenus whose items are hidden too)
 	disabledBase := map[string]bool{} // leaf/suffix disabled via any user empty assignment
 	moved = map[string]string{}
 
@@ -96,6 +110,7 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 	for _, e := range user {
 		if e.disabled {
 			disabledFlat[e.flat] = true
+			disabledPath[e.dottedPath()] = true
 			userDisabledBase[e.base] = true
 		} else {
 			enabledBase[e.base] = true
@@ -108,10 +123,13 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 		}
 	}
 
-	// If a parent/submenu key is disabled, its descendants must be suppressed too.
-	isUnderDisabled := func(flat string) bool {
-		for p := range disabledFlat {
-			if strings.HasPrefix(flat, p+"_") {
+	// If a parent/submenu key is disabled, its descendants must be suppressed
+	// too. By dotted path: in flat keys a hidden item 1280x720 would look
+	// like the submenu of a bordered resolution 1280x720_960x720 next to it.
+	isUnderDisabled := func(e menuOrderEntry) bool {
+		d := e.dottedPath()
+		for p := range disabledPath {
+			if strings.HasPrefix(d, p+".") {
 				return true
 			}
 		}
@@ -123,6 +141,7 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 	// submenus (e.g. a default menugame.menuteam.menutag.<item> joins the
 	// user's menugame.menutag).
 	userPath := map[string]string{}
+	userDotted := map[string]string{} // the same submenus' dotted paths
 	for _, e := range user {
 		if e.disabled {
 			continue
@@ -130,10 +149,12 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 		for i, p := range e.parents {
 			if _, ok := userPath[p]; !ok {
 				userPath[p] = strings.Join(e.path[:i+1], "_")
+				userDotted[p] = strings.ToLower(strings.Join(e.path[:i+1], "."))
 			}
 		}
 		if _, ok := userPath[e.base]; !ok {
 			userPath[e.base] = e.flat
+			userDotted[e.base] = e.dottedPath()
 		}
 	}
 	reparent := func(e menuOrderEntry) menuOrderEntry {
@@ -146,6 +167,7 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 				flat := up + "_" + strings.Join(e.path[i+1:], "_")
 				moved[flat] = e.flat
 				e.flat = flat
+				e.dotted = userDotted[e.parents[i]] + "." + strings.ToLower(strings.Join(e.path[i+1:], "."))
 				e.depth = strings.Count(up, "_") + 1 + len(e.path) - (i + 1)
 			}
 			break
@@ -158,10 +180,11 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 		for _, e := range arr {
 			if e.disabled {
 				disabledFlat[e.flat] = true
+				disabledPath[e.dottedPath()] = true
 				continue
 			}
 			if isDefault {
-				if disabledFlat[e.flat] || isUnderDisabled(e.flat) {
+				if disabledFlat[e.flat] || isUnderDisabled(e) {
 					continue
 				}
 				e = reparent(e)
@@ -177,7 +200,7 @@ func menuItemOrder(user, defs []menuOrderEntry) (final []string, moved map[strin
 				}
 			}
 			// If this key is disabled (directly) or is a descendant of a disabled submenu, skip it.
-			if disabledFlat[e.flat] || isUnderDisabled(e.flat) {
+			if disabledFlat[e.flat] || isUnderDisabled(e) {
 				continue
 			}
 			// Never include the same *exact* key twice (including spacers).

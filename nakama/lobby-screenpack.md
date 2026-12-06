@@ -201,6 +201,8 @@ Members who do not play watch the match being played on their own machine, from 
 
 Watching in the window ends when the match ends, when WATCH is switched to OFF, when this player's own match comes up (it starts at once), and before anything that leaves the room's screen (lobby settings, LEAVE, a message that the lobby closed); that then follows. A match that ended, was stopped or could not be watched is not started again by WATCH AUTO; WATCH starts it again in the window. With WATCH OFF, matches are only watched with WATCH. The results panel is not drawn while this player still watches the match that produced it, so it does not tell the result before the window shows it.
 
+**With a border.** With a configured border (`[Video] Border`) the match plays in the border's game rect, at the size a fight has, and the room goes in the strips beside it: see [Lobby room with a border](#lobby-room-with-a-border).
+
 **Full screen.** With no window (`room.watch.window = 0, 0, 0, 0`), WATCH plays the match full screen. The full-screen message `status.text.watching` shows the two players' names while the match's first seconds arrive; Esc or the lobby search menu's cancel key (`browser.menu.cancel.key`) stops waiting. Then the fight loads and plays; Esc stops watching. The fight ends without the victory and results screens, and the room returns.
 
 In both cases, the game opens a direct connection to the match's host as soon as it waits for the match (in the window, from the moment the players' stream starts), so the match comes straight from the host where a direct connection can be made, and the lobby's relay is the fallback; the connection closes when watching or waiting ends. A member who starts watching after the match began receives the match from its start and plays it at four times the speed until it has caught up with what has arrived; the room's clocks (the match time, the results countdown) keep to real time meanwhile. If the players' inputs stop arriving for 20 seconds plus the spectators setting (a stalled connection), watching ends. A member who is ready keeps their turn while watching: when their match comes up, watching ends and the match starts.
@@ -436,7 +438,7 @@ Connection bars:
 
 ### Lobby room: match window and watching layout
 
-The match window and the room's layout while the window shows a match or waits for one (see [Watching a match](#watching-a-match)). The window is in `[Lobby Info]` coordinates like everything else; the game converts it to screen pixels, so the same screenpack gives a bigger window on a bigger game resolution: the default (160 by 120 units in a 320x240 lobby) is half the screen, 320x240 pixels at 640x480. A window with the screen's aspect ratio shows a 4:3 stage without bars. The engine draws only the fight inside the window, not the screenpack's border (`[Video] Border`).
+The match window and the room's layout while the window shows a match or waits for one (see [Watching a match](#watching-a-match)). The window is in `[Lobby Info]` coordinates like everything else; the game converts it to screen pixels, so the same screenpack gives a bigger window on a bigger game resolution: the default (160 by 120 units in a 320x240 lobby) is half the screen, 320x240 pixels at 640x480. A window with the screen's aspect ratio shows a 4:3 stage without bars. The engine draws only the fight inside the window, not the screenpack's border (`[Video] Border`). With a configured border the room uses [its own layout](#lobby-room-with-a-border) instead, and the match plays in the border's game rect.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -453,6 +455,52 @@ The match window and the room's layout while the window shows a match or waits f
 | `room.watching.menu.next.key`, `room.watching.menu.previous.key` | | Keys that move along the bar (default `R` and `L`). |
 
 The rest of the room (header, panels, status line, in-game panel, chat) keeps its usual layout, so a screenpack places those around the window too. While the match plays, the room is drawn behind the window (the background, the window's frame and its texts) and around it (everything else): elements that overlap the window are drawn over the match.
+
+### Lobby room with a border
+
+With a configured border (`[Video] Border`: the game drawn at its own resolution in the middle of a bigger 16:9 screen, with the border picture around it), the room uses `room.bordered.*` instead of `room.*`. The room's elements go in the side strips left and right of the game rect, and a watched match plays in the game rect itself, at the size a fight has, instead of in a smaller window: the engine's `setWatchWindowGame` replaces `setWatchWindow`, and the border picture and the screenpack's `[Border]` layers stay drawn around the match. The room uses this layout for the whole time it is shown, watching or not, so that it never jumps between two layouts. It is used when:
+
+- a border is configured (Lua `borderEnabled()`);
+- `room.bordered.enabled = 1`;
+- both strips are at least `room.bordered.minstrip` units wide (Lua `borderStrips` returns a layout).
+
+Otherwise the room keeps `room.*` and its match window as without a border; with a border it then draws over the whole screen, where that window is placed, the whole time it is shown, so that it does not move when a match is watched. Keys `room.bordered.*` does not set are not taken from `room.*`; the built-in defaults are complete.
+
+**Coordinates.** `room.bordered.*` has its own `localcoord`, `1920, 1080` by default: one unit is one pixel of a 1920x1080 border and half a pixel of a 960x540 one, so the same numbers work in every 16:9 border. Positions are relative to an anchor, because the strips move with the preset: a 1280x960 game in 1920x1080 (or 640x480 in 960x540, 2560x1920 in 3840x2160) leaves strips 320 units wide, and a game as tall as the screen (960x720 in 1280x720, 1920x1440 in 2560x1440) 240 units. Each strip holds a column `room.bordered.column.width` units wide (224 by default), centered in it. `room.bordered.anchor.<element>` puts an element in a column or in the game rect:
+
+| Anchor | Origin of the element's `pos`, `offset` and box coords |
+|---|---|
+| `left`, `right` | The top left of the left or right column (y is from the top of the screen). |
+| `game` | The centre of the game rect. Use it only for elements that are not drawn while a match plays there (`results`, `idle`). |
+
+The room draws over the whole screen in this layout (the engine's `setPresentationSurface("canvas")`), over the border picture, which shows in the game rect while no match plays there; `[LobbyBgDef]` is not drawn in it (the border picture is the room's background). The screens the room opens (character select and the fight of the player's own match, lobby settings, messages, full-screen watching) draw in the game rect as everywhere else with a border.
+
+Bitmap fonts need even scales (`.scale = 2, 2`): at 960x540 a unit is half a pixel, and an odd scale would give uneven glyph columns. With scale 2, `f-6x9` fits about 16 characters in a 224-unit column and `f-4x6` about 22; `\n` breaks a text's line.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `room.bordered.enabled` | | 1 (default): the room uses this layout with a border; 0: it keeps `room.*`. |
+| `room.bordered.localcoord` | | Coordinate space of every `room.bordered` element (default `1920, 1080`). An element may still set its own. |
+| `room.bordered.minstrip` | | The narrowest strip, in units, the layout is used with (default 240). With a narrower strip (a game almost as wide as the border) the room keeps `room.*`. |
+| `room.bordered.column.width` | | Width of the column in each strip, centered in it (default 224). |
+| `room.bordered.column.box` | box | Drawn behind each column, relative to its top left (default: black, `0, 16, 224, 1064`). |
+| `room.bordered.anchor.<element>` | | `left`, `right` or `game` for `title`, `comment`, `code`, `count`, `rules`, `slot` and `status` (default `left`), `menu`, `playermenu`, `match`, `chat`, `transport` (`watch.transport`) and `focus` (`watch.focus.bar`, `hint` and `tip`) (default `right`), and `results` (default `game`). |
+| `room.bordered.idle` | element | Drawn in the game rect, from its centre, while it shows no match (behind the results panel). Nothing by default: the border picture shows there. |
+| `room.bordered.title`, `room.bordered.comment`, `room.bordered.code`, `room.bordered.count`, `room.bordered.rules` | text | The header, as `room.title` and the rest. |
+| `room.bordered.menu.*`, `room.bordered.playermenu.*` | | The room menu and the player menu, as `room.menu` and `room.playermenu`: vertical menus with every key of their own, item and value names included (`itemname.<item>`, `valuename.<value>`, `next.key`, `previous.key`, `done.key`, `cancel.key`). Up and down move them. |
+| `room.bordered.slot.*` | | The member slots: every key of `room.slot`. By default eight rows of three lines in the left column. |
+| `room.bordered.status.*` | text map | The status line, as `room.status` (default: the foot of the left column, shorter texts on two lines). |
+| `room.bordered.match.*` | | The in-game panel, as `room.match`. |
+| `room.bordered.results.*` | | The between-matches panel, as `room.results` (default: in the game rect, where no match plays between matches). |
+| `room.bordered.chat.*` | | The chat log and entry, as `room.chat` (default: 15 lines in the right column). |
+| `room.bordered.watch.window` | | Not used: the watched match always plays in the game rect. |
+| `room.bordered.watch.frame`, `room.bordered.watch.bg` | box | Drawn behind the match: coords x1, y1 from the game rect's top left, and x2, y2 added to its right and bottom edges (`-4, -4, 3, 3` is 4 units outside the rect; `0, 0, -1, -1` the rect itself). `frame` (and `watch.focus.cursor` and `watch.focus.frame`, which replace it while the match is selected) is drawn as a frame: only its part outside the game rect, so the border picture shows inside it while the room waits for the match. `bg` fills the whole box. The engine draws the game rect black behind the match, so `bg` is off by default. |
+| `room.bordered.watch.text` | text map | `waiting` and `loading` as `room.watch.text`, from the game rect's centre. |
+| `room.bordered.watch.transport` | text map | As `room.watch.transport`, from the column of `anchor.transport`. |
+| `room.bordered.watch.volume` | | As `room.watch.volume` (default 50). |
+| `room.bordered.watch.focus.*` | | Selecting the match, as `room.watch.focus`: `cursor` and `frame` with coords as `watch.frame`; `bar`, `hint` and `tip` from the column of `anchor.focus`. The menu is right of the game by default, so `enter.key` is `L` and `leave.key` is `R`; up and down keep moving the menu. |
+
+`lobby.lua` reads the strips from the engine: `borderStrips(1920, 1080, column.width, minstrip)` returns the game rect, the strips and the columns in those units (nil when the layout is off), and `borderConfiguredGameRect()` the game rect in screen pixels, which stays the configured rect while a match plays in it.
 
 ### Rankings
 
@@ -896,7 +944,7 @@ The room is split into `lobby.newRoomState()` (its state from one frame to the n
 - For members who have not played each other, the connection bars show the round trip to the online server, which only approximates the connection between them.
 - The connection type is reported by each member's game and is not verified; it describes only the link from the member's machine to the next device.
 - A spectator sees the match at least one second after the players (the spectators setting), needs the players' game content, and does not see the victory and results screens.
-- The match window has a fixed size in the screenpack; a widescreen stage is fitted inside it with bars. The watched match's music replaces the room's while it plays.
+- The match window has a fixed size in the screenpack; a widescreen stage is fitted inside it with bars. With a border it is the game rect, which a 4:3 fight fills. The watched match's music replaces the room's while it plays.
 - The default fonts other than the chat's are small bitmap fonts that draw printable ASCII only, and `f-4x6` draws most lowercase letters as capitals. The chat's M PLUS 1 draws Latin and Japanese, not other scripts. [Fonts](#fonts) lists what the fonts that show names must cover.
 - Text entry (lobby name, comment, room ID, chat) needs a keyboard.
 - A tag is four digits taken from the account ID: two accounts share one about once in 10,000 pairs, and since new accounts are cheap, a tag identifies an account without proving who plays it.

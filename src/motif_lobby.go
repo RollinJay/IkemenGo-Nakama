@@ -332,6 +332,55 @@ type LobbyWatchFocusProperties struct {
 	} `ini:"exit"`
 }
 
+// LobbyMatchProperties is the room's in-game panel, shown while a match is
+// played (room.match, room.bordered.match).
+type LobbyMatchProperties struct {
+	Pos    [2]float32             `ini:"pos"`
+	Bg     LobbyElementProperties `ini:"bg"`
+	Title  TextProperties         `ini:"title"`
+	P1     TextProperties         `ini:"p1"` // %s
+	P2     TextProperties         `ini:"p2"` // %s
+	Vs     TextProperties         `ini:"vs"`
+	Time   TextProperties         `ini:"time"`   // %d, %02d: minutes, seconds
+	Streak TextProperties         `ini:"streak"` // %d, %s: straight wins, champion
+	// The players' round trip over their direct connection, once measured.
+	Link LobbyPingProperties `ini:"link"`
+	// What that connection runs over, once reported: text.direct (a
+	// direct path) or text.relay (through the server).
+	Route TextMapProperties `ini:"route"`
+}
+
+// LobbyResultsProperties is the room's between-matches panel (room.results,
+// room.bordered.results).
+type LobbyResultsProperties struct {
+	Pos    [2]float32             `ini:"pos"`
+	Bg     LobbyElementProperties `ini:"bg"`
+	Title  TextMapProperties      `ini:"title"`  // text.win, text.nocontest, text.finished
+	Winner TextProperties         `ini:"winner"` // %s
+	Loser  TextProperties         `ini:"loser"`  // %s
+	Streak TextProperties         `ini:"streak"` // %d
+	Reason TextMapProperties      `ini:"reason"` // text.<reason>, text.default: %s, %s: the players
+	Next   TextProperties         `ini:"next"`   // %s, %s: the next pairing
+	Timer  TextProperties         `ini:"timer"`  // %d
+}
+
+// LobbyChatProperties is the room's chat log and entry (room.chat,
+// room.bordered.chat).
+type LobbyChatProperties struct {
+	Pos     [2]float32         `ini:"pos"`
+	Spacing [2]float32         `ini:"spacing"`
+	Lines   int32              `ini:"lines" default:"4"`
+	Box     LobbyBoxProperties `ini:"box"`
+	Name    TextProperties     `ini:"name"` // %s
+	Text    TextProperties     `ini:"text"`
+	Notice  TextMapProperties  `ini:"notice"` // text.<notice>: %s is the member
+	Error   TextProperties     `ini:"error"`
+	Input   struct {
+		TextProperties                    // %s: the text typed so far
+		Box            LobbyBoxProperties `ini:"box"`
+	} `ini:"input"`
+}
+
 type LobbyRoomProperties struct {
 	Panel   map[string]*LobbyBoxProperties `ini:"panel"`
 	Title   TextProperties                 `ini:"title"`   // %s: lobby name
@@ -350,48 +399,11 @@ type LobbyRoomProperties struct {
 	// text.<status>: waiting, notready, waithost, waitall, waitentrant (%s),
 	// results (%d), finished (%s), finishedtie (%s); kicked and closed are
 	// shown in a message box when the room closes.
-	Status TextMapProperties `ini:"status"`
-	Match  struct {
-		Pos    [2]float32             `ini:"pos"`
-		Bg     LobbyElementProperties `ini:"bg"`
-		Title  TextProperties         `ini:"title"`
-		P1     TextProperties         `ini:"p1"` // %s
-		P2     TextProperties         `ini:"p2"` // %s
-		Vs     TextProperties         `ini:"vs"`
-		Time   TextProperties         `ini:"time"`   // %d, %02d: minutes, seconds
-		Streak TextProperties         `ini:"streak"` // %d, %s: straight wins, champion
-		// The players' round trip over their direct connection, once measured.
-		Link LobbyPingProperties `ini:"link"`
-		// What that connection runs over, once reported: text.direct (a
-		// direct path) or text.relay (through the server).
-		Route TextMapProperties `ini:"route"`
-	} `ini:"match"`
-	Results struct {
-		Pos    [2]float32             `ini:"pos"`
-		Bg     LobbyElementProperties `ini:"bg"`
-		Title  TextMapProperties      `ini:"title"`  // text.win, text.nocontest, text.finished
-		Winner TextProperties         `ini:"winner"` // %s
-		Loser  TextProperties         `ini:"loser"`  // %s
-		Streak TextProperties         `ini:"streak"` // %d
-		Reason TextMapProperties      `ini:"reason"` // text.<reason>, text.default: %s, %s: the players
-		Next   TextProperties         `ini:"next"`   // %s, %s: the next pairing
-		Timer  TextProperties         `ini:"timer"`  // %d
-	} `ini:"results"`
-	Chat struct {
-		Pos     [2]float32         `ini:"pos"`
-		Spacing [2]float32         `ini:"spacing"`
-		Lines   int32              `ini:"lines" default:"4"`
-		Box     LobbyBoxProperties `ini:"box"`
-		Name    TextProperties     `ini:"name"` // %s
-		Text    TextProperties     `ini:"text"`
-		Notice  TextMapProperties  `ini:"notice"` // text.<notice>: %s is the member
-		Error   TextProperties     `ini:"error"`
-		Input   struct {
-			TextProperties                    // %s: the text typed so far
-			Box            LobbyBoxProperties `ini:"box"`
-		} `ini:"input"`
-	} `ini:"chat"`
-	Watch LobbyWatchProperties `ini:"watch"`
+	Status  TextMapProperties      `ini:"status"`
+	Match   LobbyMatchProperties   `ini:"match"`
+	Results LobbyResultsProperties `ini:"results"`
+	Chat    LobbyChatProperties    `ini:"chat"`
+	Watch   LobbyWatchProperties   `ini:"watch"`
 	// The room's layout while the window shows the match or waits for it:
 	// the members (keys as slot) and the menu as a bar. The rest of the
 	// room keeps its usual layout.
@@ -417,6 +429,62 @@ type LobbyRoomProperties struct {
 	// text.roundrobin (%d, %d: the match and the count). Other lobbies
 	// keep [Select Info]'s title.text.netplaylobby.
 	SelectTitle LobbyTextMap `ini:"selecttitle"`
+	// The room's layout with a configured border ([Video] Border): the
+	// room in the strips beside the game rect, the watched match in the
+	// game rect at full size.
+	Bordered LobbyBorderedProperties `ini:"bordered"`
+}
+
+// LobbyBorderedProperties is the room's layout with a configured border
+// ([Video] Border, room.bordered.*): the room's elements in the side strips
+// left and right of the game rect, and the watched match in the game rect
+// itself (setWatchWindowGame), at the size a fight has. lobby.lua uses it
+// for the whole room, watching or not, when enabled, a border is configured
+// and both strips are at least minstrip wide; otherwise the room keeps
+// room.*.
+//
+// Its coordinates are in its own localcoord (1920, 1080 by default: one
+// unit is one pixel of a 1920x1080 canvas, half a pixel at 960x540), and
+// they are relative to an anchor rather than the screen, because the strips
+// move with the border preset (borderStrips): each strip holds a column
+// column.width units wide, centered in it, and an element anchored left or
+// right (anchor.<element>) is placed from its column's top left; one
+// anchored game from the game rect's centre. Keys it does not set are not
+// taken from room.*.
+type LobbyBorderedProperties struct {
+	Enabled    bool     `ini:"enabled"`
+	Localcoord [2]int32 `ini:"localcoord"`
+	// The narrowest strip, in units, the layout is used with.
+	MinStrip float32 `ini:"minstrip"`
+	Column   struct {
+		Width float32 `ini:"width"`
+		// Drawn behind each strip's column, relative to its top left.
+		Box LobbyBoxProperties `ini:"box"`
+	} `ini:"column"`
+	// anchor.<element> = left, right or game: title, comment, code, count,
+	// rules, slot, status, menu, playermenu, match, results, chat,
+	// transport (watch.transport), focus (watch.focus.bar, hint and tip).
+	Anchor map[string]string `ini:"anchor"`
+	// Drawn while the game rect shows no match, from its centre.
+	Idle       LobbyElementProperties `ini:"idle"`
+	Title      TextProperties         `ini:"title"`
+	Comment    TextProperties         `ini:"comment"`
+	Code       TextProperties         `ini:"code"`
+	Rules      TextProperties         `ini:"rules"`
+	Count      TextProperties         `ini:"count"`
+	Menu       MenuProperties         `ini:"menu"`
+	PlayerMenu MenuProperties         `ini:"playermenu"`
+	Slot       LobbySlotProperties    `ini:"slot"`
+	Status     TextMapProperties      `ini:"status"`
+	Match      LobbyMatchProperties   `ini:"match"`
+	Results    LobbyResultsProperties `ini:"results"`
+	Chat       LobbyChatProperties    `ini:"chat"`
+	// The watched match's frame, background, texts and selection, as
+	// room.watch, in the game rect (window is not used): frame, bg,
+	// focus.cursor and focus.frame coords are x1, y1 from the game rect's
+	// top left and x2, y2 from its bottom right; text from its centre;
+	// transport and focus.bar, hint and tip from their anchor's column.
+	Watch LobbyWatchProperties `ini:"watch"`
 }
 
 // LobbyRankingsColumns are the texts of one leaderboard row: rank (%d),

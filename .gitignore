@@ -42,6 +42,8 @@ data/*
 !data/system.zss
 !data/tag.zss
 !data/training.zss
+!data/border.png
+!data/border-credits.txt
 font/*
 !font/Open_Sans/
 !font/MPLUS1/

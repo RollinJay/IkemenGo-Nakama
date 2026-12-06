@@ -488,7 +488,7 @@ func (c *Camera) action(x, y, scale float32, pause bool) (newX, newY, newScale f
 				} else {
 					for i := 0; i < 3; i++ {
 						ywithoutbound = ywithoutbound*.85 + targetY*.15
-						if Abs(targetY-ywithoutbound)*sys.heightScale < 1 {
+						if Abs(targetY-ywithoutbound) < cameraYSnapDistance() {
 							ywithoutbound = targetY
 						}
 						if Abs(newY-ywithoutbound) < float32(sys.gameWidth)/320*5.5 {
@@ -695,6 +695,17 @@ func (c *Camera) hardLimit(left float32, right float32) (float32, float32, float
 	right = Min(right, c.maxRight)
 	scale := Max(Min(c.halfWidth*2/(right-left), c.zoomin), c.zoomout)
 	return left, right, scale
+}
+
+// cameraYSnapDistance is how close (in game units) the smoothed camera Y
+// must come to its target before it snaps there: one pixel of a 640-wide
+// game, scaled with the game resolution like the other camera speeds here
+// (sys.gameWidth/320). It used to be one pixel on screen (sys.heightScale),
+// which follows the window and the border canvas: two netplay peers with
+// the same aspect but different window sizes or bordered modes moved the
+// camera differently, and the camera bounds where fighters can go.
+func cameraYSnapDistance() float32 {
+	return float32(sys.gameWidth) / 640
 }
 
 func (c *Camera) reduceYScrollSpeed(newY float32, oldY float32) float32 {

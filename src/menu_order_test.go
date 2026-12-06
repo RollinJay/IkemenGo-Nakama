@@ -332,3 +332,43 @@ menu.itemname.menunetwork.serverjoin.back = BACK
 		}
 	}
 }
+
+// A bordered resolution in the main Resolution list (OWxOH_GWxGH) stays
+// when the plain resolution its name starts with is hidden, as in HDBZ's
+// list (1280x720 hidden, 1280x720_960x720 "720p Bordered"); hiding the
+// Resolution submenu itself still hides it.
+func TestOptionMenuOrderBorderedBesideHiddenPlain(t *testing.T) {
+	final, _ := optionMenuOrder(t, `[Option Info]
+menu.itemname.menuvideo = "Video Settings"
+menu.itemname.menuvideo.resolution = "Resolution"
+menu.itemname.menuvideo.resolution.640x480 = "480p"
+menu.itemname.menuvideo.resolution.960x540_640x480 = "540p Bordered"
+menu.itemname.menuvideo.resolution.1280x720_960x720 = "720p Bordered"
+menu.itemname.menuvideo.resolution.1920x1080_1280x960 = "1080p Bordered"
+menu.itemname.menuvideo.resolution.back = "Back"
+menu.itemname.menuvideo.resolution.1280x720 =
+menu.itemname.menuvideo.resolution.1920x1080 =
+menu.itemname.menuvideo.back = "Back"
+`)
+	for _, want := range []string{"menuvideo_resolution_960x540_640x480", "menuvideo_resolution_1280x720_960x720", "menuvideo_resolution_1920x1080_1280x960"} {
+		if !slices.Contains(final, want) {
+			t.Errorf("%s missing from %v", want, final)
+		}
+	}
+	for _, gone := range []string{"menuvideo_resolution_1280x720", "menuvideo_resolution_1920x1080"} {
+		if slices.Contains(final, gone) {
+			t.Errorf("%s is hidden but listed", gone)
+		}
+	}
+	final, _ = optionMenuOrder(t, `[Option Info]
+menu.itemname.menuvideo = "Video Settings"
+menu.itemname.menuvideo.resolution.1280x720_960x720 = "720p Bordered"
+menu.itemname.menuvideo.resolution =
+menu.itemname.menuvideo.back = "Back"
+`)
+	for _, v := range final {
+		if strings.HasPrefix(v, "menuvideo_resolution") {
+			t.Errorf("%s: in the hidden Resolution submenu", v)
+		}
+	}
+}

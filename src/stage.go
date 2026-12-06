@@ -1535,7 +1535,7 @@ func loadStage(def string, maindef bool) (*Stage, error) {
 			}
 		}
 		posMul := float32(math.Tan(float64(s.stageCamera.fov*math.Pi/180)/2)) * -s.model.offset[2] / (float32(s.stageCamera.localcoord[1]) / 2)
-		s.stageCamera.zoffset = int32(float32(s.stageCamera.localcoord[1])/2 - s.model.offset[1]/posMul - s.stageCamera.yshift*float32(sys.scrrect[3]/2)/float32(sys.gameHeight)*float32(s.stageCamera.localcoord[1])/sys.heightScale)
+		s.stageCamera.zoffset = int32(float32(s.stageCamera.localcoord[1])/2 - s.model.offset[1]/posMul - stageYShiftOffset(s.stageCamera.yshift, s.stageCamera.localcoord[1]))
 		if str, ok := sec["scale"]; ok {
 			for k, v := range SplitAndTrim(str, ",") {
 				if k >= len(s.model.scale) {
@@ -2444,4 +2444,14 @@ func (s *Stage) modifyBGCtrl3d(id uint32, t, v [3]int32) {
 			}
 		}
 	}
+}
+
+// stageYShiftOffset is the part of a 3D stage's zoffset that its camera
+// yshift adds, in stage units: half the stage height per unit of yshift.
+// It was written from the screen rect and sys.heightScale, which comes to
+// the same value without a border (scrrect is then the game's own size)
+// but not with a border canvas or the lobby's watch window, where it
+// changed the fight with the window.
+func stageYShiftOffset(yshift float32, localcoordH int32) float32 {
+	return yshift * float32(localcoordH) / 2
 }

@@ -167,6 +167,9 @@ type Config struct {
 			GameOffsetX int32    `ini:"GameOffsetX"`
 			GameOffsetY int32    `ini:"GameOffsetY"`
 			Localcoord  [2]int32 `ini:"Localcoord"`
+			// Render-only, like the rest of Border: never sync:"strict".
+			IntegerScale bool   `ini:"IntegerScale"`
+			Image        string `ini:"Image"`
 		} `ini:"Border"`
 		WindowWidth               int      `ini:"WindowWidth"`
 		WindowHeight              int      `ini:"WindowHeight"`

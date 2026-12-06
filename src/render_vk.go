@@ -1583,6 +1583,7 @@ type Renderer_VK struct {
 	queue                    vk.Queue
 	descriptorPoolSize       uint32
 	descriptorPool           vk.DescriptorPool
+	nearestTargetSets        [2]vk.DescriptorSet // per render target, nearest-sampled (writeNearestTargetSet)
 	commandPools             []vk.CommandPool
 	commandBuffers           []vk.CommandBuffer
 	fences                   []vk.Fence
@@ -2912,6 +2913,7 @@ func (r *Renderer_VK) RecreateSurfaceAndSwapchain() {
 		}}
 
 		vk.UpdateDescriptorSets(r.device, 1, writeDS, 0, nil)
+		r.writeNearestTargetSet(i)
 	}
 
 	r.surfaceLost = false
@@ -2973,6 +2975,7 @@ func (r *Renderer_VK) RecreateSwapchain() {
 		}}
 
 		vk.UpdateDescriptorSets(r.device, 1, writeDS, 0, nil)
+		r.writeNearestTargetSet(i)
 	}
 
 	// Must do this explicitly instead of calling r.DestroySwapchain()
@@ -5463,17 +5466,19 @@ func (r *Renderer_VK) CreateLutProgram() (*VulkanProgramInfo, error) {
 	return program, nil
 }
 func (r *Renderer_VK) CreateDescriptorPool() {
+	// Each render target has its set and a nearest-sampled set
+	// (nearestTargetSets).
 	poolSize := []vk.DescriptorPoolSize{
 		{
 			Type:            vk.DescriptorTypeCombinedImageSampler,
-			DescriptorCount: uint32(len(r.renderTargets)),
+			DescriptorCount: uint32(2 * len(r.renderTargets)),
 		},
 	}
 	poolInfo := vk.DescriptorPoolCreateInfo{
 		SType:         vk.StructureTypeDescriptorPoolCreateInfo,
 		PoolSizeCount: 1,
 		PPoolSizes:    poolSize,
-		MaxSets:       uint32(len(r.renderTargets)),
+		MaxSets:       uint32(2 * len(r.renderTargets)),
 	}
 	var descriptorPool vk.DescriptorPool
 	err := vk.Error(vk.CreateDescriptorPool(r.device, &poolInfo, nil, &descriptorPool))
@@ -5530,6 +5535,47 @@ func (r *Renderer_VK) CreateDescriptorPool() {
 	vk.UpdateDescriptorSets(r.device, uint32(len(descriptorWrites)), descriptorWrites, 0, nil)
 	r.renderTargets[0].descriptorSet = descriptorSets[0]
 	r.renderTargets[1].descriptorSet = descriptorSets[1]
+
+	nearestSets := make([]vk.DescriptorSet, len(r.nearestTargetSets))
+	nearestAlloc := vk.DescriptorSetAllocateInfo{
+		SType:              vk.StructureTypeDescriptorSetAllocateInfo,
+		DescriptorPool:     descriptorPool,
+		DescriptorSetCount: uint32(len(nearestSets)),
+		PSetLayouts:        layouts,
+	}
+	if err = vk.Error(vk.AllocateDescriptorSets(r.device, &nearestAlloc, &nearestSets[0])); err != nil {
+		panic(err)
+	}
+	for i := range r.nearestTargetSets {
+		r.nearestTargetSets[i] = nearestSets[i]
+		r.writeNearestTargetSet(i)
+	}
+}
+
+// writeNearestTargetSet points render target i's nearest-sampled set
+// (nearestTargetSets) at the target's current image. The last pass uses it
+// when the border canvas is scaled by a whole multiple (Border.IntegerScale),
+// so that it stays pixel exact.
+func (r *Renderer_VK) writeNearestTargetSet(i int) {
+	if i >= len(r.nearestTargetSets) || r.nearestTargetSets[i] == vk.NullDescriptorSet ||
+		r.renderTargets[i] == nil || len(r.spriteSamplers) == 0 {
+		return
+	}
+	imageInfo := []vk.DescriptorImageInfo{{
+		Sampler:     r.spriteSamplers[0], // nearest
+		ImageView:   r.renderTargets[i].texture.imageView,
+		ImageLayout: vk.ImageLayoutShaderReadOnlyOptimal,
+	}}
+	writeDS := []vk.WriteDescriptorSet{{
+		SType:           vk.StructureTypeWriteDescriptorSet,
+		DstSet:          r.nearestTargetSets[i],
+		DstBinding:      0,
+		DstArrayElement: 0,
+		DescriptorCount: 1,
+		DescriptorType:  vk.DescriptorTypeCombinedImageSampler,
+		PImageInfo:      imageInfo,
+	}}
+	vk.UpdateDescriptorSets(r.device, 1, writeDS, 0, nil)
 }
 func (r *Renderer_VK) CreateShader(device vk.Device, data []uint32) (vk.ShaderModule, error) {
 	var module vk.ShaderModule
@@ -7113,9 +7159,16 @@ func (r *Renderer_VK) EndFrame() {
 	}
 	vk.CmdBeginRenderPass(r.commandBuffers[0], &renderPassBeginInfo, vk.SubpassContentsInline)
 	vk.CmdBindPipeline(r.commandBuffers[0], vk.PipelineBindPointGraphics, r.postProcessingProgram.pipelines[len(r.postProcessingProgram.pipelines)-1])
-	vk.CmdBindDescriptorSets(r.commandBuffers[0], vk.PipelineBindPointGraphics, r.postProcessingProgram.pipelineLayout, 0, 1, []vk.DescriptorSet{r.renderTargets[(len(r.postProcessingProgram.pipelines)+1)%2].descriptorSet}, 0, nil)
+	x, y, width, height, integer := sys.window.ScaledViewport()
+	finalTarget := (len(r.postProcessingProgram.pipelines) + 1) % 2
+	finalSet := r.renderTargets[finalTarget].descriptorSet
+	if integer && r.nearestTargetSets[finalTarget] != vk.NullDescriptorSet {
+		// A border canvas at a whole multiple (Border.IntegerScale) stays
+		// pixel exact only without bilinear blending.
+		finalSet = r.nearestTargetSets[finalTarget]
+	}
+	vk.CmdBindDescriptorSets(r.commandBuffers[0], vk.PipelineBindPointGraphics, r.postProcessingProgram.pipelineLayout, 0, 1, []vk.DescriptorSet{finalSet}, 0, nil)
 
-	x, y, width, height := sys.window.GetScaledViewportSize()
 	viewports := []vk.Viewport{{
 		MinDepth: 0.0,
 		MaxDepth: 1.0,
