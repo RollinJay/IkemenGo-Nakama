@@ -3663,6 +3663,33 @@ function lobby.f_forceEngineLoading(on)
 	end
 end
 
+-- Runs fn(...) with Lua screens drawing on the presentation surface mode
+-- ('game' or 'canvas', setPresentationSurface), and puts back the surface
+-- that was set before it, also when fn raises an error (which is raised
+-- again afterwards). With a border the room draws on the whole canvas;
+-- what it opens from there (character select and the player's own match,
+-- lobby settings, messages, full-screen watching) runs in 'game', inside
+-- the border. On an engine without the call it just runs fn.
+local function packResults(...)
+	return {n = select('#', ...), ...}
+end
+function lobby.f_withSurface(mode, fn, ...)
+	if setPresentationSurface == nil or presentationSurface == nil then
+		return fn(...)
+	end
+	local prev = presentationSurface()
+	if prev == mode then
+		return fn(...)
+	end
+	setPresentationSurface(mode)
+	local res = packResults(pcall(fn, ...))
+	setPresentationSurface(prev)
+	if not res[1] then
+		error(res[2], 0)
+	end
+	return unpack(res, 2, res.n)
+end
+
 -- Watches the pairing seq in the room's window, whose stream is ready
 -- (lobby.roomTick checked). Returns when the match, or watching, ends.
 local function watchInRoom(rs, seq)

@@ -958,3 +958,25 @@ func TestLobbyUnborderedWatchesInWindow(t *testing.T) {
 		check(surface == 'game', 'surface left at ' .. tostring(surface))
 	`)
 }
+
+// lobby.f_withSurface sets the surface for fn and always puts the one
+// before back, also when fn raises; without the engine calls it only runs fn.
+func TestLobbyWithSurface(t *testing.T) {
+	runLobbyLua(t, `
+		surface = 'canvas'
+		local a, b, c = lobby.f_withSurface('game', function(x, y)
+			check(surface == 'game', 'not game inside')
+			return x + y, nil, 'z'
+		end, 1, 2)
+		check(a == 3 and b == nil and c == 'z', 'results lost')
+		check(surface == 'canvas', 'not restored: ' .. surface)
+		local ok, err = pcall(lobby.f_withSurface, 'game', function() error('<game end>') end)
+		check(not ok and tostring(err):find('<game end>', 1, true), 'error lost: ' .. tostring(err))
+		check(surface == 'canvas', 'not restored after an error: ' .. surface)
+		local n = count('setPresentationSurface')
+		lobby.f_withSurface('canvas', function() end)
+		check(count('setPresentationSurface') == n, 'set the surface it already had')
+		setPresentationSurface = nil
+		check(lobby.f_withSurface('game', function() return 7 end) == 7, 'no engine call: fn not run')
+	`)
+}
