@@ -65,10 +65,15 @@ getInput = function(pn, keys)
 end
 -- held['<pn>:<key>'] = true keeps key down on controller pn until it is
 -- cleared (getInputTime answers 1 while it is down, 0 otherwise).
+-- held[...] = frameNo instead (the frame it went down) answers the frames
+-- it has been held, for hold-repeat.
 held = {}
 getInputTime = function(pn, keys)
 	for _, key in ipairs(keys or {}) do
-		if held[tostring(pn) .. ':' .. key] then
+		local h = held[tostring(pn) .. ':' .. key]
+		if type(h) == 'number' then
+			return math.max(1, frameNo - h + 1)
+		elseif h then
 			return 1
 		end
 	end
@@ -131,6 +136,7 @@ motif.lobby_info.tournament = {
 	call = auto(), result = auto(),
 	ask = {text = {}, item = {offset = {160, 124}, spacing = {0, 14}, active = {offset = {0, 0}}}},
 }
+package.preload['external.script.tournament_chart'] = function() return dofile('../external/script/tournament_chart.lua') end
 T = dofile('../external/script/tournament.lua')
 function reply(i, answer, err, code)
 	handlers.rpc('rpc', {payload = {id = rpcs[i].id, tag = rpcs[i].tag, code = code or 0, answer = answer}, error = err})
