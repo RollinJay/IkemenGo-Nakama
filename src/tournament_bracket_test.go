@@ -303,6 +303,18 @@ func TestTournamentBoardBracketPages(t *testing.T) {
 		else
 			check(table.concat(kinds, ' ') == 'pool1 pool2', 'pools: ' .. table.concat(kinds, ' '))
 		end
+		-- A pool wider than the window: a second tile at its right end,
+		-- where the record and rank are.
+		-- Two pools of 12, three tiles: each pool's left end and pool 1's
+		-- right end, in page order.
+		tt = started('pools', 24, {pools = 2})
+		v = viewOf(tt, true, nil)
+		pages = T.boardChartPages(v, {}, 3)
+		kinds = {}
+		for _, p in ipairs(pages) do table.insert(kinds, p.chart.page.kind .. p.chart.page.n .. '@' .. p.cam.x .. ',' .. p.cam.y) end
+		check(#pages == 3 and pages[1].chart.grid.cols == 12, 'wide pools: ' .. table.concat(kinds, ' '))
+		check(kinds[1] == 'pool1@0,0' and pages[2].chart.page.n == 1 and pages[2].cam.x > 0 and pages[2].cam.y == 0 and kinds[3] == 'pool2@0,0',
+			'wide pools: ' .. table.concat(kinds, ' '))
 		tt = started('swiss', 6)
 		v = viewOf(tt, true, nil)
 		pages = T.boardChartPages(v, {}, 3)

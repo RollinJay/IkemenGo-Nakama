@@ -3566,7 +3566,8 @@ end
 -- chart, cam}. Brackets give C.boardCameras' tiles (double elimination:
 -- winners, losers, and finals while a grand final is ready or on a setup,
 -- or once the event is over); pools that still have sets to play give
--- their grid; Swiss gives the top of its chart. Each chart page gets its
+-- their grid; Swiss gives the top of its chart (a grid wider than the
+-- window gives a second tile with its right end). Each chart page gets its
 -- first tile before any gets a second. The board is public: nobody's own
 -- sets stand out, and a redraw's players stay hidden until the call.
 function T.boardChartPages(view, board, max)
@@ -3603,7 +3604,14 @@ function T.boardChartPages(view, board, max)
 			end
 		elseif ch.grid ~= nil and #ch.grid.rows > 0 then
 			if p.kind == 'swiss' or poolOpen(v, p.n) then
+				-- A grid wider than the window gets a second tile at its
+				-- right end, where the totals are.
+				local gw = chartWindow(ti().pools)
+				local last = C.gridCamera(ch.grid, {row = 1, col = ch.grid.cols}, nil, gridGeometry(), gw.innerW, gw.innerH)
 				tiles = {{x = 0, y = 0}}
+				if last.x > 0 then
+					table.insert(tiles, {x = last.x, y = 0})
+				end
 			end
 		end
 		table.insert(groups, {chart = ch, tiles = tiles, take = 0})

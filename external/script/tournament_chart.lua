@@ -1041,7 +1041,9 @@ end
 -- gridCamera: the scroll {x, y} of a grid's cells for the cell sel. gg is
 -- the geometry {namew, cw, ch, extra}: the name column (which does not
 -- scroll), the cell size and the width of the totals after the cells. The
--- window is winW x winH, the name column included.
+-- window is winW x winH, the name column included. On the last column the
+-- camera goes on to the totals (as far as the cell's left edge allows), as
+-- the cursor cannot reach them.
 function C.gridCamera(grid, sel, cam, gg, winW, winH)
 	cam = cam or {x = 0, y = 0}
 	local x, y = cam.x or 0, cam.y or 0
@@ -1056,6 +1058,9 @@ function C.gridCamera(grid, sel, cam, gg, winW, winH)
 			x = cx
 		elseif cx + cw > x + viewW then
 			x = cx + cw - viewW
+		end
+		if sel.col >= cols then
+			x = math.max(x, math.min(cx, contentW - viewW))
 		end
 		if cy < y then
 			y = cy

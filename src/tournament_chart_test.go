@@ -621,10 +621,20 @@ func TestTournamentChartNavigation(t *testing.T) {
 		sel = C.gridMove(grid, {row = 2, col = 5}, 'left')
 		check(sel.col == 4, 'grid left')
 		local gg = {namew = 70, cw = 22, ch = 12, extra = 42}
-		local cam = C.gridCamera(grid, {row = 1, col = 12}, {x = 0, y = 0}, gg, 307, 176)
-		check(cam.x == 12 * 22 - (307 - 70) and cam.y == 0, 'grid camera x ' .. cam.x)
+		local cam = C.gridCamera(grid, {row = 1, col = 11}, {x = 0, y = 0}, gg, 307, 176)
+		check(cam.x == 11 * 22 - (307 - 70) and cam.y == 0, 'grid camera x ' .. cam.x)
+		-- The last column scrolls on to the totals, which the cursor
+		-- cannot reach.
+		cam = C.gridCamera(grid, {row = 1, col = 12}, cam, gg, 307, 176)
+		check(cam.x == 12 * 22 + 42 - (307 - 70), 'grid camera shows the totals: ' .. cam.x)
 		cam = C.gridCamera(grid, {row = 1, col = 1}, cam, gg, 307, 176)
 		check(cam.x == 0, 'grid camera back')
+		-- Totals wider than the window: the last cell stays in view.
+		cam = C.gridCamera(grid, {row = 1, col = 12}, nil, {namew = 70, cw = 22, ch = 12, extra = 300}, 307, 176)
+		check(cam.x == 11 * 22, 'last cell kept in view: ' .. cam.x)
+		-- A grid that fits does not scroll.
+		cam = C.gridCamera({rows = {{}, {}}, cols = 4}, {row = 1, col = 4}, nil, gg, 307, 176)
+		check(cam.x == 0, 'narrow grid: ' .. cam.x)
 		-- clip.
 		local x1, y1, x2, y2 = C.clip(0, 0, 10, 10, {5, 5, 20, 20})
 		check(x1 == 5 and y1 == 5 and x2 == 10 and y2 == 10, 'clip')
