@@ -368,8 +368,8 @@ function C.bracketLayout(view, page, g, floor, txt, boardMode)
 	local gx, gy = math.floor(g.gx or g[3] or 12), math.floor(g.gy or g[4] or 4)
 	local lw = math.max(1, math.floor(g.lw or 1))
 	local unit = h + gy
-	local layout = {page = page, w = w, h = h, boxes = {}, byId = {}, cols = {}, labels = {}, elbows = {}, lines = {},
-		width = 0, height = 0}
+	local layout = {page = page, w = w, h = h, unit = unit, boxes = {}, byId = {}, cols = {}, labels = {}, elbows = {},
+		lines = {}, width = 0, height = 0}
 	local sets = C.pageSets(view, page)
 	if #sets == 0 then
 		return layout
@@ -950,6 +950,60 @@ function C.camera(layout, selId, cam, winW, winH)
 	x = math.max(0, math.min(maxX, math.floor(x)))
 	y = math.max(0, math.min(maxY, math.floor(y)))
 	return {x = x, y = y}
+end
+
+-- boardCameras: the venue board's views of a bracket layout, at most max
+-- scroll positions {x, y} of a winW x winH window: from the leftmost
+-- column that still has a set to play (or one on a setup), the
+-- window-tall tiles, top to bottom, that show such a set. Tiles step by
+-- whole rows of the first column, so a box is cut at most at the bottom.
+-- A bracket with nothing left to play gives one view: its last column's
+-- first box (the final). An empty layout or max 0 gives none.
+function C.boardCameras(layout, winW, winH, max)
+	local out = {}
+	max = math.floor(tonumber(max) or 0)
+	if type(layout) ~= 'table' or #(layout.boxes or {}) == 0 or max <= 0 then
+		return out
+	end
+	local function open(b)
+		return undecided(b.set) or b.state == 'live'
+	end
+	local first
+	for c, col in ipairs(layout.cols) do
+		for _, b in ipairs(col.boxes) do
+			if first == nil and open(b) then
+				first = c
+			end
+		end
+	end
+	local maxX = math.max(0, layout.width - winW)
+	local maxY = math.max(0, layout.height - winH)
+	if first == nil then
+		local last = layout.cols[#layout.cols].boxes[1]
+		table.insert(out, C.camera(layout, last.id, {x = maxX, y = 0}, winW, winH))
+		return out
+	end
+	local x = math.max(0, math.min(maxX, layout.cols[first].x))
+	local unit = layout.unit or (layout.h + 4)
+	local step = math.max(unit, math.floor(winH / unit) * unit)
+	local y = 0
+	while #out < max do
+		local ty = math.min(y, maxY)
+		for _, b in ipairs(layout.boxes) do
+			if open(b) and b.x + b.w > x and b.x < x + winW and b.y + b.h > ty and b.y < ty + winH then
+				table.insert(out, {x = x, y = ty})
+				break
+			end
+		end
+		if ty >= maxY then
+			break
+		end
+		y = y + step
+	end
+	if #out == 0 then
+		table.insert(out, {x = x, y = 0})
+	end
+	return out
 end
 
 -- gridMove: the cell {row, col} the cursor goes to in a grid. Up and down

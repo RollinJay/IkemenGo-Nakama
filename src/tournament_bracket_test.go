@@ -2,8 +2,9 @@ package main
 
 import "testing"
 
-// The bracket screen (T.f_bracket), driven frame by frame over real views
-// from the tournament core (runChartLua's prelude).
+// The bracket screen (T.f_bracket) and the venue board's bracket pages,
+// driven frame by frame over real views from the tournament core
+// (runChartLua's prelude).
 
 // tournamentBracketMotif: the screen's elements, with the numbers the
 // screen computes with set (auto() answers a table for anything else, and
@@ -216,5 +217,101 @@ func TestTournamentBracketScreenNoActions(t *testing.T) {
 		check(#setActions == 1, 'pool actions: ' .. table.concat(setActions, ' '))
 		local s = C.poolGrid(v, 2, TXT).rows[4].cells[3].set
 		check(setActions[1] == s, 'cell set ' .. tostring(setActions[1]) .. ', want ' .. tostring(s))
+	`)
+}
+
+// The board's bracket pages: tiles of the brackets that still have sets
+// to play, at most bracketpages, each page's first tile first; a redraw's
+// players stay hidden on the board even in an organiser's view, and the
+// board marks nobody's sets as theirs.
+func TestTournamentBoardBracketPages(t *testing.T) {
+	runChartLua(t, tournamentBracketMotif+`
+		local winW, winH = 303, 176
+		-- Single elimination, 64: three tiles down the first column.
+		local tt = started('single', 64)
+		local v = viewOf(tt, true, nil)
+		local pages = T.boardChartPages(v, {on_setups = {}}, 3)
+		check(#pages == 3, 'tiles ' .. #pages)
+		for i, p in ipairs(pages) do
+			check(p.kind == 'chart' and p.chart.page.kind == 'bracket' and p.cam.x == 0, 'tile ' .. i)
+		end
+		check(pages[1].cam.y == 0 and pages[2].cam.y > 0 and pages[3].cam.y > pages[2].cam.y, 'tiles go down')
+		check(pages[2].cam.y % UNIT == 0, 'tile on a row: ' .. pages[2].cam.y)
+		-- Round 1 played: the tiles start at column 2.
+		playUntil(tt, function(t)
+			for _, s in ipairs(t.sets) do
+				if s.round == 1 and s.status ~= 'done' then return false end
+			end
+			return true
+		end)
+		v = viewOf(tt, true, nil)
+		pages = T.boardChartPages(v, {on_setups = {}}, 3)
+		local L = pages[1].chart.layout
+		check(pages[1].cam.x == math.min(L.cols[2].x, L.width - winW), 'column 2: ' .. pages[1].cam.x)
+		-- 0: none.
+		check(#T.boardChartPages(v, {}, 0) == 0, 'bracketpages 0')
+		-- Finished: one tile, at the final.
+		playUntil(tt)
+		v = viewOf(tt, true, nil)
+		pages = T.boardChartPages(v, {}, 3)
+		L = pages[1].chart.layout
+		local final = L.cols[#L.cols].boxes[1]
+		check(#pages == 1 and final.x >= pages[1].cam.x and final.x + final.w <= pages[1].cam.x + winW, 'finished: ' .. #pages)
+		-- Double elimination: winners and losers in turn; the finals only
+		-- once a grand final is ready.
+		tt = started('double', 32)
+		v = viewOf(tt, true, nil)
+		local kinds = {}
+		for _, p in ipairs(T.boardChartPages(v, {}, 3)) do table.insert(kinds, p.chart.page.kind) end
+		check(table.concat(kinds, ' ') == 'winners winners losers', 'double: ' .. table.concat(kinds, ' '))
+		playUntil(tt, function(t) return core.find_set(t, 'GF1').status == 'ready' end)
+		v = viewOf(tt, true, nil)
+		kinds = {}
+		for _, p in ipairs(T.boardChartPages(v, {}, 3)) do table.insert(kinds, p.chart.page.kind) end
+		check(kinds[#kinds] == 'finals', 'grand final ready: ' .. table.concat(kinds, ' '))
+		-- Redraw: the organiser's view, an entrant's account too; the
+		-- board hides the drawn W2 sets until they are called.
+		tt = started('single', 8, {redraw = true})
+		for i = 1, 4 do must(core.report(tt, 'W1-' .. i, {winner = 'a'})) end
+		v = viewOf(tt, true, setOf(tt, 'W2-1').a)
+		local w21
+		for _, s in ipairs(v.sets) do
+			if s.id == 'W2-1' then w21 = s end
+		end
+		check(v.organiser and w21.a ~= nil and not w21.hidden, 'organiser view has the names')
+		pages = T.boardChartPages(v, {on_setups = {{set = 'W2-2', number = 1, state = 'called'}}}, 3)
+		L = pages[1].chart.layout
+		check(L.byId['W2-1'].slots.a.text == '???' and L.byId['W2-1'].hidden, 'board shows a mystery opponent: ' .. L.byId['W2-1'].slots.a.text)
+		check(L.byId['W2-2'].slots.a.text ~= '???' and L.byId['W2-2'].state == 'live', 'called set hidden')
+		for _, b in ipairs(L.boxes) do
+			check(not b.mine, 'mine on the board: ' .. b.id)
+		end
+		-- Pools: only pools with sets to play; Swiss: its chart.
+		tt = started('pools', 12, {pools = 2})
+		for _, s in ipairs(tt.sets) do
+			if tonumber(s.pool) == 1 and s.status == 'ready' then must(core.report(tt, s.id, {winner = 'a'})) end
+		end
+		local open = 0
+		for _, s in ipairs(tt.sets) do
+			if tonumber(s.pool) == 1 and s.status ~= 'done' then open = open + 1 end
+		end
+		v = viewOf(tt, true, nil)
+		kinds = {}
+		for _, p in ipairs(T.boardChartPages(v, {}, 3)) do table.insert(kinds, p.chart.page.kind .. p.chart.page.n) end
+		if open == 0 then
+			check(table.concat(kinds, ' ') == 'pool2', 'pools: ' .. table.concat(kinds, ' '))
+		else
+			check(table.concat(kinds, ' ') == 'pool1 pool2', 'pools: ' .. table.concat(kinds, ' '))
+		end
+		tt = started('swiss', 6)
+		v = viewOf(tt, true, nil)
+		pages = T.boardChartPages(v, {}, 3)
+		check(#pages == 1 and pages[1].chart.page.kind == 'swiss', 'swiss')
+		-- boardPages puts them before the standings.
+		local all = T.boardPages({on_setups = {}, up_next = {}, recent = {}, standings = {{place = 1, name = 'A'}}}, nil, v)
+		check(#all == 2 and all[1].kind == 'chart' and all[2].kind == 'standings', 'board order: ' .. #all)
+		-- Drawing a chart page draws nothing here, but runs.
+		T.drawChart(pages[1].chart, pages[1].cam)
+		T.drawChart(T.boardChartPages(viewOf(started('double', 16), true, nil), {}, 3)[1].chart, {x = 0, y = 0})
 	`)
 }

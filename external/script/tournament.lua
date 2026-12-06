@@ -3520,13 +3520,101 @@ function T.gamesText(games)
 	return fmt(text, tonumber(games[1]) or 0, tonumber(games[2]) or 0)
 end
 
+-- The most bracket pages the board shows (tournament.board.bracketpages;
+-- 0: none, and the board does not ask for the event).
+function T.boardBracketPages()
+	local n = tonumber((ti().board or {}).bracketpages)
+	if n == nil then
+		return 3
+	end
+	return math.max(0, math.floor(n))
+end
+
+-- Whether pool n has a set still to play (before the start: it is drawn).
+local function poolOpen(view, n)
+	if view.state == 'open' then
+		return true
+	end
+	for _, s in ipairs(view.sets or {}) do
+		if s.phase == 'pools' and tonumber(s.pool) == n and s.status ~= 'done' and s.status ~= 'dead' then
+			return true
+		end
+	end
+	return false
+end
+
+-- The board's bracket pages from view (the get answer) and board (the
+-- floor as board: what is on the setups), at most max: {kind = 'chart',
+-- chart, cam}. Brackets give C.boardCameras' tiles (double elimination:
+-- winners, losers, and finals while a grand final is ready or on a setup,
+-- or once the event is over); pools that still have sets to play give
+-- their grid; Swiss gives the top of its chart. Each chart page gets its
+-- first tile before any gets a second. The board is public: nobody's own
+-- sets stand out, and a redraw's players stay hidden until the call.
+function T.boardChartPages(view, board, max)
+	local out = {}
+	max = math.floor(tonumber(max) or 0)
+	if type(view) ~= 'table' or max <= 0 then
+		return out
+	end
+	local v = copy(view)
+	v.you = nil
+	local onSetup = {}
+	for _, c in ipairs(type(board) == 'table' and board.on_setups or {}) do
+		if type(c) == 'table' and c.set ~= nil then
+			onSetup[c.set] = true
+		end
+	end
+	local cw = chartWindow(ti().bracket)
+	local groups = {}
+	for _, p in ipairs(C.pages(v)) do
+		local ch = buildChart(v, p, board, true)
+		local tiles = {}
+		if ch.layout ~= nil then
+			local show = true
+			if p.kind == 'finals' and v.state ~= 'finished' then
+				show = false
+				for _, s in ipairs(C.pageSets(v, p)) do
+					if s.bracket == 'GF' and (s.status == 'ready' or onSetup[s.id]) then
+						show = true
+					end
+				end
+			end
+			if show then
+				tiles = C.boardCameras(ch.layout, cw.innerW, cw.innerH, max)
+			end
+		elseif ch.grid ~= nil and #ch.grid.rows > 0 then
+			if p.kind == 'swiss' or poolOpen(v, p.n) then
+				tiles = {{x = 0, y = 0}}
+			end
+		end
+		table.insert(groups, {chart = ch, tiles = tiles, take = 0})
+	end
+	local taken = 0
+	for round = 1, max do
+		for _, g in ipairs(groups) do
+			if taken < max and g.tiles[round] ~= nil then
+				g.take = round
+				taken = taken + 1
+			end
+		end
+	end
+	for _, g in ipairs(groups) do
+		for i = 1, g.take do
+			table.insert(out, {kind = 'chart', chart = g.chart, cam = g.tiles[i], rows = {}, next = {}})
+		end
+	end
+	return out
+end
+
 -- The board's pages from a board answer (the floor as board): rows gives
 -- the rows a page shows ({live, next, recent, standings}; the screenpack's
 -- visibleitems by default). Pages, in order: ON THE SETUPS with UP NEXT
--- (more pages when the setups do not fit), RECENT RESULTS, and STANDINGS
--- (pools, Swiss or finished); a page with nothing to show is left out, and
--- an empty board has one empty page. Each page: {kind, rows, next}.
-function T.boardPages(board, rows)
+-- (more pages when the setups do not fit), RECENT RESULTS, bracket pages
+-- (with view, the get answer: T.boardChartPages), and STANDINGS (pools,
+-- Swiss or finished); a page with nothing to show is left out, and an
+-- empty board has one empty page. Each page: {kind, rows, next}.
+function T.boardPages(board, rows, view)
 	board = type(board) == 'table' and board or {}
 	rows = rows or {}
 	local bd = ti().board
@@ -3576,6 +3664,11 @@ function T.boardPages(board, rows)
 	if #recent > 0 then
 		table.insert(pages, {kind = 'recent', rows = recent, next = {}})
 	end
+	if view ~= nil then
+		for _, p in ipairs(T.boardChartPages(view, board, T.boardBracketPages())) do
+			table.insert(pages, p)
+		end
+	end
 	local standings = {}
 	for i, x in ipairs(board.standings or {}) do
 		if i > standingRows then
@@ -3592,12 +3685,17 @@ function T.boardPages(board, rows)
 	return pages
 end
 
--- The board of tournament id as a state: {poller, pages, page, frames}.
--- T.boardTick polls and builds the pages again when the answer changed
--- (an unchanged answer keeps what is drawn), and turns the page every
--- tournament.board.pagetime frames.
+-- The board of tournament id as a state: {poller, view, pages, page,
+-- frames}. T.boardTick polls and builds the pages again when an answer
+-- changed (an unchanged answer keeps what is drawn), and turns the page
+-- every tournament.board.pagetime frames. With bracket pages the board
+-- also polls the event (get, the server's read class: 12 a minute of its
+-- 60), and at once when the floor changed.
 function T.newBoard(id)
 	local b = {poller = T.newPoller('floor', {id = id, as = 'board'}, T.pollSeconds.board, id), page = 1, frames = 0}
+	if T.boardBracketPages() > 0 then
+		b.view = T.newPoller('get', {id = id}, T.pollSeconds.board, id)
+	end
 	b.pages = T.boardPages(nil)
 	return b
 end
@@ -3608,8 +3706,15 @@ function T.boardTurn(b)
 end
 
 function T.boardTick(b, t)
-	if T.pollTick(b.poller, t) then
-		b.pages = T.boardPages(b.poller.data)
+	local changed = T.pollTick(b.poller, t)
+	if changed and b.view ~= nil then
+		T.pollNow(b.view)
+	end
+	if b.view ~= nil and T.pollTick(b.view, t) then
+		changed = true
+	end
+	if changed then
+		b.pages = T.boardPages(b.poller.data, nil, b.view and b.view.data)
 		if b.page > #b.pages then
 			b.page = 1
 		end
@@ -3675,6 +3780,8 @@ local function drawBoard(b)
 				ui.drawText(lv.score, fmt((ti().sets.state.text or {}).won, r.winner), x, y)
 			end
 		end
+	elseif page.kind == 'chart' then
+		T.drawChart(page.chart, page.cam, nil, nil)
 	elseif page.kind == 'standings' then
 		local sd = bd.standings
 		ui.drawText(sd.header, sd.header.text)
@@ -3703,6 +3810,9 @@ function T.f_board(id)
 		elseif conn.reconnected then
 			conn.reconnected = false
 			T.pollNow(b.poller)
+			if b.view ~= nil then
+				T.pollNow(b.view)
+			end
 		end
 		T.boardTick(b)
 		if guard > 0 then
