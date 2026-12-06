@@ -130,6 +130,19 @@ check(type(none) == 'table' and next(none) == nil, 'screen off: saved rules')
 check(lobby.f_savedMatchSettings('ranked').matching == 'near', 'screen off: ranked matching')
 motif.lobby_info.matchsettings.menu.itemname.confirm = 'START'
 check(lobby.f_matchSettingsShown(), 'not shown with confirm')
+
+-- Items the screenpack hides (an empty itemname: no name) send no saved
+-- value: a quick match plays Any there, a host its own options.
+motif.lobby_info.matchsettings = {menu = {
+	itemname = {rounds = 'ROUNDS', time = 'TIME LIMIT', matching = 'MATCHING', confirm = 'START', back = 'BACK'},
+	itemname_order = {'matching', 'rounds', 'time', 'life', 'speed', 'confirm', 'back'}}}
+lobby.f_saveMatchRules('quickmatch', {rounds = 1, time = 30, life = 50, game_speed = 3, dizzy = true})
+qm = lobby.f_savedMatchSettings('quickmatch')
+check(qm.rounds == 1 and qm.time == 30, 'shown rules kept')
+check(qm.life == nil and qm.game_speed == nil and qm.dizzy == nil, 'hidden rules sent: life ' .. tostring(qm.life) .. ', speed ' .. tostring(qm.game_speed) .. ', dizzy ' .. tostring(qm.dizzy))
+check(lobby.f_lastMatchRules('quickmatch').life == 50, 'the save itself is kept (the item may come back)')
+local shown = lobby.f_shownMatchRules({rounds = 2, red_life = false})
+check(shown.rounds == 2 and shown.red_life == nil, 'red life hidden by its missing name')
 `)
 }
 
