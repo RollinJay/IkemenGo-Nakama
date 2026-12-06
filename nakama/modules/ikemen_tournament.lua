@@ -24,6 +24,9 @@
 -- tournament rating: nothing here writes outside the ikemen_tournament
 -- collections. The only other collection read is ikemen_rating, when an
 -- organiser asks for entrants' ratings as their points (use_ratings).
+-- An event created without match rules or a best-of gets the server's
+-- ranked rules for its game (IKEMEN_RANKED_RULES, read through
+-- ikemen_match_rules.lua; nothing when the server does not set it).
 --
 -- Storage (system-owned, refused to players' own writes by
 -- ikemen_storage_guard.lua, and never readable by them through the storage
@@ -755,6 +758,41 @@ local function clean_rules(input)
     return out
 end
 
+-- default_rules: the rules and best-of a new event of game gets when its
+-- create leaves them out, which are the server's ranked rules for that
+-- game (match_rules.ranked: IKEMEN_RANKED_RULES, its games entry or its
+-- default, with the built-in rules under what an entry leaves out). The
+-- rules are the fields clean_rules takes (the match fields and the set
+-- rules switch_sides and winner_keeps_selection, checked by clean_rules
+-- itself); best_of is the event's options.best_of. Returns nil when the
+-- server has no IKEMEN_RANKED_RULES: then an event created without rules
+-- has none (each setup or host plays its own) and one without best_of has
+-- no fixed score, as before these defaults. A value that is not JSON
+-- still counts as set: ranked sets then play the built-in rules, and so
+-- do new events.
+local function default_rules(context, game)
+    local text = ((context and context.env) or {}).IKEMEN_RANKED_RULES
+    if type(text) ~= "string" or not string.find(text, "%S") then
+        return nil
+    end
+    local ranked = match_rules.ranked(context, game)
+    local input = {}
+    for k, x in pairs(ranked) do
+        if k ~= "best_of" then
+            input[k] = x
+        end
+    end
+    -- parse_ranked has clamped every value, so clean_rules takes them all;
+    -- a refusal here would be a bug, and must not break create, get or
+    -- list.
+    local ok, rules = pcall(clean_rules, input)
+    if not ok then
+        nk.logger_warn("ikemen tournament: the ranked rules are no event rules: " .. tostring(rules))
+        return nil
+    end
+    return rules, match_rules.normalize_best_of(ranked.best_of)
+end
+
 -- ---------------------------------------------------------------------------
 -- The view a caller gets
 
@@ -1036,7 +1074,8 @@ local clean_venue_settings
 -- create {name, game, format, options, rules_text, rules, admins, entrants,
 -- venue} -> the tournament's view. venue ({online_calls, host}) makes the
 -- venue record at once, so an online event has its settings from the
--- start.
+-- start. Without rules, or options.best_of, the event gets the server's
+-- ranked rules for its game (default_rules).
 function M.create(context, data, s, user_id)
     if not M.may_create(context, user_id) then
         fail(M.CREATE_DENIED, PERMISSION_DENIED)
@@ -1059,8 +1098,19 @@ function M.create(context, data, s, user_id)
     if data.admins ~= nil then
         t.admins = clean_admins(data.admins, user_id)
     end
+    -- What the create leaves out comes from the server's ranked rules for
+    -- the event's game (default_rules; nothing when the server has none):
+    -- the match rules when it has no rules (rules {} is a choice: none),
+    -- and options.best_of when its options have none. An organiser's own
+    -- choice always wins, and both change later with update as ever.
+    local rules_default, best_of_default = default_rules(context, t.game)
     if data.rules ~= nil then
         t.rules = clean_rules(data.rules)
+    elseif rules_default ~= nil then
+        t.rules = rules_default
+    end
+    if best_of_default ~= nil and t.options.best_of == nil then
+        t.options.best_of = best_of_default
     end
     if data.entrants ~= nil then
         if type(data.entrants) ~= "table" then
@@ -1119,8 +1169,9 @@ function M.create(context, data, s, user_id)
 end
 
 -- get {id, since} -> the tournament's view (organisers see more), with
--- since (the stored version); {unchanged, since} when since is still the
--- stored version.
+-- since (the stored version) and default_rules and default_best_of (the
+-- server's defaults for its game, when it has some); {unchanged, since}
+-- when since is still the stored version.
 function M.get(context, data, s, user_id)
     local t, version = read(data.id)
     -- With the draw hidden, a call (a venue write) shows a set to its
@@ -1132,12 +1183,18 @@ function M.get(context, data, s, user_id)
     if data.since ~= nil and data.since == version then
         return { unchanged = true, since = version }
     end
-    return view(t, user_id, { since = version })
+    -- The rules a new event of this game would get (default_rules), so a
+    -- newer game can show them, as a reset to the server's rules; older
+    -- games ignore them.
+    local rules_default, best_of_default = default_rules(context, t.game)
+    return view(t, user_id, { since = version, default_rules = rules_default, default_best_of = best_of_default })
 end
 
 local STATES = { open = true, running = true, finished = true, all = true }
 
--- list {state, limit, cursor, organiser, mine} -> {tournaments, cursor}.
+-- list {state, limit, cursor, organiser, mine} -> {tournaments, cursor,
+-- default_rules, default_best_of} (the last two only on a server with
+-- IKEMEN_RANKED_RULES).
 -- organiser keeps the caller's tournaments as an organiser; mine, those
 -- they organise or are an entrant of. Each row's you is "organiser",
 -- "entrant" or nil.
@@ -1189,7 +1246,13 @@ function M.list(context, data, s, user_id)
             break
         end
     end
-    return { tournaments = out, cursor = cursor }
+    -- The rules a new event gets when its create leaves them out
+    -- (default_rules, for the game the create form sends: none, so the
+    -- ranked rules' default entry), so a newer game's NEW TOURNAMENT shows
+    -- them filled in; older games ignore them, and a server without
+    -- IKEMEN_RANKED_RULES answers neither.
+    local rules_default, best_of_default = default_rules(context, "")
+    return { tournaments = out, cursor = cursor, default_rules = rules_default, default_best_of = best_of_default }
 end
 
 -- Fills the points of linked entrants from their ranked rating in the

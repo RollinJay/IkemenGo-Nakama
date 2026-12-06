@@ -835,7 +835,7 @@ Only the server's creator sets the rules of ranked play; players cannot. A playe
 | `max_draw_games` | Draw games a match allows, -1 (any) to 10 | 1 |
 | `auto_guard`, `guard_break`, `dizzy`, `red_life` | The game options of those names | `false`, `false`, `false`, `true` |
 
-A value out of its range is clamped, and an unknown field or a value of the wrong type is left out; the server logs both, and the rules in effect, when it starts. A value that is not JSON gives the built-in rules. A game whose own configuration changes these options (`GuardBreak = 1`, say) should give its ranked rules the same values. Nakama reads `runtime.env` when it starts, so changes take a restart. `Ikemen_GO -server` writes the value from its profile (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)).
+A value out of its range is clamped, and an unknown field or a value of the wrong type is left out; the server logs both, and the rules in effect, when it starts. A value that is not JSON gives the built-in rules. A game whose own configuration changes these options (`GuardBreak = 1`, say) should give its ranked rules the same values. Nakama reads `runtime.env` when it starts, so changes take a restart. `Ikemen_GO -server` writes the value from its profile (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)). When the value is set, a tournament created without match rules or a best-of takes the ranked rules of its game as its defaults (see [Default rules](#default-rules)).
 
 How they reach the games:
 
@@ -1918,8 +1918,8 @@ All take a JSON object and answer one. A player calls them with their session; a
 | RPC | Payload | Answer | Who |
 |---|---|---|---|
 | `ikemen_tournament_create` | `{name, game, format, options, rules_text, rules, admins, entrants}` | the view | Anyone (in `list` mode, the listed organisers) |
-| `ikemen_tournament_get` | `{id, since}` | the view (with `since`), or `{unchanged, since}` | Anyone |
-| `ikemen_tournament_list` | `{state, limit, cursor, organiser, mine}` | `{tournaments, cursor}` | Anyone |
+| `ikemen_tournament_get` | `{id, since}` | the view (with `since`, `default_rules` and `default_best_of`), or `{unchanged, since}` | Anyone |
+| `ikemen_tournament_list` | `{state, limit, cursor, organiser, mine}` | `{tournaments, cursor, default_rules, default_best_of}` | Anyone |
 | `ikemen_tournament_update` | `{id, name, game, rules_text, format, options, admins, add, remove, edit, import, replace, keep_apart, checkin, use_ratings, swap, rules, requests}` | the view, with `notes` | Organisers |
 | `ikemen_tournament_checkin` | `{id, tag, team}`, or `{id, entrant}` (organisers) | the view | The linked player, organisers |
 | `ikemen_tournament_start` | `{id}` | the view, with `notes` | Organisers |
@@ -1939,7 +1939,7 @@ All take a JSON object and answer one. A player calls them with their session; a
 | `bracket` | `single` | `single` or `double`, the bracket after pools. |
 | `swiss_rounds` | as a bracket of the same size | 1–30, and at most one fewer than the players (as many as the players when their number is odd). |
 | `redraw` | `false` | Single, double and Swiss. |
-| `best_of` | none | An odd number, 1–99: with it, a reported score must give the winner `(best_of + 1) / 2` games. |
+| `best_of` | the server's ranked `best_of` for the game, or none (see [Default rules](#default-rules)) | An odd number, 1–99: with it, a reported score must give the winner `(best_of + 1) / 2` games. |
 | `pools_best_of` | `best_of` | An odd number, 1–99, for the pools' sets (the `pools` format only). |
 | `top_size` | 0 (none) | 0, 4, 8, 16, 32 or 64: the top cut of the bracket (see [phase 2](#best-of-per-stage-and-the-events-match-rules)). |
 | `top_best_of` | `best_of` | An odd number, 1–99, for the top cut's sets, grand finals included. Needs `top_size`. |
@@ -2063,6 +2063,10 @@ A setup whose account is linked to an entrant is allowed, but it is never given 
 `round_info` is `{key, n}`: `pool` (n: the pool), `swiss` (n: the round), in single elimination `final`, `semis`, `quarters` or `round` (n), in double elimination `winners_final`, `winners_semis`, `winners_quarters` or `winners` (n), the same with `losers_`, and `grand_final` and `grand_final_reset`. Rounds count back from the last round of the set's side in its phase.
 
 `rules` (in `create` and `update`) are the event's match rules, which setups play by: the lobby's match fields `rounds`, `time`, `life`, `game_speed`, `max_draw_games`, `auto_guard`, `guard_break`, `dizzy` and `red_life`, clamped to their ranges, and the set rules `switch_sides` and `winner_keeps_selection` (true or false; online sets play them, see phase 3). `best_of` is refused (it is an option), and so are unknown fields and values that are no value of their field. `rules: {}` clears them. They change in any state, and calls fetched later carry the new ones.
+
+#### Default rules
+
+On a server that sets `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)), a tournament is played by the server's ranked rules unless its organiser says otherwise. A `create` without `rules` gets the ranked rules of the tournament's `game` (its entry in `games`, else `default`; the built-in value under what an entry leaves out) as its `rules`: the match fields and the set rules `switch_sides` and `winner_keeps_selection`, as `rules` takes them. A `create` whose `options` have no `best_of` (or that has no `options`) gets the ranked `best_of` as `options.best_of`. The organiser's own choice always wins: `rules` given are kept as given (nothing is filled in beside them; `rules: {}` means none), and so is `best_of`. Both change later with `update` as ever; options are set whole there, so `update` with `options` without `best_of` leaves the event with no fixed score. A server with ranked rules of rounds 3, time 99 and best_of 3 creates every event with those unless the organiser picks others. `list` answers the defaults a `create` without a game gets (the create form sends none) as `default_rules` and `default_best_of`, and `get` those of the tournament's game, so a game can show them filled in; older games ignore them. A server without `IKEMEN_RANKED_RULES` (unset or blank) answers neither and fills nothing: an event without `rules` has none, and one without `best_of` no fixed score. A value that is not JSON counts as set: ranked sets then play the built-in rules, and new events get them too.
 
 ### Self sign-up
 
