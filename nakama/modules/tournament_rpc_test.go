@@ -51,6 +51,12 @@ nk.storage_delete = function(ids)
     return delete(ids)
 end
 
+-- Notifications sent: {user, subject, content, code, persistent}.
+sent_notes = {}
+nk.notification_send = function(user, subject, content, code, sender, persistent)
+    sent_notes[#sent_notes + 1] = { user = user, subject = subject, content = content, code = code, persistent = persistent }
+end
+
 tournament = require("ikemen_tournament")
 ENV = { IKEMEN_TOURNAMENT_PER_MINUTE = "0", IKEMEN_TOURNAMENT_READS_PER_MINUTE = "0" }
 
@@ -238,6 +244,15 @@ ok("adam", "update", { id = id, name = "Still Adam's" })
 ENV.IKEMEN_TOURNAMENT = "off"
 denied(9, "Tournaments are off", "alice", "get", { id = id })
 denied(9, "Tournaments are off", "", "list", {})
+-- Phase 2's RPCs too: the floor's polls, setups, calls, reports and sign-up.
+denied(9, "Tournaments are off", "alice", "floor", { id = id })
+denied(9, "Tournaments are off", "", "floor", { id = id, as = "board" })
+denied(9, "Tournaments are off", "mallory", "setup", { id = id, action = "join" })
+denied(9, "Tournaments are off", "alice", "call", { id = id, action = "run" })
+denied(9, "Tournaments are off", "mallory", "ready", { id = id, set = "W1-1", gen = 1, a_here = true })
+denied(9, "Tournaments are off", "mallory", "claim", { id = id, set = "W1-1", gen = 1, winner = "a" })
+denied(9, "Tournaments are off", "mallory", "join", { id = id })
+denied(9, "Tournaments are off", "mallory", "leave", { id = id })
 ENV.IKEMEN_TOURNAMENT = "of"
 denied(9, "Tournaments are off", "alice", "get", { id = id })
 ENV.IKEMEN_TOURNAMENT = nil
@@ -347,5 +362,221 @@ check(store["ikemen_rating/mygame/bob"].version == "1", "a rating was written")
 for c in pairs(written) do check(c:sub(1, #"ikemen_tournament") == "ikemen_tournament", "wrote %s", c) end
 local nogame = ok("alice", "create", { name = "No game" }).id
 denied(3, "no game", "alice", "update", { id = nogame, use_ratings = true })
+`)
+}
+
+// The event's match rules: the lobby's match fields, clamped; set fields
+// and unknown fields refused; changed in any state.
+func TestTournamentRPCRules(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local v = ok("alice", "create", { name = "Cup", rules = { rounds = 3, time = 60 } })
+local id = v.id
+check(v.rules.rounds == 3 and v.rules.time == 60 and v.rules.v == 1, "create rules %s", nk.json_encode(v.rules))
+v = ok("alice", "update", { id = id, rules = { rounds = 50, time = 5, life = 100, dizzy = true, red_life = "false" } })
+check(v.rules.rounds == 10 and v.rules.time == 10 and v.rules.dizzy == true and v.rules.red_life == false, "clamped %s",
+    nk.json_encode(v.rules))
+denied(3, "best_of is an option", "alice", "update", { id = id, rules = { best_of = 3 } })
+denied(3, "phase 3", "alice", "update", { id = id, rules = { switch_sides = true } })
+denied(3, "phase 3", "alice", "update", { id = id, rules = { winner_keeps_selection = true } })
+denied(3, "unknown rule stage", "alice", "update", { id = id, rules = { stage = "x" } })
+denied(3, "rules.rounds is not a value", "alice", "update", { id = id, rules = { rounds = "many" } })
+denied(3, "rules must be an object", "alice", "update", { id = id, rules = "fast" })
+denied(3, "phase 3", "alice", "create", { name = "Cup 2", rules = { switch_sides = true } })
+denied(7, "Only the tournament's organisers", "bob", "update", { id = id, rules = { rounds = 1 } })
+-- Players see them; an empty object clears them; they change while running.
+check(ok("bob", "get", { id = id }).rules.rounds == 10, "players see the rules")
+v = ok("alice", "update", { id = id, rules = {} })
+check(next(v.rules) == nil, "cleared %s", nk.json_encode(v.rules))
+ok("alice", "update", { id = id, add = { { name = "A" }, { name = "B" } } })
+ok("alice", "start", { id = id })
+v = ok("alice", "update", { id = id, rules = { rounds = 1 } })
+check(v.state == "running" and v.rules.rounds == 1, "rules while running")
+`)
+}
+
+// Self sign-up: closed, request and open modes, name collisions, the caps,
+// leaving, and the organisers' answers to requests.
+func TestTournamentRPCSignup(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local id = ok("alice", "create", { name = "Cup", entrants = { { name = "Bob", user_id = "bob" }, { name = "Taken" } } }).id
+denied(9, "Sign-up is closed", "carol", "join", { id = id, name = "Carol" })
+denied(3, "http_key", "", "join", { id = id, name = "Server" })
+denied(3, "unknown field", "carol", "join", { id = id, name = "Carol", seed = 1 })
+
+-- Open mode: joined at once, and checked in while check-in is open.
+ok("alice", "update", { id = id, options = { signup = "open" }, checkin = "open" })
+local r = ok("carol", "join", { id = id, name = "Carol", tag = "CC", team = "Crew" })
+check(r.result == "joined" and r.you ~= nil, "join %s", nk.json_encode(r))
+local v = ok("alice", "get", { id = id })
+local carol = entrant_of(v, "Carol")
+check(carol.checked_in and carol.user_id == "carol" and carol.tag == "CC" and carol.team == "Crew", "carol %s",
+    nk.json_encode(carol))
+check(ok("carol", "join", { id = id, name = "Carol" }).result == "already", "already")
+check(ok("bob", "join", { id = id }).result == "already", "an organiser's entrant is already in")
+-- No name and no account name: refused; an account's display name is used.
+denied(3, "name is missing", "dan", "join", { id = id })
+nk.users_get_id = function(ids) return { { id = ids[1], username = "dan_user", display_name = "Dan D" } } end
+check(ok("dan", "join", { id = id }).result == "joined", "dan joins")
+check(entrant_of(ok("alice", "get", { id = id }), "Dan D") ~= nil, "display name used")
+nk.users_get_id = function(ids) return { { id = ids[1], username = "erin_user", display_name = "" } } end
+ok("erin", "join", { id = id })
+check(entrant_of(ok("alice", "get", { id = id }), "erin_user") ~= nil, "username used")
+nk.users_get_id = function() return {} end
+-- A name an entrant has: a request, naming that entrant (never a takeover).
+r = ok("frank", "join", { id = id, name = "taken" })
+check(r.result == "requested", "collision %s", r.result)
+v = ok("alice", "get", { id = id })
+check(#v.requests == 1 and v.requests[1].user_id == "frank" and v.requests[1].entrant == entrant_of(v, "Taken").id,
+    "request %s", nk.json_encode(v.requests))
+check(entrant_of(v, "Taken").user_id == "", "taken over")
+-- Only organisers see the requests; the player sees their own as requested.
+local fv = ok("frank", "get", { id = id })
+check(fv.requests == nil and fv.requested == true, "frank's view")
+check(ok("zed", "get", { id = id }).requests == nil and ok("zed", "get", { id = id }).requested == nil, "others' view")
+
+-- Request mode: requests queue; organisers add, link or refuse them.
+ok("alice", "update", { id = id, options = { signup = "request" } })
+check(ok("gina", "join", { id = id, name = "Gina", tag = "GG" }).result == "requested", "gina requested")
+check(ok("hank", "join", { id = id, name = "Hank" }).result == "requested", "hank requested")
+-- A second join updates the request.
+ok("hank", "join", { id = id, name = "Hank H" })
+v = ok("alice", "get", { id = id })
+check(#v.requests == 3, "requests %d", #v.requests)
+denied(7, "Only the tournament's organisers", "gina", "update", { id = id, requests = { { user_id = "gina", action = "add" } } })
+denied(5, "no request", "alice", "update", { id = id, requests = { { user_id = "nobody", action = "add" } } })
+denied(3, "action must be", "alice", "update", { id = id, requests = { { user_id = "gina", action = "maybe" } } })
+denied(3, "link needs", "alice", "update", { id = id, requests = { { user_id = "gina", action = "link" } } })
+v = ok("alice", "update", { id = id, requests = {
+    { user_id = "gina", action = "add" },
+    { user_id = "frank", action = "link" },
+    { user_id = "hank", action = "refuse" } } })
+check(#v.requests == 0, "requests left %d", #v.requests)
+local gina = entrant_of(v, "Gina")
+check(gina and gina.user_id == "gina" and gina.tag == "GG" and gina.checked_in, "gina %s", nk.json_encode(gina))
+check(entrant_of(v, "Taken").user_id == "frank" and entrant_of(v, "Taken").checked_in, "frank linked")
+check(entrant_of(v, "Hank H") == nil, "hank refused")
+
+-- Leaving: own sign-ups only, while open; a request is withdrawn.
+check(ok("carol", "leave", { id = id }).result == "left", "carol leaves")
+check(entrant_of(ok("alice", "get", { id = id }), "Carol") == nil, "carol gone")
+check(ok("gina", "leave", { id = id }).result == "left", "gina (added from her request) leaves")
+denied(7, "ask an organiser", "bob", "leave", { id = id })
+denied(7, "ask an organiser", "frank", "leave", { id = id })
+check(ok("ivy", "join", { id = id, name = "Ivy" }).result == "requested", "ivy")
+check(ok("ivy", "leave", { id = id }).result == "withdrawn", "ivy withdraws")
+denied(5, "not in this tournament", "ivy", "leave", { id = id })
+
+-- The caps: the request list, and a full tournament.
+ENV.IKEMEN_TOURNAMENT_REQUESTS = "1"
+ok("jo", "join", { id = id, name = "Jo" })
+denied(8, "sign-up list is full", "kim", "join", { id = id, name = "Kim" })
+ENV.IKEMEN_TOURNAMENT_REQUESTS = nil
+ENV.IKEMEN_TOURNAMENT_ENTRANTS = "2"
+local small = ok("alice", "create", { name = "Small", options = { signup = "open" } }).id
+ok("p1", "join", { id = small, name = "P1" })
+ok("p2", "join", { id = small, name = "P2" })
+denied(8, "full", "p3", "join", { id = small, name = "P3" })
+ok("alice", "update", { id = small, options = { signup = "request" } })
+denied(8, "full", "p3", "join", { id = small, name = "P3" })
+ENV.IKEMEN_TOURNAMENT_ENTRANTS = nil
+
+-- Once started: no sign-up, no leaving, no requests.
+ok("alice", "update", { id = id, checkin = "off" })
+ok("alice", "start", { id = id })
+denied(9, "has started", "lou", "join", { id = id, name = "Lou" })
+denied(9, "has started", "dan", "leave", { id = id })
+denied(9, "only before", "alice", "update", { id = id, requests = { { user_id = "jo", action = "refuse" } } })
+`)
+}
+
+// My tournaments (list mine, with you), the index's members never shown,
+// and get since.
+func TestTournamentRPCMineAndSince(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local a = ok("alice", "create", { name = "Alice's", entrants = { { name = "Bob", user_id = "bob" } } }).id
+local b = ok("carol", "create", { name = "Carol's", admins = { "bob" } }).id
+local c = ok("dan", "create", { name = "Dan's" }).id
+local function ids(l)
+    local out = {}
+    for _, row in ipairs(l.tournaments) do out[row.id] = row.you or "-" end
+    return out
+end
+local mine = ids(ok("bob", "list", { mine = true }))
+check(mine[a] == "entrant" and mine[b] == "organiser" and mine[c] == nil, "bob's %s", nk.json_encode(mine))
+local all = ids(ok("bob", "list", {}))
+check(all[a] == "entrant" and all[b] == "organiser" and all[c] == "-", "bob's list %s", nk.json_encode(all))
+check(next(ids(ok("zed", "list", { mine = true }))) == nil, "zed has none")
+for _, user in ipairs({ "bob", "zed", "" }) do
+    local l = ok(user, "list", { state = "all" })
+    for _, row in ipairs(l.tournaments) do check(row.members == nil, "members shown to %s", user) end
+end
+-- The index row keeps the members.
+check(store["ikemen_tournament_index/" .. a .. "/"].value.members[1] == "bob", "index members")
+
+-- get since: unchanged while the stored version is the same.
+local v = ok("zed", "get", { id = a })
+check(type(v.since) == "string", "since %s", tostring(v.since))
+local u = ok("zed", "get", { id = a, since = v.since })
+check(u.unchanged == true and u.since == v.since and u.entrants == nil, "unchanged %s", nk.json_encode(u))
+ok("alice", "update", { id = a, name = "Alice's Cup" })
+u = ok("zed", "get", { id = a, since = v.since })
+check(u.unchanged == nil and u.name == "Alice's Cup" and u.since ~= v.since, "changed")
+`)
+}
+
+// Answers turn the empty lists Nakama encodes as {} into [] in one pass
+// over the text, not one pass per list name (a big view is long), and
+// leave empty objects that are not lists alone.
+func TestTournamentRPCEncode(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local id = ok("alice", "create", { name = "Cup", format = "single" }).id
+local passes = 0
+local gsub = string.gsub
+string.gsub = function(text, pattern, ...)
+    if type(pattern) == "string" and pattern:find(":{}", 1, true) then passes = passes + 1 end
+    return gsub(text, pattern, ...)
+end
+local fn = rpcs.ikemen_tournament_get
+local text = fn({ user_id = "alice", env = ENV }, nk.json_encode({ id = id }))
+string.gsub = gsub
+check(passes == 1, "%d passes over the answer", passes)
+check(text:find('"entrants":[]', 1, true) and text:find('"sets":[]', 1, true) and text:find('"admins":[]', 1, true),
+    "empty lists: %s", text)
+check(not text:find('"entrants":{}', 1, true), "an empty list left as {}")
+-- An empty object that is not a list stays one.
+check(text:find('"rules":{}', 1, true), "rules: %s", text)
+`)
+}
+
+// A sign-up an organiser links to another account is no longer that
+// account's own: the new player cannot remove it (an edit, or a request's
+// link onto it).
+func TestTournamentRPCRelinkedSignup(t *testing.T) {
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+local id = ok("alice", "create", { name = "Cup", options = { signup = "open" } }).id
+local ann = ok("ann", "join", { id = id, name = "Ann" }).you
+ok("alice", "update", { id = id, edit = { { id = ann, user_id = "bob" } } })
+denied(7, "ask an organiser", "bob", "leave", { id = id })
+check(entrant_of(ok("alice", "get", { id = id }), "Ann") ~= nil, "the entrant was removed")
+-- Linked again to the same account it keeps nothing it did not have.
+ok("alice", "update", { id = id, edit = { { id = ann, user_id = "bob" } } })
+denied(7, "ask an organiser", "bob", "leave", { id = id })
+
+-- A request's link onto someone's own sign-up.
+local cy = ok("cy", "join", { id = id, name = "Cy" }).you
+ok("alice", "update", { id = id, options = { signup = "request" } })
+ok("alice", "update", { id = id, edit = { { id = cy, user_id = false } } })
+check(ok("dee", "join", { id = id, name = "Dee" }).result == "requested", "dee requested")
+ok("alice", "update", { id = id, requests = { { user_id = "dee", action = "link", entrant = cy } } })
+denied(7, "ask an organiser", "dee", "leave", { id = id })
+-- A player's own sign-up stays theirs.
+ok("alice", "update", { id = id, options = { signup = "open" } })
+ok("eve", "join", { id = id, name = "Eve" })
+check(ok("eve", "leave", { id = id }).result == "left", "eve leaves")
 `)
 }

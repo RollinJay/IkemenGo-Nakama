@@ -460,6 +460,321 @@ type LobbyRankingsProperties struct {
 	} `ini:"info"`
 }
 
+// LobbyKeyProperties is a list of keys (a screen's next.key, extra.key).
+type LobbyKeyProperties struct {
+	Key []string `ini:"key"`
+}
+
+// LobbyTextOnly is a text a screen draws with another element's font
+// (named where it is used).
+type LobbyTextOnly struct {
+	Text string `ini:"text"`
+}
+
+// LobbyTextMap is a map of texts (text.<key>) a screen draws with other
+// elements' fonts.
+type LobbyTextMap struct {
+	Text map[string]string `ini:"text"`
+}
+
+// LobbyTournamentMenuProperties is the event screen's menu
+// (tournament.menu): its done, cancel, next and previous keys, and
+// extra.key, are the keys of every tournament screen. extra.key is read
+// before done.key, so a button in both is the extra key.
+type LobbyTournamentMenuProperties struct {
+	MenuProperties
+	Extra LobbyKeyProperties `ini:"extra"`
+}
+
+// LobbyTournamentProperties are the tournament screens (the title menu
+// item onlinetournaments, external/script/tournament.lua): the list of
+// tournaments, an event, its sets, standings and rules, a setup's call
+// and result screens, the venue board and the organiser (TO) menu. They
+// share [Lobby Info]'s localcoord, fonts lookup, fades, sounds, status,
+// text entry and message texts and [LobbyBgDef]. Every screen moves with
+// up and down only.
+type LobbyTournamentProperties struct {
+	// format.text.<format>: single, double, pools, swiss.
+	Format TextMapProperties `ini:"format"`
+	// phase.text.<phase>: pools, bracket, swiss; open before the start.
+	Phase LobbyTextMap `ini:"phase"`
+	// round.text.<key>: the round names of the server's round_info (%d:
+	// the round or pool number).
+	Round LobbyTextMap `ini:"round"`
+	// bestof.text.<key>: all (%d), pools (%d), top (%d, %d: the cut and
+	// its best-of), any (no fixed score), default (%d: a setup's best-of
+	// when the event has none).
+	Bestof LobbyTextMap `ini:"bestof"`
+
+	// The list (the title menu item's first screen).
+	Panel map[string]*LobbyBoxProperties `ini:"panel"`
+	Title TextProperties                 `ini:"title"`
+	Count TextProperties                 `ini:"count"` // %d: tournaments listed
+	// text.all, text.mine: the extra key's filter.
+	Filter TextMapProperties `ini:"filter"`
+	List   struct {
+		Pos          [2]float32             `ini:"pos"`
+		Spacing      [2]float32             `ini:"spacing"`
+		VisibleItems int32                  `ini:"visibleitems" default:"6"`
+		Box          LobbyBoxProperties     `ini:"box"`
+		Row          LobbyElementProperties `ini:"row"`
+		Active       LobbyElementProperties `ini:"active"`
+		Name         TextProperties         `ini:"name"`     // %s
+		Format       TextProperties         `ini:"format"`   // %s: format.text.<format>
+		Entrants     TextProperties         `ini:"entrants"` // %d
+		// text.<state>: open, checkin, running, finished; text.you when the
+		// player is in it or organises it.
+		State TextMapProperties `ini:"state"`
+		// The NEW TOURNAMENT row (when this account may create one).
+		New   TextProperties `ini:"new"`
+		Empty TextProperties `ini:"empty"`
+		// Keys that move through the list (tournament.menu's when empty).
+		Next     LobbyKeyProperties `ini:"next"`
+		Previous LobbyKeyProperties `ini:"previous"`
+		Arrow    struct {
+			Up   AnimationProperties `ini:"up"`
+			Down AnimationProperties `ini:"down"`
+		} `ini:"arrow"`
+	} `ini:"list"`
+	Detail struct {
+		Pos    [2]float32         `ini:"pos"`
+		Box    LobbyBoxProperties `ini:"box"`
+		Name   TextProperties     `ini:"name"`   // %s
+		Format TextProperties     `ini:"format"` // %s
+		// text.<state>: organiser, entrant, requested.
+		You    TextMapProperties `ini:"you"`
+		Rules  TextProperties    `ini:"rules"`  // %s: the match rules
+		Bestof TextProperties    `ini:"bestof"` // %s: best-of per stage
+	} `ini:"detail"`
+
+	// The event screen.
+	Event struct {
+		Panel    map[string]*LobbyBoxProperties `ini:"panel"`
+		Name     TextProperties                 `ini:"name"`     // %s
+		Phase    TextProperties                 `ini:"phase"`    // %s, %s: format, phase
+		Entrants TextProperties                 `ini:"entrants"` // %d
+		// text.<key>: notentered, requested, checkin, checkedin, waiting,
+		// called (%s: the setup), playing, eliminated, finished (%s: the
+		// winner).
+		Status TextMapProperties `ini:"status"`
+		// The player's next set.
+		Next struct {
+			Pos      [2]float32             `ini:"pos"`
+			Bg       LobbyElementProperties `ini:"bg"`
+			Title    TextProperties         `ini:"title"`
+			Round    TextProperties         `ini:"round"`    // %s, %s: set, round
+			Opponent TextProperties         `ini:"opponent"` // %s
+			Setup    TextProperties         `ini:"setup"`    // a line of text.<key>
+			// text.<key>: called (%s: the setup), ahead (%d), waiting (%s:
+			// the set), eliminated (%d: place), champion, none.
+			Text map[string]string `ini:"text"`
+		} `ini:"next"`
+	} `ini:"event"`
+	// Menu items: signup, leave, checkin, sets, standings, rules, setup,
+	// board, organiser, back. Its keys are every tournament screen's.
+	Menu LobbyTournamentMenuProperties `ini:"menu"`
+	// text.<item>: the highlighted event menu item's description.
+	Info TextMapProperties `ini:"info"`
+
+	// Sets: one row a set (rankings.list's geometry).
+	Sets struct {
+		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
+		Title        TextProperties                 `ini:"title"`
+		Filter       TextMapProperties              `ini:"filter"` // text.all, text.ready, text.mine
+		Pos          [2]float32                     `ini:"pos"`
+		Spacing      [2]float32                     `ini:"spacing"`
+		VisibleItems int32                          `ini:"visibleitems" default:"9"`
+		Box          LobbyBoxProperties             `ini:"box"`
+		Row          LobbyElementProperties         `ini:"row"`
+		Self         LobbyElementProperties         `ini:"self"`   // the player's own sets
+		Active       LobbyElementProperties         `ini:"active"` // the highlighted row
+		ID           TextProperties                 `ini:"id"`     // %s
+		Round        TextProperties                 `ini:"round"`  // %s
+		P1           TextProperties                 `ini:"p1"`     // %s
+		Vs           TextProperties                 `ini:"vs"`
+		P2           TextProperties                 `ini:"p2"` // %s
+		// text.<state>: pending, ready, called (%s: the setup), playing,
+		// disputed, done (%d, %d), won (%s: a result without a score),
+		// dead.
+		State TextMapProperties `ini:"state"`
+		// The font of a DISPUTED row's state, drawn at state's place (unset:
+		// state's own font).
+		Alert TextProperties `ini:"alert"`
+		Empty TextProperties `ini:"empty"`
+	} `ini:"sets"`
+	Standings struct {
+		Panel  map[string]*LobbyBoxProperties `ini:"panel"`
+		Title  TextProperties                 `ini:"title"`
+		Place  TextProperties                 `ini:"place"`  // %d
+		Name   TextProperties                 `ini:"name"`   // %s
+		Tag    TextProperties                 `ini:"tag"`    // %s
+		Record TextProperties                 `ini:"record"` // %d, %d: wins, losses
+		Empty  TextProperties                 `ini:"empty"`
+	} `ini:"standings"`
+	// Rules: best-of per stage, match rules, the organiser's notes.
+	Rules struct {
+		Panel        map[string]*LobbyBoxProperties `ini:"panel"`
+		Title        TextProperties                 `ini:"title"`
+		Pos          [2]float32                     `ini:"pos"`
+		Spacing      [2]float32                     `ini:"spacing"`
+		VisibleItems int32                          `ini:"visibleitems" default:"16"`
+		Header       TextProperties                 `ini:"header"`
+		Line         TextProperties                 `ini:"line"`
+		// text.<key>: bestof, match, notes (headers), none (no rules).
+		Text map[string]string `ini:"text"`
+	} `ini:"rules"`
+
+	// A setup's screens (USE AS SETUP).
+	Call struct {
+		Panel   map[string]*LobbyBoxProperties `ini:"panel"`
+		Setup   TextProperties                 `ini:"setup"` // %s
+		Stream  TextProperties                 `ini:"stream"`
+		Idle    TextProperties                 `ini:"idle"`
+		Title   TextProperties                 `ini:"title"`
+		Set     TextProperties                 `ini:"set"` // %s, %s: set, round
+		P1      TextProperties                 `ini:"p1"`  // %s
+		Vs      TextProperties                 `ini:"vs"`
+		P2      TextProperties                 `ini:"p2"`      // %s
+		P1state TextMapProperties              `ini:"p1state"` // text.waiting, text.ready
+		P2state TextMapProperties              `ini:"p2state"`
+		Rules   TextProperties                 `ini:"rules"` // %s
+		Hint    TextProperties                 `ini:"hint"`
+		Check   TextProperties                 `ini:"check"`  // %s: the check code
+		Wait    TextProperties                 `ini:"wait"`   // waiting for approval
+		Bestof  TextProperties                 `ini:"bestof"` // %d
+		Timer   TextProperties                 `ini:"timer"`  // %d, %02d: minutes, seconds
+		Swap    TextProperties                 `ini:"swap"`
+		Paused  TextProperties                 `ini:"paused"` // %d, %d: the score
+		// Under paused: confirm goes on, the extra key sends it to the
+		// organiser; text.level when the score is level.
+		Resume TextMapProperties `ini:"resume"`
+		// The select screen's title during a set: %s, %d, %d.
+		Selecttitle LobbyTextOnly `ini:"selecttitle"`
+		// text.<reason>: why the last call ended (%s: the set).
+		Ended TextMapProperties `ini:"ended"`
+	} `ini:"call"`
+	// The result screen: both players confirm on their own controllers,
+	// by holding a done key for hold frames (0: a press confirms). A key
+	// already down when the screen opens counts only after it is let go,
+	// so mashing through the end of the fight never confirms.
+	Result struct {
+		Panel   map[string]*LobbyBoxProperties `ini:"panel"`
+		Hold    int32                          `ini:"hold" default:"60"`
+		Title   TextProperties                 `ini:"title"` // %s, %d, %d
+		P1      TextProperties                 `ini:"p1"`    // %s
+		P2      TextProperties                 `ini:"p2"`    // %s
+		P1state TextProperties                 `ini:"p1state"`
+		P2state TextProperties                 `ini:"p2state"`
+		State   LobbyTextMap                   `ini:"state"` // text.waiting, text.holding, text.confirmed
+		// Bars that fill while each player holds a done key (coords: the
+		// full bar; it fills from x1 towards x2).
+		P1bar LobbyBoxProperties `ini:"p1bar"`
+		P2bar LobbyBoxProperties `ini:"p2bar"`
+		Hint  TextProperties     `ini:"hint"`
+		// The font of the hint line when the set went to the organiser
+		// (disputed) or the server refused the report, drawn at hint's place
+		// (unset: hint's own font).
+		Alert    TextProperties `ini:"alert"`
+		Sent     LobbyTextOnly  `ini:"sent"` // drawn with hint
+		Saved    LobbyTextOnly  `ini:"saved"`
+		Refused  LobbyTextOnly  `ini:"refused"`
+		Recorded LobbyTextOnly  `ini:"recorded"`
+		Disputed LobbyTextOnly  `ini:"disputed"`
+	} `ini:"result"`
+
+	// The venue board.
+	Board struct {
+		Panel    map[string]*LobbyBoxProperties `ini:"panel"`
+		Title    TextProperties                 `ini:"title"` // %s
+		Phase    TextProperties                 `ini:"phase"` // %s
+		Pagetime int32                          `ini:"pagetime" default:"600"`
+		Live     struct {
+			Header       TextProperties         `ini:"header"`
+			Pos          [2]float32             `ini:"pos"`
+			Spacing      [2]float32             `ini:"spacing"`
+			VisibleItems int32                  `ini:"visibleitems" default:"6"`
+			Row          LobbyElementProperties `ini:"row"`
+			Setup        TextProperties         `ini:"setup"` // %s
+			P1           TextProperties         `ini:"p1"`    // %s
+			Vs           TextProperties         `ini:"vs"`
+			P2           TextProperties         `ini:"p2"`    // %s
+			Score        TextProperties         `ini:"score"` // %d, %d
+		} `ini:"live"`
+		Next struct {
+			Header       TextProperties `ini:"header"`
+			Pos          [2]float32     `ini:"pos"`
+			Spacing      [2]float32     `ini:"spacing"`
+			VisibleItems int32          `ini:"visibleitems" default:"6"`
+			Round        TextProperties `ini:"round"` // %s
+			Pair         TextProperties `ini:"pair"`  // %s, %s
+		} `ini:"next"`
+		// Recent results: rows drawn as live's.
+		Recent struct {
+			Header TextProperties `ini:"header"`
+			Pos    [2]float32     `ini:"pos"`
+		} `ini:"recent"`
+		Standings struct {
+			Header TextProperties `ini:"header"`
+			Pos    [2]float32     `ini:"pos"`
+			Place  TextProperties `ini:"place"` // %d
+			Name   TextProperties `ini:"name"`  // %s
+			Tag    TextProperties `ini:"tag"`   // %s
+		} `ini:"standings"`
+		Waiting LobbyTextOnly  `ini:"waiting"` // %d minutes, in live's score column
+		Empty   TextProperties `ini:"empty"`
+	} `ini:"board"`
+
+	// The organiser (TO) menu: texts only, drawn in settings.*'s style;
+	// confirm on a value cycles it.
+	Organiser struct {
+		Title LobbyTextOnly `ini:"title"`
+		// Items: attention, calls, setups, players, event, checkin,
+		// autocall, callnext, start, redraw, board, back.
+		Menu struct {
+			Itemname map[string]string `ini:"itemname"`
+		} `ini:"menu"`
+		Info LobbyTextMap `ini:"info"` // text.<item>
+		// The values the organiser's screens show: valuename.signup.<mode>,
+		// valuename.setup_mode.<mode>, valuename.stream_takes.<mode> and
+		// the single values below.
+		Valuename struct {
+			Signup      map[string]string `ini:"signup"`
+			SetupMode   map[string]string `ini:"setup_mode"`
+			StreamTakes map[string]string `ini:"stream_takes"`
+			On          string            `ini:"on"`
+			Off         string            `ini:"off"`
+			Open        string            `ini:"open"`
+			Closed      string            `ini:"closed"`
+			Online      string            `ini:"online"`
+			Offline     string            `ini:"offline"`
+			Pending     string            `ini:"pending"`
+			Any         string            `ini:"any"`
+			Bestof      string            `ini:"bestof"`  // %d
+			Topcut      string            `ini:"topcut"`  // %d
+			Minutes     string            `ini:"minutes"` // %d
+			Number      string            `ini:"number"`  // %d
+			Seed        string            `ini:"seed"`    // %d
+		} `ini:"valuename"`
+		Action  LobbyTextMap `ini:"action"`  // text.<action>
+		Setting LobbyTextMap `ini:"setting"` // text.<event setting>
+		Row     LobbyTextMap `ini:"row"`     // text.<row kind>
+	} `ini:"organiser"`
+	// NEW TOURNAMENT: text.title and the items' names.
+	Create LobbyTextMap `ini:"create"`
+
+	// Yes/no questions: text.<question>, text.yes, text.no; the items
+	// item.spacing apart from item's offset.
+	Ask struct {
+		TextMapProperties
+		Overlay OverlayProperties `ini:"overlay"`
+		Item    struct {
+			TextProperties
+			Spacing [2]float32     `ini:"spacing"`
+			Active  TextProperties `ini:"active"`
+		} `ini:"item"`
+	} `ini:"ask"`
+}
+
 type LobbyInfoProperties struct {
 	// Coordinate space of every lobby position, offset and box. An element
 	// may still set its own localcoord.
@@ -498,4 +813,5 @@ type LobbyInfoProperties struct {
 	MatchSettings LobbyMatchSettingsProperties `ini:"matchsettings"`
 	Room          LobbyRoomProperties          `ini:"room"`
 	Rankings      LobbyRankingsProperties      `ini:"rankings"`
+	Tournament    LobbyTournamentProperties    `ini:"tournament"`
 }

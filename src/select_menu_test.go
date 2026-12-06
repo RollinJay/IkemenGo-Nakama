@@ -247,3 +247,30 @@ func TestSelectCancelKeys(t *testing.T) {
 		l.Close()
 	}
 }
+
+// The pop-up stays shut during a tournament set (tournament.playing): its
+// Game Settings would change the event's rules mid-set and save them.
+func TestSelectPopupShutDuringTournamentSet(t *testing.T) {
+	fn := luaFunctionSource(t, "start.f_selectPopupEnabled")
+	for _, tc := range []struct {
+		tournament string
+		want       bool
+	}{
+		{"nil", true},
+		{"{playing = false}", true},
+		{"{playing = true}", false},
+	} {
+		l := lua.NewState()
+		code := "start = {}\nmain = {replayActive = false}\nmotif = {select_info = {menu = {key = {'m'}}}}\n" +
+			"function f_keyListSet() return true end\nfunction netPlay() return false end\n" +
+			"function start.f_selectPopupItems() return {{}} end\ntournament = " + tc.tournament + "\n" + fn +
+			"\nresult = start.f_selectPopupEnabled()"
+		if err := l.DoString(code); err != nil {
+			t.Fatal(err)
+		}
+		if got := lua.LVAsBool(l.GetGlobal("result")); got != tc.want {
+			t.Errorf("tournament %s: pop-up %v, want %v", tc.tournament, got, tc.want)
+		}
+		l.Close()
+	}
+}

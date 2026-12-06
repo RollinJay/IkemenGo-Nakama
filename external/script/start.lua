@@ -3486,6 +3486,11 @@ function start.f_selectPopupEnabled()
 	if netPlay() or main.replayActive then
 		return false
 	end
+	-- A tournament set: Game Settings would change the event's rules
+	-- mid-set and save them to config.ini.
+	if tournament ~= nil and tournament.playing then
+		return false
+	end
 	return #start.f_selectPopupItems() > 0
 end
 

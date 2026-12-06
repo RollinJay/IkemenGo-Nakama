@@ -2741,6 +2741,28 @@ func systemScriptInit(l *lua.LState) {
 		}
 		return 0
 	})
+	luaRegister(l, "applyLocalMatchRules", func(l *lua.LState) int {
+		/*Plays local matches by the given match rules (a tournament set on a
+		setup): this game's options take the rules until the call with nil,
+		which puts the options from before back. The options file is not
+		changed. Raises an error during a netplay session.
+		@function applyLocalMatchRules
+		@tparam table|nil rules `{rounds, time, life, game_speed,
+		max_draw_games, auto_guard, guard_break, dizzy, red_life}`, each
+		optional; values out of range are clamped. nil restores the options.
+		@treturn boolean changed `true` if the options changed.*/
+		var rules *NetplayMatchRules
+		if t, ok := l.Get(1).(*lua.LTable); ok {
+			r := netplayMatchRulesFromLua(t)
+			rules = &r
+		}
+		changed, err := sys.applyLocalMatchRules(rules)
+		if err != nil {
+			l.RaiseError("%s", err.Error())
+		}
+		l.Push(lua.LBool(changed))
+		return 1
+	})
 	luaRegister(l, "exitReplay", func(*lua.LState) int {
 		/*Exit replay mode and restore normal video settings.
 		@function exitReplay*/
@@ -4981,6 +5003,8 @@ func systemScriptInit(l *lua.LState) {
 			{"matchsettings.menu.itemname.", []string{"lobby_info", "matchsettings", "menu"}},
 			{"room.menu.itemname.", []string{"lobby_info", "room", "menu"}},
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
+			{"tournament.menu.itemname.", []string{"lobby_info", "tournament", "menu"}},
+			{"tournament.organiser.menu.itemname.", []string{"lobby_info", "tournament", "organiser", "menu"}},
 		} {
 			populateItemName("Lobby Info", s.path, s.prefix, "flat", lTable)
 			buildFlatOrder("Lobby Info", s.path, s.prefix, lTable)
