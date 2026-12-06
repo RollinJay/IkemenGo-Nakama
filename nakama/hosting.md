@@ -10,6 +10,10 @@ The server keeps the accounts, online names, matchmaking, lobbies, chat, ratings
 
 **Regions.** Players far from your server can ask a friend to run one near them. Each regional server is a full, separate server with your game's exact settings: its own accounts and its own ladder. You approve every regional host, and your game downloads a list of approved servers that only you can sign. The game side of this (the server menu, the automatic choice, what players are asked) is in [Regional servers: the signed server list](README.md#regional-servers-the-signed-server-list).
 
+**Regional hosts or region rows.** A regional host's server is another server, with its own accounts and ladder, near players who are far from yours. One server can also serve players of several regions on the same accounts and ladder: give it a row per region in `data/online/servers.json` (the same address and key, another `region`; see [Region rows of one server](README.md#regional-servers-the-signed-server-list)). Either way, quick match and ranked searches look in the player's region first, then nearby regions, then worldwide, unless the player chooses OPEN. How long each stage lasts, and whether players may choose OPEN, is the server's `IKEMEN_REGION_MATCHING` setting (see [Region priority](README.md#region-priority)); IKEMEN Server Host has no page for it yet, and the defaults (20 seconds of own region, 20 more with nearby regions) suit most servers.
+
+**Tournaments and LAN parties.** A server you run for one event does not need to be in your list. Give the players its address and server key, which they type in ADD SERVER, or a profiles file (the shape of `data/online/servers.json`) to put in their game's `save/online_servers/` folder. The game shows such a server as UNOFFICIAL: its ladder is its own, not the game's, and the game signs in there with a device ID made for that server only (see [Official and unofficial servers](README.md#regional-servers-the-signed-server-list)).
+
 Contents:
 
 - [The short version](#the-short-version)
@@ -230,7 +234,7 @@ On the first page, choose **Make a server for my game**. The wizard saves after 
    - **Game id** (lowercase letters, digits and `_`): your game's name for ratings and leaderboards. Keep it for the game's whole life: changing it starts every rating over.
    - **Build** (letters, digits, `.`, `_` and `-`): only copies of the same build are matched or join the same lobby. Change it whenever two versions could not play each other: new characters, stages or screenpack, `save/config.ini`'s `[Common]` section, the scripts, or the engine.
    - **Title**: the game's name as players see it. **Your name as the game's creator**: shown to regional hosts and in the server menu.
-   - **Your server's region**: US West, US East, Europe, South America, Asia, Oceania, or **Other (type it)** with a **Region id** and **Region name**. The **Server id** is filled in as `<game>-<region>`.
+   - **Your server's region**: NA West (`us-west`), NA East (`us-east`), Central America (`latam`), South America (`sa`), Europe (`eu`), Middle East (`me`), Africa (`af`), South Asia (`sas`), Southeast Asia (`sea`), East Asia (`asia`), Oceania (`oce`), or **Other (type it)** with a **Region id** and **Region name**. The **Server id** is filled in as `<game>-<region>`. The region is where your server's players search first (see [Region priority](README.md#region-priority)); a region outside the list has no nearby regions.
 5. **Ranking.** How ranked sets change ratings (the **Ranking style**), the numbers, levels, ranks and titles players see, and the **Ranked match rules** of every ranked set ([Set up your ranking](#set-up-your-ranking)). **Check** shows what the server will log; like every **Check** button in the wizard, it changes nothing. You can change all of this later.
 6. **Public name (HTTPS).** **How players find your server**:
    - **Free DuckDNS name** (recommended): go to www.duckdns.org, sign in (with a Google, GitHub or other account), type a name in "sub domain" and press "add domain". Paste the "token" shown at the top of that page into **DuckDNS token**, and type the name, without `.duckdns.org`, into **Your DuckDNS name**. **Put this server under a sub-name** lets one DuckDNS name serve several servers. The page shows **Players will connect to:** the full name. The token stays in a protected file on this computer and is only ever sent to DuckDNS.
@@ -250,7 +254,7 @@ On the first page, choose **Make a server for my game**. The wizard saves after 
 11. **Add multiplayer to your game.**
     - **Your server list**: your signed list went online when your keys were made, with your own server in it. **Publish my server list again** sends it again (only needed if it failed).
     - **Write the game's server file**: writes `data/online/servers.json` in your game folder: your server, plus the list's address and your public keys, so every copy of the game checks that a list really comes from you. The old file is kept as a backup.
-    - **Online menu items**: the ones your screenpack has (QUICK MATCH (ONLINE), RANKED MATCH (ONLINE), ONLINE LOBBIES, ONLINE RANKINGS, and ONLINE SERVER for the server menu). **Add the missing items** adds them to the screenpack's online submenu, before its Back item, after a backup. See [Screenpack integration](README.md#screenpack-integration).
+    - **Online menu items**: the ones your screenpack has (QUICK MATCH (ONLINE), RANKED MATCH (ONLINE), ONLINE LOBBIES, ONLINE RANKINGS, TOURNAMENTS, and ONLINE SERVER for the server menu). **Add the missing items** adds them to the screenpack's online submenu, before its Back item, after a backup. See [Screenpack integration](README.md#screenpack-integration).
 12. **Make the zip.** Tick the **Systems** (Windows, Linux, macOS) and, for an Android zip too, give **Android: the fork's APK file**. **Make the zip** builds one zip per system in the data folder's `dist/` and lists them. It leaves out everything that belongs to your own PC (your own sign-in `save/nakama_device_id`, logs, replays, caches) and refuses to build a zip that would contain a key, a password or the data folder. Then **Go to the dashboard** opens the Dashboard.
 
 The **Dashboard** is described in [section 10](#10-day-to-day).
@@ -705,7 +709,7 @@ A creator, with a DuckDNS name:
   "programs": "download",
   "game_dir": "/home/me/Games/MyGame",
   "game": "mygame", "build": "MyGameOnline1", "title": "My Game Online", "creator_name": "Me",
-  "server_id": "mygame-us-west", "region": "us-west", "region_label": "US West",
+  "server_id": "mygame-us-west", "region": "us-west", "region_label": "NA West",
   "ranking": {"default": {"preset": "elo_upset_rule"}},
   "ranked_rules": {"default": {"best_of": 3}},
   "public": {"kind": "duckdns", "name": "mygame", "token_file": "/home/me/duckdns.token"},
@@ -743,6 +747,10 @@ The fields:
 A game launched with `-netplay-ai <level>` lets the CPU AI play its characters in online tests. On a server, only the accounts you allow may use it, and never in ranked play. Nakama reads two `runtime.env` values: `IKEMEN_TEST_AI_USERS` (comma-separated Nakama user IDs) and `IKEMEN_TEST_AI` (`on` by default, `off`, or `all` for a private test server; any other value turns it off, with a warning in Nakama's log). With neither set, nobody may use it and your server works as before. A test AI shares a lobby only with testers, and meets only testers in Quick Match. The game's refusal screen shows a tester's account ID for them to send you. The details are in [README.md, Test AI (online tests)](README.md#test-ai-online-tests).
 
 IKEMEN Server Host has no setting for these values yet. Run the tests on a scratch Nakama started with `--runtime.env "IKEMEN_TEST_AI_USERS=<id>,<id>"`. Or use `Ikemen_GO -server`, whose profile's own Nakama settings file (`nakama_config`) can hold `runtime.env` lines, or the server kit's Nakama configuration. Nakama needs a restart to read them.
+
+### Tournaments
+
+Your server can also hold tournaments: entrants, seeding that keeps teammates and top players apart, single and double elimination, pools into a bracket, Swiss, check-in and results, run through RPCs with `curl` or a tool of your own. There is no organiser screen in the game yet, and no link to start.gg or Challonge; tournament results never change ratings. A LAN venue or a community can run its own server for its events, which players add in the game's server picker; such a server is unofficial, and any ranking it keeps is its own. Tournaments are on by default; the `runtime.env` value `IKEMEN_TOURNAMENT=off` turns them off, and `IKEMEN_TOURNAMENT=list` with `IKEMEN_TOURNAMENT_ORGANISERS=<id>,<id>` lets only those accounts create them. IKEMEN Server Host has no setting for these values yet. Everything else, with examples, is in [README.md, Tournaments (phase 1)](README.md#tournaments-phase-1).
 
 ## The Linux alternative: the server kit
 

@@ -2,6 +2,9 @@
 ; IKEMEN GO Rematch 1.6 - extended with an online rematch decision menu.
 ; Set ik_rematch.override to true from another Lua module to disable this mod.
 [Rematch]
+; The coordinate space of the offsets below (and of [RematchOnline]'s, unless
+; it sets its own localcoord). Without it, the motif's localcoord is used.
+localcoord = 640,480
 enabled = 1
 accept.key = a, b, c, x, y, z, s
 pausegame = 0
@@ -59,11 +62,25 @@ p2.forfeit.text = "Forfeit"
 p2.newset.text = "Play Another Set"
 p2.waiting.text = "Waiting for opponent..."
 
+waiting.text = "Waiting for opponent..."
 waiting.font = 1,0,0,160,160,160
 waiting.offset = 300,400
 waiting.scale = 1,1
 newset.prompt.text = "Play Another Set?"
 newset.prompt.font = 1,0,0,255,255,255
+
+; Frames the prompt waits for a choice (900 = 15 seconds; 0 = for ever).
+; With no decision by then the game leaves the session (Exit). In a ranked
+; set, a player who did not choose while the other did forfeits instead.
+timeout = 900
+; The countdown (%d = whole seconds left). Remove countdown.text to hide it.
+; countdown.forfeit.text is shown instead to a player who has not chosen in a
+; ranked set still being played (falls back to countdown.text).
+countdown.text = "Exiting in %d"
+countdown.forfeit.text = "Forfeit in %d"
+countdown.font = 1,0,0,160,160,160
+countdown.offset = 300,430
+countdown.scale = 1,1
 
 ; Optional comma-separated STUN servers used when the next P2P session starts.
 ; Example: stun.example.net:3478,stun2.example.net:3478

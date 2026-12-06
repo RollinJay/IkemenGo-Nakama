@@ -1218,11 +1218,17 @@ func (r *Renderer_GLES32) EndFrame() {
 			r.bindTextureToUnit(0, gl.TEXTURE_2D, nil, r.fbo_pp_texture[0])
 		}
 
+		passScaleMode := scaleMode
 		if i >= len(r.postShaderSelect)-1 {
 			// this is the last shader,
 			// so we ask GL to scale it and output it
 			// to FB0, the default frame buffer that the user sees
-			x, y, width, height := sys.window.GetScaledViewportSize()
+			x, y, width, height, integer := sys.window.ScaledViewport()
+			if integer {
+				// A border canvas at a whole multiple (Border.IntegerScale)
+				// stays pixel exact only without bilinear blending.
+				passScaleMode = gl.NEAREST
+			}
 			gl.Viewport(x, y, width, height)
 			gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
 			// clear FB0 just to make sure
@@ -1240,8 +1246,8 @@ func (r *Renderer_GLES32) EndFrame() {
 			r.SetUniformFSub(loc, float32(time))
 		}
 
-		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, scaleMode)
-		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, scaleMode)
+		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, passScaleMode)
+		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, passScaleMode)
 
 		// construct the quad and draw it
 		gl.DrawArrays(gl.TRIANGLE_STRIP, 0, 4)
@@ -1807,6 +1813,22 @@ func (r *Renderer_GLES32) ReadPixels(data []uint8, width, height int) {
 	// a single spot in order to prevent the blank screenshot bug on single digit FPS
 	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, 0)
 	gl.ReadPixels(0, 0, int32(width), int32(height), gl.RGBA, gl.UNSIGNED_BYTE, unsafe.Pointer(&data[0]))
+}
+
+func (r *Renderer_GLES32) ReadGameFrame(data []uint8, width, height int) (bool, frameLayout) {
+	if len(data) < 4*width*height || width <= 0 || height <= 0 {
+		return false, frameLayout{}
+	}
+	// The canvas FBO keeps the frame until the next BeginFrame clears it; a
+	// multisampled one was resolved into fbo_f by EndFrame.
+	fbo := r.fbo
+	if sys.msaa > 0 {
+		fbo = r.fbo_f
+	}
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, fbo)
+	gl.ReadPixels(0, 0, int32(width), int32(height), gl.RGBA, gl.UNSIGNED_BYTE, unsafe.Pointer(&data[0]))
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, 0)
+	return true, frameLayout{bottomUp: true}
 }
 
 func (r *Renderer_GLES32) SetViewport(x, y, width, height int32) {

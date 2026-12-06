@@ -121,3 +121,19 @@ func TestHostCodeCommands(t *testing.T) {
 		t.Fatalf("cancel unknown: %d %q", code, e)
 	}
 }
+
+// The hostcode help and the setup prompts name every region of the shared table.
+func TestHostCodeHelpNamesEveryRegion(t *testing.T) {
+	for _, r := range hostproto.Regions {
+		if !strings.Contains(hostCodeHelp, r.ID) {
+			t.Errorf("hostcode help does not name %s", r.ID)
+		}
+		if !strings.Contains(regionIDList(), r.ID) {
+			t.Errorf("setup prompts do not name %s", r.ID)
+		}
+	}
+	var l regionList
+	if err := l.Set("latam"); err != nil || l[0].Label != "Central America" {
+		t.Errorf("--region latam: %v %+v", err, l)
+	}
+}

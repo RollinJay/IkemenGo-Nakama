@@ -408,19 +408,22 @@ local function selectMenuItem(m, name)
 	end
 end
 
-local function menuMove(m)
+-- cursor: the move sound's owner ({move = {snd = ...}}), the lobby's when
+-- nil.
+local function menuMove(m, cursor)
 	if #m.items == 0 then
 		return
 	end
-	m.cursorPosY, m.moveTxt, m.item = main.f_menuCommonCalc(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, info().cursor)
+	m.cursorPosY, m.moveTxt, m.item = main.f_menuCommonCalc(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, cursor or info().cursor)
 end
 
-local function menuDraw(m, inactive)
+-- offx, offy: the bordered layout's anchor (nil: the menu's own pos).
+local function menuDraw(m, inactive, offx, offy)
 	if #m.items == 0 then
 		return
 	end
 	main.f_menuCommonDraw(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, motif.lobbybgdef, true,
-		{skipBG0 = true, skipBG1 = true, skipTitle = true, forceInactive = inactive})
+		{skipBG0 = true, skipBG1 = true, skipTitle = true, forceInactive = inactive, offx = offx, offy = offy})
 end
 
 local function pressed(keys)
@@ -1328,47 +1331,110 @@ function lobby.f_saveRankedMatching(scope)
 	savePrefs()
 end
 
+-- The REGION choice of a search by mode ('quickmatch', 'ranked'): 'priority'
+-- (MY REGION FIRST: the player's region, then nearby regions, then
+-- worldwide; the default) or 'open' (worldwide from the start); kept in
+-- save/lobby.json (region_search).
+function lobby.f_lastRegionSearch(mode)
+	local p = loadPrefs()
+	local t = type(p.region_search) == 'table' and p.region_search or {}
+	return t[mode] == 'open' and 'open' or 'priority'
+end
+
+function lobby.f_saveRegionSearch(mode, value)
+	local p = loadPrefs()
+	if type(p.region_search) ~= 'table' then
+		p.region_search = {}
+	end
+	p.region_search[mode] = value == 'open' and 'open' or 'priority'
+	savePrefs()
+end
+
+-- True when the screenpack shows the match settings' item name (an empty
+-- matchsettings.menu.itemname.<name> hides it).
+local function matchItemShown(name)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local names = ms ~= nil and ms.menu ~= nil and ms.menu.itemname or nil
+	if names == nil or names[name] == nil then
+		return false
+	end
+	if ms.menu.itemname_order == nil then
+		return true
+	end
+	for _, n in ipairs(ms.menu.itemname_order) do
+		if n == name then
+			return true
+		end
+	end
+	return false
+end
+
+-- The REGION choice a search of mode uses: the saved one while the screen
+-- shows the region item, else 'priority' (a hidden item sends no saved
+-- value: the player could neither see nor change it; the save is kept).
+function lobby.f_regionSearch(mode)
+	if lobby.f_matchSettingsShown(mode) and matchItemShown('region') then
+		return lobby.f_lastRegionSearch(mode)
+	end
+	return 'priority'
+end
+
 -- True when the screenpack shows the match settings (it has the confirm
 -- item; an empty matchsettings.menu.itemname.confirm turns them off). For
--- mode 'ranked', the matching item is needed too.
+-- mode 'ranked', the matching or the region item is needed too.
 function lobby.f_matchSettingsShown(mode)
 	local ms = info() ~= nil and info().matchsettings or nil
 	local shown = ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
 		and info().settings ~= nil and info().settings.menu ~= nil
 	if shown and mode == 'ranked' then
-		return ms.menu.itemname.matching ~= nil
+		return ms.menu.itemname.matching ~= nil or ms.menu.itemname.region ~= nil
 	end
 	return shown
 end
 
 -- The items of the match settings screen of mode, in order: a ranked
--- search shows only the matching scope (first, wherever the screenpack put
--- it), Start and Back; the others show everything but the matching scope.
+-- search shows only the matching scope and the region choice (first,
+-- wherever the screenpack put them), Start and Back; a quick match
+-- everything but the matching scope; hosting a P2P game neither (it has no
+-- search). An item the screenpack hides is dropped when the menu is made.
 function lobby.f_matchSettingsOrder(mode, order)
 	local out = {}
 	if mode == 'ranked' then
 		table.insert(out, 'matching')
+		table.insert(out, 'region')
 	end
 	for _, name in ipairs(order or {}) do
 		if mode == 'ranked' then
 			if name == 'confirm' or name == 'back' then
 				table.insert(out, name)
 			end
-		elseif name ~= 'matching' then
+		elseif name ~= 'matching' and (mode ~= 'host' or name ~= 'region') then
 			table.insert(out, name)
 		end
 	end
 	return out
 end
 
+-- The REGION item's value text.
+local function regionValue(v, region)
+	if region == 'open' then
+		return v.regionopen or 'OPEN'
+	end
+	return v.regionpriority or 'MY REGION FIRST'
+end
+
 -- The ranked search's screen: the matching scope, Start and Back. Returns
 -- {matching = 'near' | 'open'}, or nil when the player went back.
 local function rankedMatchSettings(menu, ms, v)
-	local scope = lobby.f_lastRankedMatching()
+	-- Only the region item shown: the search is near the player's level.
+	local scope = matchItemShown('matching') and lobby.f_lastRankedMatching() or 'near'
+	local region = lobby.f_regionSearch('ranked')
 	local done = settingsScreen(menu, {
 		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text.ranked or '',
 		value = function(name)
-			if name ~= 'matching' then
+			if name == 'region' then
+				return regionValue(v, region)
+			elseif name ~= 'matching' then
 				return nil
 			elseif scope == 'open' then
 				return v.matchopen or 'OPEN'
@@ -1376,7 +1442,10 @@ local function rankedMatchSettings(menu, ms, v)
 			return v.matchnear or 'NEAR MY LEVEL'
 		end,
 		cycle = function(name, dir)
-			if name ~= 'matching' then
+			if name == 'region' then
+				region = region == 'open' and 'priority' or 'open'
+				return true
+			elseif name ~= 'matching' then
 				return false
 			end
 			scope = scope == 'open' and 'near' or 'open'
@@ -1400,23 +1469,30 @@ local function rankedMatchSettings(menu, ms, v)
 	if not done then
 		return nil
 	end
-	lobby.f_saveRankedMatching(scope)
-	return {matching = scope}
+	if matchItemShown('matching') then
+		lobby.f_saveRankedMatching(scope)
+	end
+	if matchItemShown('region') then
+		lobby.f_saveRegionSearch('ranked', region)
+	end
+	return {matching = scope}, {region = region}
 end
 
 -- The match settings screen: mode is 'host' (a P2P game this player hosts:
 -- not set is the host's own options), 'quickmatch' (a quick match search:
 -- not set is Any) or 'ranked' (a ranked search: only whom it may meet, as
 -- the server sets the rules). Returns the chosen rules ({rounds = 2, ...},
--- the rules set; {matching = 'near' | 'open'} for 'ranked'), or nil when
--- the player went back. Without the screen (turned off by the screenpack)
--- returns at once: {} (the host's options, Any), {matching = 'near'}.
+-- the rules set; {matching = 'near' | 'open'} for 'ranked') and the search
+-- ({region = 'priority' | 'open'}: the REGION choice), or nil when the
+-- player went back. Without the screen (turned off by the screenpack)
+-- returns at once: {} (the host's options, Any), {matching = 'near'}, and
+-- {region = 'priority'}. The rules stay rules only (the search is apart).
 function lobby.f_matchSettings(mode)
 	if not lobby.f_matchSettingsShown(mode) then
 		if mode == 'ranked' then
-			return {matching = 'near'}
+			return {matching = 'near'}, {region = 'priority'}
 		end
-		return {}
+		return {}, {region = 'priority'}
 	end
 	local si = info().settings
 	local ms = info().matchsettings
@@ -1429,7 +1505,8 @@ function lobby.f_matchSettings(mode)
 	if mode == 'ranked' then
 		return rankedMatchSettings(menu, ms, v)
 	end
-	local rules = lobby.f_lastMatchRules(mode)
+	local rules = lobby.f_shownMatchRules(lobby.f_lastMatchRules(mode))
+	local region = mode == 'host' and 'priority' or lobby.f_regionSearch(mode)
 	local own = lobby.f_hostRules()
 	local function unset(key)
 		if mode == 'host' then
@@ -1444,6 +1521,9 @@ function lobby.f_matchSettings(mode)
 	local done = settingsScreen(menu, {
 		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text[mode] or '',
 		value = function(name)
+			if name == 'region' then
+				return regionValue(v, region)
+			end
 			local key = lobby.matchRuleItems[name]
 			if key == nil then
 				return nil
@@ -1453,6 +1533,10 @@ function lobby.f_matchSettings(mode)
 			return lobby.f_ruleText(key, rules[key])
 		end,
 		cycle = function(name, dir)
+			if name == 'region' then
+				region = region == 'open' and 'priority' or 'open'
+				return true
+			end
 			local key = lobby.matchRuleItems[name]
 			return key ~= nil and lobby.f_cycleRule(rules, key, dir)
 		end,
@@ -1480,7 +1564,33 @@ function lobby.f_matchSettings(mode)
 		return nil
 	end
 	lobby.f_saveMatchRules(mode, rules)
-	return lobby.f_cleanRules(rules)
+	if mode ~= 'host' and matchItemShown('region') then
+		lobby.f_saveRegionSearch(mode, region)
+	end
+	return lobby.f_cleanRules(rules), {region = region}
+end
+
+-- rules without the rules whose items the screenpack hides (an empty
+-- matchsettings.menu.itemname.<item>): a value saved in save/lobby.json
+-- before the item was hidden is not sent, since the player can no longer
+-- see or change it. Hidden rules are unset: Any in a quick match, the
+-- host's own options when hosting.
+function lobby.f_shownMatchRules(rules)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local names = ms ~= nil and ms.menu ~= nil and ms.menu.itemname or nil
+	if names == nil or ms.menu.itemname_order == nil then
+		return rules
+	end
+	local inOrder = {}
+	for _, name in ipairs(ms.menu.itemname_order or {}) do
+		inOrder[name] = true
+	end
+	for name, key in pairs(lobby.matchRuleItems) do
+		if names[name] == nil or not inOrder[name] then
+			rules[key] = nil
+		end
+	end
+	return rules
 end
 
 -- What lobby.f_matchSettings(mode) returns when the player confirms the
@@ -1489,10 +1599,12 @@ end
 function lobby.f_savedMatchSettings(mode)
 	if not lobby.f_matchSettingsShown(mode) then
 		return lobby.f_matchSettings(mode)
-	elseif mode == 'ranked' then
-		return {matching = lobby.f_lastRankedMatching()}
 	end
-	return lobby.f_lastMatchRules(mode)
+	local search = {region = mode == 'host' and 'priority' or lobby.f_regionSearch(mode)}
+	if mode == 'ranked' then
+		return {matching = matchItemShown('matching') and lobby.f_lastRankedMatching() or 'near'}, search
+	end
+	return lobby.f_shownMatchRules(lobby.f_lastMatchRules(mode)), search
 end
 
 -- ---------------------------------------------------------------------------
@@ -1960,15 +2072,123 @@ end
 -- ---------------------------------------------------------------------------
 -- Lobby room
 
+-- With a configured border ([Video] Border) the room uses room.bordered.*
+-- instead of room.* (nakama/lobby-screenpack.md, "Lobby room with a
+-- border"): its elements go in the side strips beside the game rect, and a
+-- watched match plays in the game rect itself (setWatchWindowGame) instead
+-- of a smaller window. The layout is picked once, when the room is entered
+-- (lobby.newRoomState), and kept for the whole room, watching or not.
+
+-- Where an element goes when room.bordered.anchor.<element> is not set.
+local borderedAnchors = {
+	title = 'left', comment = 'left', code = 'left', count = 'left', rules = 'left', slot = 'left', status = 'left',
+	menu = 'right', playermenu = 'right', match = 'right', chat = 'right', transport = 'right', focus = 'right',
+	results = 'game',
+}
+
+local function flagOn(v)
+	return v ~= nil and v ~= false and v ~= 0
+end
+
+-- The strips of the bordered room layout (the engine's borderStrips, in
+-- room.bordered.localcoord units), or nil when the room keeps room.*: no
+-- border configured, an engine without the border calls, room.bordered
+-- turned off, or a strip narrower than room.bordered.minstrip.
+function lobby.f_borderLayout()
+	if borderEnabled == nil or setPresentationSurface == nil or setWatchWindowGame == nil or borderStrips == nil then
+		return nil
+	end
+	if not borderEnabled() then
+		return nil
+	end
+	local R = info().room.bordered
+	if R == nil or not flagOn(R.enabled) then
+		return nil
+	end
+	local lc = R.localcoord or {}
+	local column = R.column or {}
+	return borderStrips(tonumber(lc[1]) or 1920, tonumber(lc[2]) or 1080, tonumber(column.width) or 0,
+		tonumber(R.minstrip) or 0)
+end
+
+-- The room's layout: R its properties (room.bordered or room) and B the
+-- strips (nil without the bordered layout). rs.R and rs.B are set when the
+-- room is entered; a room state without them (or no room: rs nil and no
+-- lobby.room) picks them now.
+local function roomLayout(rs)
+	rs = rs or lobby.room
+	if rs == nil then
+		local B = lobby.f_borderLayout()
+		return B ~= nil and info().room.bordered or info().room, B
+	end
+	if rs.R == nil then
+		rs.B = lobby.f_borderLayout()
+		rs.R = rs.B ~= nil and info().room.bordered or info().room
+	end
+	return rs.R, rs.B
+end
+
+-- The origin of a bordered element (room.bordered.anchor.<name>): the top
+-- left of the left or right column, or the centre of the game rect. 0, 0
+-- without the bordered layout, where positions are the screen's.
+local function anchorPos(R, B, name)
+	if B == nil then
+		return 0, 0
+	end
+	local a = R.anchor ~= nil and R.anchor[name] or nil
+	if a ~= 'left' and a ~= 'right' and a ~= 'game' then
+		a = borderedAnchors[name] or 'left'
+	end
+	if a == 'game' then
+		return B.game.cx, B.game.cy
+	end
+	local col = a == 'right' and B.right or B.left
+	return col.x, col.y
+end
+
+-- A box around the game rect g ({x, y, w, h}), edge-relative: x1, y1 from
+-- its top left, x2, y2 added to its right and bottom edges. ring draws only
+-- the part outside the rect (a frame), so the border picture or the match
+-- shows inside it.
+local function drawEdgeBox(box, g, ring)
+	if box == nil or not box.visible or box.RectData == nil then
+		return
+	end
+	local c = box.coords
+	local x1, y1 = g.x + c[1], g.y + c[2]
+	local x2, y2 = g.x + g.w + c[3] + 1, g.y + g.h + c[4] + 1
+	local function fill(a, b, cc, d)
+		if cc > a and d > b then
+			rectSetWindow(box.RectData, a, b, cc, d)
+			rectUpdate(box.RectData)
+			rectDraw(box.RectData)
+		end
+	end
+	if not ring then
+		fill(x1, y1, x2, y2)
+		return
+	end
+	local gx2, gy2 = g.x + g.w, g.y + g.h
+	fill(x1, y1, x2, math.min(y2, g.y))
+	fill(x1, math.max(y1, gy2), x2, y2)
+	fill(x1, math.max(y1, g.y), math.min(x2, g.x), math.min(y2, gy2))
+	fill(math.max(x1, gx2), math.max(y1, g.y), x2, math.min(y2, gy2))
+end
+
 -- sl: the slot properties in use (room.slot, or room.watching.slots while
--- the room shows a match in its window).
-local function slotPos(i, sl)
+-- the room shows a match in its window, or room.bordered.slot). ox, oy:
+-- the bordered layout's anchor (nil: the screen's origin).
+local function slotPos(i, sl, ox, oy)
 	sl = sl or info().room.slot
 	local cols = math.max(1, sl.columns or 1)
 	local col = (i - 1) % cols
 	local row = math.floor((i - 1) / cols)
 	-- Columns advance by spacing x, rows by spacing y.
-	return sl.pos[1] + col * sl.spacing[1], sl.pos[2] + row * sl.spacing[2]
+	local x, y = sl.pos[1] + col * sl.spacing[1], sl.pos[2] + row * sl.spacing[2]
+	if ox ~= nil then
+		x, y = x + ox, y + oy
+	end
+	return x, y
 end
 
 -- Connection bars of the ping element p for a round trip in ms. direct: the
@@ -2023,7 +2243,7 @@ function lobby.f_pairName(pair, n)
 	return lobby.f_testAILabel(pair['player' .. n .. '_test_ai']) .. (pair['player' .. n .. '_name'] or nameOf(id))
 end
 
-local function drawSlots(cursorIndex, sl)
+local function drawSlots(cursorIndex, sl, ox, oy)
 	sl = sl or info().room.slot
 	local s = L.state
 	local members = s and s.members or {}
@@ -2031,7 +2251,7 @@ local function drawSlots(cursorIndex, sl)
 	local me = nakama.userId()
 	local count = math.max(8, #members)
 	for i = 1, count do
-		local x, y = slotPos(i, sl)
+		local x, y = slotPos(i, sl, ox, oy)
 		local m = members[i]
 		local kind = 'member'
 		if m == nil then
@@ -2197,9 +2417,10 @@ local function chatRows(c)
 	return rows
 end
 
-local function drawChat(entry)
-	local c = info().room.chat
-	local x0, y0 = c.pos[1], c.pos[2]
+-- c: the chat properties (room.chat or room.bordered.chat); ox, oy: the
+-- bordered layout's anchor.
+local function drawChat(c, entry, ox, oy)
+	local x0, y0 = c.pos[1] + (ox or 0), c.pos[2] + (oy or 0)
 	drawBox(c.box, x0, y0)
 	local rows = chatRows(c)
 	local lines = math.max(0, c.lines or 0)
@@ -2235,16 +2456,23 @@ end
 -- watching: this player is still watching the match in the room's window,
 -- a few seconds behind the players; the between-matches panel would tell the
 -- result before the window shows it, so only the status line is drawn.
-local function drawPhase(watching)
-	local r = info().room
+-- r: the room's properties (room or room.bordered), B the bordered
+-- layout's strips (nil without it).
+local function drawPhase(r, B, watching)
 	local s = L.state
 	if s == nil then
 		return
 	end
 	local texts = r.status.text or {}
+	-- The status line: at its anchor's column in the bordered layout.
+	local sx, sy = nil, nil
+	if B ~= nil then
+		sx, sy = anchorPos(r, B, 'status')
+	end
 	if s.phase == 'playing' and s.current ~= nil then
 		local mt = r.match
-		local x, y = mt.pos[1], mt.pos[2]
+		local ax, ay = anchorPos(r, B, 'match')
+		local x, y = mt.pos[1] + ax, mt.pos[2] + ay
 		drawElement(mt.bg, x, y)
 		drawText(mt.title, mt.title.text, x, y)
 		drawText(mt.p1, fmt(mt.p1.text, lobby.f_pairName(s.current, 1)), x, y)
@@ -2273,7 +2501,8 @@ local function drawPhase(watching)
 		if not watching then
 			local rs = r.results
 			local res = s.last_result
-			local x, y = rs.pos[1], rs.pos[2]
+			local ax, ay = anchorPos(r, B, 'results')
+			local x, y = rs.pos[1] + ax, rs.pos[2] + ay
 			drawElement(rs.bg, x, y)
 			local titles = rs.title.text or {}
 			if res.no_contest then
@@ -2300,7 +2529,7 @@ local function drawPhase(watching)
 			end
 		end
 		if s.next ~= nil then
-			drawText(r.status, fmt(texts.results, phaseRemaining()))
+			drawText(r.status, fmt(texts.results, phaseRemaining()), sx, sy)
 			return
 		end
 		-- No pairing is announced: the status line says what the lobby waits for.
@@ -2343,7 +2572,7 @@ local function drawPhase(watching)
 		end
 	end
 	if text ~= nil then
-		drawText(r.status, text)
+		drawText(r.status, text, sx, sy)
 	end
 end
 
@@ -2390,37 +2619,69 @@ end
 -- layout: nil for the usual room, or {watching = bool} while the room keeps
 -- the match window (room.watch.window) on screen: the members in their
 -- column (room.watching.slots) and the menu as a bar (room.watching.menu).
--- watching is true while the match plays in the window.
-local function drawRoom(m, focus, cursorIndex, entry, layout)
-	local r = info().room
+-- watching is true while the match plays in the window. The bordered
+-- layout (rs.B) keeps one layout throughout: the columns beside the game
+-- rect, the menu up and down. rs: the room's state, for its layout (nil:
+-- lobby.room's).
+local function drawRoom(rs, m, focus, cursorIndex, entry, layout)
+	local r, B = roomLayout(rs)
 	local s = L.state
 	if s == nil then
 		return
 	end
 	local set = s.settings or {}
+	local inactive = focus == 'players' or focus == 'chat' or focus == 'window' or focus == 'control' or
+		focus == 'ended'
+	local v = info().valuename or {}
+	if B ~= nil then
+		local function at(name)
+			return anchorPos(r, B, name)
+		end
+		if r.column ~= nil then
+			drawBox(r.column.box, B.left.x, B.left.y)
+			drawBox(r.column.box, B.right.x, B.right.y)
+		end
+		local x, y = at('title')
+		drawText(r.title, fmt(r.title.text, set.name or ''), x, y)
+		x, y = at('comment')
+		drawText(r.comment, fmt(r.comment.text, set.comment or ''), x, y)
+		x, y = at('code')
+		drawText(r.code, fmt(r.code.text, s.code or ''), x, y)
+		x, y = at('count')
+		drawText(r.count, fmt(r.count.text, #(s.members or {}), set.size or 8), x, y)
+		x, y = at('rules')
+		drawText(r.rules, fmt(r.rules.text, lobby.f_rules(set, (v.separator or ',') .. ' ')), x, y)
+		x, y = at('slot')
+		drawSlots(cursorIndex, r.slot, x, y)
+		drawPhase(r, B, layout ~= nil and layout.watching)
+		if m ~= nil then
+			x, y = at(rs ~= nil and m == rs.pm and 'playermenu' or 'menu')
+			menuDraw(m, inactive, x, y)
+		end
+		x, y = at('chat')
+		drawChat(r.chat, entry, x, y)
+		return
+	end
 	drawPanels(r.panel)
 	drawText(r.title, fmt(r.title.text, set.name or ''))
 	drawText(r.comment, fmt(r.comment.text, set.comment or ''))
 	drawText(r.code, fmt(r.code.text, s.code or ''))
 	drawText(r.count, fmt(r.count.text, #(s.members or {}), set.size or 8))
-	local v = info().valuename or {}
 	drawText(r.rules, fmt(r.rules.text, lobby.f_rules(set, (v.separator or ',') .. ' ')))
 	if layout ~= nil then
 		drawSlots(cursorIndex, r.watching.slots)
 	else
 		drawSlots(cursorIndex)
 	end
-	drawPhase(layout ~= nil and layout.watching)
+	drawPhase(r, nil, layout ~= nil and layout.watching)
 	if m ~= nil then
-		local inactive = focus == 'players' or focus == 'chat' or focus == 'window' or focus == 'control' or
-			focus == 'ended'
 		if layout ~= nil then
 			barDraw(m, inactive)
 		else
 			menuDraw(m, inactive)
 		end
 	end
-	drawChat(entry)
+	drawChat(r.chat, entry)
 end
 
 -- True when the room has to close: removed, lobby gone, connection lost.
@@ -2483,10 +2744,17 @@ function lobby.f_playMatch()
 		if now == nil or now.seq ~= cur.seq then
 			return 'ended'
 		end
-		drawBackground()
-		drawRoom(nil, 'menu', nil, nil)
+		-- (On the room's own surface: with a border, the whole canvas.)
+		local rs = lobby.room
+		local _, B = roomLayout(rs)
+		if B == nil then
+			drawBackground()
+		end
+		drawRoom(rs, nil, 'menu', nil, nil)
 		drawStatus(key == 'session' and 'session' or 'pairing', peerName)
-		drawForeground()
+		if B == nil then
+			drawForeground()
+		end
 		refresh()
 	end)
 	if not ok then
@@ -2530,7 +2798,9 @@ function lobby.f_playMatch()
 		main.f_clearShuffleTables()
 		lobby.f_setupMatch(settings)
 		lobby.matchWinner = nil
-		start.f_selectMode()
+		-- Select, the fight and the screens after it draw inside the
+		-- border, also when the room has the whole canvas.
+		lobby.f_withSurface('game', start.f_selectMode)
 		winner = lobby.matchWinner
 	end
 	replayStop()
@@ -2594,7 +2864,14 @@ function lobby.f_setupMatch(set)
 		main.roundTime = time
 	end
 	local title = motif.select_info.title.text.netplaylobby or motif.select_info.title.text.netplayversus
-	textImgSetText(motif.select_info.title.TextSpriteData, title or '')
+	-- A tournament lobby's match names its round (QUARTER-FINALS) or its
+	-- place in the round robin (MATCH 3 OF 6); a long one in a big title
+	-- font is drawn smaller rather than off the screen.
+	local tournamentTitle = lobby.f_selectTitleText(L.state)
+	textImgSetText(motif.select_info.title.TextSpriteData, tournamentTitle or title or '')
+	if tournamentTitle ~= nil and textImgFitWidth ~= nil then
+		textImgFitWidth(motif.select_info.title.TextSpriteData)
+	end
 	setGameMode('netplaylobby')
 	setHomeTeam(1)
 	-- One match, then back to the room (external/script/lobby_match.lua).
@@ -2727,7 +3004,9 @@ function lobby.f_watchMatch()
 			return false
 		end
 	end, function()
-		drawRoom(nil, 'menu', nil, nil)
+		-- Full screen, inside the border when there is one (lobby.f_room
+		-- runs this on the game surface): the room's own layout.
+		drawRoom({R = info().room}, nil, 'menu', nil, nil)
 	end)
 	if r ~= true then
 		if r ~= 'cancel' and roomClosed() == nil then
@@ -2868,9 +3147,18 @@ local function watchWindow()
 	return x, y, width, height
 end
 
--- True when this game and the screenpack can show a match in the room.
-function lobby.f_watchWindowAvailable()
-	return setWatchWindow ~= nil and clearWatchWindow ~= nil and stopWatching ~= nil and watchWindow() ~= nil
+-- True when this game and the screenpack can show a match in the room. In
+-- the bordered layout the match plays in the game rect (setWatchWindowGame),
+-- whatever room.watch.window is. rs: the room's state (nil: lobby.room).
+function lobby.f_watchWindowAvailable(rs)
+	if clearWatchWindow == nil or stopWatching == nil then
+		return false
+	end
+	local _, B = roomLayout(rs)
+	if B ~= nil then
+		return setWatchWindowGame ~= nil
+	end
+	return setWatchWindow ~= nil and watchWindow() ~= nil
 end
 
 -- A localcoord as the engine maps it onto its 320 units wide 4:3 space
@@ -2910,7 +3198,7 @@ function lobby.f_watchSeq(rs)
 		return nil
 	end
 	local me = nakama.userId()
-	if cur.player1 == me or cur.player2 == me or not lobby.f_watchWindowAvailable() then
+	if cur.player1 == me or cur.player2 == me or not lobby.f_watchWindowAvailable(rs) then
 		return nil
 	end
 	if rs.watch.manual == cur.seq then
@@ -2923,10 +3211,17 @@ function lobby.f_watchSeq(rs)
 end
 
 -- The room's state from one frame to the next (lobby.roomTick,
--- lobby.roomDraw).
+-- lobby.roomDraw). Its layout is picked here, once: room.bordered with a
+-- border it fits (B, the strips), else room.
 function lobby.newRoomState()
+	local B = lobby.f_borderLayout()
 	local r = info().room
+	if B ~= nil then
+		r = r.bordered
+	end
 	return {
+		R = r,
+		B = B,
 		m = newMenu(r.menu),
 		pm = newMenu(r.playermenu),
 		-- 'menu', 'chat', 'players', 'playermenu', or, while the match plays
@@ -3032,6 +3327,418 @@ local function updateWatch(rs)
 	end
 end
 
+-- ---------------------------------------------------------------------------
+-- Tournament chart (BRACKET on the room menu)
+--
+-- A round robin or bracket lobby's matches as a chart: the round-robin
+-- grid or the bracket, drawn by tournament.lua's chart code
+-- (tournament_chart.lua lays it out from plain tables) with tournament.
+-- bracket's and tournament.pools' boxes, texts and windows, under the
+-- room's own room.chart title, status and hint. The chart comes from the
+-- lobby's state (tournament.schedule or tournament.rounds, entrants as
+-- indices); a server that does not send it gives no chart.
+
+local roundKeys = {'final', 'semis', 'quarters'}
+local defaultRoundText = {round = 'ROUND %d', quarters = 'QUARTER-FINALS', semis = 'SEMI-FINALS', final = 'FINAL'}
+
+-- A lobby bracket round's name ({key, n}, as tournament.round.text names
+-- it): final, semis and quarters count back from the last round (total).
+function lobby.f_roundInfo(r, total)
+	return {key = roundKeys[total - r + 1] or 'round', n = r}
+end
+
+-- The text of a round ({key, n}) from tournament.round.text.
+function lobby.f_roundText(ri)
+	if type(ri) ~= 'table' or ri.key == nil then
+		return ''
+	end
+	local texts = ((info().tournament or {}).round or {}).text or {}
+	local text = texts[ri.key]
+	if text == nil or text == '' then
+		text = defaultRoundText[ri.key] or tostring(ri.key)
+	end
+	return fmt(text, tonumber(ri.n) or 0)
+end
+
+-- The matches in each round of a lobby bracket: the rounds the server sent
+-- (tournament.rounds), then the rounds to come, each half the round
+-- before, rounded up, down to the final. An older server sends no rounds:
+-- the entrants make round 1.
+function lobby.f_bracketCounts(t)
+	local counts = {}
+	if type(t) ~= 'table' then
+		return counts
+	end
+	if type(t.rounds) == 'table' and #t.rounds > 0 then
+		for r, round in ipairs(t.rounds) do
+			counts[r] = type(round) == 'table' and #round or 0
+		end
+	else
+		local n = type(t.entrants) == 'table' and #t.entrants or 0
+		if n < 2 then
+			return counts
+		end
+		counts[1] = math.ceil(n / 2)
+	end
+	while counts[#counts] > 1 do
+		counts[#counts + 1] = math.ceil(counts[#counts] / 2)
+	end
+	return counts
+end
+
+-- Whether a match ({a, b} ids) is the pairing pair ({player1, player2}).
+local function isPairing(x, pair)
+	return type(pair) == 'table' and x.a ~= nil and x.b ~= nil and
+		((pair.player1 == x.a and pair.player2 == x.b) or (pair.player1 == x.b and pair.player2 == x.a))
+end
+
+-- The chart of lobby state s as a tournament view (tournament_chart.lua's
+-- input), and the floor that marks the match being played; nil when the
+-- lobby has no chart (not a tournament, not started, or an older server).
+-- me: this player's user id. A round robin is one pool (sets M<i>); a
+-- bracket is single elimination (sets W<round>-<match>), its later rounds
+-- empty until they are drawn.
+function lobby.f_chartView(s, me)
+	local t = type(s) == 'table' and s.tournament or nil
+	if type(t) ~= 'table' or not t.started or type(t.entrants) ~= 'table' then
+		return nil
+	end
+	local format = (s.settings or {}).format
+	local ids = t.entrants
+	local names = type(t.entrant_names) == 'table' and t.entrant_names or {}
+	local entrants = {}
+	for i, id in ipairs(ids) do
+		local name = names[i]
+		if name == nil or name == '' then
+			name = nameOf(id)
+		end
+		table.insert(entrants, {id = id, name = name})
+	end
+	local function idOf(i)
+		return i ~= nil and ids[tonumber(i) or 0] or nil
+	end
+	local floor = {on_setups = {}}
+	local function playing(x)
+		table.insert(floor.on_setups, {set = x.id, state = 'playing'})
+	end
+	local view = {state = t.finished and 'finished' or 'running', entrants = entrants, you = me, sets = {}}
+	if format == 'round_robin' then
+		if type(t.schedule) ~= 'table' then
+			return nil
+		end
+		local wins, decided = {}, false
+		for i, m in ipairs(t.schedule) do
+			if type(m) == 'table' then
+				local x = {id = 'M' .. i, phase = 'pools', pool = 1, round = 1, match = i, a = idOf(m.a), b = idOf(m.b),
+					winner = idOf(m.winner)}
+				if x.winner ~= nil then
+					x.status = 'done'
+					wins[x.winner] = (wins[x.winner] or 0) + 1
+					decided = true
+				elseif m.skipped or t.finished then
+					x.status = 'dead'
+				elseif i == tonumber(t.schedule_index) and isPairing(x, s.current) then
+					x.status = 'ready'
+					playing(x)
+				elseif isPairing(x, s.next) then
+					x.status = 'ready'
+				else
+					x.status = 'pending'
+				end
+				table.insert(view.sets, x)
+			end
+		end
+		view.format, view.phase = 'pools', 'pools'
+		view.pools = {ids}
+		-- Places by sets won, once a match has a result.
+		view.standings = {}
+		if decided then
+			for _, id in ipairs(ids) do
+				local rank = 1
+				for _, other in ipairs(ids) do
+					if (wins[other] or 0) > (wins[id] or 0) then
+						rank = rank + 1
+					end
+				end
+				table.insert(view.standings, {id = id, pool_rank = rank})
+			end
+		end
+		return view, floor
+	elseif format == 'bracket' then
+		if type(t.rounds) ~= 'table' or #t.rounds == 0 then
+			return nil
+		end
+		local counts = lobby.f_bracketCounts(t)
+		local total = #counts
+		local round = tonumber(t.round) or #t.rounds
+		local index = tonumber(t.match_index) or 1
+		for r = 1, total do
+			local known = type(t.rounds[r]) == 'table' and t.rounds[r] or nil
+			local later = type(t.rounds[r + 1]) == 'table' and t.rounds[r + 1] or nil
+			for m = 1, counts[r] do
+				local km = known and type(known[m]) == 'table' and known[m] or nil
+				local x = {id = 'W' .. r .. '-' .. m, phase = 'bracket', bracket = 'W', round = r, match = m,
+					round_info = lobby.f_roundInfo(r, total)}
+				if km ~= nil then
+					x.a, x.b, x.winner = idOf(km.a), idOf(km.b), idOf(km.winner)
+					if x.a ~= nil and km.b == nil then
+						-- A bye: the entrant goes through.
+						x.b_dead = true
+						x.kind = 'bye'
+					end
+					if x.winner ~= nil then
+						x.status = 'done'
+					elseif t.finished or r < round or (r == round and m < index) then
+						-- Both entrants left before it was played.
+						x.status = 'dead'
+					elseif isPairing(x, s.current) then
+						x.status = 'ready'
+						playing(x)
+					elseif isPairing(x, s.next) then
+						x.status = 'ready'
+					else
+						x.status = 'pending'
+					end
+				else
+					x.status = 'pending'
+				end
+				if r < total then
+					-- Where the winner went (the next round's draw, when it is
+					-- known), else where the pairing order sends them.
+					local nm, slot = nil, nil
+					if later ~= nil and km ~= nil and km.winner ~= nil then
+						for j, n in ipairs(later) do
+							if type(n) == 'table' and n.a == km.winner then
+								nm, slot = j, 'a'
+							elseif type(n) == 'table' and n.b == km.winner then
+								nm, slot = j, 'b'
+							end
+						end
+					end
+					if nm == nil then
+						nm = math.ceil(m / 2)
+						slot = (m % 2 == 1) and 'a' or 'b'
+					end
+					x.next = 'W' .. (r + 1) .. '-' .. nm
+					x.next_slot = slot
+				end
+				table.insert(view.sets, x)
+			end
+		end
+		view.format, view.phase = 'single', 'bracket'
+		return view, floor
+	end
+	return nil
+end
+
+-- What the chart's status line and the select screen's title say of the
+-- tournament: the current round's name (a bracket) or the match number
+-- and count (a round robin); nil when the lobby has neither.
+function lobby.f_tournamentProgress(s)
+	local t = type(s) == 'table' and s.tournament or nil
+	if type(t) ~= 'table' or not t.started then
+		return nil
+	end
+	local format = (s.settings or {}).format
+	if format == 'bracket' then
+		local counts = lobby.f_bracketCounts(t)
+		local r = tonumber(t.round) or 0
+		if r < 1 or r > #counts then
+			return nil
+		end
+		return {kind = 'bracket', round = lobby.f_roundText(lobby.f_roundInfo(r, #counts))}
+	elseif format == 'round_robin' then
+		local i = tonumber(t.schedule_index)
+		local n = type(t.schedule) == 'table' and #t.schedule or 0
+		if i == nil or n == 0 then
+			return nil
+		end
+		return {kind = 'roundrobin', match = math.min(i, n), count = n}
+	end
+	return nil
+end
+
+-- The select screen's title for the lobby's current match:
+-- room.selecttitle.text.bracket (%s: the round) or text.roundrobin (%d,
+-- %d: the match, the count); nil for other lobbies (the screenpack's
+-- netplaylobby title).
+function lobby.f_selectTitleText(s)
+	local p = lobby.f_tournamentProgress(s)
+	if p == nil then
+		return nil
+	end
+	local texts = (info().room.selecttitle or {}).text or {}
+	local text
+	if p.kind == 'bracket' then
+		text = fmt(texts.bracket, p.round)
+	else
+		text = fmt(texts.roundrobin, p.match, p.count)
+	end
+	if text == '' then
+		return nil
+	end
+	return text
+end
+
+-- Whether the room offers the chart: the lobby sends one and the game has
+-- the tournament screens' chart code.
+function lobby.f_chartAvailable()
+	if type(tournament) ~= 'table' or type(tournament.chart) ~= 'table' or tournament.drawChart == nil then
+		return false
+	end
+	local s = L.state
+	local t = type(s) == 'table' and s.tournament or nil
+	if type(t) ~= 'table' or not t.started or type(t.entrants) ~= 'table' then
+		return false
+	end
+	local format = (s.settings or {}).format
+	if format == 'round_robin' then
+		return type(t.schedule) == 'table'
+	end
+	return format == 'bracket' and type(t.rounds) == 'table' and #t.rounds > 0
+end
+
+-- The chart screen (BRACKET on the room menu): the lobby's round-robin
+-- grid or bracket, kept current with the lobby. Up and down step through
+-- the boxes (the room menu's next and previous keys), tournament.bracket's
+-- left and right keys follow the bracket, a held key repeats; confirm or
+-- cancel goes back. tick() runs every frame (the room keeps playing) and
+-- may return true to close the screen: this player's match, or the room
+-- closing.
+function lobby.f_chart(tick)
+	if type(tournament) ~= 'table' or type(tournament.chart) ~= 'table' then
+		return
+	end
+	local tc = tournament.chart
+	local C = tc.C
+	local r = info().room
+	local rc = r.chart or {}
+	local keys = r.menu
+	local bt = (info().tournament or {}).bracket or {}
+	-- The screen's state, in one table: this gopher-lua loses a write to a
+	-- local made outside the closures that capture it.
+	local S = {state = nil, kind = nil, ch = {}, sel = nil, gsel = nil, cam = {x = 0, y = 0}, status = ''}
+	local function focus()
+		if S.ch.layout ~= nil and S.sel ~= nil then
+			local cw = tc.window(false)
+			S.cam = C.camera(S.ch.layout, S.sel, S.cam, cw.innerW, cw.innerH)
+		elseif S.ch.grid ~= nil and S.gsel ~= nil then
+			local cw = tc.window(true)
+			S.cam = C.gridCamera(S.ch.grid, S.gsel, S.cam, tc.gridGeometry(), cw.innerW, cw.innerH)
+		end
+	end
+	local function rebuild()
+		S.state = L.state
+		local view, floor = lobby.f_chartView(L.state, nakama.userId())
+		local pages = view and C.pages(view) or {}
+		local page = pages[C.firstPage(view, pages) or 1]
+		local grid = page ~= nil and page.kind == 'pool'
+		local txt = tc.texts(grid)
+		txt.name = function(id)
+			for _, e in ipairs(view.entrants) do
+				if e.id == id then
+					return e.name
+				end
+			end
+			return ''
+		end
+		-- (No setups in a lobby.)
+		txt.setup = function()
+			return ''
+		end
+		S.kind = view and (grid and 'roundrobin' or 'bracket') or nil
+		if page == nil then
+			S.ch = {}
+		elseif grid then
+			S.ch = {page = page, grid = C.poolGrid(view, page.n, txt, floor)}
+			if S.gsel == nil or S.ch.grid.rows[S.gsel.row] == nil or S.gsel.col > S.ch.grid.cols then
+				S.gsel = tc.firstCell(S.ch.grid)
+				S.cam = {x = 0, y = 0}
+			end
+		else
+			S.ch = {page = page, layout = C.bracketLayout(view, page, tc.bracketGeometry(), floor, txt)}
+			if S.sel == nil or S.ch.layout.byId[S.sel] == nil then
+				S.sel = C.firstSelection(S.ch.layout, view)
+				S.cam = {x = 0, y = 0}
+			end
+		end
+		local texts = (rc.status or {}).text or {}
+		local p = lobby.f_tournamentProgress(L.state)
+		local t = L.state and L.state.tournament or {}
+		if t.finished then
+			S.status = texts.finished or ''
+		elseif p ~= nil and p.kind == 'bracket' then
+			S.status = fmt(texts.bracket, p.round)
+		elseif p ~= nil then
+			S.status = fmt(texts.roundrobin, p.match, p.count)
+		else
+			S.status = ''
+		end
+		focus()
+	end
+	local function draw()
+		drawBackground()
+		drawPanels(rc.panel)
+		local titles = (rc.title or {}).text or {}
+		drawText(rc.title, titles[S.kind or ''] or '')
+		drawText(rc.hint, (rc.hint or {}).text)
+		tournament.drawChart(S.ch, S.cam, S.sel, S.gsel, '')
+		drawText(rc.status, S.status)
+		drawForeground()
+	end
+	local step = tournament.stepPressed or function(k)
+		return pressed(k)
+	end
+	local guard = lobby.inputGuardFrames
+	resetKey()
+	while true do
+		if tick ~= nil and tick() then
+			return
+		end
+		if L.state == nil then
+			return
+		end
+		if L.state ~= S.state then
+			rebuild()
+		end
+		if guard > 0 then
+			guard = guard - 1
+		elseif cancelPressed(keys) or pressed(keys.done.key) then
+			snd(info().cancel.snd)
+			return
+		else
+			local dir
+			if step(keys.next.key) then
+				dir = 'down'
+			elseif step(keys.previous.key) then
+				dir = 'up'
+			elseif step((bt.right or {}).key) then
+				dir = 'right'
+			elseif step((bt.left or {}).key) then
+				dir = 'left'
+			end
+			if dir ~= nil then
+				local moved = false
+				if S.ch.layout ~= nil and S.sel ~= nil then
+					local to = C.move(S.ch.layout, S.sel, dir, true)
+					moved = to ~= S.sel
+					S.sel = to
+				elseif S.ch.grid ~= nil and S.gsel ~= nil then
+					local to = C.gridMove(S.ch.grid, S.gsel, dir, true)
+					moved = to.row ~= S.gsel.row or to.col ~= S.gsel.col
+					S.gsel = to
+				end
+				if moved then
+					snd(info().cursor.move.snd)
+					focus()
+				end
+			end
+		end
+		draw()
+		refresh()
+	end
+end
+
 local function roomMenuItems(rs)
 	local m = rs.m
 	local s = L.state
@@ -3060,12 +3767,16 @@ local function roomMenuItems(rs)
 			-- Not while the window shows the match or waits for it.
 			return lobby.f_canWatch() and rs.watch.seq == nil and not rs.watching
 		elseif name == 'autowatch' then
-			return lobby.f_watchWindowAvailable()
+			return lobby.f_watchWindowAvailable(rs)
+		elseif name == 'chart' then
+			return lobby.f_chartAvailable()
 		end
 		return true
 	end, function(name, text)
 		if name == 'ready' and L.me ~= nil and L.me.ready and (v.unready or '') ~= '' then
 			return v.unready
+		elseif name == 'chart' and set.format == 'round_robin' and (v.roundrobin or '') ~= '' then
+			return v.roundrobin
 		elseif name == 'autowatch' then
 			local shown = v.watchoff
 			if lobby.f_autoWatch() then
@@ -3173,7 +3884,7 @@ end
 -- it closes the notice and does nothing else). A button still held then
 -- counts only once pressed again (getInput reports a press).
 local function watchEnded(rs)
-	local fk = info().room.watch.focus
+	local fk = roomLayout(rs).watch.focus
 	local text = fk and fk.hint and fk.hint.text and fk.hint.text.ended or ''
 	if text == '' then
 		-- No notice: the menus take input at once.
@@ -3256,7 +3967,7 @@ end
 -- it, closing the notice of its match's end. Returns true when the input
 -- was the window's (the room's menus take none of it).
 local function watchFocusTick(rs, keys, watching)
-	local fk = info().room.watch.focus
+	local fk = roomLayout(rs).watch.focus
 	if fk == nil then
 		if rs.focus == 'ended' then
 			rs.focus = 'menu'
@@ -3324,7 +4035,7 @@ function lobby.roomTick(rs, opts)
 		-- On the way out of the watch, or the room loop runs it next.
 		return
 	end
-	local r = info().room
+	local r, B = roomLayout(rs)
 	lobby.f_poll()
 	local closed = roomClosed()
 	if closed ~= nil then
@@ -3354,7 +4065,7 @@ function lobby.roomTick(rs, opts)
 		tostring(s.settings and s.settings.start), tostring(s.tournament and s.tournament.started),
 		tostring(s.tournament and s.tournament.finished), tostring(s.settings and s.settings.format),
 		tostring(lobby.f_canWatch()), tostring(layout), tostring(rs.watching), tostring(w.seq),
-		tostring(lobby.f_autoWatch())}, '|')
+		tostring(lobby.f_autoWatch()), tostring(lobby.f_chartAvailable())}, '|')
 	if sig ~= rs.signature then
 		rs.signature = sig
 		roomMenuItems(rs)
@@ -3364,7 +4075,7 @@ function lobby.roomTick(rs, opts)
 	end
 	local move = menuMove
 	local keys = r.menu
-	if layout then
+	if layout and B == nil then
 		move = barMove
 	end
 	local members = s.members or {}
@@ -3468,10 +4179,13 @@ function lobby.roomTick(rs, opts)
 			elseif name == 'settings' then
 				roomRequest(rs, {kind = 'settings'}, opts)
 				return
+			elseif name == 'chart' then
+				roomRequest(rs, {kind = 'chart'}, opts)
+				return
 			elseif name == 'start' then
 				pcall(nakama.lobbySend, 'start')
 			elseif name == 'watch' and s.current ~= nil then
-				if lobby.f_watchWindowAvailable() then
+				if lobby.f_watchWindowAvailable(rs) then
 					-- In the window, also when WATCH is OFF or this match
 					-- was skipped.
 					w.manual = s.current.seq
@@ -3516,26 +4230,54 @@ function lobby.roomTick(rs, opts)
 	end
 end
 
+-- The watch properties in use (room.watch, or room.bordered.watch) and the
+-- origin of the element name: the match window's top left, or in the
+-- bordered layout the anchor of name ('transport' or 'focus'). x is nil
+-- when the room has no window.
+local function watchAt(rs, name)
+	local R, B = roomLayout(rs)
+	if B ~= nil then
+		local x, y = anchorPos(R, B, name)
+		return R.watch or {}, x, y
+	end
+	local x, y = watchWindow()
+	return R.watch, x, y
+end
+
 -- The match window's frame and background, and its text (room.watch.text,
 -- %s, %s: the players): text.waiting until the stream can play,
 -- text.loading behind the fight while it loads (the fight covers it). The
 -- frame is room.watch.focus.cursor while the cursor is on the window, and
--- room.watch.focus.frame while it is selected.
-local function drawWatchWindow(watching, focus)
-	local w = info().room.watch
-	local x, y = watchWindow()
-	if x == nil then
-		return
+-- room.watch.focus.frame while it is selected. In the bordered layout the
+-- window is the game rect: the frames are drawn around it, the
+-- background over it, and the text from its centre.
+local function drawWatchWindow(rs, watching, focus)
+	local R, B = roomLayout(rs)
+	local w = R.watch or {}
+	local x, y, g = nil, nil, nil
+	if B ~= nil then
+		g = B.game
+		x, y = g.cx, g.cy
+	else
+		x, y = watchWindow()
+		if x == nil then
+			return
+		end
 	end
 	local fk = w.focus or {}
+	local frame = w.frame
 	if watching and focus == 'control' and fk.frame ~= nil and fk.frame.visible then
-		drawBox(fk.frame, x, y)
+		frame = fk.frame
 	elseif watching and focus == 'window' and fk.cursor ~= nil and fk.cursor.visible then
-		drawBox(fk.cursor, x, y)
-	else
-		drawBox(w.frame, x, y)
+		frame = fk.cursor
 	end
-	drawBox(w.bg, x, y)
+	if g ~= nil then
+		drawEdgeBox(frame, g, true)
+		drawEdgeBox(w.bg, g, false)
+	else
+		drawBox(frame, x, y)
+		drawBox(w.bg, x, y)
+	end
 	local cur = L.state and L.state.current
 	local p1, p2 = '', ''
 	if cur ~= nil then
@@ -3550,8 +4292,7 @@ end
 -- .server), next to the window.
 local function drawWatchTransport(rs)
 	local tr = rs.watch.transport
-	local w = info().room.watch
-	local x, y = watchWindow()
+	local w, x, y = watchAt(rs, 'transport')
 	if x == nil or tr == nil or tr == '' or w.transport == nil then
 		return
 	end
@@ -3564,8 +4305,8 @@ end
 -- while it can be selected from the menu bar. Returns true when the hint
 -- was drawn (the transport text gives way to it).
 local function drawWatchFocus(rs)
-	local fk = info().room.watch.focus
-	local x, y = watchWindow()
+	local w, x, y = watchAt(rs, 'focus')
+	local fk = w.focus
 	if fk == nil or x == nil then
 		return false
 	end
@@ -3594,8 +4335,8 @@ end
 -- Over the window, once its match ended while it was selected: the notice
 -- (room.watch.focus.hint.text.ended) until a button is pressed.
 local function drawWatchEnded(rs)
-	local fk = info().room.watch.focus
-	local x, y = watchWindow()
+	local w, x, y = watchAt(rs, 'focus')
+	local fk = w.focus
 	if rs.focus ~= 'ended' or fk == nil or x == nil then
 		return false
 	end
@@ -3610,17 +4351,24 @@ end
 
 -- Draws the room. opts.watching: the match plays in the window. opts.layer:
 -- 'bg' draws what lies behind the window (game.border_bg), 'fg' the rest
--- (game.border), nil both.
+-- (game.border), nil both. The bordered layout has no [LobbyBgDef]
+-- background: the border picture is the room's background, and shows in
+-- the game rect (room.bordered.idle over it) while no match plays there.
 function lobby.roomDraw(rs, opts)
 	opts = opts or {}
+	local R, B = roomLayout(rs)
 	local layout = nil
 	if opts.watching or rs.watch.seq ~= nil then
 		layout = {watching = opts.watching == true}
 	end
 	if opts.layer ~= 'fg' then
-		drawBackground()
+		if B == nil then
+			drawBackground()
+		elseif layout == nil or not layout.watching then
+			drawElement(R.idle, B.game.cx, B.game.cy)
+		end
 		if layout ~= nil then
-			drawWatchWindow(layout.watching, rs.focus)
+			drawWatchWindow(rs, layout.watching, rs.focus)
 		end
 	end
 	if opts.layer ~= 'bg' then
@@ -3632,13 +4380,15 @@ function lobby.roomDraw(rs, opts)
 		if rs.focus == 'players' or rs.focus == 'playermenu' then
 			cursor = rs.cursorIndex
 		end
-		drawRoom(shown, rs.focus, cursor, rs.entry, layout)
+		drawRoom(rs, shown, rs.focus, cursor, rs.entry, layout)
 		if drawWatchEnded(rs) then
 			-- (The match it was for ended.)
 		elseif layout ~= nil and layout.watching and not drawWatchFocus(rs) then
 			drawWatchTransport(rs)
 		end
-		drawForeground()
+		if B == nil then
+			drawForeground()
+		end
 	end
 end
 
@@ -3661,6 +4411,33 @@ function lobby.f_forceEngineLoading(on)
 			return orig(name, ...)
 		end
 	end
+end
+
+-- Runs fn(...) with Lua screens drawing on the presentation surface mode
+-- ('game' or 'canvas', setPresentationSurface), and puts back the surface
+-- that was set before it, also when fn raises an error (which is raised
+-- again afterwards). With a border the room draws on the whole canvas;
+-- what it opens from there (character select and the player's own match,
+-- lobby settings, messages, full-screen watching) runs in 'game', inside
+-- the border. On an engine without the call it just runs fn.
+local function packResults(...)
+	return {n = select('#', ...), ...}
+end
+function lobby.f_withSurface(mode, fn, ...)
+	if setPresentationSurface == nil or presentationSurface == nil then
+		return fn(...)
+	end
+	local prev = presentationSurface()
+	if prev == mode then
+		return fn(...)
+	end
+	setPresentationSurface(mode)
+	local res = packResults(pcall(fn, ...))
+	setPresentationSurface(prev)
+	if not res[1] then
+		error(res[2], 0)
+	end
+	return unpack(res, 2, res.n)
 end
 
 -- Watches the pairing seq in the room's window, whose stream is ready
@@ -3764,8 +4541,15 @@ local function watchInRoom(rs, seq)
 			return winner
 		end
 		lobby.f_forceEngineLoading(true)
-		local x, y, width, height = lobby.f_toMotifRect(watchWindow())
-		setWatchWindow(x, y, width, height, tonumber(info().room.watch.volume) or 50)
+		local R, B = roomLayout(rs)
+		if B ~= nil then
+			-- The game rect itself, at the size a fight has, with the
+			-- border picture around it; the room stays in the strips.
+			setWatchWindowGame(tonumber(R.watch and R.watch.volume) or 50)
+		else
+			local x, y, width, height = lobby.f_toMotifRect(watchWindow())
+			setWatchWindow(x, y, width, height, tonumber(R.watch.volume) or 50)
+		end
 		rs.watching = true
 		w.seq = seq
 		w.transport = stream.transport
@@ -3829,19 +4613,23 @@ end
 -- Runs what lobby.roomTick left in rs.request. Returns true and the room's
 -- result when the player leaves the room.
 local function runRoomRequest(rs, req)
-	local r = info().room
+	local r = roomLayout(rs)
 	if req.kind == 'closed' or req.kind == 'leave' or req.kind == 'play' then
 		-- No longer waiting to watch: leaving, or this player's own match.
 		lobby.f_stopWatchLink(rs.watch)
 	end
 	if req.kind == 'closed' then
+		-- Messages, lobby settings and full-screen watching draw inside the
+		-- border, also when the room has the whole canvas (lobby.f_room).
+		local text = nil
 		if req.reason == 'kicked' then
-			warn(r.status.text ~= nil and r.status.text.kicked or 'You were removed from the lobby.')
+			text = r.status.text ~= nil and r.status.text.kicked or 'You were removed from the lobby.'
 		elseif req.reason == 'service' then
-			warn(online.f_reasonText('service'))
+			text = online.f_reasonText('service')
 		else
-			warn(r.status.text ~= nil and r.status.text.closed or 'The lobby has closed.')
+			text = r.status.text ~= nil and r.status.text.closed or 'The lobby has closed.'
 		end
+		lobby.f_withSurface('game', warn, text)
 		return true, req.reason
 	elseif req.kind == 'leave' then
 		return true, nil
@@ -3855,7 +4643,7 @@ local function runRoomRequest(rs, req)
 		end
 	elseif req.kind == 'settings' then
 		if isHost() and L.state ~= nil and roomClosed() == nil then
-			local new = lobby.f_settings('edit', L.state.settings, function()
+			local new = lobby.f_withSurface('game', lobby.f_settings, 'edit', L.state.settings, function()
 				lobby.f_poll()
 				lobby.f_tickPing()
 				return roomClosed() ~= nil or myPairingPending()
@@ -3866,11 +4654,20 @@ local function runRoomRequest(rs, req)
 			end
 		end
 		rs.guard = lobby.inputGuardFrames
+	elseif req.kind == 'chart' then
+		if L.state ~= nil and roomClosed() == nil then
+			lobby.f_chart(function()
+				lobby.f_poll()
+				lobby.f_tickPing()
+				return roomClosed() ~= nil or myPairingPending()
+			end)
+		end
+		rs.guard = lobby.inputGuardFrames
 	elseif req.kind == 'watch' then
 		-- f_watchMatch starts the link to the same host again, which keeps
 		-- the open one (startWatchLink), and closes it when it is done.
 		rs.watch.link = nil
-		lobby.f_watchMatch()
+		lobby.f_withSurface('game', lobby.f_watchMatch)
 		rs.guard = lobby.afterMatchGuardFrames
 	elseif req.kind == 'window' then
 		watchInRoom(rs, req.seq)
@@ -3884,6 +4681,21 @@ end
 function lobby.f_room()
 	local rs = lobby.newRoomState()
 	lobby.room = rs
+	if rs.B ~= nil or (borderEnabled ~= nil and borderEnabled()) then
+		-- With a border the room draws over the whole canvas until it is
+		-- left (also through an error); what it opens draws in the game rect
+		-- (f_withSurface). The bordered layout uses the strips beside the
+		-- game rect. A room that keeps room.* (room.bordered off, strips too
+		-- narrow) also stays on the canvas, where its watch window is
+		-- placed, so it does not jump from the game rect when a match is
+		-- watched.
+		return lobby.f_withSurface('canvas', lobby.f_roomLoop, rs)
+	end
+	return lobby.f_roomLoop(rs)
+end
+
+-- The room's loop (lobby.f_room).
+function lobby.f_roomLoop(rs)
 	bgReset(motif.lobbybgdef.BGDef)
 	fadeInInit(info().fadein.FadeData)
 	playMusic(false)
@@ -4067,11 +4879,18 @@ local function drawRankingRow(li, r, x, y)
 end
 
 -- Draws the HOW RANKING WORKS panel: lines (lobby.f_rankingInfoLines)
--- from the first one, top.
+-- from the first one, top. With no lines but the unofficial one, the
+-- panel shows the empty text too.
 local function drawRankingInfo(ri, lines, top)
 	local ii = ri.info
 	if ii == nil then
 		return
+	end
+	-- The unofficial line's text is the screen's (rankings.unofficial),
+	-- unless the panel's own font sets one.
+	local unofficial = ii.unofficial
+	if unofficial ~= nil and (unofficial.text == nil or unofficial.text == '') and ri.unofficial ~= nil then
+		unofficial = setmetatable({text = ri.unofficial.text}, {__index = ii.unofficial})
 	end
 	drawPanels(ii.panel)
 	drawText(ii.title, ii.title.text)
@@ -4083,6 +4902,7 @@ local function drawRankingInfo(ri, lines, top)
 		system = ii.system, conservative = ii.conservative, points = ii.points, bonus = ii.bonus, ['repeat'] = ii['repeat'], placement = ii.placement,
 		tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier, apex = ii.apex, kept = ii.kept,
 		titlesheader = ii.titles and ii.titles.header, titleitem = ii.titleitem,
+		unofficial = unofficial,
 	}
 	local n = math.max(1, ii.visibleitems or 16)
 	-- Long lines are cut as far from the right edge as they start from
@@ -4099,6 +4919,30 @@ local function drawRankingInfo(ri, lines, top)
 			drawText(el, fmt(el.text, unpack(line.args)), x, y, window)
 		end
 	end
+	for _, line in ipairs(lines) do
+		if line.kind ~= 'unofficial' then
+			return
+		end
+	end
+	drawText(ii.empty, ii.empty.text)
+end
+
+-- On a server the player added (view.unofficial: its name), the line that
+-- its ranking is that server's own, not the game's.
+local function drawRankingUnofficial(ri, view)
+	if view ~= nil and view.unofficial ~= nil and ri.unofficial ~= nil then
+		drawText(ri.unofficial, fmt(ri.unofficial.text, view.unofficial))
+	end
+end
+
+-- The HOW RANKING WORKS lines (lobby.f_rankingInfoLines) of a server the
+-- player added (name, nil on the game's own servers): they start with
+-- the unofficial line.
+function lobby.f_rankingInfoForServer(lines, name)
+	if name ~= nil then
+		table.insert(lines, 1, {kind = 'unofficial', args = {name}})
+	end
+	return lines
 end
 
 local function drawRankings(data, page, more, loaded, view)
@@ -4108,6 +4952,7 @@ local function drawRankings(data, page, more, loaded, view)
 	drawText(ri.title, ri.title.text)
 	drawText(ri.page, fmt(ri.page.text, page))
 	drawText(ri.hint, ri.hint.text)
+	drawRankingUnofficial(ri, view)
 	if view ~= nil and view.lines ~= nil and ri.info ~= nil then
 		drawText(ri.info.hint, ri.info.hint.text)
 	end
@@ -4183,7 +5028,9 @@ function lobby.f_rankings()
 	-- The HOW RANKING WORKS panel: lines once the server answered (nil
 	-- until then, and on a server without ikemen_ranking_info), open while
 	-- shown, top its first line shown.
-	local view = {lines = nil, open = false, top = 1, asked = false}
+	-- unofficial: the name of the server when the player added it (its
+	-- ranking is its own), read once connected.
+	local view = {lines = nil, open = false, top = 1, asked = false, unofficial = nil}
 	local infoKeys = ri.info ~= nil and ri.info.key or nil
 	local function askInfo()
 		if view.asked or nakama.getRankingInfo == nil then
@@ -4198,7 +5045,7 @@ function lobby.f_rankings()
 		if view.lines == nil and reply ~= nil then
 			L.rankingInfoReply = nil
 			if reply.error == nil and type(reply.payload) == 'table' then
-				view.lines = lobby.f_rankingInfoLines(reply.payload)
+				view.lines = lobby.f_rankingInfoForServer(lobby.f_rankingInfoLines(reply.payload), view.unofficial)
 				print(string.format('Rankings info: %d lines', #view.lines))
 			else
 				print('Rankings info: ' .. tostring(reply.error))
@@ -4251,6 +5098,10 @@ function lobby.f_rankings()
 	end) then
 		warn(online.f_reasonText('service'))
 		return
+	end
+	if online.f_unofficialServer ~= nil then
+		local s = online.f_unofficialServer()
+		view.unofficial = s ~= nil and s.name or nil
 	end
 	bgReset(motif.lobbybgdef.BGDef)
 	fadeInInit(info().fadein.FadeData)
@@ -4332,6 +5183,10 @@ function lobby.f_rankingsMenu(t, item)
 		return nil
 	end
 	hook.run('main.t_itemname', t, item)
+	-- The server picker, when the screenpack has it: back stays in the menu.
+	if online.f_pickServer ~= nil and not online.f_pickServer('rankings', t[item].itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		lobby.f_rankings()
@@ -4353,6 +5208,10 @@ function lobby.f_menu(t, item)
 		return nil
 	end
 	hook.run('main.t_itemname', t, item)
+	-- The server picker, when the screenpack has it: back stays in the menu.
+	if online.f_pickServer ~= nil and not online.f_pickServer('lobby', t[item].itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		lobby.f_browser()
@@ -4364,8 +5223,23 @@ function lobby.f_menu(t, item)
 	end
 end
 
+-- The lobby's menu helpers, for the server picker (servers.lua): a menu
+-- that keeps its cursor on its item when the items change, drawn with
+-- main.f_menuCommonDraw over the screen.
+lobby.menuHelpers = {
+	new = newMenu,
+	setItems = setMenuItems,
+	select = selectMenuItem,
+	move = menuMove,
+	draw = menuDraw,
+	drawText = drawText,
+	drawPanels = drawPanels,
+}
+
 -- The room's internals, for the unit tests (src/motif_lobby_test.go).
 lobby.internal = {
+	drawRankingInfo = drawRankingInfo,
+	drawRankingUnofficial = drawRankingUnofficial,
 	editText = editText,
 	phaseRemaining = phaseRemaining,
 	matchElapsed = matchElapsed,
@@ -4379,6 +5253,44 @@ lobby.internal = {
 	watchConfirmKeys = watchConfirmKeys,
 	watchControlKeys = watchControlKeys,
 	drawWatchFocus = drawWatchFocus,
+	roomLayout = roomLayout,
+	anchorPos = anchorPos,
+	drawEdgeBox = drawEdgeBox,
+	drawWatchWindow = drawWatchWindow,
+	runRoomRequest = runRoomRequest,
+}
+
+-- The screen helpers, for the screens that share [Lobby Info] and
+-- [LobbyBgDef] (external/script/tournament.lua): drawing, menus, input and
+-- dialogs, as the lobby screens use them.
+lobby.ui = {
+	-- drawing
+	info = info,
+	fmt = fmt,
+	snd = snd,
+	drawText = drawText,
+	textWidth = textWidth,
+	drawBox = drawBox,
+	drawElement = drawElement,
+	drawBackground = drawBackground,
+	drawPanels = drawPanels,
+	drawForeground = drawForeground,
+	drawStatus = drawStatus,
+	playMusic = playMusic,
+	-- menus
+	menuItems = menuItems,
+	newMenu = newMenu,
+	setMenuItems = setMenuItems,
+	menuMove = menuMove,
+	menuDraw = menuDraw,
+	settingsScreen = settingsScreen,
+	-- input and dialogs
+	pressed = pressed,
+	cancelPressed = cancelPressed,
+	warn = warn,
+	waitFor = waitFor,
+	editText = editText,
+	wrapText = wrapText,
 }
 
 return lobby

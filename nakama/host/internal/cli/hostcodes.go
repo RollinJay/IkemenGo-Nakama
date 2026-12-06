@@ -12,7 +12,7 @@ import (
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
 )
 
-const hostCodeHelp = `Host codes let other people ask to host servers for your game. They need only your game's
+var hostCodeHelp = `Host codes let other people ask to host servers for your game. They need only your game's
 folder (or its data/online/servers.json) and the code; you still check and approve each one.
 
   ikemen-host hostcode new [--note n] [--uses 10] [--days 30] [--region id[:label]]... [--server id]
@@ -22,7 +22,7 @@ folder (or its data/online/servers.json) and the code; you still check and appro
       --days    how long it works (1 to 60 days, default 30; never past your publishing
                 key's permission)
       --region  only hosts in this region may use it; repeat for more regions (default: any).
-                A label is optional for the usual regions: sa, eu, us-east, us-west, asia, oce
+                A label is optional for the usual regions: ` + regionIDList() + `
       --server  your server whose settings hosts get (default: your list's main server)
   ikemen-host hostcode list
       Show your host codes: code, note, uses, expiry and status.
@@ -42,6 +42,11 @@ const requestsHelp = `Requests are what hosts send with a host code. Nothing is 
       --allow-name  allow a reserved word or your own name in their names
   ikemen-host requests decline <request-id> [--reason "a short reason"]
       Say no; the host sees the reason (at most 200 characters).`
+
+// regionIDList lists the shared region table's ids ("us-west, us-east, ...").
+func regionIDList() string {
+	return strings.Join(hostproto.RegionIDs(), ", ")
+}
 
 // wantsHelp tells whether args ask for help (help, -h, --help).
 func wantsHelp(args []string) bool {

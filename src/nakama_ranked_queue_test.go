@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,8 +128,14 @@ type testQueue struct {
 }
 
 func newTestQueue(t *testing.T, path string, answers ...string) *testQueue {
+	return newTestQueueOf(t, &rankedClaimQueue{path: path}, answers...)
+}
+
+// newTestQueueOf is newTestQueue for a queue made by the test (the
+// tournament queue's kind and classify, for example).
+func newTestQueueOf(t *testing.T, q *rankedClaimQueue, answers ...string) *testQueue {
 	tq := &testQueue{now: time.Unix(1_800_000_000, 0), answers: answers, events: make(chan rankedAnswer, 32)}
-	tq.q = &rankedClaimQueue{path: path}
+	tq.q = q
 	tq.q.now = func() time.Time {
 		tq.mu.Lock()
 		defer tq.mu.Unlock()
@@ -283,5 +292,227 @@ func TestRankedClaimQueueReplaces(t *testing.T) {
 	tq.event(t)
 	if p := tq.q.pending(); len(p) != 1 || p[0].Sends != 1 {
 		t.Fatalf("pending %+v", p)
+	}
+}
+
+func testTournamentClaim(set string, gen int, created int64) rankedPendingClaim {
+	return rankedPendingClaim{
+		SetID: tournamentSetID(RankedSetTournament{ID: "t1", Set: set, Gen: gen}), MatchID: "t1",
+		Winner: "a", UserID: "u", Kind: "tournament",
+		Tournament: &tournamentClaimInfo{ID: "t1", Set: set, Gen: gen, Winner: "a", Scores: []int{2, 1}},
+		Server:     rankedPendingServer{Host: "127.0.0.1", Port: 7350, ServerKey: "defaultkey"},
+		Created:    created,
+	}
+}
+
+// testTournamentQueue is a tournament queue (its kind, file name, RPC and
+// classify) on a file of the test's.
+func testTournamentQueue(path string) *rankedClaimQueue {
+	return &rankedClaimQueue{
+		kind: tournamentClaims.kind, name: tournamentClaims.name, call: tournamentClaims.call,
+		classify: tournamentClaims.classify, path: path,
+	}
+}
+
+// Each queue has its own file in save/: the ranked queue keeps
+// ranked_pending.json, tournament sets go to tournament_claims.json (not
+// the setups' tournament_pending.json).
+func TestClaimQueueFileNames(t *testing.T) {
+	if got := rankedClaims.fileName(); got != "ranked_pending.json" {
+		t.Errorf("ranked queue file %q", got)
+	}
+	if got := (&rankedClaimQueue{}).fileName(); got != "ranked_pending.json" {
+		t.Errorf("a queue with no name: %q", got)
+	}
+	if got := tournamentClaims.fileName(); got != "tournament_claims.json" {
+		t.Errorf("tournament queue file %q", got)
+	}
+	if rankedClaims.rpcID() != "ikemen_submit_result" || tournamentClaims.rpcID() != "ikemen_tournament_claim" {
+		t.Errorf("rpc ids %q %q", rankedClaims.rpcID(), tournamentClaims.rpcID())
+	}
+	if rankedClaims.label() != "Ranked" || tournamentClaims.label() != "Tournament" {
+		t.Errorf("labels %q %q", rankedClaims.label(), tournamentClaims.label())
+	}
+}
+
+// A tournament claim keeps its kind and set through the file (version 1),
+// and its payload is ikemen_tournament_claim's. One without its set is
+// left out, and the score is left out after a forfeit.
+func TestTournamentClaimFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "save", "tournament_claims.json")
+	now := time.Unix(1_800_000_000, 0)
+	c := testTournamentClaim("W1-1", 3, now.Add(-time.Hour).Unix())
+	if err := writeRankedPending(path, []rankedPendingClaim{c}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"version": 1`) || !strings.Contains(string(data), `"kind": "tournament"`) {
+		t.Fatalf("file %s", data)
+	}
+	claims, _, err := readRankedPending(path, now)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("read %v %v", claims, err)
+	}
+	got := claims[0]
+	if got.Kind != "tournament" || got.SetID != "t:t1:W1-1:3" || got.Tournament == nil ||
+		!reflect.DeepEqual(*got.Tournament, *c.Tournament) {
+		t.Fatalf("read back %+v %+v", got, got.Tournament)
+	}
+	body, err := json.Marshal(got.tournamentClaim())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"id":"t1","set":"W1-1","gen":3,"winner":"a","scores":[2,1]}` {
+		t.Fatalf("payload %s", body)
+	}
+	forfeit := c
+	forfeit.Tournament = &tournamentClaimInfo{ID: "t1", Set: "W1-1", Gen: 3, Winner: "b"}
+	if body, _ := json.Marshal(forfeit.tournamentClaim()); string(body) != `{"id":"t1","set":"W1-1","gen":3,"winner":"b"}` {
+		t.Fatalf("forfeit payload %s", body)
+	}
+	// A ranked claim has neither field in the file.
+	if body, _ := json.Marshal(testPendingClaim("r.lv", 1)); strings.Contains(string(body), "kind") || strings.Contains(string(body), "tournament") {
+		t.Fatalf("ranked claim %s", body)
+	}
+	// A tournament claim without what sending it needs is left out.
+	broken := c
+	broken.Tournament = nil
+	half := c
+	half.Tournament = &tournamentClaimInfo{ID: "t1", Set: "W1-1"}
+	if err := writeRankedPending(path, []rankedPendingClaim{broken, half}); err != nil {
+		t.Fatal(err)
+	}
+	if claims, _, err := readRankedPending(path, now); err != nil || len(claims) != 0 {
+		t.Fatalf("incomplete tournament claims: %+v %v", claims, err)
+	}
+}
+
+func TestClassifyTournamentAnswer(t *testing.T) {
+	cases := []struct {
+		body   string
+		err    error
+		status string
+		final  bool
+	}{
+		{`{"result":"recorded","set":"W1-1","gen":1}`, nil, "recorded", true},
+		{`{"result":"recorded","already":true}`, nil, "recorded", true},
+		{`{"result":"disputed"}`, nil, "disputed", true},
+		{`{"result":"superseded","reason":"changed"}`, nil, "superseded", true},
+		{`{"result":"superseded","reason":"recorded","winner":"b"}`, nil, "superseded", true},
+		{`{"result":"waiting"}`, nil, "waiting", false},
+		{`{"result":"waiting","already":true}`, nil, "waiting", false},
+		{`{}`, nil, "error", false},
+		{`not json`, nil, "error", false},
+		{``, errors.New("dial tcp: connection refused"), "error", false},
+		{``, &NakamaRPCError{Code: 3, Message: "winner must be a or b"}, "refused", true},
+		{``, &NakamaRPCError{Code: 5, Message: "no tournament"}, "refused", true},
+		{``, &NakamaRPCError{Code: 7, Message: "not a player"}, "refused", true},
+		{``, &NakamaRPCError{Code: 9, Message: "The tournament is not running"}, "refused", true},
+		{``, &NakamaRPCError{Code: 8, Message: "too many requests"}, "error", false},
+		{``, &NakamaRPCError{Code: 10, Message: "aborted"}, "error", false},
+		{``, &NakamaRPCError{Code: 14, Message: "unavailable"}, "error", false},
+		{``, &NakamaRPCError{Code: 16, Message: "no session"}, "error", false},
+	}
+	for _, c := range cases {
+		status, final := classifyTournamentAnswer([]byte(c.body), c.err)
+		if status != c.status || final != c.final {
+			t.Fatalf("%q %v: %s %v, want %s %v", c.body, c.err, status, final, c.status, c.final)
+		}
+	}
+}
+
+// A tournament claim that waits for the other player's goes again at the
+// ranked delays; recorded ends it and empties the file. The answers carry
+// the set (tournament_result's id, set, gen and the server's answer).
+func TestTournamentClaimQueueWaitingThenRecorded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tournament_claims.json")
+	tq := newTestQueueOf(t, testTournamentQueue(path), `{"result":"waiting"}`, `{"result":"waiting","already":true}`,
+		`{"result":"recorded"}`)
+	tq.q.add(testTournamentClaim("W1-1", 1, 0), nil)
+	a := tq.event(t)
+	if a.Status != "waiting" || a.Final || a.Sends != 1 || a.Tournament == nil || a.Tournament.Set != "W1-1" {
+		t.Fatalf("first send: %+v", a)
+	}
+	p := a.tournamentLuaPayload()
+	if p["set_id"] != "t:t1:W1-1:1" || p["id"] != "t1" || p["set"] != "W1-1" || p["gen"] != 1 || p["status"] != "waiting" ||
+		p["final"] != false || p["sends"] != 1 {
+		t.Fatalf("payload %v", p)
+	}
+	if answer, _ := p["answer"].(map[string]any); answer["result"] != "waiting" {
+		t.Fatalf("payload answer %v", p["answer"])
+	}
+	if c, _, _ := readRankedPending(path, tq.now); len(c) != 1 || c[0].Kind != "tournament" {
+		t.Fatalf("file after waiting: %+v", c)
+	}
+	tq.advance(4 * time.Second)
+	tq.noEvent(t)
+	tq.advance(time.Second)
+	if a := tq.event(t); a.Status != "waiting" || a.Final || a.Sends != 2 {
+		t.Fatalf("after 5 s: %+v", a)
+	}
+	tq.advance(15 * time.Second)
+	if a := tq.event(t); a.Status != "recorded" || !a.Final || a.Sends != 3 {
+		t.Fatalf("after 15 s more: %+v", a)
+	}
+	if len(tq.q.pending()) != 0 {
+		t.Fatalf("still queued: %+v", tq.q.pending())
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the file is still there: %v", err)
+	}
+	// A refusal ends a claim too.
+	tq.q.mu.Lock()
+	tq.q.send = func(c *rankedQueued) ([]byte, error) {
+		return nil, &NakamaRPCError{Code: 7, Message: "not a player"}
+	}
+	tq.q.mu.Unlock()
+	tq.q.add(testTournamentClaim("W1-2", 1, 0), nil)
+	if a := tq.event(t); a.Status != "refused" || !a.Final {
+		t.Fatalf("refused: %+v", a)
+	}
+}
+
+// Tournament claims left by an earlier run go when the game starts; a
+// ranked claim in the tournament file (or a tournament claim in the
+// ranked file) is never sent by the other queue.
+func TestTournamentClaimQueueResume(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tournament_claims.json")
+	now := time.Unix(1_800_000_000, 0)
+	keep := testTournamentClaim("W2-1", 4, now.Add(-time.Hour).Unix())
+	keep.Sends = 2
+	stray := testPendingClaim("r.lv", now.Add(-time.Hour).Unix())
+	if err := writeRankedPending(path, []rankedPendingClaim{keep, stray}); err != nil {
+		t.Fatal(err)
+	}
+	tq := newTestQueueOf(t, testTournamentQueue(path), `{"result":"recorded"}`)
+	tq.q.resume()
+	a := tq.event(t)
+	if a.SetID != "t:t1:W2-1:4" || a.Status != "recorded" || !a.Final || a.Sends != 3 {
+		t.Fatalf("resumed: %+v", a)
+	}
+	tq.noEvent(t)
+	if len(tq.q.pending()) != 0 {
+		t.Fatalf("still queued: %+v", tq.q.pending())
+	}
+	tq.mu.Lock()
+	sent := append([]string(nil), tq.sent...)
+	tq.mu.Unlock()
+	if len(sent) != 1 || sent[0] != "t:t1:W2-1:4" {
+		t.Fatalf("sent %v", sent)
+	}
+
+	rpath := filepath.Join(dir, "ranked_pending.json")
+	if err := writeRankedPending(rpath, []rankedPendingClaim{testTournamentClaim("W2-2", 1, now.Add(-time.Hour).Unix())}); err != nil {
+		t.Fatal(err)
+	}
+	rq := newTestQueue(t, rpath, `{"status":"settled"}`)
+	rq.q.resume()
+	rq.noEvent(t)
+	if len(rq.q.pending()) != 0 {
+		t.Fatalf("the ranked queue took a tournament claim: %+v", rq.q.pending())
 	}
 }

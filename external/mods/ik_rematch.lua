@@ -99,6 +99,26 @@ end
 ik_rematch = {}
 ik_rematch.sd=loadIni('external/mods/rematch.def')
 
+-- The coordinate space of the texts' offsets: an optional "localcoord = W,H"
+-- in [Rematch] (the offline prompt and the "Rematch?" title) and in
+-- [RematchOnline] (the online choices, waiting text and countdown; without
+-- its own key it takes [Rematch]'s). Without the key, the motif's.
+local function rematchLocalcoord(...)
+	for _, section in ipairs({...}) do
+		local cfg = ik_rematch.sd[section]
+		local lc = type(cfg) == 'table' and cfg.localcoord or nil
+		if type(lc) == 'table' then
+			local w, h = tonumber(lc[1]), tonumber(lc[2])
+			if w ~= nil and h ~= nil and w > 0 and h > 0 then
+				return {w, h}
+			end
+		end
+	end
+	return {motif.info.localcoord[1], motif.info.localcoord[2]}
+end
+local offlineLocalcoord = rematchLocalcoord('rematch')
+local onlineLocalcoord = rematchLocalcoord('rematchonline', 'rematch')
+
 --ik_rematch.sd.rematchbgdef.BGDef = bgNew('data/xjl/system.sff', 'external/mods/rematch.def', 'rematch', nil, 1)
 
 local starttime =0
@@ -107,7 +127,7 @@ if ik_rematch.sd.rematch ~= nil then
 ik_rematch.main = {TextSpriteData=createfont(
 	{
 	fontTuple=ik_rematch.sd.rematch.font,
-	window={0,0,motif.info.localcoord[1],motif.info.localcoord[2]}
+	window={0,0,offlineLocalcoord[1],offlineLocalcoord[2]}
 	})}
 	
 starttime=  ik_rematch.sd.rematch.starttime
@@ -125,7 +145,7 @@ local txt_yes = {}
 for i = 1, 2 do
 	table.insert(txt_yes,{TextSpriteData=createfont(
 	{
-	window={0,0,motif.info.localcoord[1],motif.info.localcoord[2]}
+	window={0,0,offlineLocalcoord[1],offlineLocalcoord[2]}
 	})})
 
 	 --main.f_createTextImg(motif.select_info, 'selected_p'..i)
@@ -135,7 +155,7 @@ local txt_no =  {}
 for i = 1, 2 do
 	table.insert(txt_no,{TextSpriteData=createfont(
 	{
-	window={0,0,motif.info.localcoord[1],motif.info.localcoord[2]}
+	window={0,0,offlineLocalcoord[1],offlineLocalcoord[2]}
 	})})
 
 	 --main.f_createTextImg(motif.select_info, 'selected_p'..i)
@@ -147,13 +167,28 @@ local onlineText = {{}, {}}
 for side = 1, 2 do
 	for choice = 1, 3 do
 		onlineText[side][choice] = {TextSpriteData = createfont({
-			window = {0, 0, motif.info.localcoord[1], motif.info.localcoord[2]}
+			window = {0, 0, onlineLocalcoord[1], onlineLocalcoord[2]}
 		})}
 	end
 end
 local onlineWaitingText = {TextSpriteData = createfont({
-	window = {0, 0, motif.info.localcoord[1], motif.info.localcoord[2]}
+	window = {0, 0, onlineLocalcoord[1], onlineLocalcoord[2]}
 })}
+local onlineTimeoutText = {TextSpriteData = createfont({
+	window = {0, 0, onlineLocalcoord[1], onlineLocalcoord[2]}
+})}
+
+-- [RematchOnline] timeout: frames the prompt waits for a choice (default 900,
+-- 15 seconds). When it runs out without a decision, the game sends Exit
+-- marked as a timeout; the server then ends the session (in a ranked set, a
+-- player who did not choose while the other did forfeits instead).
+-- 0 = wait for ever.
+local function onlineTimeoutFrames()
+	local cfg = ik_rematch.sd.rematchonline
+	local t = cfg and tonumber(cfg.timeout)
+	if t == nil then return 900 end
+	return math.max(0, math.floor(t))
+end
 
 local online = {
 	active = false,
@@ -163,6 +198,8 @@ local online = {
 	navHeld = {false, false},
 	decision = nil,	
 	lastRound = 1,
+	promptTime = 0,
+	timeoutSent = false,
 	matchId = '',
 	applied = false,
 	overrideCaptured = false,
@@ -181,6 +218,11 @@ end
 
 local function rematchmode(p)
 local result = false
+
+-- A tournament set (tournament.lua) runs its own games and result screen.
+if tournament ~= nil and tournament.playing then
+return false
+end
 
 if ik_rematch.sd.rematch.enabledmodes==nil then
 return true
@@ -239,9 +281,18 @@ local function onlineRankedActive()
 	return rs ~= nil and rs.active == true
 end
 
+-- A tournament set (nakama.beginSet) never goes on to another set: the
+-- organiser calls the next one.
+local function onlineTournamentSet(rs)
+	return rs ~= nil and rs.kind == 'tournament'
+end
+
 local function onlineChoiceCount()
 	local rs = onlineRankedState()
 	if rs ~= nil and rs.active and onlineRankedSetEndsOnCurrentMatch() then
+		if onlineTournamentSet(rs) then
+			return 1
+		end
 		return 2
 	end
 	return 3
@@ -251,7 +302,7 @@ local function onlineChoiceAction(side, choice)
 	local rs = onlineRankedState()
 	local finalSet = rs ~= nil and rs.active and onlineRankedSetEndsOnCurrentMatch()
 	if finalSet then
-		if choice == 1 then return 'new_set' end
+		if choice == 1 and not onlineTournamentSet(rs) then return 'new_set' end
 		return 'exit'
 	end
 	if choice == 1 then return 'rematch' end
@@ -273,12 +324,21 @@ end
 
 local function onlinePromptText()
 	local rs = onlineRankedState()
+	if rs ~= nil and rs.active and onlineTournamentSet(rs) and onlineRankedSetEndsOnCurrentMatch() then
+		-- [RematchOnline] setover.prompt.text, when the screenpack has it.
+		local prompt = ik_rematch.sd.rematchonline.setover
+		return (prompt and prompt.prompt and prompt.prompt.text) or 'Set Over'
+	end
 	if rs ~= nil and rs.active and onlineRankedSetEndsOnCurrentMatch() then
 		local prompt = ik_rematch.sd.rematchonline.newset
 		return (prompt and prompt.prompt and prompt.prompt.text) or 'Play Another Set?'
 	end
 	return ik_rematch.sd.rematch.rematch.text
 end
+
+-- For tests: the online menu's choices.
+ik_rematch.onlineChoiceCount = onlineChoiceCount
+ik_rematch.onlineChoiceAction = onlineChoiceAction
 
 local function onlineCaptureSnapshot()
 	if start.f_captureOnlineRematchSnapshot ~= nil then
@@ -360,6 +420,7 @@ function ik_rematch.nakamaDecision(_, event)
 	if round < online.lastRound then return end
 	online.lastRound = round + 1
 	online.decision = {action = payload.action, snapshot = payload.snapshot, source_user_id = payload.source_user_id or ''}
+	print('Nakama rematch decision: ' .. tostring(payload.action) .. ' (' .. tostring(payload.reason or '') .. ')')
 	online.applied = false
 end
 
@@ -378,17 +439,57 @@ function ik_rematch.onlineMatchStart()
 	online.navHeld = {false, false}
 	online.decision = nil
 	online.applied = false
+	online.promptTime = 0
+	online.timeoutSent = false
 end
 hook.add("start.f_game", "ik_rematch_online", ik_rematch.onlineMatchStart)
+
+-- Frames after the timeout that the game waits for the server's decision
+-- before it leaves the session on its own.
+local ONLINE_TIMEOUT_GRACE = 300
+
+-- The server's decision (or the game's own Exit after the timeout) ends the
+-- match: true when it did.
+local function onlineEndOnDecision()
+	if online.decision == nil then return false end
+	onlineApplyDecision()
+	if not online.applied then return false end
+	-- endMatch() below makes a rollback session report the match as
+	-- quit (game() returns -1), so start.f_game takes the winner of a
+	-- match that is over from here (0 for a draw).
+	start.onlineMatchWinner = matchOver() and tonumber(getWinnerTeam()) or nil
+	for i = 1, 2 do
+		player(i)
+		mapSet('ik_rematch_on', 0, 'set')
+		mapSet('ik_rematch_online', 0, 'set')
+	end
+	togglePause(false)
+	main.pauseMenu = false
+	closeMenu()
+	endMatch()
+	return true
+end
+
+-- Out of an online session (or the connection dropped): nothing may keep
+-- holding the match for the online prompt.
+local function onlineLeaveMode()
+	if online.active and online.overrideCaptured then
+		ik_rematch.override = online.previousOverride
+		online.overrideCaptured = false
+	end
+	online.active = false
+	online.prompt = false
+	for i = 1, 2 do
+		if player(i) and map('ik_rematch_online') ~= 0 then
+			mapSet('ik_rematch_online', 0, 'set')
+		end
+	end
+end
 
 function ik_rematch.runOnline()
 	if ik_rematch.sd.rematchonline == nil then return end
 	if not isOnlineRematchMode() then
-		if online.active and online.overrideCaptured then
-			ik_rematch.override = online.previousOverride
-			online.overrideCaptured = false
-		end
-		online.active = false
+		onlineLeaveMode()
 		return false
 	end
 	local matchId = nakama.currentMatch()
@@ -406,6 +507,8 @@ function ik_rematch.runOnline()
 		online.decision = nil
 		online.lastRound = 1
 		online.applied = false
+		online.promptTime = 0
+		online.timeoutSent = false
 		if not online.overrideCaptured then
 			online.overrideCaptured = true
 			online.previousOverride = ik_rematch.override
@@ -427,32 +530,53 @@ function ik_rematch.runOnline()
 		online.navHeld = {false, false}
 		online.decision = nil
 		online.applied = false
+		online.promptTime = 0
+		online.timeoutSent = false
 	end
 
-	if online.decision ~= nil then
-		onlineApplyDecision()
-		if online.applied then
-			-- endMatch() below makes a rollback session report the match as
-			-- quit (game() returns -1), so start.f_game takes the winner of a
-			-- match that is over from here (0 for a draw).
-			start.onlineMatchWinner = matchOver() and tonumber(getWinnerTeam()) or nil
-			for i = 1, 2 do
-				player(i)
-				mapSet('ik_rematch_on', 0, 'set')
-			end
-			togglePause(false)
-			main.pauseMenu = false
-			closeMenu()
-			endMatch()
-			return true
-		end
-	end
+	if onlineEndOnDecision() then return true end
 
 	if matchOver() and not online.prompt and not online.sent[1] and not online.sent[2] then
 		online.prompt = true
-		for i = 1, 2 do player(i); mapSet('ik_rematch_on', 1, 'set') end
+		online.promptTime = 0
+		online.timeoutSent = false
 	end
 	if not online.prompt then return true end
+
+	-- ik_rematch.zss holds the match while the prompt is up (round states 3
+	-- and 4); ik_rematch_online is set only by the online prompt, so the
+	-- offline Yes/No flow keeps its own rules. Set again on every frame: a
+	-- rollback to before the prompt opened takes the map vars back, and Lua
+	-- does not run while the frames are simulated again.
+	for i = 1, 2 do player(i); mapSet('ik_rematch_on', 1, 'set'); mapSet('ik_rematch_online', 1, 'set') end
+
+	-- No decision in time: send Exit as a timeout. Sent even after this
+	-- player chose, so a game whose opponent never answers is not stuck.
+	-- Sent again once a second until a decision comes; with none after
+	-- ONLINE_TIMEOUT_GRACE more frames (no connection, a lost reply), the game
+	-- leaves the session as if the server had decided Exit.
+	local timeout = onlineTimeoutFrames()
+	online.promptTime = online.promptTime + 1
+	if timeout > 0 and online.promptTime >= timeout then
+		local late = online.promptTime - timeout
+		if late >= ONLINE_TIMEOUT_GRACE then
+			print('Nakama rematch: no decision from the server; leaving the session')
+			online.decision = {action = 'exit', source_user_id = ''}
+			online.applied = false
+			if onlineEndOnDecision() then return true end
+		elseif late % 60 == 0 then
+			local setFinal = onlineRankedActive() and onlineRankedSetEndsOnCurrentMatch() or false
+			local ok, err = pcall(nakama.rematchChoice, 'exit', nil, online.lastRound, setFinal, true)
+			if ok then
+				if not online.timeoutSent then
+					print('Nakama rematch: no choice in time; leaving the session')
+				end
+				online.timeoutSent = true
+			else
+				print('Nakama rematch timeout failed: ' .. tostring(err))
+			end
+		end
+	end
 
 	updatefont(ik_rematch.main.TextSpriteData, {
 		font = ik_rematch.sd.rematch.rematch.font[1],
@@ -517,23 +641,64 @@ function ik_rematch.runOnline()
 			end
 		end
 
-		if online.sent[side] and ik_rematch.sd.rematchonline.waiting ~= nil then
+		-- [RematchOnline] waiting.text (falls back to the side's
+		-- pN.waiting.text), drawn at waiting.offset with waiting.font.
+		local wcfg = ik_rematch.sd.rematchonline.waiting
+		local sideCfg = onlineConfig(side)
+		local wtext = type(wcfg) == 'table' and wcfg.text or nil
+		if wtext == nil and sideCfg ~= nil and type(sideCfg.waiting) == 'table' then
+			wtext = sideCfg.waiting.text
+		end
+		if online.sent[side] and type(wcfg) == 'table' and wtext ~= nil and type(wcfg.font) == 'table' and type(wcfg.offset) == 'table' then
+			local wscale = type(wcfg.scale) == 'table' and wcfg.scale or {1, 1}
 			updatefont(onlineWaitingText.TextSpriteData, {
-				font = ik_rematch.sd.rematchonline.waiting.font[1],
-				bank = ik_rematch.sd.rematchonline.waiting.font[2],
-				align = ik_rematch.sd.rematchonline.waiting.font[3],
-				text = ik_rematch.sd.rematchonline.waiting.text,
-				x = ik_rematch.sd.rematchonline.waiting.offset[1],
-				y = ik_rematch.sd.rematchonline.waiting.offset[2],
-				scaleX = ik_rematch.sd.rematchonline.waiting.scale[1],
-				scaleY = ik_rematch.sd.rematchonline.waiting.scale[2],
-				r = ik_rematch.sd.rematchonline.waiting.font[4],
-				g = ik_rematch.sd.rematchonline.waiting.font[5],
-				b = ik_rematch.sd.rematchonline.waiting.font[6],
+				font = wcfg.font[1],
+				bank = wcfg.font[2],
+				align = wcfg.font[3],
+				text = tostring(wtext),
+				x = wcfg.offset[1],
+				y = wcfg.offset[2],
+				scaleX = wscale[1],
+				scaleY = wscale[2],
+				r = wcfg.font[4],
+				g = wcfg.font[5],
+				b = wcfg.font[6],
 				layer = 2,
 			})
 			textImgDraw(onlineWaitingText.TextSpriteData)
 		end
+	end
+
+	-- The countdown, in whole seconds (60 frames). In a ranked set still
+	-- being played, a player who has not chosen is warned with
+	-- countdown.forfeit.text instead (they forfeit if the other chose).
+	local tcfg = ik_rematch.sd.rematchonline.countdown
+	if timeout > 0 and type(tcfg) == 'table' and tcfg.text ~= nil and type(tcfg.font) == 'table' and type(tcfg.offset) == 'table' then
+		local left = math.max(0, math.ceil((timeout - online.promptTime) / 60))
+		local fmt = tcfg.text
+		if localSide >= 1 and localSide <= 2 and not online.sent[localSide]
+			and onlineRankedActive() and not onlineRankedSetEndsOnCurrentMatch()
+			and type(tcfg.forfeit) == 'table' and tcfg.forfeit.text ~= nil then
+			fmt = tcfg.forfeit.text
+		end
+		local okFmt, ttext = pcall(string.format, tostring(fmt), left)
+		if not okFmt then ttext = tostring(fmt) end
+		local tscale = type(tcfg.scale) == 'table' and tcfg.scale or {1, 1}
+		updatefont(onlineTimeoutText.TextSpriteData, {
+			font = tcfg.font[1],
+			bank = tcfg.font[2],
+			align = tcfg.font[3],
+			text = ttext,
+			x = tcfg.offset[1],
+			y = tcfg.offset[2],
+			scaleX = tscale[1],
+			scaleY = tscale[2],
+			r = tcfg.font[4],
+			g = tcfg.font[5],
+			b = tcfg.font[6],
+			layer = 2,
+		})
+		textImgDraw(onlineTimeoutText.TextSpriteData)
 	end
 	return true
 end
@@ -550,6 +715,7 @@ if isOnlineRematchMode() then
 	ik_rematch.runOnline()
 	return
 end
+onlineLeaveMode()
 
 if rematchmode() then
 for i =1,2 do

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"hash/fnv"
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -558,9 +559,52 @@ func (cs Char) String() string {
 		cs.ss.no, cs.ss.time, cs.animNo, // Move/Statetype would require interpreting the flags so they're not worth it
 		cs.mctime, cs.targets,
 		cs.preserve,
-		len(cs.mapArray), cs.cnsvar, cs.cnsfvar, inputBufStr) // Dumping entire map is too verbose so we'll just log how many are active
+		len(cs.mapArray), debugVarMap(cs.cnsvar), debugFvarMap(cs.cnsfvar), inputBufStr) // Dumping entire map is too verbose so we'll just log how many are active
 
 	return str
+}
+
+// debugVarMapFull is the most vars the state dump writes out one by one.
+const debugVarMapFull = 256
+
+// debugVarMap is a char's var map as the state dump writes it: every var
+// (fmt's map[index:value], in index order) for a small map, and the count with
+// a digest of them all for a larger one. The desync test (Rollback.DesyncTest)
+// checksums the dump of every saved state, several a frame (GameState.Checksum),
+// and fmt sorts a map's keys each time it writes one: a helper that keeps an
+// array in var() (HDBZ's training frame display holds about 42,000) slowed a
+// training match to a few frames a second, too slow to hold Start long enough
+// to open the pause menu.
+func debugVarMap(m map[int32]int32) string {
+	if len(m) <= debugVarMapFull {
+		return fmt.Sprint(m)
+	}
+	// A sum of mixed entries does not depend on the map's order, so it needs
+	// no sort; a var that differs changes it.
+	var sum uint64
+	for k, v := range m {
+		sum += mix64(uint64(uint32(k))<<32 | uint64(uint32(v)))
+	}
+	return fmt.Sprintf("%d vars, digest %016x", len(m), sum)
+}
+
+// debugFvarMap is debugVarMap for a char's fvar map.
+func debugFvarMap(m map[int32]float32) string {
+	if len(m) <= debugVarMapFull {
+		return fmt.Sprint(m)
+	}
+	var sum uint64
+	for k, v := range m {
+		sum += mix64(uint64(uint32(k))<<32 | uint64(math.Float32bits(v)))
+	}
+	return fmt.Sprintf("%d fvars, digest %016x", len(m), sum)
+}
+
+// mix64 is SplitMix64's finalizer: it spreads every input bit over the result.
+func mix64(z uint64) uint64 {
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
 }
 
 type GameStatePool struct {

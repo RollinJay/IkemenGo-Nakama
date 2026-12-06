@@ -2300,37 +2300,7 @@ function start.f_selectMode()
 		-- A decision is consumed here, after the completed game has returned, so
 		-- the same coordination session can be reused while each GGPO gameplay
 		-- session gets a fresh P2P socket.
-		if start.onlineNextAction == 'exit' or start.onlineNextAction == 'forfeit' then
-			start.f_clearOnlineRematchState()
-			-- Both players leave the online session: a Nakama session's
-			-- netplay session ends here, in both games on the same frame
-			-- (the menus after a match run in step).
-			if online ~= nil and online.f_sessionActive() and nakama ~= nil and nakama.endNetPlay ~= nil then
-				nakama.endNetPlay()
-			end
-			start.f_leaveOnlineSession()
-			start.exit = false
-			bgReset(motif[main.background].BGDef)
-			fadeInInit(motif[main.group].fadein.FadeData)
-			playBgm({source = 'motif.title', interrupt = true})
-			return
-		elseif start.onlineNextAction == 'select' then
-			start.f_clearOnlineRematchState()
-			-- P2P starts after selection: a socket opened before the select screen
-			-- times out while players are still choosing.
-			start.onlineP2PRequested = true
-			start.f_selectReset(false)
-		elseif start.onlineNextAction == 'new_set' then
-			if nakama == nil or nakama.rankedSetStartNextSet == nil or not nakama.rankedSetStartNextSet() then
-				start.f_clearOnlineRematchState()
-				start.f_leaveOnlineSession()
-				return
-			end
-			start.rankedSetFinished = false
-			start.f_clearOnlineRematchState()
-			start.onlineP2PRequested = true
-			start.f_selectReset(false)
-		elseif start.onlineNextAction == 'rematch' then
+		while start.onlineNextAction == 'rematch' do
 			local snap = start.onlineRematchSnapshot
 			if start.f_prepareOnlineRematchSnapshot ~= nil then
 				snap = start.f_prepareOnlineRematchSnapshot(snap)
@@ -2372,7 +2342,15 @@ function start.f_selectMode()
 				victoryscreen = main.motif.victoryscreen,
 				winscreen = false,
 			}
-			if not launchFight(rematchData) then
+			-- ik_rematch.lua ends a decided match with endMatch(), which a
+			-- rollback session reports as quit, so launchFight returns false
+			-- with the next decision already set: it is taken here (another
+			-- rematch by this loop) instead of leaving f_selectMode for the
+			-- online menu. A quit without a decision (Esc) still leaves.
+			local fought = launchFight(rematchData)
+			if not fought and not start.exit and start.onlineNextAction ~= nil then
+				-- The decision is taken below.
+			elseif not fought then
 				start.f_leaveOnlineSession()
 				return
 			end
@@ -2381,6 +2359,46 @@ function start.f_selectMode()
 				start.f_leaveOnlineSession()
 				return
 			end
+			-- The rematch ended with no online decision (a draw, or nobody
+			-- chose in time): Character Select, as after the 'select'
+			-- decision. launchFight was called here, not by the mode's lua
+			-- path, so nothing has reset the selection: the rematch's teams
+			-- would stay in t_selected, and the select screen would add the
+			-- next pick to them as one more team member (a team that can
+			-- never be complete).
+			start.onlineP2PRequested = true
+			start.f_selectReset(false)
+		end
+		if start.onlineNextAction == 'exit' or start.onlineNextAction == 'forfeit' then
+			start.f_clearOnlineRematchState()
+			-- Both players leave the online session: a Nakama session's
+			-- netplay session ends here, in both games on the same frame
+			-- (the menus after a match run in step).
+			if online ~= nil and online.f_sessionActive() and nakama ~= nil and nakama.endNetPlay ~= nil then
+				nakama.endNetPlay()
+			end
+			start.f_leaveOnlineSession()
+			start.exit = false
+			bgReset(motif[main.background].BGDef)
+			fadeInInit(motif[main.group].fadein.FadeData)
+			playBgm({source = 'motif.title', interrupt = true})
+			return
+		elseif start.onlineNextAction == 'select' then
+			start.f_clearOnlineRematchState()
+			-- P2P starts after selection: a socket opened before the select screen
+			-- times out while players are still choosing.
+			start.onlineP2PRequested = true
+			start.f_selectReset(false)
+		elseif start.onlineNextAction == 'new_set' then
+			if nakama == nil or nakama.rankedSetStartNextSet == nil or not nakama.rankedSetStartNextSet() then
+				start.f_clearOnlineRematchState()
+				start.f_leaveOnlineSession()
+				return
+			end
+			start.rankedSetFinished = false
+			start.f_clearOnlineRematchState()
+			start.onlineP2PRequested = true
+			start.f_selectReset(false)
 		end
 		--select screen
 		if gameOption('Config.BootLoadingMode') == 1 then
@@ -3484,6 +3502,11 @@ function start.f_selectPopupEnabled()
 		return false
 	end
 	if netPlay() or main.replayActive then
+		return false
+	end
+	-- A tournament set: Game Settings would change the event's rules
+	-- mid-set and save them to config.ini.
+	if tournament ~= nil and tournament.playing then
 		return false
 	end
 	return #start.f_selectPopupItems() > 0

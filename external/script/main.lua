@@ -1210,6 +1210,7 @@ function main.f_commandLine()
 		-- Same as -ip, with the opponent found by Nakama matchmaking. In a
 		-- quick match the flags are the player's rules: the ticket carries
 		-- them, and the session plays by both players' (online.f_sessionRules).
+		-- The region choice is MY REGION FIRST (no search argument).
 		local ok, reason = online.f_connect(flags['-nakama-match'], false, flagRules())
 		if not ok then
 			print('Online match failed: ' .. online.f_reasonText(reason))
@@ -2281,6 +2282,7 @@ start = require('external.script.start')
 options = require('external.script.options')
 menu = require('external.script.menu')
 lobby = require('external.script.lobby')
+tournament = require('external.script.tournament')
 servers = require('external.script.servers')
 exitconfirm = require('external.script.exitconfirm')
 
@@ -2774,6 +2776,11 @@ main.t_itemname = {
 	['onlinerankings'] = function(t, item)
 		main.f_menuPathEnd()
 		return lobby.f_rankingsMenu(t, item)
+	end,
+	--TOURNAMENTS (the online server's tournaments: sign-up, sets, setups, the venue board and the organiser's menu)
+	['onlinetournaments'] = function(t, item)
+		main.f_menuPathEnd()
+		return tournament.f_menu(t, item)
 	end,
 	--ONLINE SERVER (the game's servers: the nearest, or one the player picks)
 	['onlineserver'] = function(t, item)
@@ -3513,7 +3520,11 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 						elseif main.t_itemname[f] ~= nil then
 							local call_t = call_t_override or t
 							local call_item = call_item_override or item
+							-- The menu as it is drawn, for a popup over it
+							-- (servers.f_popup) while the item runs.
+							main.menuBehind = {t = t, item = item, cursorPosY = cursorPosY, moveTxt = moveTxt}
 							main.menu.f = main.t_itemname[f](call_t, call_item)
+							main.menuBehind = nil
 						end
 						call_t_override = nil
 						call_item_override = nil

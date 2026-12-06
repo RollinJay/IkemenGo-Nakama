@@ -13,6 +13,10 @@ package main
 // Players sign in on a listed server with a device id derived for its host
 // and port (nakamaDeviceIDFor), never with the install's own id, unless the
 // entry is one of the shipped install-scoped servers.
+//
+// The player can also add servers of their own (unofficial servers,
+// nakama_serveradded.go): offered after the official ones, never picked
+// automatically.
 
 import (
 	"bytes"
@@ -169,6 +173,10 @@ type serverChoice struct {
 	// server list): "" not asked for, closerCheckDue once they allowed the
 	// pings, closerCheckDone once the pings answered.
 	CloserCheck string `json:"closer_check,omitempty"`
+	// RegionGuessed: the one-time move of an automatic choice to the
+	// region row of its server that the time zone gives
+	// (regionGuessMoveLocked) has run.
+	RegionGuessed bool `json:"region_guessed,omitempty"`
 }
 
 const (
@@ -185,7 +193,7 @@ type serverCandidate struct {
 	Profile     NakamaServerProfile
 	RegionLabel string
 	Operator    string
-	Source      string // serverSourceShipped or serverSourceList
+	Source      string // serverSourceShipped, serverSourceList or serverSourceAdded
 }
 
 // serverDirectory is the client side of a game's server list: the shipped
@@ -202,6 +210,9 @@ type serverDirectory struct {
 	now    func() time.Time
 	netw   serverNetwork
 	notify func() // after the state changed (the "servers" event)
+	// regionGuess is the time zone's region id, "" for none
+	// (regionGuessFunc; tests replace it).
+	regionGuess func() string
 
 	mu       sync.Mutex
 	profiles *NakamaServerProfiles
@@ -225,6 +236,7 @@ type serverDirectory struct {
 	notice   string
 	noticeID int
 	names    map[string]string // id -> name of every server seen, for notices
+	added    []addedServer     // the player's own servers (nakama_serveradded.go)
 }
 
 // serverNetwork is how the directory reaches servers: the dialer and the
@@ -287,13 +299,14 @@ func currentServerDirectory() *serverDirectory {
 // download; and the player's choice. Nothing here uses the network.
 func newServerDirectory(path string, raw []byte, profiles *NakamaServerProfiles, saveDir string, now func() time.Time, netw serverNetwork, notify func()) *serverDirectory {
 	d := &serverDirectory{
-		path: path, raw: raw, saveDir: saveDir, now: now, netw: netw, notify: notify,
+		path: path, raw: raw, saveDir: saveDir, now: now, netw: netw, notify: notify, regionGuess: regionGuessFunc,
 		profiles: profiles, pings: map[string]int{}, names: map[string]string{},
 	}
 	for _, p := range profiles.Servers {
 		d.names[p.ID] = p.Name
 	}
 	d.loadChoice()
+	d.loadAdded()
 	if profiles.Directory == nil {
 		return d
 	}
@@ -561,8 +574,37 @@ func (d *serverDirectory) entryScope(host string, port int) string {
 // candidatesLocked are the servers the player may play on (§2.3
 // Candidates): the shipped profiles of the default's game and build, then
 // the list's active entries when the list is usable; a list entry replaces
-// a shipped profile of the same id.
+// a shipped profile of the same id. The servers the player added come
+// last, except one whose address an official server has now (that one is
+// offered instead).
 func (d *serverDirectory) candidatesLocked() []serverCandidate {
+	out := d.officialCandidatesLocked()
+	if len(d.added) == 0 {
+		return out
+	}
+	// The official addresses: every shipped profile's (of any game or
+	// build) and every entry of the usable list, paused ones included.
+	official := map[string]bool{}
+	for _, p := range d.profiles.Servers {
+		official[hostPortKey(p.Host, p.Port)] = true
+	}
+	if _, ok := d.listUsableLocked(); ok {
+		for _, e := range d.list.Servers {
+			official[hostPortKey(e.Host, e.Port)] = true
+		}
+	}
+	for _, a := range d.added {
+		if findCandidateIndex(out, a.ID) >= 0 || official[hostPortKey(a.Host, a.Port)] {
+			continue
+		}
+		out = append(out, serverCandidate{Profile: d.addedProfile(a), Source: serverSourceAdded})
+	}
+	return out
+}
+
+// officialCandidatesLocked are candidatesLocked's official servers: the
+// shipped profiles and the list's entries. d.mu is held.
+func (d *serverDirectory) officialCandidatesLocked() []serverCandidate {
 	def := d.shippedDefault()
 	var out []serverCandidate
 	index := map[string]int{}
@@ -576,7 +618,7 @@ func (d *serverDirectory) candidatesLocked() []serverCandidate {
 	}
 	for _, p := range d.profiles.Servers {
 		if p.ID == def.ID || (p.Game == def.Game && p.Build == def.Build) {
-			add(serverCandidate{Profile: p, Source: serverSourceShipped})
+			add(serverCandidate{Profile: p, RegionLabel: p.RegionLabel, Source: serverSourceShipped})
 		}
 	}
 	gs, ok := d.listUsableLocked()
@@ -590,7 +632,7 @@ func (d *serverDirectory) candidatesLocked() []serverCandidate {
 		add(serverCandidate{
 			Profile: NakamaServerProfile{
 				ID: s.ID, Name: s.Name, Host: s.Host, Port: s.Port, ServerKey: s.ServerKey, SSL: s.SSL,
-				Status: true, Game: gs.Game, Build: gs.Build, Region: s.Region,
+				Status: true, Game: gs.Game, Build: gs.Build, Region: s.Region, RegionLabel: s.RegionLabel,
 				STUNServers:   slices.Clone(gs.StunServers),
 				DeviceIDScope: d.entryScope(s.Host, s.Port),
 			},
@@ -603,12 +645,132 @@ func (d *serverDirectory) candidatesLocked() []serverCandidate {
 }
 
 func findCandidate(cands []serverCandidate, id string) (serverCandidate, bool) {
-	for _, c := range cands {
-		if c.Profile.ID == id {
-			return c, true
-		}
+	if i := findCandidateIndex(cands, id); i >= 0 {
+		return cands[i], true
 	}
 	return serverCandidate{}, false
+}
+
+func findCandidateIndex(cands []serverCandidate, id string) int {
+	for i, c := range cands {
+		if c.Profile.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// Siblings are official candidates at one host and port: one server with
+// a row per region (shipped profiles; a signed list refuses a host:port
+// listed twice). They share the account and the ranking, and ping the
+// same, so they count as one server for pings, the automatic pick, the
+// closer-server check and its notices.
+
+// serverGroup is a candidate's group: its host and port (a profile
+// without a host is a group of its own).
+func serverGroup(c serverCandidate) string {
+	if c.Profile.Host == "" {
+		return "id " + c.Profile.ID
+	}
+	return hostPortKey(c.Profile.Host, c.Profile.Port)
+}
+
+// siblings tells whether a and b are two official candidates of one server.
+func siblings(cands []serverCandidate, a, b string) bool {
+	if a == b {
+		return false
+	}
+	ca, okA := findCandidate(cands, a)
+	cb, okB := findCandidate(cands, b)
+	return okA && okB && ca.Source != serverSourceAdded && cb.Source != serverSourceAdded && serverGroup(ca) == serverGroup(cb)
+}
+
+// guessedRegion is the time zone's region id, "" for none.
+func (d *serverDirectory) guessedRegion() string {
+	if d.regionGuess == nil {
+		return ""
+	}
+	return d.regionGuess()
+}
+
+// serverRows is c's server's official rows in cands (c included when it
+// is one of them).
+func serverRows(cands []serverCandidate, c serverCandidate) []serverCandidate {
+	var rows []serverCandidate
+	g := serverGroup(c)
+	for _, s := range cands {
+		if s.Source != serverSourceAdded && serverGroup(s) == g {
+			rows = append(rows, s)
+		}
+	}
+	return rows
+}
+
+// preferRegionLocked is the region row of c's server to use for an
+// automatic choice: the row of the time zone's region, else the first
+// row in that region's NearbyByPreference order, else c. A server without
+// region rows, an added server or no guess is c. d.mu is held.
+func (d *serverDirectory) preferRegionLocked(cands []serverCandidate, c serverCandidate) serverCandidate {
+	if c.Source == serverSourceAdded {
+		return c
+	}
+	guess := d.guessedRegion()
+	if guess == "" || c.Profile.Region == guess {
+		return c
+	}
+	rows := serverRows(cands, c)
+	if len(rows) < 2 {
+		return c
+	}
+	for _, want := range append([]string{guess}, hostproto.NearbyByPreference(guess)...) {
+		for _, r := range rows {
+			if r.Profile.Region == want {
+				return r
+			}
+		}
+	}
+	return c
+}
+
+// regionGuessMoveLocked moves an automatic choice (signed in or not) to
+// the region row of its server that the time zone gives, once
+// (RegionGuessed), with a notice. The account is the same, so LoggedIn
+// and the mode stay. A manual choice is never moved. A server without
+// region rows leaves RegionGuessed unset: rows shipped later still get
+// the move. d.mu is held.
+func (d *serverDirectory) regionGuessMoveLocked(cands []serverCandidate) {
+	c := d.choice
+	if c.RegionGuessed || c.ServerID == "" || (c.Mode != serverModeAuto && c.Mode != "") || flagServer() != "" {
+		return
+	}
+	cand, ok := findCandidate(cands, c.ServerID)
+	if !ok || cand.Source == serverSourceAdded || len(serverRows(cands, cand)) < 2 {
+		return
+	}
+	d.choice.RegionGuessed = true
+	to := d.preferRegionLocked(cands, cand)
+	if to.Profile.ID == cand.Profile.ID {
+		if d.hasFile {
+			d.saveChoiceLocked()
+		}
+		return
+	}
+	d.choice.ServerID = to.Profile.ID
+	label := regionLabelOf(to.Profile.Region, to.RegionLabel)
+	// No semicolons or colons in notices: some screenpack fonts have none.
+	d.notice = fmt.Sprintf("Searching from %s first (your time zone). Change it in the SERVER menu.", label)
+	d.noticeID++
+	log.Printf("Server list: %s moved to %s (time zone region %s)", cand.Profile.ID, to.Profile.ID, d.guessedRegion())
+	d.saveChoiceLocked()
+}
+
+// serverGroups counts the distinct servers (host and port) of cands.
+func serverGroups(cands []serverCandidate) int {
+	seen := map[string]bool{}
+	for _, c := range cands {
+		seen[serverGroup(c)] = true
+	}
+	return len(seen)
 }
 
 // flagServer is the -nakama-server flag's profile id, or "".
@@ -617,9 +779,10 @@ func flagServer() string {
 }
 
 // autoAvailableLocked tells whether an automatic pick can run: a usable
-// directory, two servers or more, and no -nakama-server.
+// directory, two official servers or more (added ones do not count, and
+// the region rows of one server are one), and no -nakama-server.
 func (d *serverDirectory) autoAvailableLocked(cands []serverCandidate) bool {
-	return d.dir != nil && !d.disabledLocked() && len(cands) >= 2 && flagServer() == ""
+	return d.dir != nil && !d.disabledLocked() && serverGroups(officialCandidates(cands)) >= 2 && flagServer() == ""
 }
 
 func (d *serverDirectory) autoAllowedLocked() bool {
@@ -640,9 +803,11 @@ func (d *serverDirectory) resolveLocked(cands []serverCandidate) (serverCandidat
 // resolveDueLocked is resolveLocked, with whether a pick is due whatever
 // the player answered (or not yet) about the automatic choice.
 func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandidate, bool) {
+	d.regionGuessMoveLocked(cands)
 	c := d.choice
 	if c.ServerID != "" {
-		if cand, ok := findCandidate(cands, c.ServerID); ok {
+		// An added server is only ever a manual choice.
+		if cand, ok := findCandidate(cands, c.ServerID); ok && (c.Mode == serverModeManual || cand.Source != serverSourceAdded) {
 			switch {
 			case c.Mode == serverModeManual, c.LoggedIn, d.now().Sub(c.PickedAt) < serverChoiceKeep:
 				return cand, false
@@ -652,9 +817,11 @@ func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandi
 	def := d.shippedDefault()
 	cand, ok := findCandidate(cands, def.ID)
 	if !ok {
-		cand = serverCandidate{Profile: def, Source: serverSourceShipped}
+		cand = serverCandidate{Profile: def, RegionLabel: def.RegionLabel, Source: serverSourceShipped}
 	}
-	return cand, d.autoAvailableLocked(cands)
+	// The default's region row that the time zone gives (no directory
+	// needed, and the same every time).
+	return d.preferRegionLocked(cands, cand), d.autoAvailableLocked(cands)
 }
 
 // stickyAutoLocked tells whether the choice in use is an automatic one
@@ -665,8 +832,8 @@ func (d *serverDirectory) stickyAutoLocked(cands []serverCandidate) bool {
 	if c.Mode == serverModeManual || !c.LoggedIn || c.ServerID == "" {
 		return false
 	}
-	_, ok := findCandidate(cands, c.ServerID)
-	return ok
+	cand, ok := findCandidate(cands, c.ServerID)
+	return ok && cand.Source != serverSourceAdded
 }
 
 // closerAskLocked tells whether the first-run question applies to a player
@@ -950,6 +1117,18 @@ func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) 
 		id string
 		ms int
 	}
+	// One ping per server: region rows of one host and port get its result.
+	byGroup := map[string][]string{}
+	var unique []serverCandidate
+	for _, c := range cands {
+		g := serverGroup(c)
+		if len(byGroup[g]) == 0 {
+			unique = append(unique, c)
+		}
+		byGroup[g] = append(byGroup[g], c.Profile.ID)
+	}
+	all := cands
+	cands = unique
 	results := make(chan result, len(cands))
 	sem := make(chan struct{}, serverPingParallel)
 	for _, c := range cands {
@@ -964,14 +1143,20 @@ func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) 
 			results <- result{c.Profile.ID, d.pingOne(ctx, c.Profile)}
 		}()
 	}
-	out := make(map[string]int, len(cands))
-	for _, c := range cands {
+	out := make(map[string]int, len(all))
+	for _, c := range all {
 		out[c.Profile.ID] = -1
+	}
+	groupOf := map[string]string{}
+	for _, c := range cands {
+		groupOf[c.Profile.ID] = serverGroup(c)
 	}
 	for range cands {
 		select {
 		case r := <-results:
-			out[r.id] = r.ms
+			for _, id := range byGroup[groupOf[r.id]] {
+				out[id] = r.ms
+			}
 		case <-ctx.Done():
 			return out
 		}
@@ -979,13 +1164,15 @@ func (d *serverDirectory) pingAll(ctx context.Context, cands []serverCandidate) 
 	return out
 }
 
-// pickLocked chooses the candidate with the lowest ping ≥ 0. A tie is
+// pickLocked chooses the official candidate with the lowest ping ≥ 0
+// (an added server is never picked). A tie is
 // broken among the tied servers only: the shipped default when it is one
 // of them, else the first tied candidate. It saves the choice. When no
 // server answered (no network yet, a captive portal), the shipped default
 // is used but the choice is saved without PickedAt: it does not count as a
 // recent pick, so the next start pings again. d.mu is held.
 func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]int) {
+	cands = officialCandidates(cands)
 	prev := d.choice
 	def := d.shippedDefault().ID
 	best, bestMs, defTied := "", -1, false
@@ -1005,7 +1192,21 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	if !answered || defTied {
 		best = def
 	}
-	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings}
+	// Inside the winning server, a region row: the one in use when it is
+	// one of them (the player's region stays), else preferRegionLocked's.
+	sibling := siblings(cands, prev.ServerID, best)
+	guessed := prev.RegionGuessed
+	if sibling {
+		best = prev.ServerID
+	} else if c, ok := findCandidate(cands, best); ok {
+		best = d.preferRegionLocked(cands, c).Profile.ID
+		guessed = guessed || (d.guessedRegion() != "" && len(serverRows(cands, c)) >= 2)
+	}
+	c := serverChoice{V: 1, Mode: serverModeAuto, AutoAllowed: prev.AutoAllowed, ServerID: best, PingsMs: pings, RegionGuessed: guessed}
+	if sibling || prev.ServerID == best {
+		// The same server: the account is the same.
+		c.LoggedIn = prev.LoggedIn
+	}
 	if answered {
 		c.PickedAt = d.now().UTC()
 		d.noAnswer = time.Time{}
@@ -1015,7 +1216,9 @@ func (d *serverDirectory) pickLocked(cands []serverCandidate, pings map[string]i
 	if d.list != nil {
 		c.ListSeq = d.list.Seq
 	}
-	if prev.ServerID != "" && prev.ServerID != best && prev.LoggedIn {
+	// A server the player added and then removed is not "no longer
+	// listed": it never was.
+	if prev.ServerID != "" && prev.ServerID != best && prev.LoggedIn && !isAddedServerID(prev.ServerID) && !siblings(cands, prev.ServerID, best) {
 		name := d.names[best]
 		if cand, ok := findCandidate(cands, best); ok {
 			name = cand.Profile.Name
@@ -1040,15 +1243,16 @@ func (d *serverDirectory) nameOf(id string) string {
 	return id
 }
 
-// closerServer is the "closer server" rule: the fastest other candidate
-// that answered, when it is at least serverBetterMs faster than current or
-// current did not answer.
+// closerServer is the "closer server" rule: the fastest other official
+// candidate that answered, when it is at least serverBetterMs faster than
+// current or current did not answer. Another region row of current's
+// server is never closer: it is the same server.
 func closerServer(cands []serverCandidate, current string, pings map[string]int) (string, bool) {
 	cur, ok := pings[current]
 	best, bestMs := "", -1
 	for _, c := range cands {
 		ms, ok := pings[c.Profile.ID]
-		if c.Profile.ID == current || !ok || ms < 0 {
+		if c.Profile.ID == current || !ok || ms < 0 || c.Source == serverSourceAdded || siblings(cands, current, c.Profile.ID) {
 			continue
 		}
 		if bestMs < 0 || ms < bestMs {
@@ -1086,7 +1290,7 @@ func (d *serverDirectory) updateBetterLocked(cands []serverCandidate, pings map[
 // switch. The player is never moved. When no server answered, the check
 // stays due. The caller saves the choice. d.mu is held.
 func (d *serverDirectory) closerCheckLocked(cands []serverCandidate, pings map[string]int) {
-	if !d.closerCheckDueLocked(cands) || !slices.ContainsFunc(cands, func(c serverCandidate) bool {
+	if !d.closerCheckDueLocked(cands) || !slices.ContainsFunc(officialCandidates(cands), func(c serverCandidate) bool {
 		ms, ok := pings[c.Profile.ID]
 		return ok && ms >= 0
 	}) {
@@ -1173,7 +1377,14 @@ func (d *serverDirectory) refresh(ctx context.Context, fetch, ping, force bool) 
 	d.mu.Unlock()
 	if doPing {
 		d.changed()
-		pings := d.pingAll(ctx, cands)
+		// A pick pings the official servers only, so that servers the
+		// player added cannot slow it down; the server menu's pings
+		// include them.
+		pingCands := cands
+		if ownPick {
+			pingCands = officialCandidates(cands)
+		}
+		pings := d.pingAll(ctx, pingCands)
 		d.mu.Lock()
 		for id, ms := range pings {
 			d.pings[id] = ms
@@ -1248,7 +1459,7 @@ func (d *serverDirectory) runPick(ctx context.Context) {
 	d.mu.Unlock()
 	if needPick || check {
 		d.changed()
-		pings := d.pingAll(ctx, cands)
+		pings := d.pingAll(ctx, officialCandidates(cands))
 		d.mu.Lock()
 		for id, ms := range pings {
 			d.pings[id] = ms
@@ -1324,7 +1535,8 @@ func (d *serverDirectory) selectServer(id string) error {
 		d.mu.Unlock()
 		return fmt.Errorf("server %q is not offered", id)
 	}
-	loggedIn := d.choice.ServerID == id && d.choice.LoggedIn
+	// Another region row of the same server keeps the account.
+	loggedIn := (d.choice.ServerID == id || siblings(cands, d.choice.ServerID, id)) && d.choice.LoggedIn
 	d.choice.Mode = serverModeManual
 	d.choice.ServerID = id
 	d.choice.PickedAt = d.now().UTC()
@@ -1406,6 +1618,15 @@ type serverView struct {
 	PingMs      int
 	Source      string
 	Selected    bool
+	// Official: a shipped profile or a list entry, whose ranking is the
+	// game's; not a server the player added.
+	Official bool
+	// Host and Port: an added server's address (empty for official ones).
+	Host string
+	Port int
+	// SameAccount: another region row of the selected server (the same
+	// account and ranking).
+	SameAccount bool
 }
 
 type serverListView struct {
@@ -1427,6 +1648,8 @@ type serverListView struct {
 	Disabled      bool
 	Notice        string
 	NoticeID      int
+	FlagServer    string // -nakama-server's id, "" without it
+	Groups        int    // distinct servers (host and port) of Servers
 	Servers       []serverView
 }
 
@@ -1456,6 +1679,7 @@ func (d *serverDirectory) view() serverListView {
 		Disabled:      d.disabledLocked(),
 		Notice:        d.notice,
 		NoticeID:      d.noticeID,
+		FlagServer:    flagServer(),
 	}
 	if d.choice.Better.Count >= serverBetterRuns && d.choice.Better.ID != sel.Profile.ID {
 		if c, ok := findCandidate(cands, d.choice.Better.ID); ok {
@@ -1468,22 +1692,64 @@ func (d *serverDirectory) view() serverListView {
 		v.Updated = d.list.IssuedAt.UTC().Format("2006-01-02")
 		v.Title = d.list.Title
 	}
-	for _, c := range cands {
+	v.Groups = serverGroups(cands)
+	// A server's group ping is its first row's, and its rows keep their
+	// shipped order (the first row's index sorts the server).
+	type rowKey struct{ ping, first, index int }
+	keys := map[string]rowKey{}
+	groupPing, groupFirst := map[string]int{}, map[string]int{}
+	for i, c := range cands {
+		g := serverGroup(c)
+		if _, ok := groupFirst[g]; !ok {
+			ms, ok := d.pings[c.Profile.ID]
+			if !ok {
+				ms = -1
+			}
+			groupFirst[g], groupPing[g] = i, ms
+		}
+	}
+	for i, c := range cands {
 		ms, ok := d.pings[c.Profile.ID]
 		if !ok {
 			ms = -1
 		}
-		v.Servers = append(v.Servers, serverView{
-			ID: c.Profile.ID, Name: c.Profile.Name, Region: c.Profile.Region, RegionLabel: c.RegionLabel,
-			Operator: c.Operator, PingMs: ms, Source: c.Source, Selected: c.Profile.ID == sel.Profile.ID,
-		})
+		g := serverGroup(c)
+		keys[c.Profile.ID] = rowKey{groupPing[g], groupFirst[g], i}
+		sv := serverView{
+			ID: c.Profile.ID, Name: c.Profile.Name, Region: c.Profile.Region,
+			RegionLabel: regionLabelOf(c.Profile.Region, c.RegionLabel),
+			Operator:    c.Operator, PingMs: ms, Source: c.Source, Selected: c.Profile.ID == sel.Profile.ID,
+			Official:    c.Source != serverSourceAdded,
+			SameAccount: siblings(cands, sel.Profile.ID, c.Profile.ID),
+		}
+		if !sv.Official {
+			sv.Host, sv.Port = c.Profile.Host, c.Profile.Port
+		}
+		v.Servers = append(v.Servers, sv)
 	}
+	// The official servers first, by their server's ping (unknown last),
+	// a server's region rows together in their shipped order; then the
+	// added ones by name.
 	sort.SliceStable(v.Servers, func(i, j int) bool {
-		a, b := v.Servers[i].PingMs, v.Servers[j].PingMs
+		x, y := v.Servers[i], v.Servers[j]
+		if x.Official != y.Official {
+			return x.Official
+		}
+		if !x.Official {
+			return strings.ToLower(x.Name) < strings.ToLower(y.Name)
+		}
+		kx, ky := keys[x.ID], keys[y.ID]
+		a, b := kx.ping, ky.ping
 		if (a < 0) != (b < 0) {
 			return a >= 0
 		}
-		return a >= 0 && a < b
+		if a >= 0 && a != b {
+			return a < b
+		}
+		if kx.first != ky.first {
+			return kx.first < ky.first
+		}
+		return kx.index < ky.index
 	})
 	return v
 }
