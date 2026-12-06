@@ -395,3 +395,25 @@ ok("spam", "setup", { id = id, action = "join" })
 check(told(4114) == 3, "an hour later the join was not told")
 `)
 }
+
+// A player whose next set waits for its other player has no opponent yet:
+// not themselves (the "a and b or a" idiom gave the player back when b was
+// nil, and HDBZ showed "VS PLAYERA" to PlayerA).
+func TestTournamentFloorNextWithoutOpponent(t *testing.T) {
+	h := tournamentFloorHarness(t)
+	h.run(t, `
+local id = event(4, { best_of = 3 })
+ok("alice", "start", { id = id })
+local a = core_set_a(id, "W1-1")
+ok("alice", "report", { id = id, set = "W1-1", winner = a, scores = { 2, 0 } })
+local p = ok(user_of(a), "floor", { id = id })
+check(p.next and p.next.set == "W2-1" and p.next.status == "pending" and p.next.opponent == nil and not p.next.hidden,
+    "next %s", nk.json_encode(p.next))
+-- Once the other semi-final is in, the opponent is its winner.
+local w2 = core_set_a(id, "W1-2")
+ok("alice", "report", { id = id, set = "W1-2", winner = w2, scores = { 2, 1 } })
+p = ok(user_of(a), "floor", { id = id })
+local opp = p.next and p.next.opponent
+check(opp and opp.name == "P" .. w2:sub(2), "next after W1-2 %s", nk.json_encode(p.next))
+`)
+}
