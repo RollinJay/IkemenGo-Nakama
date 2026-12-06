@@ -42,6 +42,16 @@ online.text = {
 	-- tier, or how far their placement sets are.
 	searching_tier = '{tier}',
 	searching_placement = '{label} {played}/{needed}',
+	-- Under searching, in quick match and ranked searches: whom the search
+	-- looks for now (status().search_stage), {region} the player's region.
+	-- searching_forced: the server makes every search worldwide.
+	-- searching_ruled: the player chose OPEN and the server runs it as MY
+	-- REGION FIRST; {line} is the own or nearby line.
+	searching_own = 'Players in {region} first',
+	searching_near = '{region} and nearby regions',
+	searching_world = 'Players worldwide',
+	searching_forced = 'Players worldwide (server rule)',
+	searching_ruled = '{line} (server rule)',
 	found = 'Opponent found. Opening a connection...',
 	-- In place of found in a ranked search, when the server sent the
 	-- opponent's rank ({tier} may be empty); found_retry is added under it
@@ -174,22 +184,63 @@ function online.f_statusText(key)
 		return text
 	end
 	local text = online.text[key] or tostring(key)
-	if key == 'searching' and searchMode == 'ranked' then
-		local last = online.f_lateResultText ~= nil and online.f_lateResultText() or nil
-		return online.f_searchText(text, searchRating, last)
+	if key == 'searching' then
+		local stage = online.f_stageText(status())
+		if searchMode == 'ranked' then
+			local last = online.f_lateResultText ~= nil and online.f_lateResultText() or nil
+			return online.f_searchText(text, searchRating, last, stage)
+		end
+		if stage ~= nil then
+			return text .. '\n' .. stage
+		end
 	end
 	return text
 end
 
--- The searching screen's text: text, then the player's level, tier (or
--- placement) and title from their rating (the answer of ikemen_get_rating,
--- nil until it came), then last (a late result's text), at most
--- online.searchLines lines: the title, then the tier, give way to last.
-function online.f_searchText(text, rating, last)
+-- The searching screen's region line from a status (search_stage,
+-- search_forced, region_label): nil without a region search, or on a
+-- server without region priority.
+function online.f_stageText(st)
+	local stage = type(st) == 'table' and st.search_stage or ''
+	if stage == nil or stage == '' then
+		return nil
+	end
+	local key = 'searching_' .. stage
+	if st.search_forced == 'only' and online.text.searching_forced ~= nil then
+		key = 'searching_forced'
+	end
+	local text = online.text[key]
+	if text == nil or text == '' then
+		return nil
+	end
+	local region = st.region_label
+	if region == nil or region == '' then
+		region = st.region or ''
+	end
+	text = online.f_fill(text, {region = region})
+	local ruled = online.text.searching_ruled
+	if st.search_forced == 'off' and stage ~= 'world' and ruled ~= nil and ruled ~= '' then
+		text = online.f_fill(ruled, {line = text})
+	end
+	return text
+end
+
+-- The searching screen's text: text, then the player's level, the region
+-- line (stage, online.f_stageText), the tier (or placement) and title from
+-- their rating (the answer of ikemen_get_rating, nil until it came), then
+-- last (a late result's text), at most online.searchLines lines: the
+-- title, then the tier, give way to last; the region line does not.
+function online.f_searchText(text, rating, last, stage)
 	local lines = {text}
 	local extra = {}
-	if type(rating) == 'table' and rating.level_text ~= nil then
+	local rated = type(rating) == 'table' and rating.level_text ~= nil
+	if rated then
 		table.insert(lines, online.f_fill(online.text.searching_level, {label = rating.label or '', level = rating.level_text}))
+	end
+	if stage ~= nil and stage ~= '' then
+		table.insert(lines, stage)
+	end
+	if rated then
 		local p = rating.placement
 		if type(rating.tier) == 'string' and rating.tier ~= '' and online.text.searching_tier ~= nil then
 			table.insert(extra, online.f_fill(online.text.searching_tier, {tier = rating.tier}))
@@ -590,7 +641,9 @@ end
 -- only players whose rules agree (src/netplay_quickmatch.go). For a ranked
 -- search, rules.matching is its scope: 'near' (players near this player's
 -- level, also without rules) or 'open' (any ranked player).
-function online.f_findMatch(mode, interactive, rules)
+-- search is the REGION choice of either mode ({region = 'priority' |
+-- 'open'}, lobby.f_matchSettings' second value; nil: 'priority').
+function online.f_findMatch(mode, interactive, rules, search)
 	online.f_leave()
 	nakama.clearError()
 	-- Test AI: the server must allow this account, never in ranked play.
@@ -603,13 +656,14 @@ function online.f_findMatch(mode, interactive, rules)
 		requestRating()
 	end
 	local ok
+	local region = type(search) == 'table' and search.region == 'open' and 'open' or 'priority'
 	if searchMode == 'ranked' then
 		local scope = type(rules) == 'table' and rules.matching == 'open' and 'open' or 'near'
-		ok = pcall(nakama.matchmake, searchMode, {matching = scope})
+		ok = pcall(nakama.matchmake, searchMode, {matching = scope, region_search = region})
 	elseif type(rules) == 'table' and next(rules) ~= nil then
-		ok = pcall(nakama.matchmake, searchMode, {rules = rules})
+		ok = pcall(nakama.matchmake, searchMode, {rules = rules, region_search = region})
 	else
-		ok = pcall(nakama.matchmake, searchMode)
+		ok = pcall(nakama.matchmake, searchMode, {region_search = region})
 	end
 	if not ok then
 		return false
@@ -706,13 +760,14 @@ end
 -- or 'cancel'.
 -- rules are the player's quick match rules (an unranked search:
 -- lobby.f_matchSettings, or the command line's -rounds, -time and -draws),
--- or a ranked search's {matching = 'near' | 'open'}.
-function online.f_connect(mode, interactive, rules)
+-- or a ranked search's {matching = 'near' | 'open'}. search is the REGION
+-- choice ({region = 'priority' | 'open'}; nil: 'priority').
+function online.f_connect(mode, interactive, rules, search)
 	online.matchMode = mode
 	if not online.f_ensureConnected(interactive) then
 		return false, 'service'
 	end
-	local found, r = online.f_findMatch(mode, interactive, rules)
+	local found, r = online.f_findMatch(mode, interactive, rules, search)
 	if not found then
 		if r == 'cancel' or online.f_isTestAIReason(r) then
 			return false, r
@@ -1305,21 +1360,21 @@ function online.f_menuMatch(mode, t, item, enterMenu, showWarning)
 		esc(false)
 		return nil
 	end
-	local rules = nil
+	local rules, search = nil, nil
 	if lobby ~= nil and lobby.f_matchSettings ~= nil then
 		local settings = mode == 'ranked' and 'ranked' or 'quickmatch'
 		if main.f_menuPathSelected(t[item].itemname) then
 			-- -menu starts at once, with the screen's last choices.
-			rules = lobby.f_savedMatchSettings(settings)
+			rules, search = lobby.f_savedMatchSettings(settings)
 		else
-			rules = lobby.f_matchSettings(settings)
+			rules, search = lobby.f_matchSettings(settings)
 			if rules == nil then
 				esc(false)
 				return nil
 			end
 		end
 	end
-	local ok, reason = online.f_connect(mode, true, rules)
+	local ok, reason = online.f_connect(mode, true, rules, search)
 	if ok then
 		online.f_setMatchNames()
 		if mode ~= 'ranked' and setNetplayMatchRules ~= nil then

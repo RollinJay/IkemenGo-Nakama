@@ -1210,6 +1210,7 @@ function main.f_commandLine()
 		-- Same as -ip, with the opponent found by Nakama matchmaking. In a
 		-- quick match the flags are the player's rules: the ticket carries
 		-- them, and the session plays by both players' (online.f_sessionRules).
+		-- The region choice is MY REGION FIRST (no search argument).
 		local ok, reason = online.f_connect(flags['-nakama-match'], false, flagRules())
 		if not ok then
 			print('Online match failed: ' .. online.f_reasonText(reason))

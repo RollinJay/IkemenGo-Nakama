@@ -163,15 +163,18 @@ end
 local add = qmTicket("unranked")
 check(add.numeric_properties.qm_rounds == 2 and add.numeric_properties.qm_time == -1 and add.string_properties.qm_client == "1",
 	"unranked properties lost")
-check(add.query == "+properties.game:g +properties.mode:unranked +properties.qm_client:1 -properties.qm_rounds:<2 -properties.qm_rounds:>2 -properties.qm_time:<-1 -properties.qm_time:>-1",
+-- The region terms (ikemen_regions.lua) are ANDed with the rules.
+local function without_regions(q) return (q:gsub(" [%+%-]?properties%.region[%w_]*:%S*", "")) end
+check(without_regions(add.query) == "+properties.game:g +properties.mode:unranked +properties.qm_client:1 -properties.qm_rounds:<2 -properties.qm_rounds:>2 -properties.qm_time:<-1 -properties.qm_time:>-1",
 	"unranked query: %s", add.query)
+check(add.query:find("-properties.region_no_custom:1", 1, true), "unranked query without region terms: %s", add.query)
 check(add.string_properties.ranked_best_of == "3", "casual ranked_* defaults: %s", tostring(add.string_properties.ranked_best_of))
 
 -- An older game's ticket (no qm_client): kept away from tickets with rules.
 local envelope = { matchmaker_add = { query = "+properties.game:g +properties.mode:unranked",
 	string_properties = { mode = "unranked", game = "g" }, numeric_properties = { elo_range = 100 } } }
 local old = hooks.MatchmakerAdd({ user_id = "u", env = {} }, envelope).matchmaker_add
-check(old.query == "+properties.game:g +properties.mode:unranked -properties.qm_rules:1", "older game's query: %s", old.query)
+check(without_regions(old.query) == "+properties.game:g +properties.mode:unranked -properties.qm_rules:1", "older game's query: %s", old.query)
 
 add = qmTicket("ranked")
 check(add.numeric_properties.qm_rounds == nil and add.numeric_properties.qm_time == nil and add.string_properties.qm_client == nil and add.string_properties.qm_rules == nil,
@@ -194,6 +197,99 @@ func TestMatchSettingsDocumented(t *testing.T) {
 		}
 		if !strings.Contains(string(b), want) {
 			t.Errorf("%s does not mention %s", path, want)
+		}
+	}
+}
+
+// The REGION item (MY REGION FIRST / OPEN): on the quick match and ranked
+// screens, never the host's; kept per mode in save/lobby.json; a hidden
+// item searches MY REGION FIRST whatever was saved; the choice comes back
+// as the second value of f_matchSettings and f_savedMatchSettings, apart
+// from the rules.
+func TestRegionMatchSettingsLua(t *testing.T) {
+	runLobbyLua(t, `
+saved = nil
+jsonEncode = function(t, path) saved = {t = t, path = path} end
+local function join(t) return table.concat(t, ',') end
+
+-- Item order.
+local order = {'matching', 'region', 'rounds', 'time', 'confirm', 'back'}
+check(join(lobby.f_matchSettingsOrder('ranked', order)) == 'matching,region,confirm,back', 'ranked: ' .. join(lobby.f_matchSettingsOrder('ranked', order)))
+check(join(lobby.f_matchSettingsOrder('quickmatch', order)) == 'region,rounds,time,confirm,back', 'quick match: ' .. join(lobby.f_matchSettingsOrder('quickmatch', order)))
+check(join(lobby.f_matchSettingsOrder('host', order)) == 'rounds,time,confirm,back', 'host: ' .. join(lobby.f_matchSettingsOrder('host', order)))
+
+-- Saved per mode; anything but open is priority.
+check(lobby.f_lastRegionSearch('quickmatch') == 'priority' and lobby.f_lastRegionSearch('ranked') == 'priority', 'defaults')
+lobby.f_saveRegionSearch('ranked', 'open')
+check(saved.path == 'save/lobby.json' and saved.t.region_search.ranked == 'open', 'ranked saved')
+check(lobby.f_lastRegionSearch('ranked') == 'open' and lobby.f_lastRegionSearch('quickmatch') == 'priority', 'per mode')
+lobby.f_saveRegionSearch('quickmatch', 'worldwide')
+check(saved.t.region_search.quickmatch == 'priority', 'unknown saved as priority')
+lobby.f_saveRegionSearch('quickmatch', 'open')
+
+-- The ranked screen exists with only the region item.
+motif.lobby_info.settings = {menu = {}}
+motif.lobby_info.matchsettings = {menu = {itemname = {region = 'REGION', confirm = 'START', back = 'BACK'}}}
+check(lobby.f_matchSettingsShown('ranked'), 'ranked screen with only region')
+
+-- Shown: the saved choice, as the second value (rules stay rules only).
+motif.lobby_info.matchsettings = {menu = {itemname = {region = 'REGION', matching = 'MATCHING', rounds = 'ROUNDS', confirm = 'START'},
+	itemname_order = {'matching', 'region', 'rounds', 'confirm'}}}
+local rules, search = lobby.f_savedMatchSettings('quickmatch')
+check(search.region == 'open' and rules.region == nil and rules.search == nil, 'quick match saved: ' .. tostring(search.region))
+rules, search = lobby.f_savedMatchSettings('ranked')
+check(search.region == 'open' and rules.matching ~= nil and rules.region == nil, 'ranked saved')
+check(lobby.f_regionSearch('ranked') == 'open', 'regionSearch')
+local _, hs = lobby.f_savedMatchSettings('host')
+check(hs.region == 'priority', 'host search')
+
+-- Hidden (empty item name, which leaves it out): priority, the save kept.
+motif.lobby_info.matchsettings = {menu = {itemname = {matching = 'MATCHING', rounds = 'ROUNDS', confirm = 'START'},
+	itemname_order = {'matching', 'region', 'rounds', 'confirm'}}}
+rules, search = lobby.f_savedMatchSettings('quickmatch')
+check(search.region == 'priority', 'hidden item sent its saved value')
+_, search = lobby.f_savedMatchSettings('ranked')
+check(search.region == 'priority' and lobby.f_regionSearch('ranked') == 'priority', 'hidden ranked')
+check(lobby.f_lastRegionSearch('ranked') == 'open', 'hidden item lost the save')
+
+-- No screen at all: priority.
+motif.lobby_info.matchsettings = {menu = {itemname = {region = 'REGION'}}}
+rules, search = lobby.f_matchSettings('quickmatch')
+check(type(rules) == 'table' and next(rules) == nil and search.region == 'priority', 'no screen')
+rules, search = lobby.f_savedMatchSettings('ranked')
+check(rules.matching == 'near' and search.region == 'priority', 'no screen, ranked')
+`)
+}
+
+// The default screenpack has the REGION item, its info text and values;
+// online.lua passes the choice to every search, and -nakama-match none
+// (MY REGION FIRST).
+func TestRegionMatchSettingsDefaultsAndCallers(t *testing.T) {
+	li := defaultLobbyInfo(t)
+	ms := li.MatchSettings
+	if ms.Menu.Itemname["region"] != "REGION" || !strings.HasSuffix(ms.Info.Text["region"], "OPEN searches worldwide from the start.") {
+		t.Errorf("region item %q, info %q", ms.Menu.Itemname["region"], ms.Info.Text["region"])
+	}
+	if li.Valuename["regionpriority"] != "MY REGION FIRST" || li.Valuename["regionopen"] != "OPEN" || li.Valuename["open"] == "" {
+		t.Errorf("values %q %q (open %q)", li.Valuename["regionpriority"], li.Valuename["regionopen"], li.Valuename["open"])
+	}
+	online := mustRead(t, "../external/script/online.lua")
+	if strings.Count(online, "region_search = region") != 3 {
+		t.Error("online.f_findMatch does not pass region_search in every matchmake call")
+	}
+	if !strings.Contains(online, "rules, search = lobby.f_savedMatchSettings(settings)") || !strings.Contains(online, "rules, search = lobby.f_matchSettings(settings)") {
+		t.Error("online.f_menuMatch does not take the search")
+	}
+	main := mustRead(t, "../external/script/main.lua")
+	if !strings.Contains(main, "online.f_connect(flags['-nakama-match'], false, flagRules())") {
+		t.Error("-nakama-match passes a region choice")
+	}
+	for _, doc := range []string{"../nakama/lobby-screenpack.md"} {
+		text := mustRead(t, doc)
+		for _, want := range []string{"`region`", "regionpriority", "region_search"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %s", doc, want)
+			}
 		}
 	}
 }

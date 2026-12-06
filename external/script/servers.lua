@@ -41,6 +41,9 @@ servers.text = {
 	fetching = 'UPDATING THE LIST...',
 	footer = 'Name, rating and friends are separate on each server.',
 	switch = 'Switch to %s?\nYour account there is separate from this one.',
+	-- Another region row of the selected server (same_account): the same
+	-- server, so the same account; %s is the region's name.
+	switch_region = 'Play from %s first?\nSame account and ranking.',
 	switch_auto = 'Use the nearest server?\nYour account on another server is separate from this one.',
 	auto_off_ask = 'Turn the automatic choice off?\nThe game will use %s.',
 	ask_auto = '%s has servers in several regions, run by different people. To find the nearest, the game will contact each of them.',
@@ -276,7 +279,11 @@ function servers.f_notes(sl)
 	if sl.notice ~= nil then
 		table.insert(notes, sl.notice)
 	end
-	table.insert(notes, servers.text.footer)
+	-- The footer is about separate servers: not shown when every row is a
+	-- region of one server (sl.groups, from builds that send it).
+	if (sl.groups or 2) >= 2 then
+		table.insert(notes, servers.text.footer)
+	end
 	return notes
 end
 
@@ -420,6 +427,20 @@ local function removeNote(keys)
 	return fmt(servers.text.remove_note, k == 's' and 'START' or k:upper())
 end
 
+-- The question before switching to server s (a serverList() entry):
+-- another region of the selected server keeps the account (same_account),
+-- any other server has a separate one.
+function servers.f_switchQuestion(s)
+	if s.same_account then
+		local region = s.region_label
+		if region == nil or region == '' then
+			region = (s.region ~= nil and s.region ~= '') and s.region or s.name
+		end
+		return fmt(servers.text.switch_region, region)
+	end
+	return fmt(servers.text.switch, s.name)
+end
+
 -- Acts on the row the player picked.
 local function choose(sl, row)
 	if row.kind == 'auto' then
@@ -447,7 +468,7 @@ local function choose(sl, row)
 	if row.selected and not sl.auto then
 		return
 	end
-	if not row.selected and not ask(fmt(servers.text.switch, row.server.name)) then
+	if not row.selected and not ask(servers.f_switchQuestion(row.server)) then
 		return
 	end
 	local ok, err = nakama.selectServer(row.id)
