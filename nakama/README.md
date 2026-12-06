@@ -1917,10 +1917,10 @@ All take a JSON object and answer one. A player calls them with their session; a
 
 | RPC | Payload | Answer | Who |
 |---|---|---|---|
-| `ikemen_tournament_create` | `{name, game, format, options, rules_text, rules, admins, entrants, starts_at, starts_in, checkin_minutes}` | the view | Anyone (in `list` mode, the listed organisers) |
+| `ikemen_tournament_create` | `{name, game, format, options, rules_text, rules, admins, entrants, starts_at, starts_in, checkin_minutes, series}` | the view | Anyone (in `list` mode, the listed organisers) |
 | `ikemen_tournament_get` | `{id, since}` | the view (with `since`, `default_rules` and `default_best_of`), or `{unchanged, since}` | Anyone |
-| `ikemen_tournament_list` | `{state, limit, cursor, organiser, mine, upcoming}` | `{tournaments, cursor, features, now, default_rules, default_best_of}` | Anyone |
-| `ikemen_tournament_update` | `{id, name, game, rules_text, format, options, admins, add, remove, edit, import, replace, keep_apart, checkin, use_ratings, swap, rules, requests, starts_at, starts_in, checkin_minutes}` | the view, with `notes` | Organisers |
+| `ikemen_tournament_list` | `{state, limit, cursor, organiser, mine, upcoming, series}` | `{tournaments, cursor, features, now, default_rules, default_best_of}` | Anyone |
+| `ikemen_tournament_update` | `{id, name, game, rules_text, format, options, admins, add, remove, edit, import, replace, keep_apart, checkin, use_ratings, swap, rules, requests, starts_at, starts_in, checkin_minutes, series}` | the view, with `notes` | Organisers (`{id, series: ""}` alone: an organiser of its series too) |
 | `ikemen_tournament_checkin` | `{id, tag, team}`, or `{id, entrant}` (organisers) | the view | The linked player, organisers |
 | `ikemen_tournament_start` | `{id}` | the view, with `notes` | Organisers |
 | `ikemen_tournament_report` | `{id, set, winner, scores, dq, no_show, override, undo, confirm, claim}` | the view, with `result` | Organisers; the set's players (claims) |
@@ -1929,9 +1929,9 @@ All take a JSON object and answer one. A player calls them with their session; a
 | `ikemen_tournament_export` | `{id, format}` | `{json}`, or `{entrants, sets, standings}` | Anyone |
 | `ikemen_tournament_delete` | `{id}` | `{deleted}` | The creator (or the HTTP key) |
 
-Every view also carries `starts_at`, `starts_in`, `checkin_minutes`, `can_delete`, `features` and `now` (see [phase 4](#tournaments-phase-4-schedules-and-series)).
+Every view also carries `starts_at`, `starts_in`, `checkin_minutes`, `can_delete`, `features` and `now`, and a tournament of a series `series` and `series_name` (see [phase 4](#tournaments-phase-4-schedules-and-series)). The series RPCs (`ikemen_tournament_series_save`, `_delete`, `_get` and `_list`) are in phase 4 too.
 
-**create:** `name` (required, at most 64 characters), `game` (the game ID, as in the game's server profile, at most 64; needed for `use_ratings`), `format` (`single` by default), `options`, `rules_text` (the event's rules for players, at most 4,000 characters, line breaks allowed), `admins` (user IDs), `entrants` (a list, as `add`), and a start time and check-in window (`starts_at` or `starts_in`, and `checkin_minutes`; see [phase 4](#tournaments-phase-4-schedules-and-series)). Other fields are ignored. `options`:
+**create:** `name` (required, at most 64 characters), `game` (the game ID, as in the game's server profile, at most 64; needed for `use_ratings`), `format` (`single` by default), `options`, `rules_text` (the event's rules for players, at most 4,000 characters, line breaks allowed), `admins` (user IDs), `entrants` (a list, as `add`), a start time and check-in window (`starts_at` or `starts_in`, and `checkin_minutes`) and a series to join (`series`; see [phase 4](#tournaments-phase-4-schedules-and-series)). Other fields are ignored. `options`:
 
 | Option | Default | Range |
 |---|---|---|
@@ -1981,6 +1981,8 @@ Nakama runtime environment values (`runtime.env`; Nakama needs a restart to read
 | `IKEMEN_TOURNAMENT_RUNNING` | 1 | Running tournaments one host may have, 0 to 100 (0: no limit). See **One running tournament per host** above. The HTTP key's own events are exempt. |
 | `IKEMEN_TOURNAMENT_MAX` | 100 | Open (scheduled or not) or running tournaments on the whole server (0: no limit). A scheduled tournament counts from its creation until it finishes or is deleted. |
 | `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` | 90 | How far ahead a start time may be, 1 to 366 days. See [phase 4](#tournaments-phase-4-schedules-and-series). |
+| `IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER` | 10 | Series one account may create, 0 to 1000 (0: no limit). Deleted ones do not count. The HTTP key has no limit. Over it, `ikemen_tournament_series_save` is refused (8) with `You have N series, the most this server allows`. |
+| `IKEMEN_TOURNAMENT_SERIES_MAX` | 200 | Series on the whole server, 0 to 100000 (0: no limit), the HTTP key's included. Over it, `This server has N series, the most it allows` (8). |
 | `IKEMEN_TOURNAMENT_ENTRANTS` | 256 | Entrants per tournament, 2 to 1024. |
 | `IKEMEN_TOURNAMENT_REQUEST_BYTES` | 131072 | The largest request, 1024 to 2097152 bytes (a CSV import of 256 entrants is about 20 KB). |
 | `IKEMEN_TOURNAMENT_PER_MINUTE` | 30 | Changes (every RPC but get, list, export and floor) one player may make in a minute (0: no limit). |
@@ -1993,7 +1995,7 @@ Nakama runtime environment values (`runtime.env`; Nakama needs a restart to read
 | `IKEMEN_TOURNAMENT_ONLINE_CALLS` | 64 | Online sets running at once on the server, over all its tournaments, 0 to 1024 (0: no online sets on this server). See phase 3. |
 | `IKEMEN_TOURNAMENT_PLAYER_SEEN_SECONDS` | 30 | A player is shown as present to the organisers while they polled in the last this many seconds, 10 to 600. |
 
-Tournaments are system-owned objects in `ikemen_tournament` (the tournament), `ikemen_tournament_index` (a summary each, for the list, with the linked user IDs that `list {mine}` uses and never answers), `ikemen_tournament_owners` (each host's open and running tournaments, `{open, running, seq}`, and the server's; `seq` goes up on every write, so that two starts that read the same object cannot both be written) and `ikemen_tournament_venue` (a tournament's venue, see phase 2). Players cannot write or read them through Nakama's storage API (see `ikemen_storage_guard.lua`); they read through the RPCs. A change reads the tournament (and its venue), changes it and writes it over the version it read, in one write, and starts again when another writer got in between.
+Tournaments are system-owned objects in `ikemen_tournament` (the tournament), `ikemen_tournament_index` (a summary each, for the list, with the linked user IDs that `list {mine}` uses and never answers), `ikemen_tournament_owners` (each host's open and running tournaments, `{open, running, seq}`, and the server's; `seq` goes up on every write, so that two starts that read the same object cannot both be written; and under the keys `series:<user ID>` and `series:server` the series each account made and every series, `{ids, seq}`), `ikemen_tournament_venue` (a tournament's venue, see phase 2), `ikemen_tournament_series` (a series) and `ikemen_tournament_places` (a finished tournament's placement snapshot for its series; see phase 4). Players cannot write or read them through Nakama's storage API (see `ikemen_storage_guard.lua`); they read through the RPCs. A change reads the tournament (and its venue), changes it and writes it over the version it read, in one write, and starts again when another writer got in between.
 
 ### Examples
 
@@ -2285,7 +2287,7 @@ As phase 2's: nudges only, never persistent, IDs and small fields, never a user 
 
 ## Tournaments (phase 4): schedules and series
 
-Phase 4 lets a host plan events ahead: a tournament may have a start time and a check-in window before it. The host's rule of phase 1 still holds: one running tournament per host (`IKEMEN_TOURNAMENT_RUNNING`), and as many open ones, scheduled or not, as `IKEMEN_TOURNAMENT_PER_ORGANISER` allows (10). The server writes no rating and no ranked record for any of it.
+Phase 4 lets a host plan events ahead: a tournament may have a start time and a check-in window before it, and tournaments can be linked into a **series** with standings over its events (see [Series](#series)). The host's rule of phase 1 still holds: one running tournament per host (`IKEMEN_TOURNAMENT_RUNNING`), and as many open ones, scheduled or not, as `IKEMEN_TOURNAMENT_PER_ORGANISER` allows (10). The server writes no rating and no ranked record for any of it.
 
 ### Start times
 
@@ -2301,7 +2303,7 @@ They change only while the tournament is open; after the start they are refused 
 
 Every view (`get`, and the answers of `create`, `update` and the other changes) carries `starts_at`, `checkin_minutes` (0 without a window), `starts_in` (seconds to the start time from the server's clock, negative once it has passed; only with a start time), `now` (the server's time), `can_delete` (true for the creator and the HTTP key, who may `delete` the tournament) and `features`. A game counts down from `starts_in` and shows times from `now`, so a wrong clock on the player's device changes nothing.
 
-`features` is `{schedule: true, running, schedule_days}`: `running` is `IKEMEN_TOURNAMENT_RUNNING` (0: no limit) and `schedule_days` is `IKEMEN_TOURNAMENT_SCHEDULE_DAYS`. A game shows its start time, check-in window and delete items only when `features` is there: an older server's `create` drops the new fields without a word, and its `update` refuses them.
+`features` is `{schedule: true, series: true, running, schedule_days}`: `running` is `IKEMEN_TOURNAMENT_RUNNING` (0: no limit) and `schedule_days` is `IKEMEN_TOURNAMENT_SCHEDULE_DAYS`. A game shows its start time, check-in window, series and delete items only when `features` is there (and series items only with `features.series`): an older server's `create` drops the new fields without a word, and its `update` refuses them.
 
 ### The check-in window
 
@@ -2315,15 +2317,63 @@ An organiser can still open, close or turn off check-in by hand at any time befo
 
 ### The list
 
-`ikemen_tournament_list` rows carry `starts_at`, `starts_in` and `checkin` (check-in open, by hand or by a window that is due). `upcoming: true` keeps only the open and running tournaments (with `state`, both must hold); an older server ignores it. The answer carries `features` and `now`. Index rows written before phase 4 list as unscheduled until the tournament's next write.
+`ikemen_tournament_list` rows carry `starts_at`, `starts_in`, `checkin` (check-in open, by hand or by a window that is due), and for a tournament of a series `series` and `series_name` (none when the series is gone). `upcoming: true` keeps only the open and running tournaments (with `state`, both must hold), and `series: "<id>"` only the tournaments of one series; an older server ignores both. The answer carries `features` and `now`. Index rows written before phase 4 list as unscheduled, and in no series, until the tournament's next write.
 
-The list's index row (`ikemen_tournament_index`) keeps `starts_at`, `checkin_minutes`, `checkin_open` and `checkin_auto_at`, so the list shows a window without reading the tournaments. The export (`format: "json"`) carries `starts_at`; its `format_version` stays 1.
+The list's index row (`ikemen_tournament_index`) keeps `starts_at`, `checkin_minutes`, `checkin_open`, `checkin_auto_at` and `series`, so the list shows a window and a series without reading the tournaments. The export (`format: "json"`) carries `starts_at` and `series`; its `format_version` stays 1.
+
+### Series
+
+A **series** is a named, ordered list of up to 64 tournaments, with standings that add up placement points over its finished events: a monthly league, a circuit of weeklies. Series points are not a rating: nothing writes a rating or a ranked record, and communities keep their own rankings from the exports as ever.
+
+A series is `{id, name (1 to 32 characters), creator, admins (at most 16 user IDs), created, updated, events (tournament IDs, in the order they joined), points_table, count_best}`. Its **organisers** are its creator, its admins and the HTTP key; only the creator (or the HTTP key) changes the admins or deletes it. It has no state of its own and nothing in it starts by itself.
+
+| RPC | Payload | Answer | Who |
+|---|---|---|---|
+| `ikemen_tournament_series_save` | `{id, name, admins, points_table, count_best, remove}` | the series, as `series_get` | Without `id`: anyone who may create tournaments (in `list` mode, the listed organisers). With `id`: the series' organisers |
+| `ikemen_tournament_series_delete` | `{id}` | `{deleted}` | The creator (or the HTTP key) |
+| `ikemen_tournament_series_get` | `{id, since}` | `{id, name, organiser, can_delete, admins, created, updated, points_table, count_best, events, standings, features, now, since}`, or `{unchanged, since}` | Anyone |
+| `ikemen_tournament_series_list` | `{mine, limit, cursor}` | `{series, cursor, features, now}` | Anyone |
+
+**series_save** without `id` creates a series (`name` needed); with `id` it changes the fields given. Unknown fields are refused. `points_table` is 1 to 32 rows `{place, points}`, starting at place 1, the places going up row by row (whole numbers, at most 1024), the points whole numbers from 0 to 10000; it defaults to the table below. `count_best` is 0 (every event counts, the default) or 1 to 64 (only each player's best that many event scores count). `remove` (with `id`; at most 8 tournament IDs) takes tournaments off the series, each in a write of its own with the series (a tournament that is gone only leaves the list). Creating counts against `IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER` (the creator's series; the HTTP key has no limit) and `IKEMEN_TOURNAMENT_SERIES_MAX`, refused (8) with `You have N series, the most this server allows` or `This server has N series, the most it allows`.
+
+**series_get:** `admins` only for its organisers. `events` lists the linked tournaments in the series' order, `{id, name, state, starts_at, starts_in, started, finished, entrants, winner}` (`winner`: the name of the one player placed first, once the tournament is finished); a tournament that is gone is left out. `standings` are below. `since` is the series' version and a hash of its tournaments' index rows, so any change of the series or of one of its tournaments (a finish, an undo, a rename) moves it; `get {since}` answers `{unchanged: true, since}` while it is the same.
+
+**series_list:** `limit` 1 to 100 (20 by default), `cursor` as `ikemen_tournament_list`'s; `mine: true` keeps the series the caller organises. Each entry: `{id, name, events (how many), organiser, updated}`.
+
+**series_delete:** the series goes; then, best effort, its tournaments (at most 64) leave it. A tournament that still names a series that is gone is harmless: its view and list row have no `series_name`, and `update {id, series: ""}` clears it.
+
+#### Linking a tournament
+
+A tournament joins or leaves a series only from its own side, so nobody can pull someone else's events into their series:
+
+- `create {series: "<id>"}` or `update {id, series: "<id>"}` joins it: the caller must organise both the tournament and the series. The series must exist (`No such series`, 5) and have room (`This series has 64 events, the most it takes`, 8). The tournament goes at the end of the series' events; joining the series it is in already changes nothing. A tournament in another series leaves that one in the same write.
+- `update {id, series: ""}` leaves the series: organising either side is enough. An update of only `{id, series: ""}` may come from an organiser of the series who does not organise the tournament; with any other field the caller must organise the tournament.
+
+A tournament joins or leaves a series in any state. The tournament and the series records it changes are written together, each over the version read, so two tournaments joining one series at once never lose one. A finished tournament joining a series gets its placement snapshot then.
+
+#### Placements and points
+
+When a tournament of a series is written finished (as it finishes, when it joins finished, or when a result of its final is corrected), its **placement snapshot** is written in the same write, in `ikemen_tournament_places`: who placed where (the standings' placements, players knocked out together sharing one), at most 256 rows, for placements 1 to 256. A player is counted by the account the entrant is linked to, otherwise by the name without regard to case (a player entered by name in one event and linked in another counts as two). A finish never writes the series record, so finishes of a series' events never get in each other's way. An `undo` that takes a finished tournament back to running leaves its snapshot, but the standings count only finished tournaments, so it drops out of them until it finishes again. Deleting a tournament deletes its snapshot and takes it off its series.
+
+A placement scores the points of the last row of `points_table` whose place is at or above it, so players who share a placement share the points. The default table:
+
+| Place | 1 | 2 | 3 | 4 | 5 | 7 | 9 | 13 | 17 | 25 | 33 | 49 | 65 | 97 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Points | 100 | 75 | 60 | 50 | 40 | 32 | 24 | 18 | 12 | 8 | 5 | 3 | 2 | 1 |
+
+Everyone placed down to 256th scores at least 1 point.
+
+#### Standings
+
+`series_get`'s `standings` are worked out from the snapshots on every read, and never stored, so a new `points_table` or `count_best` scores every event again. Only the series' finished tournaments count. Each row is `{rank, name, tag, points, events, best, firsts, results, you}`: `points` the sum of the event scores that count, `events` the events played, `best` the best placement, `firsts` the events won, `results` `[{event, p, points, counted}]` in the series' order (`counted` false for a score `count_best` leaves out), `name` and `tag` those of the newest event that counts, and `you` true on the caller's own row. The rows are in order of points, then best placement, then events won, then events played; rows equal on those four share a rank (1, 1, 3), and are in name order. No row carries a user ID.
 
 ### Settings
 
 | Setting | Default | What it does |
 |---|---|---|
 | `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` | 90 | How far ahead a start time may be, 1 to 366 days. A scheduled tournament counts toward `IKEMEN_TOURNAMENT_PER_ORGANISER` and `IKEMEN_TOURNAMENT_MAX` from its creation, so this bounds how long a forgotten one holds a place. |
+| `IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER` | 10 | Series one account may create, 0 to 1000 (0: no limit). The HTTP key has no limit. |
+| `IKEMEN_TOURNAMENT_SERIES_MAX` | 200 | Series on the whole server, 0 to 100000 (0: no limit). A series holds at most 64 tournaments (not a setting). |
 
 ## Server modules
 
@@ -2375,7 +2425,7 @@ The modules limit what one player can make the server do. The defaults suit a pu
 | `IKEMEN_SOCIAL` | off | `on` allows Nakama's groups and friends, which the game does not use. |
 | `IKEMEN_CHAT_PERSIST` | off | `on` lets a game keep chat history in the database. Chat messages are limited to 2 KB, and 20 every 10 seconds per player, either way. |
 | `IKEMEN_RANKED_NEW_OPPONENT_SETS` | off | See [Ranked settings](#ranked-settings). |
-| `IKEMEN_TOURNAMENT` and the `IKEMEN_TOURNAMENT_*` caps | on | See [Tournament settings](#tournament-settings): `off`, or `list` for only some organisers; open or running tournaments per host (10, of which 1 running) and on the server (100), how far ahead a start time may be (90 days), entrants (256), sign-up requests (64), setups (64), request size and rates (changes, reads and floor polls). |
+| `IKEMEN_TOURNAMENT` and the `IKEMEN_TOURNAMENT_*` caps | on | See [Tournament settings](#tournament-settings): `off`, or `list` for only some organisers; open or running tournaments per host (10, of which 1 running) and on the server (100), how far ahead a start time may be (90 days), series per account (10) and on the server (200), entrants (256), sign-up requests (64), setups (64), request size and rates (changes, reads and floor polls). |
 
 For the five rate limits, 0 turns the limit off. Some limits have no setting:
 

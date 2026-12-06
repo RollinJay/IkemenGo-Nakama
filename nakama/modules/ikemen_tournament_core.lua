@@ -4095,6 +4095,7 @@ end
 -- for a later sync with bracket sites (entrant ids, set ids, rounds, with
 -- round_signed as those sites number them: losers' rounds negative, grand
 -- finals after the winners' rounds, and scores). User ids are left out.
+-- starts_at and series (the series id) are there when t has them.
 function M.export(t)
     ensure(t)
     local standings = M.standings(t)
@@ -4116,6 +4117,7 @@ function M.export(t)
         started = t.started,
         finished = t.finished,
         starts_at = t.starts_at,
+        series = t.series,
         entrants = {},
         sets = {},
         standings = {},
@@ -4498,6 +4500,7 @@ end
 -- and hidden = true). opts.now is the server's time: from when the
 -- check-in window is due (window_due) check-in shows open (and used), as
 -- the next write makes it, so a game shows it with no write on a read.
+-- series is the id of the series t belongs to (none: nil).
 function M.view(t, organiser, opts)
     ensure(t)
     local called = type(opts) == "table" and opts.called or nil
@@ -4506,7 +4509,7 @@ function M.view(t, organiser, opts)
         id = t.id, name = t.name, game = t.game, format = t.format, options = copy(t.options),
         rules_text = t.rules_text, state = t.state, phase = t.phase, creator = t.creator,
         admins = copy(t.admins), created = t.created, started = t.started, finished = t.finished,
-        starts_at = t.starts_at, checkin_minutes = t.checkin_minutes,
+        starts_at = t.starts_at, checkin_minutes = t.checkin_minutes, series = t.series,
         checkin = { open = t.checkin.open == true or due, used = t.checkin.used == true or due },
         entrants = {}, sets = {}, standings = M.standings(t), organiser = organiser == true,
         rules = copy(t.rules),

@@ -23,7 +23,16 @@
 -- (checkin_minutes). Nothing starts by itself: an organiser presses START
 -- as ever. The window opens check-in by itself: reads show it open from
 -- when it is due (core.window_due, with no write), and the tournament's
--- next write (update_both, or a floor poll) opens it for real.
+-- next write (update_both, or a floor poll) opens it for real. Phase 4
+-- also adds series: a named, ordered list of up to core.SERIES_EVENTS
+-- tournaments (series_save, series_delete, series_get, series_list),
+-- whose standings add up placement points over its finished events
+-- (core.series_standings, worked out on every read). A tournament joins
+-- or leaves a series only through its own create or update (series),
+-- by someone who organises both; a linked tournament's placement
+-- snapshot (core.places) is written with it whenever it is written
+-- finished, so finishes never write the series record. Series points are
+-- not a rating.
 --
 -- Tournament results never change ranked ratings, and there is no
 -- tournament rating: nothing here writes outside the ikemen_tournament
@@ -42,7 +51,16 @@
 --                                        open or running ones), running,
 --                                        seq (one more on every write)}
 --                             server     every open or running tournament
+--                             series:<user id>  the series the account
+--                                        made: {ids, seq}
+--                             series:server  every series: {ids, seq}
 --   ikemen_tournament_venue   <id>       the tournament's venue
+--   ikemen_tournament_series  <id>       a series: {v, id, name, creator,
+--                                        admins, created, updated, seq,
+--                                        events (tournament ids, in order),
+--                                        points_table, count_best}
+--   ikemen_tournament_places  <id>       a finished linked tournament's
+--                                        placement snapshot (core.places)
 -- Changes read the tournament and its venue, change copies and write them
 -- over the versions read (with its summary, in the same write); another
 -- writer in between makes the change start again, at most 8 times.
@@ -76,6 +94,9 @@
 --                                  limit)
 --   IKEMEN_TOURNAMENT_SCHEDULE_DAYS  how far ahead a start time may be, in
 --                                  days (90; 1 to 366)
+--   IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER  series one account may create
+--                                  (10; 0: no limit; the http_key has none)
+--   IKEMEN_TOURNAMENT_SERIES_MAX   series on the server (200; 0: no limit)
 --   IKEMEN_TOURNAMENT_ENTRANTS     entrants per tournament (256; 2-1024)
 --   IKEMEN_TOURNAMENT_REQUEST_BYTES  the largest request (131072; 1024 to
 --                                  2097152)
@@ -118,7 +139,13 @@ M.COLLECTION = "ikemen_tournament"
 M.INDEX = "ikemen_tournament_index"
 M.OWNERS = "ikemen_tournament_owners"
 M.VENUE = "ikemen_tournament_venue"
+M.SERIES = "ikemen_tournament_series"
+M.PLACES = "ikemen_tournament_places"
 M.SERVER_KEY = "server"
+-- The owners keys of series: "series:" .. the creator's user id, and every
+-- series of the server's.
+M.SERIES_OWNER_PREFIX = "series:"
+M.SERIES_SERVER_KEY = "series:server"
 -- The owner of system-owned storage objects.
 M.SYSTEM_USER = "00000000-0000-0000-0000-000000000000"
 
@@ -133,6 +160,13 @@ M.NOT_LINKED = "No entrant of this tournament is linked to your account: ask an 
 M.RUNNING_DENIED = "You already have a tournament running (%s). Finish it before you start another"
 -- The pending cap's refusal (code 8), with the count.
 M.PER_ORGANISER_DENIED = "You have %d tournaments scheduled or running, the most this server allows. Finish or delete one first"
+-- Series' refusals, with no colon or apostrophe either.
+M.NO_SERIES = "No such series"
+M.NOT_SERIES_ORGANISER = "Only the organisers of the series can do that"
+M.SERIES_CREATE_DENIED = "Only the server organisers can create series on this server"
+M.SERIES_FULL = "This series has %d events, the most it takes"
+M.SERIES_PER_ORGANISER_DENIED = "You have %d series, the most this server allows"
+M.SERIES_MAX_DENIED = "This server has %d series, the most it allows"
 
 -- Storage pages one list call reads at most.
 local LIST_PAGES = 20
@@ -233,6 +267,8 @@ function M.settings(context)
         running = number_setting(context, "IKEMEN_TOURNAMENT_RUNNING", 1, 0, 100),
         max = number_setting(context, "IKEMEN_TOURNAMENT_MAX", 100, 0, 100000),
         schedule_days = number_setting(context, "IKEMEN_TOURNAMENT_SCHEDULE_DAYS", 90, 1, 366),
+        series_per_organiser = number_setting(context, "IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER", 10, 0, 1000),
+        series_max = number_setting(context, "IKEMEN_TOURNAMENT_SERIES_MAX", 200, 0, 100000),
         entrants = number_setting(context, "IKEMEN_TOURNAMENT_ENTRANTS", 256, 2, core.MAX_ENTRANTS),
         request_bytes = number_setting(context, "IKEMEN_TOURNAMENT_REQUEST_BYTES", 128 * 1024, 1024, 2 * 1024 * 1024),
         per_minute = number_setting(context, "IKEMEN_TOURNAMENT_PER_MINUTE", 30, 0, 100000),
@@ -276,7 +312,7 @@ end
 -- The answers' lists, which Nakama would encode as {} when empty.
 local LISTS = { "entrants", "sets", "standings", "tournaments", "admins", "keep_apart", "broken", "relaxed", "pairs",
     "pools", "seeds", "order", "slots", "notes", "redrawn", "requests", "setups", "calls", "queue", "attention",
-    "on_setups", "up_next", "recent", "live" }
+    "on_setups", "up_next", "recent", "live", "series", "events", "results", "points_table" }
 
 local LIST_SET = {}
 for _, name in ipairs(LISTS) do
@@ -322,8 +358,9 @@ end
 -- find a player's tournaments; the list never answers it. The schedule's
 -- fields (starts_at, checkin_minutes, checkin_open and checkin_auto_at)
 -- let the list show a start time and an open check-in, its window's too
--- (core.window_due over the row), with no read of the tournament. A row
--- written before them reads as unscheduled until the next write.
+-- (core.window_due over the row), with no read of the tournament; series
+-- (the series id) lets it filter and name a series. A row written before
+-- them reads as unscheduled and in no series until the next write.
 local function summary(t)
     local members = {}
     for _, e in ipairs(t.entrants) do
@@ -336,7 +373,7 @@ local function summary(t)
         creator = t.creator, admins = t.admins, entrants = #t.entrants, created = t.created,
         started = t.started, finished = t.finished, updated = t.updated, members = members,
         starts_at = t.starts_at, checkin_minutes = t.checkin_minutes, checkin_open = t.checkin.open == true,
-        checkin_auto_at = t.checkin.auto_at,
+        checkin_auto_at = t.checkin.auto_at, series = t.series,
     }
 end
 
@@ -576,7 +613,15 @@ local claim_running
 -- that no RPC can forget a rule: a host's tournament going into running
 -- (a start, or an undo that takes a finished event back) claims the
 -- host's running slot (claim_running), whose owners write goes in the
--- same storage write, over the version read.
+-- same storage write, over the version read. A tournament of a series
+-- written finished (as it finishes, when it is linked finished, or when a
+-- result of its final is corrected) writes its placement snapshot
+-- (core.places, in ikemen_tournament_places) in the same write, without a
+-- version: the tournament's own version check guards it, and the series
+-- record is never written by a finish, so linked finishes never contend
+-- on it. A snapshot an undo leaves behind is stale, not wrong: the
+-- standings count only events whose index row says finished, and the
+-- next finish writes it again.
 --
 -- A check-in window that is due (core.window_due) opens before fn sees the
 -- tournament, and is written with it: a player's checkin or join, or a
@@ -634,6 +679,11 @@ function M.update_both(id, fn)
         if t_changed then
             stamp(t)
             writes = objects(t, tv)
+            -- After stamp, so the snapshot has the time it finished.
+            if t.series ~= nil and t.state == "finished" then
+                writes[#writes + 1] = { collection = M.PLACES, key = t.id, value = core.places(t), permission_read = 0,
+                    permission_write = 0 }
+            end
         end
         if v and (t_changed or v_changed or #events > 0 or vv == nil) then
             writes[#writes + 1] = { collection = M.VENUE, key = id, value = v, version = vv or "*", permission_read = 0,
@@ -711,12 +761,15 @@ local function linked_entrant(t, user_id)
     return nil
 end
 
-local function clean_admins(list, creator)
+-- clean_admins: list (user IDs) without creator and doubles, at most
+-- core.MAX_ADMINS; what names the record in the refusal ("a tournament"
+-- by default, or "a series").
+local function clean_admins(list, creator, what)
     if type(list) ~= "table" then
         fail("admins must be a list of user IDs")
     end
     if #list > core.MAX_ADMINS then
-        fail(string.format("a tournament has at most %d admins", core.MAX_ADMINS))
+        fail(string.format("%s has at most %d admins", what or "a tournament", core.MAX_ADMINS))
     end
     local out, seen = {}, {}
     for _, id in ipairs(list) do
@@ -821,6 +874,184 @@ local function default_rules(context, game)
 end
 
 -- ---------------------------------------------------------------------------
+-- Series records
+
+-- The id lists of a stored object (an owners object, a series' events),
+-- without anything that is not an id.
+local function id_list(list)
+    local out = {}
+    for _, id in ipairs(type(list) == "table" and list or {}) do
+        if type(id) == "string" and id ~= "" then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+-- drop_id: list without id, and whether it held it.
+local function drop_id(list, id)
+    local out, found = {}, false
+    for _, x in ipairs(list) do
+        if x == id then
+            found = true
+        else
+            out[#out + 1] = x
+        end
+    end
+    return out, found
+end
+
+local function has_id(list, id)
+    for _, x in ipairs(list) do
+        if x == id then
+            return true
+        end
+    end
+    return false
+end
+
+-- ensure_series: a stored series record with every field (one a later
+-- version adds is kept). Its points_table is a checked copy (the default,
+-- core.SERIES_POINTS, when it has none or a broken one: never the shared
+-- table itself, which every Lua runtime of the server shares).
+local function ensure_series(rec)
+    rec.name = type(rec.name) == "string" and rec.name or ""
+    rec.creator = type(rec.creator) == "string" and rec.creator or ""
+    rec.admins = id_list(rec.admins)
+    rec.events = id_list(rec.events)
+    rec.count_best = tonumber(rec.count_best) or 0
+    rec.seq = tonumber(rec.seq) or 0
+    rec.points_table = (rec.points_table ~= nil and core.clean_points(rec.points_table))
+        or core.clean_points(core.SERIES_POINTS)
+    return rec
+end
+
+-- read_series: series sid's record and its version, or nil, nil.
+local function read_series(sid)
+    local records = nk.storage_read({ { collection = M.SERIES, key = sid } })
+    if #records == 0 or type(records[1].value) ~= "table" then
+        return nil, nil
+    end
+    return ensure_series(records[1].value), records[1].version
+end
+
+-- A series' organisers: its creator, its admins and the http_key.
+local function is_series_organiser(rec, user_id)
+    if user_id == "" or user_id == rec.creator then
+        return true
+    end
+    return has_id(rec.admins, user_id)
+end
+
+-- series_object: the write of series record rec over version, with seq
+-- one more (as the owners objects', so that every write moves the
+-- version) and updated now.
+local function series_object(rec, version)
+    rec.seq = (tonumber(rec.seq) or 0) + 1
+    rec.updated = now()
+    return { collection = M.SERIES, key = rec.id, value = rec, version = version, permission_read = 0,
+        permission_write = 0 }
+end
+
+-- link_series(t, sid, user_id, ctl): t joins series sid, or leaves its
+-- series (sid ""), inside an update of t (ctl: update_both's). The only
+-- way a tournament joins or leaves a series, so that nobody can pull
+-- someone else's events into their series:
+--   join   the caller organises t (need_organiser) and the series
+--          (is_series_organiser); the series exists (5, M.NO_SERIES) and
+--          has room (8, M.SERIES_FULL: core.SERIES_EVENTS events). t goes
+--          at the end of its events; a t already there stays where it is.
+--          A t in another series leaves that one in the same write.
+--   leave  organising t or its series is enough. A series that is gone
+--          (deleted) is only forgotten.
+-- The series records changed are written over the versions read, through
+-- ctl.writes, in the same storage write as t: another writer in between
+-- makes update_both start the whole change again. Returns whether t
+-- changed. Linking a finished t writes its placement snapshot too
+-- (update_both, as t is written finished).
+local function link_series(t, sid, user_id, ctl)
+    if type(sid) ~= "string" then
+        fail('series must be a series id, or "" to leave the series')
+    end
+    local old = t.series
+    if sid == "" then
+        local rec, version
+        if old ~= nil then
+            rec, version = read_series(old)
+        end
+        if not is_organiser(t, user_id) and not (rec and is_series_organiser(rec, user_id)) then
+            fail(M.NOT_ORGANISER, PERMISSION_DENIED)
+        end
+        if old == nil then
+            return false
+        end
+        t.series = nil
+        if rec then
+            local kept, found = drop_id(rec.events, t.id)
+            if found then
+                rec.events = kept
+                ctl.writes[#ctl.writes + 1] = series_object(rec, version)
+            end
+        end
+        return true
+    end
+    valid_id(sid, "series")
+    need_organiser(t, user_id)
+    local rec, version = read_series(sid)
+    if rec == nil then
+        fail(M.NO_SERIES, NOT_FOUND)
+    end
+    if not is_series_organiser(rec, user_id) then
+        fail(M.NOT_SERIES_ORGANISER, PERMISSION_DENIED)
+    end
+    local listed = has_id(rec.events, t.id)
+    if old == sid and listed then
+        return false
+    end
+    if not listed then
+        if #rec.events >= core.SERIES_EVENTS then
+            fail(string.format(M.SERIES_FULL, core.SERIES_EVENTS), RESOURCE_EXHAUSTED)
+        end
+        rec.events[#rec.events + 1] = t.id
+        ctl.writes[#ctl.writes + 1] = series_object(rec, version)
+    end
+    if old ~= nil and old ~= sid then
+        local prev, prev_version = read_series(old)
+        if prev then
+            local kept, found = drop_id(prev.events, t.id)
+            if found then
+                prev.events = kept
+                ctl.writes[#ctl.writes + 1] = series_object(prev, prev_version)
+            end
+        end
+    end
+    t.series = sid
+    return true
+end
+
+-- forget_series_event takes tournament tid off series sid's events, over
+-- the version read: best effort (a write that keeps failing is logged),
+-- for a tournament that is gone. Readers never need it: series_get hides
+-- an event whose index row is gone.
+local function forget_series_event(sid, tid)
+    for _ = 1, RETRIES do
+        local rec, version = read_series(sid)
+        if rec == nil then
+            return
+        end
+        local kept, found = drop_id(rec.events, tid)
+        if not found then
+            return
+        end
+        rec.events = kept
+        if pcall(nk.storage_write, { series_object(rec, version) }) then
+            return
+        end
+    end
+    nk.logger_warn(string.format("ikemen tournament: %s: could not take it off series %s", tostring(tid), tostring(sid)))
+end
+
+-- ---------------------------------------------------------------------------
 -- The view a caller gets
 
 -- The caller's own sign-up request (and its place in t.requests), or nil.
@@ -853,12 +1084,13 @@ end
 -- features: what this server's tournaments do beyond 49cf9e8d's, for a
 -- game to show only what the server takes (an older server's create drops
 -- the new fields without a word, and its update refuses them): schedule
--- (starts_at, starts_in and checkin_minutes, and delete in the game), the
--- running slots a host has (IKEMEN_TOURNAMENT_RUNNING, 0: no limit) and
--- how far ahead a start time may be (schedule_days).
+-- (starts_at, starts_in and checkin_minutes, and delete in the game),
+-- series (the series RPCs, and series in create and update), the running
+-- slots a host has (IKEMEN_TOURNAMENT_RUNNING, 0: no limit) and how far
+-- ahead a start time may be (schedule_days).
 local function features()
     local s = active_settings()
-    return { schedule = true, running = s.running, schedule_days = s.schedule_days }
+    return { schedule = true, series = true, running = s.running, schedule_days = s.schedule_days }
 end
 
 -- view: the core's view of t for user_id (core.view, the check-in window
@@ -866,8 +1098,10 @@ end
 -- starts_in (seconds to the start time, from the server's clock: negative
 -- once it has passed, so a game needs no clock of its own), can_delete
 -- (the creator, or the http_key), features and now (the server's time),
--- and the fields of extra.
-local function view(t, user_id, extra)
+-- series_name (the name of t's series; none when the series is gone) and
+-- the fields of extra. series_rec is t's series record when the caller
+-- has read it already (false: it is gone), else nil.
+local function view(t, user_id, extra, series_rec)
     local organiser = is_organiser(t, user_id)
     local n = now()
     local v = core.view(t, organiser, { called = not organiser and called_sets(t) or nil, now = n })
@@ -880,6 +1114,12 @@ local function view(t, user_id, extra)
         v.starts_in = t.starts_at - n
     end
     v.can_delete = user_id == "" or user_id == t.creator
+    if t.series ~= nil then
+        if series_rec == nil then
+            series_rec = read_series(t.series) or false
+        end
+        v.series_name = series_rec and series_rec.name or nil
+    end
     v.features = features()
     v.now = n
     for k, x in pairs(extra or {}) do
@@ -933,17 +1173,6 @@ local function owners_record(key)
         rec.open = {}
     end
     return rec, records[1].version
-end
-
--- The id lists of an owners object, without anything that is not an id.
-local function id_list(list)
-    local out = {}
-    for _, id in ipairs(type(list) == "table" and list or {}) do
-        if type(id) == "string" and id ~= "" then
-            out[#out + 1] = id
-        end
-    end
-    return out
 end
 
 -- cut: s at most n characters (UTF-8: never half a character).
@@ -1144,14 +1373,17 @@ local function schedule_of(data, n)
 end
 
 -- create {name, game, format, options, rules_text, rules, admins, entrants,
--- venue, starts_at, starts_in, checkin_minutes} -> the tournament's view.
+-- venue, starts_at, starts_in, checkin_minutes, series} -> the tournament's
+-- view.
 -- venue ({online_calls, host}) makes the venue record at once, so an
 -- online event has its settings from the start. Without rules, or
 -- options.best_of, the event gets the server's ranked rules for its game
 -- (default_rules). starts_at (or starts_in) and checkin_minutes schedule
 -- it, as update does; a scheduled event counts toward the caps as any open
--- one. Unknown fields are ignored, as ever (an older game's create works
--- on any server).
+-- one. series (a series id; "" is none) links it to a series the caller
+-- organises, in the same write (as link_series: the series must exist and
+-- have room). Unknown fields are ignored, as ever (an older game's create
+-- works on any server).
 function M.create(context, data, s, user_id)
     if not M.may_create(context, user_id) then
         fail(M.CREATE_DENIED, PERMISSION_DENIED)
@@ -1190,6 +1422,11 @@ function M.create(context, data, s, user_id)
     end
     local n = now()
     must(core.set_schedule(t, schedule_of(data, n), data.checkin_minutes, n, s.schedule_days))
+    if data.series ~= nil and type(data.series) ~= "string" then
+        fail('series must be a series id, or "" for none')
+    elseif data.series ~= nil and data.series ~= "" then
+        t.series = valid_id(data.series, "series")
+    end
     if data.entrants ~= nil then
         if type(data.entrants) ~= "table" then
             fail("entrants must be a list")
@@ -1212,6 +1449,22 @@ function M.create(context, data, s, user_id)
         if made_venue then
             writes[#writes + 1] = { collection = M.VENUE, key = t.id, value = made_venue, version = "*", permission_read = 0,
                 permission_write = 0 }
+        end
+        -- Its series, read again on every pass, gets it at the end of its
+        -- events, over the version read.
+        if t.series ~= nil then
+            local rec, series_version = read_series(t.series)
+            if rec == nil then
+                fail(M.NO_SERIES, NOT_FOUND)
+            end
+            if not is_series_organiser(rec, user_id) then
+                fail(M.NOT_SERIES_ORGANISER, PERMISSION_DENIED)
+            end
+            if #rec.events >= core.SERIES_EVENTS then
+                fail(string.format(M.SERIES_FULL, core.SERIES_EVENTS), RESOURCE_EXHAUSTED)
+            end
+            rec.events[#rec.events + 1] = t.id
+            writes[#writes + 1] = series_object(rec, series_version)
         end
         -- The owners objects are written whole (running, seq and any other
         -- field kept; only open changes), with seq one more.
@@ -1247,9 +1500,10 @@ function M.create(context, data, s, user_id)
 end
 
 -- get {id, since} -> the tournament's view (organisers see more), with
--- since (the stored version) and default_rules and default_best_of (the
--- server's defaults for its game, when it has some); {unchanged, since}
--- when since is still the stored version.
+-- since (the stored version; with the series record's for a tournament of
+-- a series, whose name the view carries) and default_rules and
+-- default_best_of (the server's defaults for its game, when it has some);
+-- {unchanged, since} when since is still the stored version.
 function M.get(context, data, s, user_id)
     local t, version = read(data.id)
     -- With the draw hidden, a call (a venue write) shows a set to its
@@ -1263,6 +1517,14 @@ function M.get(context, data, s, user_id)
     if core.window_due(t, now()) then
         version = tostring(version) .. "/w"
     end
+    -- A renamed series renames it in the view: since follows the series.
+    local series_rec
+    if t.series ~= nil then
+        local series_version
+        series_rec, series_version = read_series(t.series)
+        version = tostring(version) .. "/s" .. tostring(series_version or "-")
+        series_rec = series_rec or false
+    end
     if data.since ~= nil and data.since == version then
         return { unchanged = true, since = version }
     end
@@ -1270,19 +1532,22 @@ function M.get(context, data, s, user_id)
     -- newer game can show them, as a reset to the server's rules; older
     -- games ignore them.
     local rules_default, best_of_default = default_rules(context, t.game)
-    return view(t, user_id, { since = version, default_rules = rules_default, default_best_of = best_of_default })
+    return view(t, user_id, { since = version, default_rules = rules_default, default_best_of = best_of_default },
+        series_rec)
 end
 
 local STATES = { open = true, running = true, finished = true, all = true }
 
--- list {state, limit, cursor, organiser, mine, upcoming} -> {tournaments,
--- cursor, features, now, default_rules, default_best_of} (the last two
--- only on a server with IKEMEN_RANKED_RULES).
+-- list {state, limit, cursor, organiser, mine, upcoming, series} ->
+-- {tournaments, cursor, features, now, default_rules, default_best_of}
+-- (the last two only on a server with IKEMEN_RANKED_RULES).
 -- organiser keeps the caller's tournaments as an organiser; mine, those
--- they organise or are an entrant of; upcoming, the open and running ones
--- (an older server ignores it). Each row's you is "organiser", "entrant"
--- or nil; starts_at and starts_in (from the server's now) are its start
--- time, and checkin is whether check-in is open, its window's too.
+-- they organise or are an entrant of; upcoming, the open and running ones;
+-- series, those of one series (an older server ignores both). Each row's
+-- you is "organiser", "entrant" or nil; starts_at and starts_in (from the
+-- server's now) are its start time, checkin is whether check-in is open,
+-- its window's too, and series and series_name its series (one read of
+-- the page's series records; no series_name when the series is gone).
 function M.list(context, data, s, user_id)
     local state = data.state or "all"
     if type(state) ~= "string" or not STATES[state] then
@@ -1300,6 +1565,10 @@ function M.list(context, data, s, user_id)
     local organised = data.organiser == true
     local mine = data.mine == true
     local upcoming = data.upcoming == true
+    local series = data.series
+    if series ~= nil then
+        valid_id(series, "series")
+    end
     local n = now()
     local out = {}
     for _ = 1, LIST_PAGES do
@@ -1308,7 +1577,8 @@ function M.list(context, data, s, user_id)
             local v = o.value
             if (o.user_id == nil or o.user_id == "" or o.user_id == M.SYSTEM_USER) and type(v) == "table"
                 and (state == "all" or v.state == state)
-                and (not upcoming or v.state == "open" or v.state == "running") then
+                and (not upcoming or v.state == "open" or v.state == "running")
+                and (series == nil or v.series == series) then
                 local organiser = is_organiser({ creator = v.creator, admins = type(v.admins) == "table" and v.admins or {} },
                     user_id)
                 local member = false
@@ -1329,6 +1599,7 @@ function M.list(context, data, s, user_id)
                         entrants = v.entrants, created = v.created, started = v.started, finished = v.finished,
                         updated = v.updated, organiser = organiser, you = you, starts_at = starts_at,
                         starts_in = starts_at and starts_at - n or nil, checkin = v.checkin_open == true or due,
+                        series = (type(v.series) == "string" and v.series ~= "") and v.series or nil,
                     }
                 end
             end
@@ -1336,6 +1607,24 @@ function M.list(context, data, s, user_id)
         cursor = next_cursor or ""
         if cursor == "" or #out >= limit then
             break
+        end
+    end
+    local reads, asked = {}, {}
+    for _, r in ipairs(out) do
+        if r.series ~= nil and not asked[r.series] then
+            asked[r.series] = true
+            reads[#reads + 1] = { collection = M.SERIES, key = r.series }
+        end
+    end
+    if #reads > 0 then
+        local names = {}
+        for _, o in ipairs(nk.storage_read(reads)) do
+            if type(o.value) == "table" and type(o.value.name) == "string" then
+                names[o.key] = o.value.name
+            end
+        end
+        for _, r in ipairs(out) do
+            r.series_name = r.series and names[r.series] or nil
         end
     end
     -- The rules a new event gets when its create leaves them out
@@ -1381,7 +1670,7 @@ local UPDATE_KEYS = {
     id = true, name = true, game = true, rules_text = true, format = true, options = true, admins = true,
     add = true, remove = true, edit = true, import = true, replace = true, keep_apart = true, checkin = true,
     use_ratings = true, swap = true, rules = true, requests = true, starts_at = true, starts_in = true,
-    checkin_minutes = true,
+    checkin_minutes = true, series = true,
 }
 
 local REQUEST_ACTION_KEYS = { user_id = true, action = true, entrant = true }
@@ -1448,20 +1737,29 @@ end
 
 -- update {id, name, game, rules_text, format, options, admins, add, remove,
 -- edit, import, replace, keep_apart, checkin, use_ratings, swap, rules,
--- requests, starts_at, starts_in, checkin_minutes} -> the view, with notes.
--- Every change of one call is made, or none. rules (the event's match
--- rules) change in any state; requests ({user_id, action = add, link or
--- refuse, entrant}) and the schedule (starts_at or starts_in, and
--- checkin_minutes: core.set_schedule; null is no change, 0 or false takes
--- the start time off) only while open.
+-- requests, starts_at, starts_in, checkin_minutes, series} -> the view,
+-- with notes. Every change of one call is made, or none. rules (the
+-- event's match rules) change in any state; requests ({user_id, action =
+-- add, link or refuse, entrant}) and the schedule (starts_at or starts_in,
+-- and checkin_minutes: core.set_schedule; null is no change, 0 or false
+-- takes the start time off) only while open. series (a series id, or ""
+-- to leave its series: link_series) changes in any state; an update of
+-- only {id, series = ""} may come from an organiser of the series who
+-- does not organise the tournament.
 function M.update_rpc(context, data, s, user_id)
+    local unlink_only = data.series == ""
     for k in pairs(data) do
         if type(k) ~= "string" or not UPDATE_KEYS[k] then
             fail("unknown field " .. tostring(k))
         end
+        if k ~= "id" and k ~= "series" then
+            unlink_only = false
+        end
     end
-    local t, notes = M.update(data.id, function(t)
-        need_organiser(t, user_id)
+    local t, notes = M.update(data.id, function(t, ctl)
+        if not unlink_only then
+            need_organiser(t, user_id)
+        end
         local notes = {}
         if data.name ~= nil then
             t.name = must(core.text_field(data.name, "name", core.TITLE_CHARS, true))
@@ -1584,6 +1882,9 @@ function M.update_rpc(context, data, s, user_id)
                 end
                 must(core.swap(t, p[1], p[2]))
             end
+        end
+        if data.series ~= nil then
+            link_series(t, data.series, user_id, ctl)
         end
         return notes
     end)
@@ -1866,26 +2167,429 @@ function M.export(context, data, s, user_id)
 end
 
 -- delete {id} -> {deleted}. The creator (or the http_key) only. The venue
--- goes too. Then, best effort (each over the version read, a failure
--- logged), the id leaves its host's owners object (open and running: a
--- deleted running event frees the host's running slot at once) and the
--- server's. Readers never need it: prune and claim_running skip an id
--- whose index row is gone.
+-- and its placement snapshot go too. Then, best effort (each over the
+-- version read, a failure logged), the id leaves its host's owners object
+-- (open and running: a deleted running event frees the host's running
+-- slot at once), the server's, and its series' events. Readers never need
+-- it: prune, claim_running and series_get skip an id whose index row is
+-- gone.
 function M.delete(context, data, s, user_id)
     local t = read(data.id)
     if user_id ~= "" and user_id ~= t.creator then
         fail("Only the tournament's creator can delete it", PERMISSION_DENIED)
     end
     nk.storage_delete({ { collection = M.COLLECTION, key = t.id }, { collection = M.INDEX, key = t.id },
-        { collection = M.VENUE, key = t.id } })
+        { collection = M.VENUE, key = t.id }, { collection = M.PLACES, key = t.id } })
     if type(t.creator) == "string" and t.creator ~= "" then
         forget_owned(t.creator, t.id)
     end
     forget_owned(M.SERVER_KEY, t.id)
+    if t.series ~= nil then
+        forget_series_event(t.series, t.id)
+    end
     -- Its online calls no longer count against the server's cap.
     limits.cache_put(online_key(t.id), "0", ONLINE_TTL)
     nk.logger_info(string.format("ikemen tournament: %s deleted by %s", t.id, user_id ~= "" and user_id or "the server"))
     return { deleted = t.id }
+end
+
+-- ---------------------------------------------------------------------------
+-- Series RPCs
+
+-- series_owners: a copy of the series owners object of key ({ids, seq},
+-- and any field a later version adds, which every write keeps) and its
+-- version, or {ids = {}}, "*".
+local function series_owners(key)
+    local records = nk.storage_read({ { collection = M.OWNERS, key = key } })
+    if #records == 0 or type(records[1].value) ~= "table" then
+        return { ids = {} }, "*"
+    end
+    local rec = {}
+    for k, x in pairs(records[1].value) do
+        rec[k] = x
+    end
+    rec.ids = id_list(rec.ids)
+    return rec, records[1].version
+end
+
+-- prune_series: the ids of ids whose series record still exists (in one
+-- read).
+local function prune_series(ids)
+    if #ids == 0 then
+        return {}
+    end
+    local reads = {}
+    for _, id in ipairs(ids) do
+        reads[#reads + 1] = { collection = M.SERIES, key = id }
+    end
+    local found = {}
+    for _, o in ipairs(nk.storage_read(reads)) do
+        if type(o.value) == "table" then
+            found[o.key] = true
+        end
+    end
+    local out = {}
+    for _, id in ipairs(ids) do
+        if found[id] then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+-- forget_series_owned takes series sid off the series owners object key,
+-- seq one more, over the version read: best effort, as forget_owned.
+local function forget_series_owned(key, sid)
+    for _ = 1, RETRIES do
+        local rec, version = series_owners(key)
+        if version == "*" then
+            return
+        end
+        local kept, found = drop_id(rec.ids, sid)
+        if not found then
+            return
+        end
+        rec.ids = kept
+        rec.seq = (tonumber(rec.seq) or 0) + 1
+        if pcall(nk.storage_write, { { collection = M.OWNERS, key = key, value = rec, version = version,
+            permission_read = 0, permission_write = 0 } }) then
+            return
+        end
+    end
+    nk.logger_warn(string.format("ikemen tournament: series %s: could not take it off the owners of %s", tostring(sid),
+        tostring(key)))
+end
+
+local SERIES_SAVE_KEYS = { id = true, name = true, admins = true, points_table = true, count_best = true, remove = true }
+-- The most tournaments one series_save takes off its series.
+local SERIES_REMOVE = 8
+
+-- set_series_fields changes series record rec by data's name, admins,
+-- points_table and count_best (those it has; a new series needs a name),
+-- and reports whether it changed anything. Admins change only by the
+-- creator or the http_key.
+local function set_series_fields(rec, data, user_id, creating)
+    local changed = false
+    if creating or data.name ~= nil then
+        rec.name = must(core.text_field(data.name, "name", core.NAME_CHARS, true))
+        changed = true
+    end
+    if data.admins ~= nil then
+        if user_id ~= "" and user_id ~= rec.creator then
+            fail("Only the creator of the series can change its admins", PERMISSION_DENIED)
+        end
+        rec.admins = clean_admins(data.admins, rec.creator, "a series")
+        changed = true
+    end
+    if data.points_table ~= nil then
+        rec.points_table = must(core.clean_points(data.points_table))
+        changed = true
+    end
+    if data.count_best ~= nil then
+        local n = type(data.count_best) == "number" and core.whole(data.count_best, "count_best", 0, core.SERIES_EVENTS)
+        if not n then
+            fail(string.format("count_best must be a whole number from 0 to %d (0: every event counts)", core.SERIES_EVENTS))
+        end
+        rec.count_best = n
+        changed = true
+    end
+    return changed
+end
+
+-- take_off_series takes tournament tid off series sid (series_save's
+-- remove), in one write of both (update_both): the series' events lose
+-- it, and the tournament its link when it names sid. A tournament that is
+-- gone only leaves the events.
+local function take_off_series(sid, tid)
+    local ok, err = pcall(M.update_both, tid, function(t, _, ctl)
+        local rec, version = read_series(sid)
+        if rec then
+            local kept, found = drop_id(rec.events, t.id)
+            if found then
+                rec.events = kept
+                ctl.writes[#ctl.writes + 1] = series_object(rec, version)
+            end
+        end
+        if t.series == sid then
+            t.series = nil
+            return nil, true
+        end
+        return nil, false
+    end)
+    if not ok then
+        if type(err) == "table" and err[2] == NOT_FOUND then
+            forget_series_event(sid, tid)
+            return
+        end
+        error(err, 0)
+    end
+end
+
+-- series_get {id, since} -> {id, name, organiser, can_delete, admins
+-- (organisers only), created, updated, points_table, count_best, events,
+-- standings, features, now, since}, or {unchanged, since} while since is
+-- the same. events are the linked tournaments in the series' order, from
+-- their index rows ({id, name, state, starts_at, starts_in, started,
+-- finished, entrants, winner}: winner is the name of the one player placed
+-- first, once finished), without those whose row is gone (a deleted
+-- tournament). standings come from the placement snapshots of the
+-- finished ones (core.series_standings, worked out on every read): the
+-- caller's own row has you, and no row carries a user id. since is the
+-- series record's version and a hash of the shown events' index row
+-- versions, so any write of an event (a finish, an undo, a rename) or of
+-- the series moves it. The record is read first, then the index rows and
+-- snapshots of its events in one read (at most 128 objects).
+function M.series_get(context, data, s, user_id)
+    local sid = valid_id(data.id, "id")
+    local rec, version = read_series(sid)
+    if rec == nil then
+        fail(M.NO_SERIES, NOT_FOUND)
+    end
+    local reads = {}
+    for _, tid in ipairs(rec.events) do
+        reads[#reads + 1] = { collection = M.INDEX, key = tid }
+        reads[#reads + 1] = { collection = M.PLACES, key = tid }
+    end
+    local index, places, versions = {}, {}, {}
+    if #reads > 0 then
+        for _, o in ipairs(nk.storage_read(reads)) do
+            if type(o.value) == "table" then
+                if o.collection == M.INDEX then
+                    index[o.key] = o.value
+                    versions[o.key] = o.version
+                else
+                    places[o.key] = o.value
+                end
+            end
+        end
+    end
+    -- The versions of the events' index rows, in order (each tournament
+    -- write rewrites its row, and a snapshot is written only with one).
+    local parts = {}
+    for _, tid in ipairs(rec.events) do
+        if index[tid] then
+            parts[#parts + 1] = tid .. "=" .. tostring(versions[tid])
+        end
+    end
+    local since = tostring(version) .. "/" .. string.sub(nk.sha256_hash(table.concat(parts, ",")), 1, 16)
+    if data.since ~= nil and data.since == since then
+        return { unchanged = true, since = since }
+    end
+    local n = now()
+    local events = {}
+    for _, tid in ipairs(rec.events) do
+        local row = index[tid]
+        if row then
+            local starts_at = tonumber(row.starts_at)
+            local winner
+            local snap = places[tid]
+            if row.state == "finished" and snap and type(snap.rows) == "table" then
+                local firsts = {}
+                for _, r in ipairs(snap.rows) do
+                    if type(r) == "table" and tonumber(r.p) == 1 then
+                        firsts[#firsts + 1] = r
+                    end
+                end
+                if #firsts == 1 and type(firsts[1].n) == "string" then
+                    winner = firsts[1].n
+                end
+            end
+            events[#events + 1] = {
+                id = tid, name = row.name, state = row.state, starts_at = starts_at,
+                starts_in = starts_at and starts_at - n or nil, started = row.started, finished = row.finished,
+                entrants = row.entrants, winner = winner,
+            }
+        end
+    end
+    local organiser = is_series_organiser(rec, user_id)
+    return {
+        id = rec.id, name = rec.name, organiser = organiser, can_delete = user_id == "" or user_id == rec.creator,
+        admins = organiser and rec.admins or nil, created = rec.created, updated = rec.updated,
+        points_table = rec.points_table, count_best = rec.count_best, events = events,
+        standings = core.series_standings(rec, places, index, user_id), features = features(), now = n, since = since,
+    }
+end
+
+-- series_save {id, name, admins, points_table, count_best, remove} -> the
+-- series (as series_get). Without id it creates a series: the caller must
+-- be allowed to create tournaments (may_create), name is needed, and
+-- points_table defaults to core.SERIES_POINTS and count_best to 0 (every
+-- event counts). The caps (IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER, which
+-- the http_key has not, and IKEMEN_TOURNAMENT_SERIES_MAX) count the series
+-- that still exist in the owners objects series:<user id> and
+-- series:server, which the create writes over the versions read, with the
+-- record, in one write. With id, a series organiser changes the fields
+-- given (admins: the creator or the http_key only), and remove (at most 8
+-- tournament ids) takes tournaments off it, each in a write of its own
+-- with the series (take_off_series): the record's change is made first,
+-- then each removal, so a refusal part way keeps what was done. The
+-- events themselves join only through a tournament's create or update
+-- (series). Unknown fields are refused.
+function M.series_save(context, data, s, user_id)
+    check_keys(data, SERIES_SAVE_KEYS)
+    local remove = {}
+    if data.remove ~= nil then
+        if type(data.remove) ~= "table" or #data.remove > SERIES_REMOVE then
+            fail(string.format("remove must be a list of at most %d tournament ids", SERIES_REMOVE))
+        end
+        for _, tid in ipairs(data.remove) do
+            remove[#remove + 1] = valid_id(tid, "a tournament to remove")
+        end
+    end
+    if data.id == nil then
+        if not M.may_create(context, user_id) then
+            fail(M.SERIES_CREATE_DENIED, PERMISSION_DENIED)
+        end
+        if #remove > 0 then
+            fail("remove needs the series id")
+        end
+        local rec = { v = 1, id = nk.uuid_v4(), creator = user_id, admins = {}, created = now(), events = {},
+            count_best = 0, seq = 0 }
+        set_series_fields(rec, data, user_id, true)
+        if rec.points_table == nil then
+            rec.points_table = core.clean_points(core.SERIES_POINTS)
+        end
+        local record = series_object(rec, "*")
+        for _ = 1, RETRIES do
+            local writes = { record }
+            if user_id ~= "" then
+                local key = M.SERIES_OWNER_PREFIX .. user_id
+                local own, own_version = series_owners(key)
+                local ids = prune_series(own.ids)
+                if s.series_per_organiser > 0 and #ids >= s.series_per_organiser then
+                    fail(string.format(M.SERIES_PER_ORGANISER_DENIED, #ids), RESOURCE_EXHAUSTED)
+                end
+                ids[#ids + 1] = rec.id
+                own.ids = ids
+                own.seq = (tonumber(own.seq) or 0) + 1
+                writes[#writes + 1] = { collection = M.OWNERS, key = key, value = own, version = own_version,
+                    permission_read = 0, permission_write = 0 }
+            end
+            local all, all_version = series_owners(M.SERIES_SERVER_KEY)
+            local ids = prune_series(all.ids)
+            if s.series_max > 0 and #ids >= s.series_max then
+                fail(string.format(M.SERIES_MAX_DENIED, #ids), RESOURCE_EXHAUSTED)
+            end
+            ids[#ids + 1] = rec.id
+            all.ids = ids
+            all.seq = (tonumber(all.seq) or 0) + 1
+            writes[#writes + 1] = { collection = M.OWNERS, key = M.SERIES_SERVER_KEY, value = all, version = all_version,
+                permission_read = 0, permission_write = 0 }
+            if pcall(nk.storage_write, writes) then
+                nk.logger_info(string.format("ikemen tournament: series %s (%s) created by %s", rec.id, rec.name,
+                    user_id ~= "" and user_id or "the server"))
+                return M.series_get(context, { id = rec.id }, s, user_id)
+            end
+        end
+        fail("Too many series are being created at once; try again", ABORTED)
+    end
+    local sid = valid_id(data.id, "id")
+    local done = false
+    for _ = 1, RETRIES do
+        local rec, version = read_series(sid)
+        if rec == nil then
+            fail(M.NO_SERIES, NOT_FOUND)
+        end
+        if not is_series_organiser(rec, user_id) then
+            fail(M.NOT_SERIES_ORGANISER, PERMISSION_DENIED)
+        end
+        if not set_series_fields(rec, data, user_id, false) or pcall(nk.storage_write, { series_object(rec, version) }) then
+            done = true
+            break
+        end
+    end
+    if not done then
+        fail("The series kept changing; try again", ABORTED)
+    end
+    for _, tid in ipairs(remove) do
+        take_off_series(sid, tid)
+    end
+    return M.series_get(context, { id = sid }, s, user_id)
+end
+
+-- series_delete {id} -> {deleted}. The creator (or the http_key) only. The
+-- record goes (over the version read); then, best effort, the id leaves
+-- the owners objects, and its tournaments (at most core.SERIES_EVENTS)
+-- lose their link, each in a write of its own. A tournament that still
+-- names a series that is gone is harmless: its view has no series_name,
+-- and update {series = ""} clears it.
+function M.series_delete(context, data, s, user_id)
+    check_keys(data, { id = true })
+    local sid = valid_id(data.id, "id")
+    for _ = 1, RETRIES do
+        local rec, version = read_series(sid)
+        if rec == nil then
+            fail(M.NO_SERIES, NOT_FOUND)
+        end
+        if user_id ~= "" and user_id ~= rec.creator then
+            fail("Only the creator of the series can delete it", PERMISSION_DENIED)
+        end
+        if pcall(nk.storage_delete, { { collection = M.SERIES, key = sid, version = version } }) then
+            if rec.creator ~= "" then
+                forget_series_owned(M.SERIES_OWNER_PREFIX .. rec.creator, sid)
+            end
+            forget_series_owned(M.SERIES_SERVER_KEY, sid)
+            for i, tid in ipairs(rec.events) do
+                if i > core.SERIES_EVENTS then
+                    break
+                end
+                local ok, err = pcall(M.update_both, tid, function(t)
+                    if t.series ~= sid then
+                        return nil, false
+                    end
+                    t.series = nil
+                    return nil, true
+                end)
+                if not ok and not (type(err) == "table" and err[2] == NOT_FOUND) then
+                    nk.logger_warn(string.format("ikemen tournament: series %s: could not unlink %s: %s", sid, tid,
+                        tostring(type(err) == "table" and err[1] or err)))
+                end
+            end
+            nk.logger_info(string.format("ikemen tournament: series %s deleted by %s", sid,
+                user_id ~= "" and user_id or "the server"))
+            return { deleted = sid }
+        end
+    end
+    fail("The series kept changing; try again", ABORTED)
+end
+
+-- series_list {mine, limit, cursor} -> {series, cursor, features, now}:
+-- the server's series, a page at a time (limit 1 to 100, 20 by default;
+-- cursor: the previous answer's, "" after the last), each {id, name,
+-- events (how many), organiser, updated}; mine keeps those the caller
+-- organises.
+function M.series_list(context, data, s, user_id)
+    local limit = core.whole(data.limit, "limit", 1, 100)
+    if data.limit ~= nil and limit == nil then
+        fail("limit must be a whole number from 1 to 100")
+    end
+    limit = limit or 20
+    local cursor = data.cursor or ""
+    if type(cursor) ~= "string" or #cursor > 1024 then
+        fail("cursor must be the cursor of the previous page")
+    end
+    local mine = data.mine == true
+    local out = {}
+    for _ = 1, LIST_PAGES do
+        local objects_, next_cursor = nk.storage_list(M.SYSTEM_USER, M.SERIES, limit - #out, cursor)
+        for _, o in ipairs(objects_ or {}) do
+            local v = o.value
+            if (o.user_id == nil or o.user_id == "" or o.user_id == M.SYSTEM_USER) and type(v) == "table" then
+                local organiser = is_series_organiser({ creator = type(v.creator) == "string" and v.creator or "",
+                    admins = id_list(v.admins) }, user_id)
+                if not mine or organiser then
+                    out[#out + 1] = {
+                        id = v.id, name = v.name, events = #id_list(v.events), organiser = organiser, updated = v.updated,
+                    }
+                end
+            end
+        end
+        cursor = next_cursor or ""
+        if cursor == "" or #out >= limit then
+            break
+        end
+    end
+    return { series = out, cursor = cursor, features = features(), now = now() }
 end
 
 -- ---------------------------------------------------------------------------
@@ -2933,10 +3637,15 @@ M.rpcs = {
     ikemen_tournament_floor = rpc(M.floor, "poll"),
     ikemen_tournament_ready = rpc(M.ready, "write"),
     ikemen_tournament_claim = rpc(M.claim, "write"),
+    ikemen_tournament_series_save = rpc(M.series_save, "write"),
+    ikemen_tournament_series_delete = rpc(M.series_delete, "write"),
+    ikemen_tournament_series_get = rpc(M.series_get, "read"),
+    ikemen_tournament_series_list = rpc(M.series_list, "read"),
 }
 
 for _, id in ipairs({ "create", "get", "list", "update", "checkin", "start", "report", "dq", "redraw", "export", "delete",
-    "join", "leave", "setup", "call", "floor", "ready", "claim" }) do
+    "join", "leave", "setup", "call", "floor", "ready", "claim", "series_save", "series_delete", "series_get",
+    "series_list" }) do
     nk.register_rpc(M.rpcs["ikemen_tournament_" .. id], "ikemen_tournament_" .. id)
 end
 

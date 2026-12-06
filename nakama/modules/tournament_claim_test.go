@@ -1110,3 +1110,59 @@ check(tournament.NOTIFY.session.code == 4115 and tournament.NOTIFY.claimed.code 
 		}
 	}
 }
+
+// TestTournamentSeriesDocumented: nakama/README.md has a phase 4 section
+// after phase 3 and before Server modules that names the series RPCs and
+// the schedule's and series' fields; the tournament settings table has
+// phase 4's settings (and the changed per-host cap), and the module
+// header names them.
+func TestTournamentSeriesDocumented(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(b)
+	p3 := strings.Index(readme, "## Tournaments (phase 3): online sets")
+	i := strings.Index(readme, "## Tournaments (phase 4): schedules and series")
+	if p3 < 0 || i < 0 || i < p3 {
+		t.Fatal("README.md has no phase 4 section after phase 3")
+	}
+	end := strings.Index(readme[i:], "\n## Server modules")
+	if end < 0 {
+		t.Fatal("the phase 4 section does not end before Server modules")
+	}
+	section := readme[i : i+end]
+	for _, n := range []string{
+		"ikemen_tournament_series_save", "ikemen_tournament_series_delete", "ikemen_tournament_series_get",
+		"ikemen_tournament_series_list", "starts_at", "starts_in", "checkin_minutes", "features", "count_best",
+		"points_table", "series_name", "ikemen_tournament_places", "upcoming", "This series has 64 events, the most it takes",
+		"IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER", "IKEMEN_TOURNAMENT_SERIES_MAX", "IKEMEN_TOURNAMENT_SCHEDULE_DAYS",
+	} {
+		if !strings.Contains(section, n) {
+			t.Errorf("README.md's phase 4 section does not name %s", n)
+		}
+	}
+	header, err := os.ReadFile("ikemen_tournament.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"IKEMEN_TOURNAMENT_RUNNING", "IKEMEN_TOURNAMENT_PER_ORGANISER", "IKEMEN_TOURNAMENT_SCHEDULE_DAYS",
+		"IKEMEN_TOURNAMENT_SERIES_PER_ORGANISER", "IKEMEN_TOURNAMENT_SERIES_MAX"} {
+		if !strings.Contains(readme[:p3], "| `"+n+"` |") {
+			t.Errorf("README.md's tournament settings table leaves out %s", n)
+		}
+		if !strings.Contains(string(header), n) {
+			t.Errorf("ikemen_tournament.lua's header leaves out %s", n)
+		}
+	}
+	if !strings.Contains(readme[:p3], "| `IKEMEN_TOURNAMENT_PER_ORGANISER` | 10 |") {
+		t.Error("README.md's settings table does not give the per-host cap's default of 10")
+	}
+	// The module registers the four series RPCs.
+	h := tournamentRPCHarness(t)
+	h.run(t, `
+for _, id in ipairs({ "series_save", "series_delete", "series_get", "series_list" }) do
+    check(rpcs["ikemen_tournament_" .. id] ~= nil, "%s is not registered", id)
+end
+`)
+}
