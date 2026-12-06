@@ -1429,7 +1429,7 @@ function lobby.f_matchSettings(mode)
 	if mode == 'ranked' then
 		return rankedMatchSettings(menu, ms, v)
 	end
-	local rules = lobby.f_lastMatchRules(mode)
+	local rules = lobby.f_shownMatchRules(lobby.f_lastMatchRules(mode))
 	local own = lobby.f_hostRules()
 	local function unset(key)
 		if mode == 'host' then
@@ -1483,6 +1483,29 @@ function lobby.f_matchSettings(mode)
 	return lobby.f_cleanRules(rules)
 end
 
+-- rules without the rules whose items the screenpack hides (an empty
+-- matchsettings.menu.itemname.<item>): a value saved in save/lobby.json
+-- before the item was hidden is not sent, since the player can no longer
+-- see or change it. Hidden rules are unset: Any in a quick match, the
+-- host's own options when hosting.
+function lobby.f_shownMatchRules(rules)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local names = ms ~= nil and ms.menu ~= nil and ms.menu.itemname or nil
+	if names == nil or ms.menu.itemname_order == nil then
+		return rules
+	end
+	local inOrder = {}
+	for _, name in ipairs(ms.menu.itemname_order or {}) do
+		inOrder[name] = true
+	end
+	for name, key in pairs(lobby.matchRuleItems) do
+		if names[name] == nil or not inOrder[name] then
+			rules[key] = nil
+		end
+	end
+	return rules
+end
+
 -- What lobby.f_matchSettings(mode) returns when the player confirms the
 -- screen as it opens: the last choices (save/lobby.json). For a -menu start,
 -- which skips the screen.
@@ -1492,7 +1515,7 @@ function lobby.f_savedMatchSettings(mode)
 	elseif mode == 'ranked' then
 		return {matching = lobby.f_lastRankedMatching()}
 	end
-	return lobby.f_lastMatchRules(mode)
+	return lobby.f_shownMatchRules(lobby.f_lastMatchRules(mode))
 end
 
 -- ---------------------------------------------------------------------------
