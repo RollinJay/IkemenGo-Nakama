@@ -408,11 +408,13 @@ local function selectMenuItem(m, name)
 	end
 end
 
-local function menuMove(m)
+-- cursor: the move sound's owner ({move = {snd = ...}}), the lobby's when
+-- nil.
+local function menuMove(m, cursor)
 	if #m.items == 0 then
 		return
 	end
-	m.cursorPosY, m.moveTxt, m.item = main.f_menuCommonCalc(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, info().cursor)
+	m.cursorPosY, m.moveTxt, m.item = main.f_menuCommonCalc(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, cursor or info().cursor)
 end
 
 local function menuDraw(m, inactive)
@@ -4090,11 +4092,18 @@ local function drawRankingRow(li, r, x, y)
 end
 
 -- Draws the HOW RANKING WORKS panel: lines (lobby.f_rankingInfoLines)
--- from the first one, top.
+-- from the first one, top. With no lines but the unofficial one, the
+-- panel shows the empty text too.
 local function drawRankingInfo(ri, lines, top)
 	local ii = ri.info
 	if ii == nil then
 		return
+	end
+	-- The unofficial line's text is the screen's (rankings.unofficial),
+	-- unless the panel's own font sets one.
+	local unofficial = ii.unofficial
+	if unofficial ~= nil and (unofficial.text == nil or unofficial.text == '') and ri.unofficial ~= nil then
+		unofficial = setmetatable({text = ri.unofficial.text}, {__index = ii.unofficial})
 	end
 	drawPanels(ii.panel)
 	drawText(ii.title, ii.title.text)
@@ -4106,6 +4115,7 @@ local function drawRankingInfo(ri, lines, top)
 		system = ii.system, conservative = ii.conservative, points = ii.points, bonus = ii.bonus, ['repeat'] = ii['repeat'], placement = ii.placement,
 		tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier, apex = ii.apex, kept = ii.kept,
 		titlesheader = ii.titles and ii.titles.header, titleitem = ii.titleitem,
+		unofficial = unofficial,
 	}
 	local n = math.max(1, ii.visibleitems or 16)
 	-- Long lines are cut as far from the right edge as they start from
@@ -4122,6 +4132,30 @@ local function drawRankingInfo(ri, lines, top)
 			drawText(el, fmt(el.text, unpack(line.args)), x, y, window)
 		end
 	end
+	for _, line in ipairs(lines) do
+		if line.kind ~= 'unofficial' then
+			return
+		end
+	end
+	drawText(ii.empty, ii.empty.text)
+end
+
+-- On a server the player added (view.unofficial: its name), the line that
+-- its ranking is that server's own, not the game's.
+local function drawRankingUnofficial(ri, view)
+	if view ~= nil and view.unofficial ~= nil and ri.unofficial ~= nil then
+		drawText(ri.unofficial, fmt(ri.unofficial.text, view.unofficial))
+	end
+end
+
+-- The HOW RANKING WORKS lines (lobby.f_rankingInfoLines) of a server the
+-- player added (name, nil on the game's own servers): they start with
+-- the unofficial line.
+function lobby.f_rankingInfoForServer(lines, name)
+	if name ~= nil then
+		table.insert(lines, 1, {kind = 'unofficial', args = {name}})
+	end
+	return lines
 end
 
 local function drawRankings(data, page, more, loaded, view)
@@ -4131,6 +4165,7 @@ local function drawRankings(data, page, more, loaded, view)
 	drawText(ri.title, ri.title.text)
 	drawText(ri.page, fmt(ri.page.text, page))
 	drawText(ri.hint, ri.hint.text)
+	drawRankingUnofficial(ri, view)
 	if view ~= nil and view.lines ~= nil and ri.info ~= nil then
 		drawText(ri.info.hint, ri.info.hint.text)
 	end
@@ -4206,7 +4241,9 @@ function lobby.f_rankings()
 	-- The HOW RANKING WORKS panel: lines once the server answered (nil
 	-- until then, and on a server without ikemen_ranking_info), open while
 	-- shown, top its first line shown.
-	local view = {lines = nil, open = false, top = 1, asked = false}
+	-- unofficial: the name of the server when the player added it (its
+	-- ranking is its own), read once connected.
+	local view = {lines = nil, open = false, top = 1, asked = false, unofficial = nil}
 	local infoKeys = ri.info ~= nil and ri.info.key or nil
 	local function askInfo()
 		if view.asked or nakama.getRankingInfo == nil then
@@ -4221,7 +4258,7 @@ function lobby.f_rankings()
 		if view.lines == nil and reply ~= nil then
 			L.rankingInfoReply = nil
 			if reply.error == nil and type(reply.payload) == 'table' then
-				view.lines = lobby.f_rankingInfoLines(reply.payload)
+				view.lines = lobby.f_rankingInfoForServer(lobby.f_rankingInfoLines(reply.payload), view.unofficial)
 				print(string.format('Rankings info: %d lines', #view.lines))
 			else
 				print('Rankings info: ' .. tostring(reply.error))
@@ -4274,6 +4311,10 @@ function lobby.f_rankings()
 	end) then
 		warn(online.f_reasonText('service'))
 		return
+	end
+	if online.f_unofficialServer ~= nil then
+		local s = online.f_unofficialServer()
+		view.unofficial = s ~= nil and s.name or nil
 	end
 	bgReset(motif.lobbybgdef.BGDef)
 	fadeInInit(info().fadein.FadeData)
@@ -4355,6 +4396,10 @@ function lobby.f_rankingsMenu(t, item)
 		return nil
 	end
 	hook.run('main.t_itemname', t, item)
+	-- The server picker, when the screenpack has it: back stays in the menu.
+	if online.f_pickServer ~= nil and not online.f_pickServer('rankings', t[item].itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		lobby.f_rankings()
@@ -4376,6 +4421,10 @@ function lobby.f_menu(t, item)
 		return nil
 	end
 	hook.run('main.t_itemname', t, item)
+	-- The server picker, when the screenpack has it: back stays in the menu.
+	if online.f_pickServer ~= nil and not online.f_pickServer('lobby', t[item].itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		lobby.f_browser()
@@ -4387,8 +4436,23 @@ function lobby.f_menu(t, item)
 	end
 end
 
+-- The lobby's menu helpers, for the server picker (servers.lua): a menu
+-- that keeps its cursor on its item when the items change, drawn with
+-- main.f_menuCommonDraw over the screen.
+lobby.menuHelpers = {
+	new = newMenu,
+	setItems = setMenuItems,
+	select = selectMenuItem,
+	move = menuMove,
+	draw = menuDraw,
+	drawText = drawText,
+	drawPanels = drawPanels,
+}
+
 -- The room's internals, for the unit tests (src/motif_lobby_test.go).
 lobby.internal = {
+	drawRankingInfo = drawRankingInfo,
+	drawRankingUnofficial = drawRankingUnofficial,
 	editText = editText,
 	phaseRemaining = phaseRemaining,
 	matchElapsed = matchElapsed,
