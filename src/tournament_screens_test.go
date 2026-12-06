@@ -331,6 +331,7 @@ func TestDefaultMotifTournamentSchedule(t *testing.T) {
 		"new": "NEW SERIES", "organiser": "ORGANISER", "rename": "RENAME", "points": "POINTS", "best": "COUNT BEST",
 		"add": "ADD EVENT", "remove": "REMOVE EVENT", "delete": "DELETE SERIES", "points_standard": "STANDARD",
 		"points_flat": "FLAT", "points_winner": "WINNER ONLY", "points_custom": "CUSTOM", "best_all": "ALL", "place": "%d",
+		"result": "%s/%d", "dropped": "(%s)",
 	} {
 		if se.Text[key] != want {
 			t.Errorf("tournament.series.text.%s = %q, want %q", key, se.Text[key], want)

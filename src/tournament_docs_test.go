@@ -67,7 +67,8 @@ func TestTournamentScreensDocumented(t *testing.T) {
 		"WINNER KEEPS", "RESET SESSION", "CONFIRM CLAIM", "PLAY (VENUE",
 		// Phase 4: start times, series and the running rule.
 		"#### Start times and series (phase 4)", "nakama.localOffset(epoch)", "status.text.tournamentseries",
-		"textinput.text.seriesname", "message.tournamentrunning", "README.md#tournaments-phase-4-schedules-and-series"} {
+		"textinput.text.seriesname", "message.tournamentrunning", "README.md#tournaments-phase-4-schedules-and-series",
+		"series = 10", "tournament.pollSeconds.series", "ORGANISER row", "tournament.ask.text.deleteseries"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("lobby-screenpack.md does not mention %s", want)
 		}
@@ -77,7 +78,8 @@ func TestTournamentScreensDocumented(t *testing.T) {
 			"live score", "README.md#tournaments-phase-3-online-sets"},
 		"../nakama/README.md": {"nakama.rpc(", "applyLocalMatchRules(", "### The game's tournament screens", "USE AS SETUP", "save/tournament_pending.json",
 			"nakama.beginSet(", "nakama.tournamentClaims()", "nakama.resumeTournamentClaims()", `"tournament_result"`,
-			"save/tournament_claims.json", "local = true", "**Online sets** (phase 3)", "ready {score}", "nakama.localOffset("},
+			"save/tournament_claims.json", "local = true", "**Online sets** (phase 3)", "ready {score}", "nakama.localOffset(",
+			"`series_get` polled with `since`", "`series_delete`"},
 	} {
 		text := read(path)
 		for _, want := range wants {

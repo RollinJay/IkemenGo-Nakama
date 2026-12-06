@@ -639,8 +639,8 @@ func TestTournamentRunningMessage(t *testing.T) {
 }
 
 // The event screen (phase 4): the status line says when an open event
-// starts until check-in opens, and SERIES shows for a linked event once
-// the game has the series screen.
+// starts until check-in opens, and SERIES shows for a linked event (in a
+// game that has the series screen).
 func TestTournamentEventSchedule(t *testing.T) {
 	runTournamentLua(t, tournamentTimeTexts+`
 		local n = 1796552400
@@ -660,8 +660,10 @@ func TestTournamentEventSchedule(t *testing.T) {
 		check(key == 'notentered', 'sign-up still asked')
 		check(T.eventStatus({state = 'open', options = {}, checkin = {open = false}}, {}) == 'watching', 'no start time')
 		local linked = {state = 'open', options = {}, series = 's1', series_name = 'WINTER'}
+		local f_series = T.f_series
+		T.f_series = nil
 		check(not T.eventItems(linked, {}).series, 'SERIES without the series screen')
-		T.f_series = function() end
+		T.f_series = f_series
 		check(T.eventItems(linked, {}).series and not T.eventItems({state = 'open', options = {}}, {}).series, 'SERIES')
 		check(not T.eventItems({state = 'open', options = {}, series = 's1'}, {}).series, 'SERIES of a deleted series')
 	`)
@@ -721,5 +723,262 @@ func TestTournamentPickWhen(t *testing.T) {
 		e = T.f_pickWhen('START TIME', 0)
 		tick = nil
 		check(e == 1796641200 + 3600, 'hour + 1: ' .. tostring(e))
+	`)
+}
+
+// tournamentSeriesTexts sets tournament.series as defaultMotif.ini has
+// its texts, with the geometry the screens scroll by.
+const tournamentSeriesTexts = `
+local tr = motif.lobby_info.tournament
+tr.series = auto()
+tr.series.pos = {0, 48}
+tr.series.spacing = {0, 18}
+tr.series.visibleitems = 9
+for _, el in ipairs({tr.series.row, tr.series.active, tr.series.self}) do
+	el.offset = {0, 0}
+end
+tr.series.text = {new = 'NEW SERIES', organiser = 'ORGANISER', rename = 'RENAME', points = 'POINTS', best = 'COUNT BEST',
+	add = 'ADD EVENT', remove = 'REMOVE EVENT', delete = 'DELETE SERIES', points_standard = 'STANDARD', points_flat = 'FLAT',
+	points_winner = 'WINNER ONLY', points_custom = 'CUSTOM', best_all = 'ALL', place = '%d', result = '%s/%d', dropped = '(%s)'}
+tr.series.eventstate = {text = {open = 'OPEN', running = 'RUNNING', finished = 'FINISHED'}}
+tr.series.filter = {text = {standings = 'STANDINGS', events = 'EVENTS', all = 'SHOWING ALL', mine = 'SHOWING MINE'}}
+tr.organiser.action = {text = {back = 'BACK'}}
+tr.organiser.row = {text = {none = 'NOTHING HERE'}}
+-- steps(list, every) presses list[i] at frame every * i (frames counted
+-- from now).
+function steps(list, every)
+	frameNo = 0
+	tick = function()
+		local i = frameNo / every
+		if list[i] ~= nil then
+			inputs['-1:' .. list[i]] = true
+		end
+	end
+end
+-- sent(id) lists the payloads of the calls of ikemen_tournament_<id>.
+function sent(id)
+	local out = {}
+	for _, r in ipairs(rpcs) do
+		if r.id == 'ikemen_tournament_' .. id then
+			table.insert(out, r.payload)
+		end
+	end
+	return out
+end
+`
+
+// Series (phase 4): the list's SERIES row, the POINTS presets, a series'
+// rows (ORGANISER for its organisers, standings, events), the highlighted
+// player's results and the organiser's rows.
+func TestTournamentSeriesRows(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+tournamentSeriesTexts+`
+		check(table.concat(T.listHead(), ' ') == 'new', 'old server: ' .. table.concat(T.listHead(), ' '))
+		T.features = {schedule = true, series = true}
+		check(table.concat(T.listHead(), ' ') == 'new series', 'series: ' .. table.concat(T.listHead(), ' '))
+		T.features = nil
+		check(T.pointsPreset(nil) == 'standard' and T.pointsPreset({}) == 'standard', 'no table')
+		for _, p in ipairs(T.seriesPointsOrder) do
+			check(T.pointsPreset(T.seriesPoints[p]) == p, p)
+		end
+		check(T.pointsPreset({{place = 1, points = 100}, {place = 2, points = 70}}) == 'custom', 'custom')
+		check(T.pointsPreset({{place = 1, points = 1}}) == 'custom', 'shorter')
+		check(T.seriesPoints.standard[14].place == 97 and T.seriesPoints.standard[14].points == 1, 'standard down to 97th')
+		local lr = T.seriesListRows({series = {{id = 's1', name = 'WINTER', events = 3, organiser = true}, {id = 's2', name = 'SUMMER'}, {name = 'no id'}}})
+		check(#lr == 2 and lr[1].mine and lr[1].events == 3 and not lr[2].mine and lr[2].events == 0, 'series list rows')
+		local n = 1796552400
+		T.clock = {now = n, at = now}
+		local data = {id = 's1', name = 'WINTER', organiser = true,
+			events = {{id = 't1', name = 'CUP 1', state = 'finished', winner = 'ANNA'}, {id = 't2', name = 'CUP 2', state = 'running'},
+				{id = 't3', name = 'CUP 3', state = 'open', starts_at = n + 7200}, {id = 't4', name = 'CUP 4', state = 'finished'}},
+			standings = {
+				{rank = 1, name = 'ANNA', tag = 'AA', points = 175, events = 2, you = true,
+					results = {{event = 't1', p = 1, points = 100, counted = true}, {event = 't4', p = 2, points = 75, counted = true}}},
+				{rank = 2, name = 'BEN', points = 60, events = 2,
+					results = {{event = 't1', p = 3, points = 60, counted = true}, {event = 't4', p = 5, points = 40, counted = false}}},
+			}}
+		local rows = T.seriesRows(data, 'standings')
+		check(#rows == 3 and rows[1].kind == 'organiser', 'organiser first')
+		check(rows[2].kind == 'standing' and rows[2].rank == 1 and rows[2].name == 'ANNA' and rows[2].tag == 'AA' and rows[2].points == 175
+			and rows[2].events == 2 and rows[2].mine, 'standing row')
+		check(not rows[3].mine and rows[3].tag == '', 'other row')
+		check(T.seriesInfo(rows[2]) == '1/100  2/75', 'info: ' .. T.seriesInfo(rows[2]))
+		check(T.seriesInfo(rows[3]) == '3/60  (5/40)', 'dropped: ' .. T.seriesInfo(rows[3]))
+		check(T.seriesInfo(rows[1]) == '' and T.seriesInfo(nil) == '', 'organiser info')
+		data.organiser = false
+		rows = T.seriesRows(data, 'events')
+		check(#rows == 4 and rows[1].kind == 'event', 'no organiser row')
+		check(rows[1].when == 'ANNA' and rows[1].state == 'finished', 'winner')
+		check(rows[2].when == '' and rows[2].state == 'running', 'running')
+		check(rows[3].when == 'IN 2H 00M', 'start time: ' .. rows[3].when)
+		check(rows[4].when == '', 'finished without one winner')
+		check(T.seriesInfo(rows[3]) == 'SUN 6 DEC 12:20  IN 2H 00M', 'event info: ' .. T.seriesInfo(rows[3]))
+		check(#T.seriesRows(nil, 'standings') == 0 and #T.seriesRows({}, 'events') == 0, 'empty')
+		local function names(rs)
+			local out = {}
+			for _, r in ipairs(rs) do
+				table.insert(out, r.name .. '=' .. r.value)
+			end
+			return table.concat(out, ' ')
+		end
+		local o = names(T.seriesOrganiserRows({name = 'WINTER', points_table = T.seriesPoints.flat, count_best = 0}))
+		check(o == 'rename=WINTER points=FLAT best=ALL add= back=', 'organiser rows: ' .. o)
+		o = names(T.seriesOrganiserRows({name = 'WINTER', points_table = {{place = 1, points = 3}}, count_best = 4,
+			events = {{id = 't1'}}, can_delete = true}))
+		check(o == 'rename=WINTER points=CUSTOM best=4 add= remove= delete= back=', 'creator rows: ' .. o)
+	`)
+}
+
+// The list of series and a series, driven by key presses: the extra key
+// shows the player's own series, confirm opens one, the extra key swaps
+// standings and events, confirm on an event opens it, and back leaves.
+// The tournament list opens the list of series from its SERIES row.
+func TestTournamentSeriesScreens(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+tournamentSeriesTexts+`
+		online.f_ensureConnected = function() return true end
+		local opened = {}
+		T.f_event = function(id) table.insert(opened, id) end
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_series_list' then
+				return {series = {{id = 's1', name = 'WINTER', events = 2, organiser = true}, {id = 's2', name = 'SUMMER', events = 0}},
+					features = {schedule = true, series = true}, now = 1796552400}
+			elseif id == 'ikemen_tournament_series_get' and p.since ~= nil then
+				return {unchanged = true, since = p.since}
+			elseif id == 'ikemen_tournament_series_get' then
+				return {id = p.id, name = 'WINTER', organiser = false, since = 'v1',
+					events = {{id = 't1', name = 'CUP 1', state = 'finished', winner = 'ANNA'}, {id = 't2', name = 'CUP 2', state = 'open'}},
+					standings = {{rank = 1, name = 'ANNA', points = 100, events = 1, results = {{event = 't1', p = 1, points = 100, counted = true}}}}}
+			end
+			return {}
+		end
+		-- Rows: NEW SERIES, WINTER, SUMMER. Mine, down to WINTER, open it,
+		-- events, down to CUP 2, open it, back, back.
+		steps({'s', 'D', 'a', 's', 'D', 'a', 'm', 'm'}, 24)
+		T.f_seriesList()
+		tick = nil
+		local lists = sent('series_list')
+		check(#lists == 3 and not lists[1].mine and lists[2].mine and lists[3].mine and lists[1].limit == 100, 'series_list calls: ' .. #lists)
+		-- The series, then a poll with since once the event screen closed.
+		local gets = sent('series_get')
+		check(#gets == 2 and gets[1].id == 's1' and gets[1].since == nil and gets[2].id == 's1' and gets[2].since == 'v1',
+			'series_get calls: ' .. #gets)
+		check(table.concat(opened, ' ') == 't2', 'events opened: ' .. table.concat(opened, ' '))
+		check(#sent('series_save') == 0, 'nothing saved')
+
+		-- The tournament list's SERIES row, under NEW TOURNAMENT once the
+		-- list answer says the server has series.
+		local tr = motif.lobby_info.tournament
+		tr.list = auto()
+		tr.list.visibleitems = 6
+		tr.list.pos = {0, 0}
+		tr.list.spacing = {0, 10}
+		tr.detail = auto()
+		tr.detail.pos = {0, 0}
+		tr.title, tr.count, tr.filter, tr.panel = auto(), auto(), auto(), auto()
+		for _, el in ipairs({tr.list.row, tr.list.active}) do
+			el.offset = {0, 0}
+			rawset(el, 'box', {visible = false, coords = {0, 0, 0, 0}})
+		end
+		rawset(tr.detail, 'box', {visible = false, coords = {0, 0, 0, 0}})
+		autoReply = function(id)
+			if id == 'ikemen_tournament_list' then
+				return {tournaments = {{id = 't1', state = 'open'}}, features = {schedule = true, series = true}}
+			end
+			return {}
+		end
+		-- A table, not a local: gopher-lua closes the upvalues of every
+		-- closure when an error is raised, even inside a pcall (T.f_list).
+		local seriesOpened = {n = 0}
+		T.f_seriesList = function() seriesOpened.n = seriesOpened.n + 1 end
+		steps({'D', 'a', 'm'}, 24)
+		T.f_list()
+		tick = nil
+		check(seriesOpened.n == 1, 'SERIES row: ' .. seriesOpened.n)
+		check(#sent('get') == 0, 'the SERIES row asked for details')
+	`)
+}
+
+// A series' ORGANISER menu: POINTS, COUNT BEST, RENAME, ADD EVENT (the
+// player's events in no series, linked by the tournament's own update),
+// REMOVE EVENT and DELETE SERIES (asked twice), with the payloads they
+// send.
+func TestTournamentSeriesOrganiser(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+tournamentListScreenStubs+tournamentSeriesTexts+`
+		online.f_ensureConnected = function() return true end
+		local warned = nil
+		main.f_warning = function(text) warned = text end
+		lobby.f_input = function(key, value) return 'SPRING' end
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_series_save' then
+				return {id = p.id, name = p.name, points_table = p.points_table, count_best = p.count_best, organiser = true,
+					can_delete = true, events = {{id = 't1', name = 'CUP 1', state = 'finished'}}, since = 'v2'}
+			elseif id == 'ikemen_tournament_series_delete' then
+				return {deleted = p.id}
+			elseif id == 'ikemen_tournament_series_get' then
+				return {unchanged = true, since = p.since}
+			elseif id == 'ikemen_tournament_list' then
+				return {tournaments = {{id = 't5', name = 'CUP 5', state = 'open'}, {id = 't6', name = 'CUP 6', state = 'open', series = 's9'}}}
+			elseif id == 'ikemen_tournament_update' then
+				return {id = p.id}
+			end
+			return {}
+		end
+		local function newSp()
+			local sp = T.newPoller('series_get', {id = 's1'}, 10, nil)
+			sp.data = {id = 's1', name = 'WINTER', organiser = true, can_delete = true, points_table = T.seriesPoints.standard,
+				count_best = 0, events = {{id = 't1', name = 'CUP 1', state = 'finished'}}}
+			sp.at = now + 600
+			return sp
+		end
+		local function last(id)
+			local s = sent(id)
+			return s[#s]
+		end
+		-- Rows: RENAME, POINTS, COUNT BEST, ADD EVENT, REMOVE EVENT, DELETE
+		-- SERIES, BACK.
+		local sp = newSp()
+		steps({'D', 'a', 'D', 'a', 'm'}, 24)
+		check(T.f_seriesOrganiser(sp) == nil, 'points: closed')
+		local p = last('series_save')
+		check(p ~= nil and p.id == 's1' and p.name == 'WINTER' and p.count_best == 0 and p.points_table[1].points == 10
+			and #p.points_table == 5 and p.admins == nil, 'points payload')
+		check(sp.data.points_table[1].points == 10 and sp.since == 'v2', 'the answer is the data')
+		check(T.seriesOrganiserRows(sp.data)[2].value == 'FLAT', 'POINTS shows FLAT')
+
+		sp = newSp()
+		steps({'D', 'D', 'a', 'D', 'D', 'a', 'm'}, 24)
+		T.f_seriesOrganiser(sp)
+		p = last('series_save')
+		check(p.count_best == 3 and p.name == 'WINTER' and p.points_table[1].points == 100, 'count best payload: ' .. tostring(p.count_best))
+
+		sp = newSp()
+		steps({'a', 'm'}, 24)
+		T.f_seriesOrganiser(sp)
+		check(last('series_save').name == 'SPRING', 'rename')
+
+		sp = newSp()
+		steps({'D', 'D', 'D', 'a', 'a', 'm'}, 24)
+		T.f_seriesOrganiser(sp)
+		local l = last('list')
+		check(l.mine == true and l.state == 'all', 'add: the player own events')
+		local u = last('update')
+		check(u ~= nil and u.id == 't5' and u.series == 's1', 'add: linked by the tournament update')
+
+		local saves = #sent('series_save')
+		sp = newSp()
+		steps({'D', 'D', 'D', 'D', 'a', 'a', 'm'}, 24)
+		T.f_seriesOrganiser(sp)
+		p = last('series_save')
+		check(#sent('series_save') == saves + 1 and p.remove ~= nil and p.remove[1] == 't1' and #p.remove == 1, 'remove payload')
+
+		-- DELETE SERIES: no at the first question keeps it.
+		sp = newSp()
+		steps({'D', 'D', 'D', 'D', 'D', 'a', 'a', 'm'}, 24)
+		check(T.f_seriesOrganiser(sp) == nil and #sent('series_delete') == 0, 'delete: no')
+		sp = newSp()
+		steps({'D', 'D', 'D', 'D', 'D', 'a', 'D', 'a', 'D', 'a'}, 24)
+		check(T.f_seriesOrganiser(sp) == 'deleted', 'delete: yes, yes')
+		check(#sent('series_delete') == 1 and last('series_delete').id == 's1', 'delete payload')
+		tick = nil
+		check(warned == nil, 'warned: ' .. tostring(warned))
 	`)
 }

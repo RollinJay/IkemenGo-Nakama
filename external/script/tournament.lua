@@ -14,7 +14,9 @@
 --     event's match rules, and reports each result once both players have
 --     confirmed it on their own controllers;
 --   * the venue board, read only, for a screen at the venue;
---   * the organiser (TO) menu.
+--   * the organiser (TO) menu;
+--   * series (phase 4): the list of series, a series' standings and
+--     events, and its organiser's menu.
 -- On a server with phase 4 (its answers carry features), an event can
 -- have a start time, shown in the player's own zone and counted down from
 -- the server's clock (nothing starts by itself: the organiser presses
@@ -44,8 +46,8 @@ T.prefsPath = 'save/tournament.json'
 T.pendingPath = 'save/tournament_pending.json'
 -- Seconds between polls, per screen (the server's poll limit is 90 a
 -- minute per account); online: the event screen while the player's
--- online call is live.
-T.pollSeconds = {setup = 5, board = 5, organiser = 3, event = 10, online = 3}
+-- online call is live; series: a series' screen (phase 4).
+T.pollSeconds = {setup = 5, board = 5, organiser = 3, event = 10, online = 3, series = 10}
 -- How long a blocking request waits for its answer, in frames.
 T.requestFrames = 60 * 12
 -- A pending report is sent again 5 s, then 15 s after a failure, then
@@ -1110,7 +1112,21 @@ end
 
 T.rowState = rowState
 
-local function drawList(rows, sel, top, filter, newRow, detail)
+-- The rows above the tournaments: NEW TOURNAMENT (when the game has the
+-- create screen) and, under it, SERIES (on a server with series, phase 4,
+-- when the game has the series screens).
+function T.listHead()
+	local head = {}
+	if T.f_create ~= nil then
+		table.insert(head, 'new')
+	end
+	if T.f_seriesList ~= nil and type(T.features) == 'table' and T.features.series == true then
+		table.insert(head, 'series')
+	end
+	return head
+end
+
+local function drawList(rows, sel, top, filter, head, detail)
 	local tr = ti()
 	local li = tr.list
 	ui.drawPanels(tr.panel)
@@ -1119,8 +1135,8 @@ local function drawList(rows, sel, top, filter, newRow, detail)
 	ui.drawText(tr.filter, (tr.filter.text or {})[filter] or '')
 	local visible = math.max(1, li.visibleitems or 6)
 	ui.drawBox(li.box, li.pos[1], li.pos[2])
-	local total = #rows + (newRow and 1 or 0)
-	if #rows == 0 and not newRow then
+	local total = #rows + #head
+	if total == 0 then
 		ui.drawText(li.empty, li.empty.text, li.pos[1], li.pos[2])
 	end
 	for row = 1, visible do
@@ -1132,10 +1148,13 @@ local function drawList(rows, sel, top, filter, newRow, detail)
 		local y = li.pos[2] + (row - 1) * li.spacing[2]
 		local rowEl = i == sel and li.active or li.row
 		ui.drawElement(rowEl, x, y, '')
-		if newRow and i == 1 then
+		if head[i] == 'new' then
 			ui.drawText(li.new, li.new.text, x, y)
+		elseif head[i] == 'series' then
+			local el = li.series ~= nil and li.series or li.new
+			ui.drawText(el, li.series ~= nil and li.series.text or 'SERIES', x, y)
 		else
-			local r = rows[i - (newRow and 1 or 0)]
+			local r = rows[i - #head]
 			local c = rowEl.box.coords
 			local window = rowEl.box.visible and {x + c[1], y + c[2], x + c[3], y + c[4] + 1} or nil
 			ui.drawText(li.name, fmt(li.name.text, r.name or ''), x, y, window)
@@ -1150,7 +1169,7 @@ local function drawList(rows, sel, top, filter, newRow, detail)
 	if top + visible - 1 < total and li.arrow.down.AnimData ~= nil then
 		main.f_animPosDraw(li.arrow.down.AnimData)
 	end
-	local r = rows[sel - (newRow and 1 or 0)]
+	local r = rows[sel - #head]
 	if r ~= nil then
 		local d = tr.detail
 		local x, y = d.pos[1], d.pos[2]
@@ -1224,14 +1243,13 @@ end
 function T.f_list()
 	local st = {filter = 'all', rows = {}, details = {}, detailFor = nil}
 	local sel, top = 1, 1
-	local newRow = T.f_create ~= nil
 	local detail = nil
 	local detailWait = 0
 	-- Details by tournament id (st.details), read once per load of the
 	-- list.
 	local function load()
 		local answer, err, code = T.call('list', T.listPayload(st.filter), function()
-			drawList(st.rows, sel, top, st.filter, newRow, detail)
+			drawList(st.rows, sel, top, st.filter, T.listHead(), detail)
 		end, 'tournaments')
 		if answer == nil then
 			if err ~= 'cancel' then
@@ -1256,15 +1274,18 @@ function T.f_list()
 	local previousKeys = hasKeys(li.previous.key) and li.previous.key or m.previous.key
 	while true do
 		local rows = st.rows
+		-- NEW TOURNAMENT and SERIES (once the list said the server has
+		-- series).
+		local head = T.listHead()
 		local visible = math.max(1, li.visibleitems or 6)
-		local total = #rows + (newRow and 1 or 0)
+		local total = #rows + #head
 		if not T.f_keepConnected(conn) then
 			warn(online.f_reasonText('service'))
 			return
 		end
 		-- The highlighted tournament's rules and best-of: a get, once per
 		-- tournament, after the row stayed highlighted T.detailDelayFrames.
-		local r = rows[sel - (newRow and 1 or 0)]
+		local r = rows[sel - #head]
 		local rid = r and r.id or nil
 		if rid ~= st.detailFor then
 			st.detailFor = rid
@@ -1311,8 +1332,10 @@ function T.f_list()
 		elseif pressedKeys(m.done.key) and total > 0 then
 			ui.snd(info().cursor.done.snd)
 			local id
-			if newRow and sel == 1 then
+			if head[sel] == 'new' then
 				id = T.f_create()
+			elseif head[sel] == 'series' then
+				T.f_seriesList()
 			elseif r ~= nil then
 				id = r.id
 			end
@@ -1327,7 +1350,8 @@ function T.f_list()
 			guard = T.inputGuardFrames
 		end
 		rows = st.rows
-		total = #rows + (newRow and 1 or 0)
+		head = T.listHead()
+		total = #rows + #head
 		if sel > total then
 			sel = math.max(1, total)
 		end
@@ -1337,7 +1361,7 @@ function T.f_list()
 			top = sel - visible + 1
 		end
 		frame(function()
-			drawList(rows, sel, top, st.filter, newRow, detail)
+			drawList(rows, sel, top, st.filter, head, detail)
 		end)
 	end
 end
@@ -2075,12 +2099,13 @@ local function drawSetRow(r, x, y)
 end
 
 -- A scrolling list screen over rows: draw(sel, top), select(row) when
--- confirm is pressed on a row (only when select is given), extra() when
--- the extra key is pressed, tick() each frame (true: rows changed; rows()
--- gives them again).
+-- confirm is pressed on a row (only when select is given; 'close' closes
+-- the screen), extra() when the extra key is pressed, tick() each frame
+-- (true: rows changed; rows() gives them again). o.geometry is the
+-- element whose visibleitems it scrolls by (tournament.sets by default).
 local function scrollScreen(o)
 	local m = menuKeys()
-	local s = ti().sets
+	local s = o.geometry or ti().sets
 	local sel, top = 1, 1
 	local rows = o.rows()
 	local guard = T.inputGuardFrames
@@ -2117,7 +2142,9 @@ local function scrollScreen(o)
 		elseif pressedKeys(m.done.key) then
 			if o.select ~= nil and rows[sel] ~= nil then
 				ui.snd(info().cursor.done.snd)
-				o.select(rows[sel])
+				if o.select(rows[sel]) == 'close' then
+					return
+				end
 				rows = o.rows()
 				guard = T.inputGuardFrames
 			else
@@ -5028,24 +5055,31 @@ function T.f_pickSeries(title, none)
 	elseif pick == 'none' then
 		return false
 	elseif pick == 'new' then
-		local n = lobby.f_input('seriesname', '', 32)
-		if n == nil or n == '' then
-			return nil
-		end
-		local a, e, c = T.call('series_save', {name = n}, nil, 'tournamentsend')
-		if a == nil then
-			if e ~= 'cancel' then
-				warn(serverError(e, c))
-			end
-			return nil
-		end
-		if type(a.id) ~= 'string' then
-			return nil
-		end
-		return {id = a.id, name = tostring(a.name or n)}
+		return T.f_newSeries()
 	end
 	local x = by[pick]
 	return {id = x.id, name = tostring(x.name or '')}
+end
+
+-- NEW SERIES: a name (textinput.text.seriesname), then series_save
+-- {name} makes the series. Returns {id, name}, or nil when cancelled or
+-- refused.
+function T.f_newSeries()
+	local n = lobby.f_input('seriesname', '', 32)
+	if n == nil or n == '' then
+		return nil
+	end
+	local a, e, c = T.call('series_save', {name = n}, nil, 'tournamentsend')
+	if a == nil then
+		if e ~= 'cancel' then
+			warn(serverError(e, c))
+		end
+		return nil
+	end
+	if type(a.id) ~= 'string' then
+		return nil
+	end
+	return {id = a.id, name = tostring(a.name or n)}
 end
 
 -- The best-of of set id in view (nil: no fixed best-of).
@@ -6260,6 +6294,501 @@ function T.f_create()
 		return nil
 	end
 	return s.created
+end
+
+-- ---------------------------------------------------------------------------
+-- Series (phase 4)
+--
+-- A series is a named, ordered list of tournaments with standings over its
+-- finished ones: placement points summed per player, worked out by the
+-- server on every read from the points table and COUNT BEST its
+-- organisers set (so a change of either scores every event again). A
+-- tournament joins or leaves a series only through its own update (the
+-- TO menu's SERIES, NEW TOURNAMENT's SERIES, or ADD EVENT below, all
+-- update {id, series} or create {series}), so nobody can pull someone
+-- else's events into their series. The screens:
+--   * the list of series (series_list; the extra key shows all or the
+--     player's own), with NEW SERIES first in a game that has NEW
+--     TOURNAMENT;
+--   * a series (series_get, polled with since every
+--     T.pollSeconds.series): its standings (rank, name, tag, events
+--     played and points; tournament.series.info shows the highlighted
+--     player's results) or its events (name, start time or winner, state;
+--     confirm opens the event); the extra key swaps them. Its organisers
+--     get ORGANISER first: RENAME, POINTS, COUNT BEST, ADD EVENT, REMOVE
+--     EVENT and, for its creator, DELETE SERIES.
+-- Every element is tournament.series.* (nakama/lobby-screenpack.md); the
+-- screens show only on a server whose answers carry features.series.
+
+local function se()
+	return ti().series or {}
+end
+
+local function seriesText(key)
+	return (se().text or {})[key]
+end
+
+-- The POINTS presets: each row's points go to its place and every place
+-- after it down to the next row's (tied players share them). STANDARD is
+-- the server's default (everyone placed down to 256th scores at least
+-- 1), FLAT a short table, WINNER ONLY counts the wins. In the order
+-- POINTS shows them.
+T.seriesPoints = {
+	standard = {{place = 1, points = 100}, {place = 2, points = 75}, {place = 3, points = 60}, {place = 4, points = 50},
+		{place = 5, points = 40}, {place = 7, points = 32}, {place = 9, points = 24}, {place = 13, points = 18},
+		{place = 17, points = 12}, {place = 25, points = 8}, {place = 33, points = 5}, {place = 49, points = 3},
+		{place = 65, points = 2}, {place = 97, points = 1}},
+	flat = {{place = 1, points = 10}, {place = 2, points = 7}, {place = 3, points = 5}, {place = 5, points = 3},
+		{place = 9, points = 1}},
+	winner = {{place = 1, points = 1}, {place = 2, points = 0}},
+}
+T.seriesPointsOrder = {'standard', 'flat', 'winner'}
+-- COUNT BEST: ALL (0: every event counts), or only the best 2 to
+-- T.seriesBestMax results.
+T.seriesBestMax = 32
+
+-- The preset a points table is ('standard', 'flat' or 'winner'), or
+-- 'custom' (a table a tool set); no table is the server's default.
+function T.pointsPreset(tbl)
+	if type(tbl) ~= 'table' or #tbl == 0 then
+		return 'standard'
+	end
+	for _, name in ipairs(T.seriesPointsOrder) do
+		local preset = T.seriesPoints[name]
+		local same = #preset == #tbl
+		for i = 1, same and #preset or 0 do
+			local x = tbl[i]
+			if type(x) ~= 'table' or tonumber(x.place) ~= preset[i].place or tonumber(x.points) ~= preset[i].points then
+				same = false
+				break
+			end
+		end
+		if same then
+			return name
+		end
+	end
+	return 'custom'
+end
+
+-- The rows of a series_list answer: {kind = 'series', id, name, events
+-- (how many), mine (the player organises it)}.
+function T.seriesListRows(answer)
+	local rows = {}
+	for _, x in ipairs(type(answer) == 'table' and type(answer.series) == 'table' and answer.series or {}) do
+		if type(x) == 'table' and type(x.id) == 'string' then
+			table.insert(rows, {kind = 'series', id = x.id, name = tostring(x.name or ''), events = tonumber(x.events) or 0,
+				mine = x.organiser == true})
+		end
+	end
+	return rows
+end
+
+-- A series screen's rows for data (the series_get answer) and view
+-- ('standings' or 'events'): ORGANISER first for the series' organisers
+-- ({kind = 'organiser'}), then the standings ({kind = 'standing', rank,
+-- name, tag, points, events, results, mine}: rank as the server gives it,
+-- shared by tied players) or the events in the series' order ({kind =
+-- 'event', id, name, when, state, event}: when is the winner of a
+-- finished event and the start time of an open one, T.whenShort).
+function T.seriesRows(data, view)
+	data = type(data) == 'table' and data or {}
+	local rows = {}
+	if data.organiser == true then
+		table.insert(rows, {kind = 'organiser'})
+	end
+	if view == 'events' then
+		for _, e in ipairs(type(data.events) == 'table' and data.events or {}) do
+			if type(e) == 'table' and type(e.id) == 'string' then
+				local when = ''
+				if e.state == 'finished' and type(e.winner) == 'string' then
+					when = e.winner
+				elseif e.state == 'open' then
+					when = T.whenShort(e)
+				end
+				table.insert(rows, {kind = 'event', id = e.id, name = tostring(e.name or ''), when = when, state = e.state, event = e})
+			end
+		end
+		return rows
+	end
+	for i, r in ipairs(type(data.standings) == 'table' and data.standings or {}) do
+		if type(r) == 'table' then
+			table.insert(rows, {kind = 'standing', rank = tonumber(r.rank) or i, name = tostring(r.name or ''),
+				tag = tostring(r.tag or ''), points = tonumber(r.points) or 0, events = tonumber(r.events) or 0,
+				results = type(r.results) == 'table' and r.results or {}, mine = r.you == true})
+		end
+	end
+	return rows
+end
+
+-- The info line of the highlighted row: a standings row's results in the
+-- series' order, each its place (tournament.series.text.place) and points
+-- (text.result), a result COUNT BEST leaves out in text.dropped; an open
+-- event's start time in full with the time left.
+function T.seriesInfo(row)
+	if type(row) ~= 'table' then
+		return ''
+	end
+	if row.kind == 'standing' then
+		local parts = {}
+		for _, x in ipairs(row.results or {}) do
+			if type(x) == 'table' then
+				local part = fmt(seriesText('result'), fmt(seriesText('place'), tonumber(x.p) or 0), tonumber(x.points) or 0)
+				if x.counted == false then
+					part = fmt(seriesText('dropped'), part)
+				end
+				table.insert(parts, part)
+			end
+		end
+		return table.concat(parts, '  ')
+	elseif row.kind == 'event' and row.state == 'open' then
+		return T.whenText(row.event)
+	end
+	return ''
+end
+
+-- A clip window of el's box at (x, y), or nil without a box.
+local function boxWindow(el, x, y)
+	local b = type(el) == 'table' and el.box or nil
+	if type(b) ~= 'table' or not b.visible or b.coords == nil then
+		return nil
+	end
+	local c = b.coords
+	return {x + c[1], y + c[2], x + c[3], y + c[4] + 1}
+end
+
+local function drawSeriesRow(r, x, y, window)
+	local s = se()
+	local function text(el, ...)
+		return fmt(type(el) == 'table' and el.text or nil, ...)
+	end
+	if r.kind == 'new' or r.kind == 'organiser' then
+		ui.drawText(s.eventname, seriesText(r.kind) or '', x, y)
+	elseif r.kind == 'series' then
+		ui.drawText(s.eventname, text(s.eventname, r.name), x, y, window)
+		ui.drawText(s.events, text(s.events, r.events), x, y)
+	elseif r.kind == 'standing' then
+		ui.drawText(s.rank, text(s.rank, r.rank), x, y)
+		ui.drawText(s.name, text(s.name, r.name), x, y, window)
+		ui.drawText(s.tag, text(s.tag, r.tag), x, y)
+		ui.drawText(s.events, text(s.events, r.events), x, y)
+		ui.drawText(s.points, text(s.points, r.points), x, y)
+	elseif r.kind == 'event' then
+		ui.drawText(s.eventname, text(s.eventname, r.name), x, y, window)
+		ui.drawText(s.eventwhen, text(s.eventwhen, r.when), x, y)
+		ui.drawText(s.eventstate, ((s.eventstate or {}).text or {})[r.state or ''] or '', x, y)
+	end
+end
+
+-- Draws a series screen: title (%s), count (%d events; nil: none), the
+-- filter line, rows from top (sel highlighted), empty.text when empty,
+-- and info.
+local function drawSeriesRows(title, count, filterText, rows, sel, top, empty, infoText)
+	local s = se()
+	ui.drawPanels(s.panel)
+	ui.drawText(s.title, fmt((s.title or {}).text, title))
+	if count ~= nil then
+		ui.drawText(s.count, fmt((s.count or {}).text, count))
+	end
+	ui.drawText(s.filter, filterText or '')
+	local pos, spacing = s.pos or {0, 0}, s.spacing or {0, 0}
+	ui.drawBox(s.box, pos[1], pos[2])
+	if empty then
+		ui.drawText(s.empty, (s.empty or {}).text, pos[1], pos[2])
+	end
+	for row = 1, math.max(1, s.visibleitems or 9) do
+		local i = top + row - 1
+		local r = rows[i]
+		if r == nil then
+			break
+		end
+		local x = pos[1] + (row - 1) * spacing[1]
+		local y = pos[2] + (row - 1) * spacing[2]
+		local el = s.row
+		if i == sel and sel > 0 then
+			el = s.active
+		elseif r.mine then
+			el = s.self
+		end
+		ui.drawElement(el, x, y, '')
+		drawSeriesRow(r, x, y, boxWindow(el, x, y))
+	end
+	if infoText ~= nil and infoText ~= '' then
+		ui.drawText(s.info, fmt((s.info or {}).text, infoText))
+	end
+end
+
+-- The list of series: NEW SERIES (in a game with NEW TOURNAMENT; the
+-- series it makes opens), then the server's series (all, or the
+-- player's own: the extra key), each with its number of events; confirm
+-- opens one (T.f_series).
+--
+-- What the closures change lives in st, a table (see T.f_list).
+function T.f_seriesList()
+	local st = {filter = 'all', rows = {}}
+	local function load()
+		local payload = {limit = 100}
+		if st.filter == 'mine' then
+			payload.mine = true
+		end
+		local answer, err, code = T.call('series_list', payload, nil, 'tournamentseries')
+		if answer == nil then
+			if err ~= 'cancel' then
+				warn(serverError(err, code))
+			end
+			return false
+		end
+		st.rows = T.seriesListRows(answer)
+		return true
+	end
+	if not load() then
+		return
+	end
+	local title = (ti().list.series or {}).text or ''
+	scrollScreen({
+		geometry = se(),
+		rows = function()
+			local rows = {}
+			if T.f_create ~= nil then
+				table.insert(rows, {kind = 'new'})
+			end
+			for _, r in ipairs(st.rows) do
+				table.insert(rows, r)
+			end
+			return rows
+		end,
+		extra = function()
+			st.filter = st.filter == 'all' and 'mine' or 'all'
+			load()
+		end,
+		select = function(r)
+			if r.kind == 'new' then
+				local x = T.f_newSeries()
+				if x ~= nil then
+					T.f_series(x.id)
+				end
+			else
+				T.f_series(r.id)
+			end
+			if not status().connected then
+				return 'close'
+			end
+			load()
+		end,
+		draw = function(rows, sel, top)
+			drawSeriesRows(title, nil, ((se().filter or {}).text or {})[st.filter], rows, sel, top, #st.rows == 0, '')
+		end,
+	})
+end
+
+-- series_save over the series sp (a series_get poller) shows: its name,
+-- points table and COUNT BEST as they are, with changes over them (so a
+-- server that takes only the fields it is given and one that takes them
+-- all both keep the rest; admins are never sent: only the creator may
+-- change them). The answer (the series as series_get gives it) becomes
+-- sp's data. Returns the answer, or nil after a refusal (shown).
+local function seriesSave(sp, changes)
+	local d = sp.data or {}
+	local p = {id = sp.payload.id, name = d.name, points_table = d.points_table, count_best = tonumber(d.count_best) or 0}
+	for k, v in pairs(changes) do
+		p[k] = v
+	end
+	local a, e, c = T.call('series_save', p, nil, 'tournamentsend')
+	if a == nil then
+		if e ~= 'cancel' then
+			warn(serverError(e, c))
+		end
+		return nil
+	end
+	if type(a.id) == 'string' then
+		sp.data, sp.since = a, a.since
+	end
+	T.pollNow(sp)
+	return a
+end
+
+-- ADD EVENT: one of the player's tournaments in no series (list {mine}),
+-- linked with the tournament's own update {id, series}.
+local function addSeriesEvent(sp)
+	local answer, err, code = T.call('list', {state = 'all', mine = true, limit = 100}, nil, 'tournaments')
+	if answer == nil then
+		if err ~= 'cancel' then
+			warn(serverError(err, code))
+		end
+		return
+	end
+	local states = (se().eventstate or {}).text or {}
+	local rows = {}
+	for _, r in ipairs(T.listRows(answer)) do
+		if type(r.series) ~= 'string' or r.series == '' then
+			table.insert(rows, {name = 't:' .. r.id, text = tostring(r.name or ''), value = states[r.state or ''] or ''})
+		end
+	end
+	if #rows == 0 then
+		rows = {{name = 'none', text = rowText('none'), value = ''}}
+	end
+	local pick = T.f_choose(seriesText('add') or 'ADD EVENT', rows)
+	if pick ~= nil and pick:sub(1, 2) == 't:' then
+		T.f_orgAction(pick:sub(3), 'link', {series = sp.payload.id})
+		T.pollNow(sp)
+	end
+end
+
+-- The rows of a series' ORGANISER menu for data (the series_get answer):
+-- RENAME, POINTS (the preset, or CUSTOM), COUNT BEST (ALL or the number),
+-- ADD EVENT, REMOVE EVENT (with events), DELETE SERIES (its creator:
+-- can_delete) and BACK.
+function T.seriesOrganiserRows(data)
+	data = type(data) == 'table' and data or {}
+	local best = tonumber(data.count_best) or 0
+	local rows = {
+		{name = 'rename', text = seriesText('rename') or 'RENAME', value = tostring(data.name or '')},
+		{name = 'points', text = seriesText('points') or 'POINTS', value = seriesText('points_' .. T.pointsPreset(data.points_table)) or ''},
+		{name = 'best', text = seriesText('best') or 'COUNT BEST', value = best > 0 and tostring(best) or (seriesText('best_all') or '')},
+		{name = 'add', text = seriesText('add') or 'ADD EVENT', value = ''},
+	}
+	if type(data.events) == 'table' and #data.events > 0 then
+		table.insert(rows, {name = 'remove', text = seriesText('remove') or 'REMOVE EVENT', value = ''})
+	end
+	if data.can_delete == true then
+		table.insert(rows, {name = 'delete', text = seriesText('delete') or 'DELETE SERIES', value = ''})
+	end
+	table.insert(rows, {name = 'back', text = actionText('back'), value = ''})
+	return rows
+end
+
+-- The series' ORGANISER menu over sp (the series screen's poller).
+-- Returns 'deleted' once DELETE SERIES (asked twice:
+-- tournament.ask.text.deleteseries, then deleteagain) deleted it.
+function T.f_seriesOrganiser(sp)
+	local out = {}
+	T.f_listScreen({
+		title = seriesText('organiser') or '',
+		items = function()
+			return T.seriesOrganiserRows(sp.data)
+		end,
+		tick = function()
+			return T.pollTick(sp)
+		end,
+		select = function(name)
+			local d = sp.data or {}
+			if name == 'back' then
+				return 'back'
+			elseif name == 'rename' then
+				local n = lobby.f_input('seriesname', tostring(d.name or ''), 32)
+				if n ~= nil and n ~= '' and n ~= d.name then
+					seriesSave(sp, {name = n})
+				end
+			elseif name == 'points' then
+				local rows = {}
+				for _, p in ipairs(T.seriesPointsOrder) do
+					table.insert(rows, {name = p, text = seriesText('points_' .. p) or p, value = ''})
+				end
+				local pick = T.f_choose(seriesText('points') or 'POINTS', rows)
+				if pick ~= nil and pick ~= T.pointsPreset(d.points_table) then
+					seriesSave(sp, {points_table = T.seriesPoints[pick]})
+				end
+			elseif name == 'best' then
+				local rows = {{name = 'b0', text = seriesText('best_all') or 'ALL', value = ''}}
+				for n = 2, T.seriesBestMax do
+					table.insert(rows, {name = 'b' .. n, text = tostring(n), value = ''})
+				end
+				local pick = T.f_choose(seriesText('best') or 'COUNT BEST', rows)
+				local n = pick ~= nil and tonumber(pick:sub(2)) or nil
+				if n ~= nil and n ~= (tonumber(d.count_best) or 0) then
+					seriesSave(sp, {count_best = n})
+				end
+			elseif name == 'add' then
+				addSeriesEvent(sp)
+			elseif name == 'remove' then
+				local states = (se().eventstate or {}).text or {}
+				local rows = {}
+				for _, e in ipairs(type(d.events) == 'table' and d.events or {}) do
+					if type(e) == 'table' and type(e.id) == 'string' then
+						table.insert(rows, {name = 't:' .. e.id, text = tostring(e.name or ''), value = states[e.state or ''] or ''})
+					end
+				end
+				local pick = T.f_choose(seriesText('remove') or 'REMOVE EVENT', rows)
+				if pick ~= nil and pick:sub(1, 2) == 't:' then
+					seriesSave(sp, {remove = {pick:sub(3)}})
+				end
+			elseif name == 'delete' then
+				if T.f_ask('deleteseries') == 'yes' and T.f_ask('deleteagain') == 'yes' then
+					local a, e, c = T.call('series_delete', {id = sp.payload.id}, nil, 'tournamentsend')
+					if a ~= nil then
+						out.deleted = true
+						return 'back'
+					elseif e ~= 'cancel' then
+						warn(serverError(e, c))
+					end
+				end
+			end
+		end,
+	})
+	if out.deleted then
+		return 'deleted'
+	end
+	return nil
+end
+
+-- The screen of series id: its standings, or its events (the extra key),
+-- with ORGANISER first for its organisers; polled every
+-- T.pollSeconds.series with since.
+function T.f_series(id)
+	if type(id) ~= 'string' or id == '' then
+		return
+	end
+	local answer, err, code = T.call('series_get', {id = id}, nil, 'tournamentseries')
+	if answer == nil then
+		if err ~= 'cancel' then
+			warn(serverError(err, code))
+		end
+		return
+	end
+	local st = {view = 'standings'}
+	local sp = T.newPoller('series_get', {id = id}, T.pollSeconds.series, nil)
+	sp.data, sp.since = answer, answer.since
+	sp.at = now() + sp.seconds
+	scrollScreen({
+		geometry = se(),
+		rows = function()
+			return T.seriesRows(sp.data, st.view)
+		end,
+		tick = function()
+			return T.pollTick(sp)
+		end,
+		extra = function()
+			st.view = st.view == 'standings' and 'events' or 'standings'
+		end,
+		-- ORGANISER opens the organiser's menu, an event the event screen
+		-- (the series is asked again after either); a standings row does
+		-- nothing.
+		select = function(r)
+			if r.kind == 'organiser' then
+				if T.f_seriesOrganiser(sp) == 'deleted' then
+					return 'close'
+				end
+				T.pollNow(sp)
+			elseif r.kind == 'event' then
+				T.f_event(r.id)
+				if not status().connected then
+					return 'close'
+				end
+				T.pollNow(sp)
+			end
+		end,
+		draw = function(rows, sel, top)
+			local d = sp.data or {}
+			local empty = true
+			for _, r in ipairs(rows) do
+				if r.kind ~= 'organiser' then
+					empty = false
+					break
+				end
+			end
+			drawSeriesRows(tostring(d.name or ''), type(d.events) == 'table' and #d.events or 0,
+				((se().filter or {}).text or {})[st.view], rows, sel, top, empty, T.seriesInfo(rows[sel]))
+		end,
+	})
 end
 
 -- ---------------------------------------------------------------------------

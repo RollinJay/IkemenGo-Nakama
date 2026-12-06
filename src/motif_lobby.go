@@ -819,8 +819,10 @@ type LobbyTournamentProperties struct {
 		// rows organiser, rename, points, best, add, remove, delete; the
 		// POINTS presets points_standard, points_flat, points_winner and
 		// points_custom (a table set by a tool); best_all (COUNT BEST:
-		// every event); place (%d: a result's place in info). Flat keys:
-		// a text map's key cannot also be a group.
+		// every event); place (%d: a result's place in info), result (%s,
+		// %d: that place and the result's points) and dropped (%s: a
+		// result COUNT BEST leaves out). Flat keys: a text map's key
+		// cannot also be a group.
 		Text map[string]string `ini:"text"`
 	} `ini:"series"`
 	// The bracket screen (BRACKET on the event menu) and the venue
