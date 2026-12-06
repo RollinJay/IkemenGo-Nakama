@@ -277,9 +277,19 @@ type BorderLayerProperties struct {
 	Overlay OverlayProperties       `ini:"overlay"`
 }
 
+// BorderImageProperties is the border picture ([Border] image.*): drawn in
+// canvas pixels under the layers whenever a border is configured, whether
+// or not [Border] enabled turns the layers on (drawBorderBase).
+type BorderImageProperties struct {
+	File   string `ini:"file"`   // '' disables; resolved like other motif files, then data/
+	Fit    string `ini:"fit"`    // cover | stretch | tile | center
+	Filter string `ini:"filter"` // bilinear | nearest
+}
+
 type BorderInfoProperties struct {
 	Enabled    bool                  `ini:"enabled"`
 	Localcoord [2]int32              `ini:"localcoord"`
+	Image      BorderImageProperties `ini:"image"`
 	Background BorderLayerProperties `ini:"background"`
 	Foreground BorderLayerProperties `ini:"foreground"`
 }

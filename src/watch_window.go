@@ -626,6 +626,9 @@ func (s *System) drawWatchCanvas() {
 	defer s.restoreRenderSurface(outer)
 	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
 	s.luaDiscardDrawQueue()
+	// With a configured border the picture stays behind the lobby between
+	// load and fight, as on the fight's frames (renderFrame).
+	s.drawBorderBase(false)
 	s.runWatchHook("game.border_bg")
 	s.luaFlushDrawQueue()
 	s.runWatchHook("game.border")

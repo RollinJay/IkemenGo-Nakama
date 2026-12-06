@@ -337,6 +337,7 @@ type System struct {
 	nakamaSpectatorLoadingDetail   *TextSprite
 	presentation                   presentationGeometry
 	watchWindow                    watchWindowState
+	borderArt                      borderArtState
 	rankedSet                      RankedSet
 
 	msaa                int32
@@ -1039,6 +1040,7 @@ func (s *System) renderFrame() {
 	watching := s.watchWindow.active
 	outer := s.captureRenderSurfaceState()
 	s.beginRenderSurface(s.presentation.canvas, s.outerRenderState())
+	s.drawBorderBase(!watching)
 	var fightDraws luaDrawQueue
 	if watching {
 		fightDraws = s.takeLuaDrawQueue()

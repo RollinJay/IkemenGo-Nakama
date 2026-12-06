@@ -1,8 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"gopkg.in/ini.v1"
 )
 
 // saveBorderState keeps the parts of sys the bordered tests change, and
@@ -213,5 +220,121 @@ func TestBorderWindowSize(t *testing.T) {
 			t.Errorf("borderWindowSize(%d,%d,%d,%d) = %d,%d,%v, want %d,%d,%v",
 				c.cw, c.ch, c.uw, c.uh, w, h, changed, c.w, c.h, c.changed)
 		}
+	}
+}
+
+// T6: the border picture loads from an RGB PNG as RGBA, covers 1920x1080
+// at 1.5 and 960x540 at 0.75, and a missing file is an error, not a panic.
+func TestLoadBorderImage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "border.png")
+	src := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	for i := 0; i < len(src.Pix); i += 4 {
+		src.Pix[i], src.Pix[i+1], src.Pix[i+2], src.Pix[i+3] = 10, 20, 30, 255
+	}
+	// Written as 8-bit RGB (no alpha channel), as the HDBZ picture is.
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, rgbOnly{src}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img, err := loadBorderImage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Rect.Dx() != 1280 || img.Rect.Dy() != 720 {
+		t.Fatalf("size %v, want 1280x720", img.Rect)
+	}
+	if got := img.Pix[:4]; got[0] != 10 || got[1] != 20 || got[2] != 30 || got[3] != 255 {
+		t.Fatalf("first pixel %v, want 10,20,30,255", got)
+	}
+	if _, err := loadBorderImage(filepath.Join(dir, "missing.png")); err == nil {
+		t.Fatal("missing file: no error")
+	}
+
+	for _, c := range []struct {
+		cw, ch int32
+		scale  float32
+	}{{1920, 1080, 1.5}, {960, 540, 0.75}, {1280, 720, 1}, {3840, 2160, 3}} {
+		p := borderImagePlacements("cover", 1280, 720, c.cw, c.ch)
+		if len(p) != 1 || !near(p[0].sx, c.scale) || !near(p[0].sy, c.scale) || !near(p[0].x, 0) || !near(p[0].y, 0) {
+			t.Errorf("cover %dx%d: %+v, want scale %v at 0,0", c.cw, c.ch, p, c.scale)
+		}
+	}
+	// Another canvas aspect crops evenly.
+	if p := borderImagePlacements("cover", 1280, 720, 1600, 1200); len(p) != 1 || !near(p[0].sx, 1200.0/720) || !near(p[0].x, (1600-1280*1200.0/720)/2) || !near(p[0].y, 0) {
+		t.Errorf("cover 4:3: %+v", p)
+	}
+	if p := borderImagePlacements("stretch", 1280, 720, 1600, 1200); len(p) != 1 || !near(p[0].sx, 1.25) || !near(p[0].sy, 1200.0/720) {
+		t.Errorf("stretch: %+v", p)
+	}
+	if p := borderImagePlacements("center", 1280, 720, 1920, 1080); len(p) != 1 || p[0] != (borderPlacement{320, 180, 1, 1}) {
+		t.Errorf("center: %+v", p)
+	}
+	if p := borderImagePlacements("tile", 1280, 720, 1920, 1080); len(p) != 4 || p[3] != (borderPlacement{1280, 720, 1, 1}) {
+		t.Errorf("tile: %+v", p)
+	}
+}
+
+// rgbOnly hides the alpha channel of an opaque image from png.Encode, which
+// then writes 8-bit RGB.
+type rgbOnly struct{ *image.RGBA }
+
+func (r rgbOnly) Opaque() bool { return true }
+
+// The picture's source: screenpack key first (empty turns it off), then the
+// config, then the default.
+func TestBorderImageSource(t *testing.T) {
+	defer saveBorderState(t)()
+	load := func(text string) *Motif {
+		f, err := LoadINIText(text, ini.LoadOptions{InsensitiveSections: true, SkipUnrecognizableLines: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := &Motif{UserIniFile: f}
+		m.Border.Image.File = "border.png" // the defaultMotif.ini value
+		if sec, err := f.GetSection("Border"); err == nil && sec.HasKey("image.file") {
+			m.Border.Image.File = sec.Key("image.file").String()
+		}
+		return m
+	}
+	sys.cfg.Video.Border.Image = ""
+	if p, ex := sys.borderImageSource(load("[Info]\nname = x\n")); p != "border.png" || ex {
+		t.Errorf("default: %q %v", p, ex)
+	}
+	sys.cfg.Video.Border.Image = "mine.png"
+	if p, ex := sys.borderImageSource(load("[Info]\nname = x\n")); p != "mine.png" || !ex {
+		t.Errorf("config: %q %v", p, ex)
+	}
+	if p, ex := sys.borderImageSource(load("[Border]\nimage.file = sp.png\n")); p != "sp.png" || !ex {
+		t.Errorf("screenpack over config: %q %v", p, ex)
+	}
+	if p, ex := sys.borderImageSource(load("[Border]\nimage.file =\n")); p != "" || !ex {
+		t.Errorf("screenpack off: %q %v", p, ex)
+	}
+}
+
+// The defaults in defaultMotif.ini.
+func TestBorderImageDefaults(t *testing.T) {
+	f, err := LoadINIText(preprocessINIContent(NormalizeNewlines(string(defaultMotif))), ini.LoadOptions{
+		InsensitiveSections: true, SkipUnrecognizableLines: true, PreserveSurroundedQuote: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, err := f.GetSection("Border")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Motif
+	for _, key := range sec.Keys() {
+		if err := assignField(&m, parseQueryPath("border."+key.Name()), key.Value(), ""); err != nil {
+			t.Fatalf("%s: %v", key.Name(), err)
+		}
+	}
+	if got := m.Border.Image; got != (BorderImageProperties{File: "border.png", Fit: "cover", Filter: "bilinear"}) {
+		t.Errorf("[Border] image = %+v", got)
 	}
 }
