@@ -39,9 +39,17 @@ import (
 // them in the answers).
 var DefaultStunServers = []string{"stun.l.google.com:19302", "stun.cloudflare.com:3478"}
 
-// Regions are the region choices of the identity step (spec §1.1 step 4); others are custom.
-var Regions = map[string]string{"us-west": "US West", "us-east": "US East", "eu": "Europe",
-	"sa": "South America", "asia": "Asia", "oce": "Oceania"}
+// Regions are the region choices of the identity step (spec §1.1 step 4), id -> default label,
+// built from the shared region table (hostproto.Regions); others are custom.
+var Regions = regionLabels()
+
+func regionLabels() map[string]string {
+	m := make(map[string]string, len(hostproto.Regions))
+	for _, r := range hostproto.Regions {
+		m[r.ID] = r.Label
+	}
+	return m
+}
 
 // insideDir reports whether path lies inside (or is) dir.
 func insideDir(path, dir string) bool {

@@ -103,6 +103,7 @@ func TestInspectAndMenuItemsDefaultMotif(t *testing.T) {
 		"\tmenu.itemname.onlineranked = RANKED MATCH (ONLINE)\n" +
 		"\tmenu.itemname.onlinelobby = ONLINE LOBBIES\n" +
 		"\tmenu.itemname.onlinerankings = RANKINGS\n" +
+		"\tmenu.itemname.onlinetournaments = TOURNAMENTS\n" +
 		"\tmenu.itemname.onlineserver = ONLINE SERVER\n" +
 		"\tmenu.itemname.exit = EXIT\n"
 	if !strings.Contains(string(b), golden) {
@@ -155,13 +156,14 @@ func TestAddOnlineMenuItemsLayouts(t *testing.T) {
 			want: "menu.itemname.menunetwork.onlinelobby = \"Nakama LOBBIES\"\r\n" +
 				"menu.itemname.menunetwork.onlineranked = \"RANKED MATCH (ONLINE)\"\r\n" +
 				"menu.itemname.menunetwork.onlinerankings = \"RANKINGS\"\r\n" +
+				"menu.itemname.menunetwork.onlinetournaments = \"TOURNAMENTS\"\r\n" +
 				"menu.itemname.menunetwork.onlineserver = \"ONLINE SERVER\"\r\n" +
 				"menu.itemname.menunetwork.replay = \r\n",
 		},
 		{
 			name: "before menunetwork.back without online items",
 			text: "[Title Info]\nmenu.itemname.menunetwork = \"Net\"\nmenu.itemname.menunetwork.serverjoin = \"J\"\nmenu.itemname.menunetwork.serverjoin.back = \"B\"\nmenu.itemname.menunetwork.back = \"BACK\"\n",
-			want: "menu.itemname.menunetwork.serverjoin.back = \"B\"\nmenu.itemname.menunetwork.onlinematch = \"QUICK MATCH (ONLINE)\"\nmenu.itemname.menunetwork.onlineranked = \"RANKED MATCH (ONLINE)\"\nmenu.itemname.menunetwork.onlinelobby = \"ONLINE LOBBIES\"\nmenu.itemname.menunetwork.onlinerankings = \"RANKINGS\"\nmenu.itemname.menunetwork.onlineserver = \"ONLINE SERVER\"\nmenu.itemname.menunetwork.back = \"BACK\"\n",
+			want: "menu.itemname.menunetwork.serverjoin.back = \"B\"\nmenu.itemname.menunetwork.onlinematch = \"QUICK MATCH (ONLINE)\"\nmenu.itemname.menunetwork.onlineranked = \"RANKED MATCH (ONLINE)\"\nmenu.itemname.menunetwork.onlinelobby = \"ONLINE LOBBIES\"\nmenu.itemname.menunetwork.onlinerankings = \"RANKINGS\"\nmenu.itemname.menunetwork.onlinetournaments = \"TOURNAMENTS\"\nmenu.itemname.menunetwork.onlineserver = \"ONLINE SERVER\"\nmenu.itemname.menunetwork.back = \"BACK\"\n",
 		},
 		{
 			name: "after the last direct item, never inside a deeper submenu",

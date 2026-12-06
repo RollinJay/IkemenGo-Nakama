@@ -182,6 +182,11 @@ end
 local function rematchmode(p)
 local result = false
 
+-- A tournament set (tournament.lua) runs its own games and result screen.
+if tournament ~= nil and tournament.playing then
+return false
+end
+
 if ik_rematch.sd.rematch.enabledmodes==nil then
 return true
 end
@@ -239,9 +244,18 @@ local function onlineRankedActive()
 	return rs ~= nil and rs.active == true
 end
 
+-- A tournament set (nakama.beginSet) never goes on to another set: the
+-- organiser calls the next one.
+local function onlineTournamentSet(rs)
+	return rs ~= nil and rs.kind == 'tournament'
+end
+
 local function onlineChoiceCount()
 	local rs = onlineRankedState()
 	if rs ~= nil and rs.active and onlineRankedSetEndsOnCurrentMatch() then
+		if onlineTournamentSet(rs) then
+			return 1
+		end
 		return 2
 	end
 	return 3
@@ -251,7 +265,7 @@ local function onlineChoiceAction(side, choice)
 	local rs = onlineRankedState()
 	local finalSet = rs ~= nil and rs.active and onlineRankedSetEndsOnCurrentMatch()
 	if finalSet then
-		if choice == 1 then return 'new_set' end
+		if choice == 1 and not onlineTournamentSet(rs) then return 'new_set' end
 		return 'exit'
 	end
 	if choice == 1 then return 'rematch' end
@@ -273,12 +287,21 @@ end
 
 local function onlinePromptText()
 	local rs = onlineRankedState()
+	if rs ~= nil and rs.active and onlineTournamentSet(rs) and onlineRankedSetEndsOnCurrentMatch() then
+		-- [RematchOnline] setover.prompt.text, when the screenpack has it.
+		local prompt = ik_rematch.sd.rematchonline.setover
+		return (prompt and prompt.prompt and prompt.prompt.text) or 'Set Over'
+	end
 	if rs ~= nil and rs.active and onlineRankedSetEndsOnCurrentMatch() then
 		local prompt = ik_rematch.sd.rematchonline.newset
 		return (prompt and prompt.prompt and prompt.prompt.text) or 'Play Another Set?'
 	end
 	return ik_rematch.sd.rematch.rematch.text
 end
+
+-- For tests: the online menu's choices.
+ik_rematch.onlineChoiceCount = onlineChoiceCount
+ik_rematch.onlineChoiceAction = onlineChoiceAction
 
 local function onlineCaptureSnapshot()
 	if start.f_captureOnlineRematchSnapshot ~= nil then

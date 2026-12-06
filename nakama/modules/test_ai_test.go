@@ -184,7 +184,9 @@ check(r == nil and code == 7, "off: %s", tostring(code))
 local function plain() return { mode = "unranked", game = "g", build = "b", qm_client = "1" } end
 local a = ticket("player", {}, plain(), base)
 local b = ticket("player", { IKEMEN_TEST_AI = "off", IKEMEN_TEST_AI_USERS = "tester" }, plain(), base)
-check(a.query == base and b.query == base, "off queries: %q %q", a.query, b.query)
+-- (Region terms, ikemen_regions.lua, are added either way.)
+local function without_regions(q) return (q:gsub(" [%+%-]?properties%.region[%w_]*:%S*", "")) end
+check(without_regions(a.query) == base and without_regions(b.query) == base and a.query == b.query, "off queries: %q %q", a.query, b.query)
 check(nk.json_encode(a.string_properties) == nk.json_encode(b.string_properties), "off props differ")
 check(a.string_properties.test_ai == nil and a.string_properties.test_pool == nil, "off props")
 `)

@@ -1042,6 +1042,34 @@ func (ts *TextSprite) TextWidth(txt string) int32 {
 	return ts.fnt.TextWidth(txt, ts.bank, spacingXAdd)
 }
 
+// FitWidth shrinks the text on both axes until its widest line fits the
+// space a line has (the screen, or the text's window) and returns the factor
+// used (1 when it already fits). The scale SetScale gave comes back first,
+// so a shorter text set later is drawn at full size again.
+func (ts *TextSprite) FitWidth() float32 {
+	ts.xscl = ts.scaleInit[0] * ts.localScale
+	ts.yscl = ts.scaleInit[1] * ts.localScale
+	if ts.fnt == nil {
+		return 1
+	}
+	spacingXAdd := int32(math.Round(float64(ts.textSpacing[0])))
+	var widest int32
+	for _, line := range strings.Split(ts.drawnText(), "\n") {
+		if w := ts.fnt.TextWidth(line, ts.bank, spacingXAdd); w > widest {
+			widest = w
+		}
+	}
+	width := float64(widest) * float64(ts.xscl)
+	avail := float64(ts.getLineLength(true))
+	if width <= 0 || avail <= 0 || width <= avail {
+		return 1
+	}
+	f := float32(avail / width)
+	ts.xscl *= f
+	ts.yscl *= f
+	return f
+}
+
 func (ts *TextSprite) getLineLength(windowWrap bool) int32 {
 	// Compute the available line length in the same coordinate space that TextWidth() use ("local 320" space).
 	if ts.fnt == nil {

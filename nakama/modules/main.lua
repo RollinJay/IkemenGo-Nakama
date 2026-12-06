@@ -33,11 +33,20 @@ require("ikemen_storage_guard")
 -- ikemen_test_ai (which accounts may use test AI in online tests, and its
 -- RPC) is used by the matchmaker and the lobby module.
 require("ikemen_test_ai")
+-- ikemen_regions (region priority: the region terms of matchmaker tickets,
+-- the server runner's IKEMEN_REGION_MATCHING and its RPC) is used by the
+-- matchmaker.
+require("ikemen_regions")
 require("ikemen_matchmaker")
 require("ikemen_rating")
 require("ikemen_moderation")
 require("ikemen_lobby")
 require("ikemen_account")
 require("ikemen_relay")
+-- ikemen_tournament (the tournament server's records and RPCs) keeps its
+-- brackets in ikemen_tournament_core (plain Lua, no Nakama calls). It reads
+-- no module's records except ratings, when an organiser seeds from them,
+-- and writes none: tournaments never change ratings.
+require("ikemen_tournament")
 
 nk.logger_info("IKEMEN GO Nakama modules loaded")

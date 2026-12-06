@@ -2489,8 +2489,12 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	var rankedRulesErr error
 	if expectServerRules {
 		if diff := rules.differences(&s.cfg, hostPayload.Host); len(diff) > 0 {
-			log.Printf("Netplay sync config: the host does not apply the server's ranked rules: %s", strings.Join(diff, ", "))
-			s.sessionWarning = "The other game does not play by the server's ranked rules:\n" + strings.Join(diff, "\n")
+			which := "the server's ranked rules"
+			if s.rankedSet.IsTournament() {
+				which = "the tournament's rules"
+			}
+			log.Printf("Netplay sync config: the host does not apply %s: %s", which, strings.Join(diff, ", "))
+			s.sessionWarning = "The other game does not play by " + which + ":\n" + strings.Join(diff, "\n")
 			rankedRulesErr = Error(s.sessionWarning)
 		}
 	} else if !rules.Empty() {

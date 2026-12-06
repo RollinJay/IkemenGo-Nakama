@@ -2758,6 +2758,28 @@ func systemScriptInit(l *lua.LState) {
 		}
 		return 0
 	})
+	luaRegister(l, "applyLocalMatchRules", func(l *lua.LState) int {
+		/*Plays local matches by the given match rules (a tournament set on a
+		setup): this game's options take the rules until the call with nil,
+		which puts the options from before back. The options file is not
+		changed. Raises an error during a netplay session.
+		@function applyLocalMatchRules
+		@tparam table|nil rules `{rounds, time, life, game_speed,
+		max_draw_games, auto_guard, guard_break, dizzy, red_life}`, each
+		optional; values out of range are clamped. nil restores the options.
+		@treturn boolean changed `true` if the options changed.*/
+		var rules *NetplayMatchRules
+		if t, ok := l.Get(1).(*lua.LTable); ok {
+			r := netplayMatchRulesFromLua(t)
+			rules = &r
+		}
+		changed, err := sys.applyLocalMatchRules(rules)
+		if err != nil {
+			l.RaiseError("%s", err.Error())
+		}
+		l.Push(lua.LBool(changed))
+		return 1
+	})
 	luaRegister(l, "exitReplay", func(*lua.LState) int {
 		/*Exit replay mode and restore normal video settings.
 		@function exitReplay*/
@@ -5005,6 +5027,9 @@ func systemScriptInit(l *lua.LState) {
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
 			{"room.bordered.menu.itemname.", []string{"lobby_info", "room", "bordered", "menu"}},
 			{"room.bordered.playermenu.itemname.", []string{"lobby_info", "room", "bordered", "playermenu"}},
+			{"tournament.menu.itemname.", []string{"lobby_info", "tournament", "menu"}},
+			{"tournament.organiser.menu.itemname.", []string{"lobby_info", "tournament", "organiser", "menu"}},
+			{"serverpicker.menu.itemname.", []string{"lobby_info", "serverpicker", "menu"}},
 		} {
 			populateItemName("Lobby Info", s.path, s.prefix, "flat", lTable)
 			buildFlatOrder("Lobby Info", s.path, s.prefix, lTable)
@@ -7283,6 +7308,20 @@ func systemScriptInit(l *lua.LState) {
 			tsSnap.Draw(layerLocal)
 		})
 		return 0
+	})
+	luaRegister(l, "textImgFitWidth", func(*lua.LState) int {
+		/*Shrink a text sprite, on both axes, until its text fits the width a
+		line has (the screen, or the text's window); the scale it was given
+		comes back first.
+		@function textImgFitWidth
+		@tparam TextSprite ts Text sprite userdata.
+		@treturn float32 factor The factor used (1 when the text already fits).*/
+		ts, ok := toUserData(l, 1).(*TextSprite)
+		if !ok {
+			userDataError(l, 1, ts)
+		}
+		l.Push(lua.LNumber(ts.FitWidth()))
+		return 1
 	})
 	luaRegister(l, "textImgGetTextWidth", func(*lua.LState) int {
 		/*Measure the width of a text string for a font.

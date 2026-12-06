@@ -257,8 +257,11 @@ func (s *System) sessionTestAI(nc *NetConnection, hostClaim, guestClaim *Netplay
 		return nil, nil
 	}
 	// Ranked: the set the matchmaker began (both games read it from the same
-	// matched tickets), or the session the matchmaker made as ranked.
-	if nc != nil && nc.online && (s.rankedSet.Active() || (s.nakama != nil && s.nakama.RankedSession())) {
+	// matched tickets), or the session the matchmaker made as ranked. A
+	// tournament set (nakama.beginSet) is not ranked: the tournament's server
+	// wrote the levels when it allowed test AI, and its sets write no rating.
+	rankedSet := s.rankedSet.Active() && !s.rankedSet.IsTournament()
+	if nc != nil && nc.online && (rankedSet || (s.nakama != nil && s.nakama.RankedSession())) {
 		return nil, errTestAIRanked
 	}
 	return agreement, nil
