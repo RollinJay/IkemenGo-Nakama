@@ -2145,14 +2145,14 @@ local function drawBracket(layout, cam, selId)
 	local pitch = layout.w + bracketGeometry().gx
 	for _, col in ipairs(layout.cols) do
 		local x = ox + col.x
-		local clip = meet({x, win[2], x + pitch - 2, cw.oy}, top)
+		local clip = meet({x, win[2], x + pitch - 4, cw.oy}, top)
 		if clip ~= nil then
 			ui.drawText(bt.header, col.header, x, cw.oy, clip)
 		end
 	end
 	for _, lb in ipairs(layout.labels or {}) do
 		local x, y = ox + lb.x, oy + lb.y
-		local clip = meet({x, y - 12, x + pitch - 2, y}, body)
+		local clip = meet({x, y - 12, x + pitch - 4, y}, body)
 		if clip ~= nil then
 			ui.drawText(bt.header, lb.text, x, y, clip)
 		end
