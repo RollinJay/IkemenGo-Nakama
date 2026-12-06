@@ -397,10 +397,42 @@ local function rematch_decision(dispatcher, state, action, snapshot, source_user
     dispatcher.broadcast_message(OP_REMATCH_DECISION, nk.json_encode(payload), nil, nil)
     state.rematch_round = state.rematch_round + 1
     state.rematch_choices = {}
+    state.rematch_timeout_tick = nil
     state.rematch_set_final = false
     if state.ranked and action == "new_set" then
         start_next_set(state)
     end
+end
+
+-- Ticks (the session runs at 10 a second, match_init) a player whose prompt
+-- ran out after choosing waits for the other player's own timeout or choice.
+local REMATCH_TIMEOUT_GRACE_TICKS = 5 * 10
+
+-- Nobody's choice came in time: the session ends. When both games reported
+-- it, leaving after it is not leaving early: the unfinished ranked set is
+-- simply not played out (see both_timed_out).
+-- A timeout exit ended this set, and every player in it (the one leaving and
+-- the ones still here) reported their own prompt running out. One game's report
+-- alone is not enough: a modified game could send it mid-match to leave a
+-- losing set without being marked as leaving early.
+local function both_timed_out(state, leaving_id)
+    if state.timeout_exit_set ~= state.set_no or state.timeout_reports == nil then
+        return false
+    end
+    if state.timeout_reports[leaving_id] ~= state.set_no then
+        return false
+    end
+    for user_id in pairs(state.players) do
+        if state.timeout_reports[user_id] ~= state.set_no then
+            return false
+        end
+    end
+    return true
+end
+
+local function timeout_exit(dispatcher, state, source_user_id)
+    state.timeout_exit_set = state.set_no
+    rematch_decision(dispatcher, state, "exit", nil, source_user_id, "timeout")
 end
 
 local function match_init(context, params)
@@ -621,7 +653,8 @@ local function match_leave(context, dispatcher, tick, state, presences)
         if state.ranked then
             -- Only a player who leaves the other behind left early: the other
             -- player's session ends with it.
-            if not state.decided[state.set_no] and player_count(state) > 0 then
+            if not state.decided[state.set_no] and player_count(state) > 0
+                and not both_timed_out(state, presence.user_id) then
                 note_left_early(state, presence.user_id)
             end
             store_replay(state, presence.user_id)
@@ -724,12 +757,51 @@ local function match_loop(context, dispatcher, tick, state, messages)
                 if ok and type(command) == "table" and tonumber(command.version or 0) == 1 then
                     local round = tonumber(command.round or state.rematch_round) or state.rematch_round
                     local action = tostring(command.action or "")
+                    if action == "exit" and command.timeout == true
+                        and (round == state.rematch_round or round == state.rematch_round - 1) then
+                        -- Who reported their own prompt running out, for match_leave:
+                        -- the other game's report may arrive after the first one
+                        -- decided (and advanced the round).
+                        state.timeout_reports = state.timeout_reports or {}
+                        state.timeout_reports[sender_id] = state.set_no
+                    end
                     if round == state.rematch_round and (action == "rematch" or action == "select" or action == "exit" or action == "forfeit" or action == "new_set") then
                         state.rematch_set_final = state.rematch_set_final or command.set_final == true
                         if command.set_final == true then
                             set_decided(state)
                         end
-                        if action == "exit" then
+                        if action == "exit" and command.timeout == true then
+                            -- A game's prompt ran out without a decision. Only a
+                            -- player's own game can report that player idle: in a
+                            -- ranked set still being played, a sender who chose
+                            -- nothing while the other chose forfeits. A sender who
+                            -- chose while the other has not decides nothing yet: the
+                            -- other's own timeout (a forfeit) or choice settles it, and
+                            -- without either by the deadline the session ends.
+                            -- Otherwise the session ends now.
+                            local wait = false
+                            local idle = nil
+                            if state.mode == "ranked" and not state.rematch_set_final then
+                                local other = nil
+                                for user_id in pairs(state.players) do
+                                    if user_id ~= sender_id then other = user_id end
+                                end
+                                local sender_chose = state.rematch_choices[sender_id] ~= nil
+                                local other_chose = other ~= nil and state.rematch_choices[other] ~= nil
+                                if other_chose and not sender_chose then
+                                    idle = sender_id
+                                elseif sender_chose and not other_chose and other ~= nil then
+                                    wait = true
+                                end
+                            end
+                            if idle ~= nil then
+                                rematch_decision(dispatcher, state, "forfeit", nil, idle, "timeout_forfeit")
+                            elseif wait then
+                                state.rematch_timeout_tick = state.rematch_timeout_tick or (tick + REMATCH_TIMEOUT_GRACE_TICKS)
+                            else
+                                timeout_exit(dispatcher, state, sender_id)
+                            end
+                        elseif action == "exit" then
                             rematch_decision(dispatcher, state, "exit", nil, sender_id, "player_exit")
                         elseif action == "forfeit" then
                             if state.mode == "ranked" and not state.rematch_set_final then
@@ -804,6 +876,11 @@ local function match_loop(context, dispatcher, tick, state, messages)
             -- Signaling, replay, and a game's own messages are forwarded unchanged.
             relay(dispatcher, state, message)
         end
+    end
+    -- A player whose prompt ran out after choosing waits for the other's own
+    -- timeout or choice until this deadline; then the session ends.
+    if state.rematch_timeout_tick ~= nil and tick >= state.rematch_timeout_tick then
+        timeout_exit(dispatcher, state, "")
     end
     -- Matches are not stopped automatically when empty (or never joined).
     if player_count(state) == 0 then

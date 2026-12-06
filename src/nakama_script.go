@@ -1167,6 +1167,11 @@ func nakamaScriptInit(l *lua.LState) {
 		if l.GetTop() >= 4 && l.Get(4) != lua.LNil {
 			body["set_final"] = l.Get(4) == lua.LTrue
 		}
+		// The prompt ran out without a decision (the server may turn it
+		// into a forfeit in a ranked set).
+		if l.GetTop() >= 5 && l.Get(5) == lua.LTrue {
+			body["timeout"] = true
+		}
 		data, err := json.Marshal(body)
 		if err != nil {
 			l.RaiseError("encode rematch choice: %v", err)
