@@ -4981,6 +4981,7 @@ func systemScriptInit(l *lua.LState) {
 			{"matchsettings.menu.itemname.", []string{"lobby_info", "matchsettings", "menu"}},
 			{"room.menu.itemname.", []string{"lobby_info", "room", "menu"}},
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
+			{"serverpicker.menu.itemname.", []string{"lobby_info", "serverpicker", "menu"}},
 		} {
 			populateItemName("Lobby Info", s.path, s.prefix, "flat", lTable)
 			buildFlatOrder("Lobby Info", s.path, s.prefix, lTable)

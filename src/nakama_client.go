@@ -35,17 +35,20 @@ import (
 const defaultNakamaRequestTTL = 10 * time.Second
 
 type NakamaConfig struct {
-	Host       string
-	Port       int
-	ServerKey  string
-	UseTLS     bool
-	Status     bool
-	DeviceID   string
-	Username   string
-	Game       string
-	GameBuild  string
-	Region     string
-	RequestTTL time.Duration
+	Host      string
+	Port      int
+	ServerKey string
+	UseTLS    bool
+	Status    bool
+	DeviceID  string
+	Username  string
+	Game      string
+	GameBuild string
+	Region    string
+	// RegionLabel is the region's name from the server profile, "" when it
+	// gives none (Status then uses the region table's).
+	RegionLabel string
+	RequestTTL  time.Duration
 	// DeviceIDScope chooses the device id when DeviceID is empty
 	// (nakamaDeviceIDFor): "" or "install" is the install's id, "server" one
 	// derived for Host and Port; any other value is refused.
@@ -259,6 +262,10 @@ type NakamaMatchmakerRequest struct {
 	// (any ranked player). Empty sends none: the server then uses EloRange,
 	// as for an older game (nakama/modules/ikemen_matchmaker.lua).
 	RankedScope string
+	// RegionSearch is the player's REGION choice: "open" searches
+	// worldwide from the start; anything else ("" or "priority") is MY
+	// REGION FIRST (nakama_search.go).
+	RegionSearch string
 }
 
 // normalizeRankedScope is scope as a ticket carries it: "open", "near", or
@@ -450,6 +457,19 @@ type NakamaClient struct {
 	// match it watches (nakama_watch_p2p.go). It has its own lock.
 	watchP2P *nakamaWatchP2P
 
+	// The region search running (nakama_search.go), the adds it gave up on
+	// (their tickets are removed once the server answers), the cids whose
+	// replies are dropped, the server's region rules for this connection,
+	// and the timer, clock and RPC it uses (fakes in tests).
+	search      *nakamaSearch
+	strayAdds   map[string]bool
+	quietCIDs   map[string]bool
+	regionRules *regionRules
+	searchAfter func(time.Duration, func()) searchTimer
+	searchNow   func() time.Time
+	searchGo    func(func())
+	regionRPC   func(context.Context) ([]byte, error)
+
 	eventMu sync.RWMutex
 	eventFn func(NakamaEvent)
 }
@@ -464,6 +484,33 @@ func NewNakamaClient(cfg NakamaConfig) *NakamaClient {
 	n := &NakamaClient{cfg: cfg, closed: make(chan struct{})}
 	n.watchP2P = newNakamaWatchP2P(n)
 	return n
+}
+
+// SetRegion changes the region of a connected client: another region of
+// the same server (the same account). The next search uses it.
+func (n *NakamaClient) SetRegion(region, label string) {
+	n.mu.Lock()
+	n.cfg.Region, n.cfg.RegionLabel = region, label
+	n.mu.Unlock()
+}
+
+// hostPort is the server the client connects to.
+func (n *NakamaClient) hostPort() (string, int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.cfg.Host, n.cfg.Port
+}
+
+// regionLabelOf is a region's name: label when given, else the region
+// table's, else the id.
+func regionLabelOf(region, label string) string {
+	if label != "" {
+		return label
+	}
+	if l := hostproto.RegionLabel(region); l != "" {
+		return l
+	}
+	return region
 }
 
 func (n *NakamaClient) SetSTUNServers(servers []string) {
@@ -509,7 +556,9 @@ func (n *NakamaClient) IsConnected() bool {
 }
 
 func (n *NakamaClient) endpoint(scheme string) string {
-	return fmt.Sprintf("%s://%s:%d", scheme, n.cfg.Host, n.cfg.Port)
+	// JoinHostPort puts an IPv6 address (a server the player added) in
+	// brackets.
+	return scheme + "://" + net.JoinHostPort(n.cfg.Host, strconv.Itoa(n.cfg.Port))
 }
 
 func (n *NakamaClient) Authenticate(ctx context.Context) error {
@@ -670,6 +719,7 @@ func (n *NakamaClient) Connect(ctx context.Context) error {
 	n.mu.Lock()
 	n.conn = conn
 	n.reader = reader
+	n.regionRules = nil
 	n.closed = make(chan struct{})
 	n.writeQueue = make(chan []byte, 1024)
 	n.closeOne = sync.Once{}
@@ -717,6 +767,8 @@ func (n *NakamaClient) disconnect(keepSession bool) {
 	n.conn = nil
 	n.reader = nil
 	n.ticket = ""
+	n.endSearchLocked()
+	n.regionRules = nil
 	if !keep {
 		n.matchID = ""
 	}
@@ -980,6 +1032,9 @@ type NakamaStatus struct {
 	// until one has completed.
 	RTT    time.Duration
 	Region string
+	// RegionLabel is the region's name: the profile's, else the region
+	// table's (hostproto.RegionLabel), else the id.
+	RegionLabel string
 	// Game and GameBuild identify this client's content; lobbies of other
 	// content refuse to let it join.
 	Game      string
@@ -1000,16 +1055,27 @@ type NakamaStatus struct {
 	// WatchLinks is the number of lobby members this client, as the host
 	// of a match, sends the match's stream to directly (nakama_watch_p2p.go).
 	WatchLinks int
+	// SearchStage is the region stage a search is in ("own", "near",
+	// "world"), "" without a region search or on a server without region
+	// priority; SearchForced is the server runner's rule when it overrides
+	// the player's choice ("only": every search worldwide; "off": the
+	// player chose OPEN, which runs as MY REGION FIRST), else ""
+	// (nakama_search.go). Under "off" SearchStage is no wider than the
+	// server's clock allows.
+	SearchStage  string
+	SearchForced string
 }
 
 func (n *NakamaClient) Status() NakamaStatus {
 	st := NakamaStatus{Connected: n.IsConnected(), P2P: "none"}
 	n.mu.Lock()
-	st.Matchmaking = n.ticket != ""
+	st.Matchmaking = n.ticket != "" || n.search != nil
+	st.SearchStage, st.SearchForced = n.searchStatusLocked()
 	st.MatchID = n.matchID
 	st.LastError = n.lastError
 	st.RTT = n.rtt
 	st.Region = n.cfg.Region
+	st.RegionLabel = regionLabelOf(n.cfg.Region, n.cfg.RegionLabel)
 	st.Game = n.cfg.Game
 	st.GameBuild = n.cfg.GameBuild
 	st.Connection = n.connection
@@ -1290,7 +1356,24 @@ func (n *NakamaClient) clearReplaysLocked() {
 	n.replay = nil
 }
 
+// Matchmake starts a matchmaker search. A search of a player with a region
+// and without test AI runs the region stages (nakama_search.go): its first
+// ticket goes out at once, and later ones replace it as the stages widen.
+// Any other is one ticket, as before.
 func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
+	add, req, err := n.matchmakerAdd(req)
+	if err != nil {
+		return err
+	}
+	if req.Region == "" || testAITicketRequest() != "" {
+		return n.sendEnvelope("matchmaker_add", add)
+	}
+	return n.startSearch(req, add)
+}
+
+// matchmakerAdd is the matchmaker_add payload of req, and req with its
+// defaults filled in.
+func (n *NakamaClient) matchmakerAdd(req NakamaMatchmakerRequest) (map[string]any, NakamaMatchmakerRequest, error) {
 	if req.MinCount <= 0 {
 		req.MinCount = 2
 	}
@@ -1312,7 +1395,7 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 	// Test AI (netplay_testai.go) is never used in ranked play.
 	testAI := testAITicketRequest()
 	if testAI != "" && req.Mode == "ranked" {
-		return errTestAIRanked
+		return nil, req, errTestAIRanked
 	}
 	bestOf := normalizeRankedBestOf(req.RankedBestOf)
 	stringsProps := map[string]string{
@@ -1366,20 +1449,22 @@ func (n *NakamaClient) Matchmake(req NakamaMatchmakerRequest) error {
 		// otherwise (nakama/modules/ikemen_test_ai.lua). Not in the query.
 		stringsProps["test_ai_req"] = testAI
 	}
-	if err := n.sendEnvelope("matchmaker_add", map[string]any{
+	return map[string]any{
 		"query":              strings.Join(queryParts, " "),
 		"min_count":          req.MinCount,
 		"max_count":          req.MaxCount,
 		"count_multiple":     1,
 		"string_properties":  stringsProps,
 		"numeric_properties": numericProps,
-	}); err != nil {
-		return err
-	}
-	return nil
+	}, req, nil
 }
 
 func (n *NakamaClient) CancelMatchmaking() error {
+	// A region search removes its live ticket, and the one it is adding
+	// once the server answers (nakama_search.go).
+	if n.cancelSearch() {
+		return nil
+	}
 	n.mu.Lock()
 	ticket := n.ticket
 	n.mu.Unlock()
@@ -1932,6 +2017,10 @@ func (n *NakamaClient) handleJSON(data []byte) {
 	if n.handleRelay(raw) {
 		return
 	}
+	// Replies to a region search's own requests (nakama_search.go).
+	if n.handleSearchReply(raw) {
+		return
+	}
 	if v, ok := raw["matchmaker_ticket"]; ok {
 		var p struct {
 			Ticket string `json:"ticket"`
@@ -1954,6 +2043,7 @@ func (n *NakamaClient) handleJSON(data []byte) {
 			matched.Users[i].mergeProperties()
 		}
 		matched.Self.mergeProperties()
+		n.searchMatched(matched.Ticket)
 		n.mu.Lock()
 		n.ticket = ""
 		n.pairing = matchmakerPairing(&matched)

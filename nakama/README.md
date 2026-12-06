@@ -217,6 +217,10 @@ nakama.matchmake("unranked", {rules = {rounds = 2, time = -1, auto_guard = false
 -- scope. (The positional form above sends none: the server then uses its
 -- elo_range, 100, as for an older game.)
 nakama.matchmake("ranked", {matching = "open"})
+-- Where the search looks first, either mode: 'priority' (the default: the
+-- player's region, then nearby regions, then worldwide) or 'open'
+-- (worldwide from the start): see Region priority.
+nakama.matchmake("unranked", {region_search = "open"})
 -- nakama.status().match_rules: once a quick match is paired, the rules the
 -- session plays by, from both players' tickets (an empty table: the host's
 -- own options). nil for a ranked session and a lobby pairing.
@@ -470,6 +474,78 @@ The hook also writes what the opponent's game shows once the pair is found into 
 
 A server can make losing to a much weaker player cost less (at most K / 2): see the upset rule in [Claims and ratings](#claims-and-ratings).
 
+### Region priority
+
+Quick match and ranked searches look for players close to the player first. The player's region is the `region` of the server profile in use (a region row, see [Regional servers](#regional-servers-the-signed-server-list)). A search has three stages:
+
+1. **Own region**: only players of the same region, for `own_seconds` (20 by default).
+2. **Nearby**: the own region and its nearby regions, for `nearby_seconds` more (20).
+3. **Worldwide**: anyone, until a pair is found or the player cancels.
+
+The player chooses on the match settings screen's REGION item (see [lobby-screenpack.md, Match settings](lobby-screenpack.md#match-settings)): **My region first** (the default, the stages above) or **Open** (worldwide from the first second). The choice is kept per mode in `save/lobby.json` (`region_search`); a screenpack that hides the item, `-menu` and `-nakama-match` search my region first. The game passes it as `nakama.matchmake(mode, {region_search = 'open'})`. Ranked searches keep their level window (see [Ranked matching scope](#ranked-matching-scope)) in every stage: the region narrows whom they meet, never widens it.
+
+The regions are a game-neutral table (`nakama/hostproto/regions.go`, with a copy in `ikemen_regions.lua` that a test keeps equal):
+
+| Id | Label | Nearby (as listed) |
+|---|---|---|
+| `us-west` | NA West | us-east, latam, oce |
+| `us-east` | NA East | us-west, latam, eu |
+| `latam` | Central America | us-east, us-west, sa |
+| `sa` | South America | latam, us-east |
+| `eu` | Europe | me, af, us-east |
+| `me` | Middle East | eu, sas, af |
+| `af` | Africa | eu, me |
+| `sas` | South Asia | me, sea |
+| `sea` | Southeast Asia | asia, sas, oce |
+| `asia` | East Asia | sea, oce, us-west |
+| `oce` | Oceania | sea, us-west, asia |
+
+Nearby means the symmetric closure of that column: when one region lists another, each is nearby to the other (so `us-east` also has `sa`, and `us-west` also has `asia`). Pairing is mutual, so a one-sided entry would never pair before worldwide. A region outside the table (a custom id) has no nearby regions: its nearby stage is its own region.
+
+**How it works.** Nakama's Lua runtime cannot change a ticket once added nor tell how old it is (a matchmaker override is Go only), so the game runs the stages: when a stage starts it removes its ticket, waits for the server's answer, and adds a wider one (`src/nakama_search.go`). A match found for the old ticket in between is kept and no new ticket is sent; a remove that fails while the old ticket is still matched is not an error. The game sends its inputs as string properties outside its query: `region` (as before, with `+properties.region:<id>` in the first ticket's query, which older servers use), `region_client = 1`, `region_search` (`priority` or `open`), `region_stage` (`own`, `near` or `world`) and `region_search_id` (the same on every ticket of one search).
+
+The server writes every region term itself (`before_matchmaker_add` in `ikemen_matchmaker.lua`, through `ikemen_regions.lua`). It first deletes every other `region_*` property and every `properties.region*` clause, so a game can neither forge a term nor keep the old clause. Then:
+
+- every ticket gets `region_is_<group> = 1` (the region's key, `us_west` for `us-west`, or `custom` for a region outside the table or none) and the clauses `-properties.region_lock:<c -properties.region_lock:>c -properties.region_no_<group>:1`, where `c` is a number made from the region id;
+- an own-stage ticket also gets `region_lock = c` and `+properties.region:<id>`;
+- a nearby-stage ticket also gets `region_no_<key> = 1` for each table region outside its set (and `region_no_custom = 1`), with `-properties.region_is_<key>:1` for each of them in its query;
+- a worldwide or OPEN ticket gets nothing more.
+
+So pairing is mutual whichever ticket's query Nakama checks (`matchmaker.rev_precision` is false by default): an own-stage ticket asks for its own region, and every other ticket refuses it unless its lock is their own number; a nearby ticket refuses the regions outside its set, and their tickets refuse it. A `-` clause never excludes a ticket that lacks the property, so a worldwide or OPEN player meets anyone whose own stage allows it, and never pulls a My region first player out of their region before that player's own wait runs out.
+
+**Timing.** Nakama's `matchmaker.interval_sec` (15 s by default) quantises the stages: with the default waits, nearby players pair from about 21-36 s and worldwide from about 41-56 s. A server runner may lower `interval_sec` in their Nakama config; that is their choice.
+
+**Settings.** The server runner sets the stages with `IKEMEN_REGION_MATCHING` in Nakama's `runtime.env`, a JSON object (read at start, so a change needs a restart):
+
+```yaml
+runtime:
+  env:
+    - 'IKEMEN_REGION_MATCHING={"own_seconds": 20, "nearby_seconds": 20, "open": "allowed", "old_games": "open"}'
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `own_seconds` | 20 | Seconds of own region only, 0 to 300. 0 starts at the nearby regions. |
+| `nearby_seconds` | 20 | Seconds of own and nearby regions, 0 to 300. 0 goes from the own region straight to worldwide. Worldwide starts at `own_seconds + nearby_seconds`. |
+| `open` | `allowed` | `allowed`: the player chooses. `off`: OPEN searches run as My region first, and the server times every search itself (below); a player who chose OPEN sees "(server rule)" after the own and nearby lines. `only`: every search is worldwide from the start; the game says "Players worldwide (server rule)". |
+| `old_games` | `open` | Games released before region priority (no `region_client`): `open` meets anyone (worldwide terms), `region` keeps them in their own region for good, as before. Either way their tickets carry the mutual clauses, so they never pull a My region first player out of their region early. |
+
+A number is floored and clamped; a wrong type, an unknown field or an unknown value gives that field's default; a value that is not JSON gives the defaults. The server's log says so when it starts, then states the settings (`ikemen regions: ...`). There are no per-game settings: each game runs its own server.
+
+With `allowed` or `only` the server keeps no state and trusts the stage a game asks for, because widening early is no more than choosing OPEN. With `off` it keeps when each player's search started (Nakama's local cache, per user and search id) and never allows a stage before its time, with 5 seconds of grace for latency; when that entry is lost, the next ticket starts again at the own region. This holds every ticket that says it is from a game with region priority and has a region. Two kinds of ticket search worldwide at once whatever `open` says: one without a region (a server with no region, group `custom`), and one without `region_client` (an older game) while `old_games` is `open`. A modified game could send either to skip its own wait, so a server runner who needs `off` to hold every player also sets `old_games` to `region` (older games then stay in their own region for good). Either way such a ticket meets only players whose own stage allows it: the mutual clauses keep it from pulling a My region first player out of their region early. A pair found deletes both players' entries, and the log has `ikemen matchmaker: pair regions <a>/<b> stages <x>/<y>`.
+
+**`ikemen_region_info`.** The game asks for the settings before its first search on a server (a player's session; 30 calls a minute): `{}` → `{"version": 1, "own_seconds": 20, "nearby_seconds": 20, "open": "allowed", "enforced": false}`. A server without the RPC (older modules) answers that it is not found: the game then sends one ticket, as before, and the REGION choice is ignored. Any other error (a timeout on a slow link, say) uses the default waits, asks for the settings again at each stage, and after the default worldwide stage asks for worldwide again every 20 s, up to 600 s (the longest waits a server can set): a server under `off` with longer waits widens the search by its own clock, so the search still reaches worldwide.
+
+**Compatibility.**
+
+| Game \ server | Older modules | New modules |
+|---|---|---|
+| Older game | Unchanged. | Worldwide terms (`old_games: open`), or its own region for good (`region`). |
+| New game | One ticket with `+properties.region:<id>`, as before; the REGION choice is ignored. Older servers have one region per host and port, so nothing is lost. Region labels, region rows and the time-zone guess still work. | The stages. |
+| New game, profile without a region (an added server) | One ticket, as before. | One ticket; the server gives it worldwide terms in group `custom`. |
+
+Old and new games meet only when their `build` strings match (`+properties.build` is in every query). Deploy the modules first, then the game, then the region rows in `servers.json`. The test AI (`-netplay-ai`) searches with one ticket, as before.
+
 ### Netcode
 
 IKEMEN GO has two netcodes. With delay-based netcode, each game waits for the other's input before it runs a frame, so a slow connection delays every frame. With rollback netcode (GGPO), each game runs on at once with a guess of the other's input and corrects the frames it guessed wrong when the input arrives. The Netcode option (Netplay Settings, `Netplay.RollbackNetcode`) chooses between them for Host Game and Join Game, and both players must have chosen the same one.
@@ -565,6 +641,16 @@ local st = nakama.status()
 --   rank_step); nil otherwise (see Ranked matching scope)
 -- st.rtt_ms: last server round trip measured by nakama.ping() (see Lobbies), -1 until known
 -- st.region, st.game, st.build: from the server profile
+-- st.region_label: the region's name (the profile's region_label, else the
+--   region table's label, else the id)
+-- st.search_stage: own | near | world while a region search runs, "" otherwise
+--   (an older server, a profile without a region); st.matchmaking stays true
+--   while the game replaces its ticket between stages
+-- st.search_forced: the server's rule when it overrides the choice: only (every
+--   search worldwide), or off when the player chose OPEN (it runs as My region
+--   first), "" otherwise (see Region priority). search_stage is the stage the
+--   server gives the ticket as far as its rules tell (under off, no wider than
+--   its clock allows)
 -- st.watch_links: lobby members this client, as a match's host, sends the stream to directly
 
 nakama.setPairing(peer_user_id, is_host[, {player1 = level, player2 = level}]) -- a lobby pairing, before startP2P; the table: the test AI levels of the lobby state's current pairing
@@ -1888,10 +1974,11 @@ A venue without internet, or a community that wants its own events, runs its own
 
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (eighteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (nineteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings), appends the mutual Elo window of the player's matching scope to the query, and writes the player's `rank_*` properties for the opponent's found screen over any a game sent (see [Ranked matching scope](#ranked-matching-scope)). It also writes the test AI properties (see [Test AI (online tests)](#test-ai-online-tests)). It creates an `ikemen_session` match for each pair, after checking the pair's test AI values again, and records a ranked session's first set (see [Ranked sets](#ranked-sets)). It refuses Nakama parties (`PartyCreate`, `PartyJoin`, `PartyMatchmakerAdd`): a party's ticket does not go through the `MatchmakerAdd` hook, and the game never uses parties.
+- `ikemen_regions.lua` — region priority for quick match and ranked searches (see [Region priority](#region-priority)): the region table, `IKEMEN_REGION_MATCHING`, the region terms the matchmaker's before-hook writes into every ticket, and the `ikemen_region_info` RPC (`{}` → `{version, own_seconds, nearby_seconds, open, enforced}`).
 - `ikemen_session.lua` — Nakama coordination match for matched players, signaling, and replay chunks; it does not simulate the fight. In a ranked session it records the next sets, notes a player who leaves before a set is decided, and keeps both players' replay streams, which it stores for moderators. It makes its two players' relay (`ikemen_relay.lua`).
 - `ikemen_lobby.lua` — authoritative lobbies of up to 8 members (see [Lobbies](#lobbies)): membership, settings, ready states, pairing and tournament scheduling, results, chat, room IDs, connection types and direct round trips, and the relay of the match being played to its spectators, with the catch-up for late ones; it delivers P2P signals only to the member they name, and makes the relay of the pairing playing now (`ikemen_relay.lua`). Its RPCs are `ikemen_lobby_create` (`{settings, game, build}` → `{match_id, code}`) and `ikemen_lobby_find` (`{code}` → `{match_id, code}`). Room IDs are stored as system-owned objects in the `ikemen_lobby_codes` collection and deleted when the lobby ends.
 - `ikemen_rating.lua` — per-game Elo storage, with each player's accomplishment stats and the pair objects, by the server's ranking settings (see [Ranking settings](#ranking-settings)), and the `ikemen_submit_result` RPC, which takes the players' claims of a ranked set's winner and settles the set once (see [Claims and ratings](#claims-and-ratings)), then writes the players' leaderboard entries and sends their notifications; `ikemen_get_rating` (`{game}` → `{rating, games, wins, losses, level, level_text, label, title, system, rank_by, stats, titles_held, rank}`, with the tier block or `placement`) reads the caller's rating, `ikemen_leaderboard` a game's leaderboard, `ikemen_ranking_info` how ranking works in a game (see [Levels](#levels)), and `ikemen_ranking_preview` (the runtime HTTP key only) a game's leaderboard under other settings (see [Previewing a change](#previewing-a-change)). It also gives the matchmaker the `rank_*` ticket properties.
@@ -2056,7 +2143,7 @@ A profile may also set `username` and `device_id`. The client signs in with a de
 
 ### Regional servers: the signed server list
 
-A game whose creator runs servers in several regions (with IKEMEN Server Host, see [hosting.md](hosting.md)) ships a `directory` in `data/online/servers.json` beside the usual profiles. The game then downloads the creator's signed server list, offers its servers beside the shipped ones, and finds the nearest. A file without `directory` works exactly as before: the shipped profiles only, and the game makes no request for a list and pings nothing. Older builds ignore the field.
+A game whose creator runs servers in several regions (with IKEMEN Server Host, see [hosting.md](hosting.md)) ships a `directory` in `data/online/servers.json` beside the usual profiles. The game then downloads the creator's signed server list, offers its servers beside the shipped ones, and finds the nearest. A file without `directory` works exactly as before: the shipped profiles only (and the servers the player adds, see [Adding a server](#regional-servers-the-signed-server-list) below), and the game makes no request for a list and pings nothing. Older builds ignore the field.
 
 ```json
 {
@@ -2092,9 +2179,40 @@ The game downloads the list 2 seconds after the title menu is up, when the serve
 
 **The choice file.** `save/online_server_choice.json` keeps the player's choice between runs: `v` (the file's format version), `mode` (`auto` or `manual`), `auto_allowed` (the answer to the question; missing until asked), `server_id` (the server chosen), `picked_at`, `list_seq` (the list it was chosen from), `logged_in` (signed in there, which makes an automatic choice stay put), `pings_ms` (the last pings, by server id), `better` (`id` and `count`: the server that was at least 40 ms faster, and in how many refreshes in a row) and `closer_check`, the one-time check for a player who already had an account: missing or `""` while it was not asked for, `due` once the player allowed the pings, and `done` once some server answered them.
 
-**Device IDs per server.** `device_id_scope` is `install` (the default) or `server`. On the shipped profiles of the `install` scope the game signs in with `save/nakama_device_id`, as always. On every other server, list entries included, it signs in with an ID derived for that server's host and port, `s1` and 40 hex digits of HMAC-SHA256(install ID, `ikemen-device/v1\0` + host + `:` + port): stable for that server, and useless anywhere else, so the operator of a listed server cannot take over the player's accounts on other servers with it. A list entry gets the `install` scope only when its host and port are those of a shipped `install` profile, whatever its id. A ranked claim keeps the ID it was played with.
+**Device IDs per server.** `device_id_scope` is `install` (the default) or `server`. On the shipped profiles of the `install` scope the game signs in with `save/nakama_device_id`, as always. On every other server, list entries and servers the player added included, it signs in with an ID derived for that server's host and port, `s1` and 40 hex digits of HMAC-SHA256(install ID, `ikemen-device/v1\0` + host + `:` + port): stable for that server, and useless anywhere else, so the operator of a listed server cannot take over the player's accounts on other servers with it. A list entry gets the `install` scope only when its host and port are those of a shipped `install` profile, whatever its id. A server the player added never does (see below). A ranked claim keeps the ID it was played with.
 
-**The server menu.** The title menu item `onlineserver` (`;menu.itemname.onlineserver = ONLINE SERVER` in the default motif; put it in a screenpack's `menunetwork` submenu before its Back) opens `external/script/servers.lua`. It lists AUTOMATIC (NEAREST) and then each server with its region, operator and ping, and always says "Name, rating and friends are separate on each server."; switching asks first. It uses the lobby search screen's elements and keys (`[Lobby Info]` `browser.*`, `[LobbyBgDef]`), and its texts are in `servers.text`.
+**Official and unofficial servers.** The game's official servers are its shipped profiles and the entries of the creator's signed list: their ladders are the game's ranking. A server the player adds is unofficial. Every server keeps its own ladder anyway, under its own runner's `IKEMEN_RANKING` (see [Ranking settings](#ranking-settings)), so ranked play on an unofficial server is allowed; the game only says what it counts for. Before a ranked search on an unofficial server it asks, once per server per run: "UNOFFICIAL SERVER. RANKED SETS HERE COUNT ONLY ON THIS SERVER'S OWN RANKING, NOT ON THE GAME'S." (`[Lobby Info]` `serverpicker.ranked.unofficial.text`; no goes back to the menu). Its RANKINGS screen shows "UNOFFICIAL: RANKING OF <server> ONLY" (`rankings.unofficial.text`), and its HOW RANKING WORKS page starts with the same line. On official servers nothing changes, and the text after a ranked set is the same everywhere.
+
+**Adding a server.** ADD SERVER (in the server picker and the server menu) asks for the address, `host` or `host:port` (a DNS name, an IPv4 address or an IPv6 address in brackets, `[2001:db8::1]:7350`; no `http://`, path or user name; port 7350 when left out), then the server key its runner gives out (1 to 128 printable ASCII characters, no spaces), then a name (up to 32 characters; empty uses the address). The connection uses TLS when the port is 443. The servers are kept in `save/online_servers_added.json` (`{"v": 1, "servers": [{"id", "name", "host", "port", "ssl", "server_key", "added_at"}]}`, written through a temporary file like the other save files), at most 32. A server's id is `added-` and 10 hex digits of SHA-256 of its lower-case `host:port`, so it never matches an official id, and adding the same address again changes that entry (its name, key or TLS). The address of an official server (a shipped profile of any build, or a list entry) is refused ("already one of the game's own servers: choose it in the list"), so the same server is never both; when a list later offers an address the player had added, the list's entry is offered and the added one is hidden. The remove key (`serverpicker.remove.key`, start or `d` by default; a key that also confirms on the screen confirms) removes a server the player added, after a question; removing the chosen server goes back to the default choice. The game and build of an added server are the default profile's, and so are its STUN servers.
+
+**A profiles file from an organiser.** A tournament or a LAN party can hand players a profiles file, in the shape of `data/online/servers.json`, to put in `save/online_servers/` (any name ending in `.json`). The game reads its servers at start as added servers, with `host`, `port`, `ssl`, `server_key` (Nakama's `defaultkey` when empty) and `name`; a `device_id`, `username`, `device_id_scope`, `game` or `build` in the file is ignored. They count toward the 32, cannot be removed in the game (the message names the file to delete) and are not written to `save/online_servers_added.json`.
+
+**Added servers and the automatic choice.** Added servers are never picked by the automatic choice and never count for it: not for `auto_available` (two official servers or more), `pick_due`, the closer-server notice or the notice of a server that left the list. The choice file may name one only as a manual choice. The automatic pick pings the official servers only; the server menu's pings include the added ones.
+
+**Device IDs of added servers.** An added server always signs in with the ID derived for its own host and port, never with `save/nakama_device_id` or an official server's ID, even when its host is a shipped server's on another port. So a server someone asks players to add cannot take over their accounts anywhere else.
+
+**The server menu.** The title menu item `onlineserver` (`;menu.itemname.onlineserver = ONLINE SERVER` in the default motif; put it in a screenpack's `menunetwork` submenu before its Back) opens `external/script/servers.lua`. It lists AUTOMATIC (NEAREST) and then each server with its region, operator and ping and an OFFICIAL or UNOFFICIAL tag (where lobby search shows a lobby's phase), the servers the player added last, then ADD SERVER; it always says "Name, rating and friends are separate on each server."; switching asks first. The remove key (`serverpicker.remove.key` without the screen's confirm keys: `d` by default, since start confirms here) removes a server the player added; the details of such a server say so (`servers.text.remove_note`). It uses the lobby search screen's elements and keys (`[Lobby Info]` `browser.*`, `[LobbyBgDef]`), and its texts are in `servers.text`.
+
+**The server picker.** With `[Lobby Info]` `serverpicker.popup = 1` (the default is 0: the items start as before), choosing `onlinematch`, `onlineranked`, `onlinelobby` or `onlinerankings` first opens a small menu over the title menu: CHOOSE A SERVER, one row per server (its name, region, ping and OFFICIAL or UNOFFICIAL tag), then ADD SERVER and BACK. It shows with a single server too, since ADD SERVER is there. The cursor starts on the current choice; confirming another server chooses it (`nakama.selectServer`, which ends a connection to another server), confirming the current one keeps the choice as it is, automatic included, and the mode goes on (a quick match's settings screen comes after it). BACK and cancel return to the menu with nothing started. `-nakama-server` and a `-menu` path that ends on the item skip it, and the first-run question of the automatic choice and its notices come as before, when the game connects. Its look is `serverpicker.*` ([lobby-screenpack.md](lobby-screenpack.md#server-picker)).
+
+**Region rows of one server.** One server can serve several regions: give it one shipped profile per region in `servers`, each with the same `host`, `port`, `server_key` and `device_id_scope`, its own `id` and `region`, and optionally `region_label` (shown in place of the region table's label):
+
+```json
+"servers": [
+  {"id": "home", "name": "Demo Online", "host": "online.example.org", "port": 443, "server_key": "...",
+   "ssl": true, "status": true, "game": "demo", "build": "DemoOnline1", "region": "us-west"},
+  {"id": "home-eu", "name": "Demo Online", "host": "online.example.org", "port": 443, "server_key": "...",
+   "ssl": true, "status": true, "game": "demo", "build": "DemoOnline1", "region": "eu", "region_label": "Europe"}
+]
+```
+
+Keep the id players already have on its old row (the choice file stores the id). The rows share one account and one ranking, so the game treats them as one server: it pings one of them and gives the result to all; the automatic choice needs two distinct servers (one host with region rows asks nothing and pings nothing); a pick chooses the server by ping and keeps the region row in use when it is one of the winner's; the closer-server check, its notices and "no longer listed" never name a row of the current server; choosing another row keeps the sign-in (`sticky`) and, while connected, the connection, and the next search uses the new region. The picker lists a server's rows together, in shipped order, and the ONLINE SERVER screen asks "Play from <region> first? Same account and ranking." for them (`same_account`), and shows its footer about separate accounts only with two servers or more (`groups`). Older builds ignore `region_label` and list the rows as separate servers on the same account.
+
+Region rows are shipped profiles, not signed-list entries: a signed list refuses a host and port listed twice, and older builds would treat its rows as servers with separate accounts. A creator who runs servers in several places lists those servers in the signed list as before; a server with region rows is one of them.
+
+**First-start region from the time zone.** The time zone picks the region row of the player's server to search from first; it never picks a server. The game reads the zone once: `TZ`, `/etc/timezone` or the `/etc/localtime` link on Linux, macOS and iOS; the `persist.sys.timezone` property on Android; the registry's `TimeZoneKeyName` on Windows. A zone name maps by a table (Pacific and Mountain time and Hawaii to `us-west`, Central and Eastern time to `us-east`, Mexico, Central America and the Caribbean to `latam`, `Europe/*` to `eu`, `Africa/*` to `af`, Asian zones by country, Russia from the Urals to Krasnoyarsk and Greenland to `eu`, the Russian Far East, Guam and the Northern Marianas to `asia`, `Australia/*` and other `Pacific/*` zones to `oce`), else by its standard UTC offset; a Windows key maps by a table, else by the system's offset. With no zone name at all (no `TZ`, no `/etc/timezone`, and an `/etc/localtime` that is a copied file rather than a link) the system's standard offset is used, unless it is UTC all year. `UTC`, `GMT` and `Etc/*` give no guess, so a device whose clock is set to UTC moves nobody. The guessed region's row is used, else the first row among its nearby regions (its own neighbours in the order the table lists them, then the regions that list it), else the row the game would have used.
+
+The guess applies where the game has no choice of the player's to keep: to the shipped default when there is no choice (also without a `directory`; nothing is saved, and the guess is the same at every start) and inside the winning server of an automatic pick. It never replaces a manual choice, a signed-in choice or a recent automatic pick. Once, an automatic choice (signed in or not) on a server with region rows moves to the guessed row, keeping the sign-in, with the notice "Searching from <region> first (your time zone). Change it in the SERVER menu."; the choice file then has `region_guessed: true`. Manual choices are never moved.
 
 **Privacy.** The automatic choice contacts each listed server's `/healthcheck`, which shows that server's operator, who may be another person than the game's creator, the player's IP address; no account data is sent. The game asks before it does so, and "Always use <default>" turns it off. The list's mirrors are run by the same operators and are fetched under the same answer.
 
@@ -2103,7 +2221,7 @@ nakama.serverList() -> {
   state = "idle"|"fetching"|"pinging"|"ready",
   auto = bool,             -- the automatic choice is in use (no manual choice)
   auto_allowed = bool|nil, -- the answer to the question (nil: not asked yet)
-  auto_available = bool,   -- a directory, 2 servers or more, no -nakama-server
+  auto_available = bool,   -- a directory, 2 servers (hosts) or more, no -nakama-server
   pick_due = bool,         -- the question applies: a pick, or for a sticky player the
                            -- closer check, would run once allowed (online.lua asks then)
   selected = "<id>", selected_name = "...", default = "<id>", title = "...",
@@ -2112,15 +2230,29 @@ nakama.serverList() -> {
   list_seq = n|nil, updated = "YYYY-MM-DD"|nil, stale = bool, disabled = bool,
   notice = "..."|nil, notice_id = n,  -- "Your server ... is no longer listed. ..." or the
                                       -- closer check's "A closer server is available: ..."
+  flag_server = "<id>"|nil,  -- -nakama-server's server
+  groups = n,              -- distinct servers (host and port): a server's region rows are one
   servers = {{id, name, region, region_label, operator, ping_ms (-1: unknown),
-              source = "shipped"|"list", selected}, ...}  -- by ping, unknown last
+              source = "shipped"|"list"|"added", selected,
+              official = bool,     -- false for a server the player added
+              same_account = bool, -- another region row of the selected server
+              host, port}, ...}    -- host and port: added servers only
+                                   -- official first by their server's ping (unknown last), a
+                                   -- server's region rows together in shipped order; then
+                                   -- added by name. region_label: the row's, else the region
+                                   -- table's label, else the id
 }
 nakama.refreshServers(ping[, {force = bool, delay_ms = n}])  -- in the background; "servers" events
 nakama.selectServer(id)       -- an id or "auto"; true, or false and the reason; disconnects
-                              -- from another server
+                              -- from another server (another region row of the connected
+                              -- server keeps the connection and takes the new region)
 nakama.setAutoAllowed(bool)
 nakama.serverReady() -> bool  -- false only while an automatic pick, or a sticky player's
                               -- closer check, runs
+nakama.addServer({name = "...", address = "host[:port]", ssl = bool|nil, server_key = "..."})
+                              -- -> id, or nil and the reason; ssl nil: TLS on port 443
+nakama.removeServer(id)       -- -> true, or nil and the reason; added servers only (not
+                              -- those of save/online_servers/); disconnects from it
 ```
 
 For tests, an engine built with `-tags nakamatest` reads `IKEMEN_NAKAMA_TEST_RESOLVE=name=127.0.0.1:port,...` (a host, or host:port, mapped to a local address for the list, the pings and the Nakama client) and `IKEMEN_NAKAMA_TEST_CA=<pem file>` (a test CA). Release builds never read them.

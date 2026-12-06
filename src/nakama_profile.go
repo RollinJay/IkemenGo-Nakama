@@ -14,18 +14,22 @@ import (
 const defaultNakamaProfilePath = "data/online/servers.json"
 
 type NakamaServerProfile struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Host        string   `json:"host"`
-	Port        int      `json:"port"`
-	ServerKey   string   `json:"server_key"`
-	SSL         bool     `json:"ssl"`
-	Status      bool     `json:"status"`
-	DeviceID    string   `json:"device_id,omitempty"`
-	Username    string   `json:"username,omitempty"`
-	Game        string   `json:"game"`
-	Build       string   `json:"build"`
-	Region      string   `json:"region,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	ServerKey string `json:"server_key"`
+	SSL       bool   `json:"ssl"`
+	Status    bool   `json:"status"`
+	DeviceID  string `json:"device_id,omitempty"`
+	Username  string `json:"username,omitempty"`
+	Game      string `json:"game"`
+	Build     string `json:"build"`
+	Region    string `json:"region,omitempty"`
+	// RegionLabel is the region's name, shown in place of the id; without
+	// it the region table's (hostproto.Regions) or the id. Older builds
+	// ignore it.
+	RegionLabel string   `json:"region_label,omitempty"`
 	STUNServers []string `json:"stun_servers,omitempty"`
 	// DeviceIDScope is which device id the game signs in with on this
 	// server: "install" (the default) the install's own id, "server" one
@@ -53,17 +57,18 @@ func (p NakamaServerProfile) clientConfig() NakamaConfig {
 		serverKey = "defaultkey"
 	}
 	return NakamaConfig{
-		Host:       p.Host,
-		Port:       port,
-		ServerKey:  serverKey,
-		UseTLS:     p.SSL,
-		Status:     p.Status,
-		DeviceID:   p.DeviceID,
-		Username:   p.Username,
-		Game:       p.Game,
-		GameBuild:  p.Build,
-		Region:     p.Region,
-		RequestTTL: defaultNakamaRequestTTL,
+		Host:        p.Host,
+		Port:        port,
+		ServerKey:   serverKey,
+		UseTLS:      p.SSL,
+		Status:      p.Status,
+		DeviceID:    p.DeviceID,
+		Username:    p.Username,
+		Game:        p.Game,
+		GameBuild:   p.Build,
+		Region:      p.Region,
+		RegionLabel: p.RegionLabel,
+		RequestTTL:  defaultNakamaRequestTTL,
 		// Authenticate derives the id from the scope when DeviceID is empty.
 		DeviceIDScope: p.DeviceIDScope,
 	}

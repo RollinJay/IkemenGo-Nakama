@@ -13,8 +13,12 @@ import {
 } from './ui.js';
 import { rankingPanel } from './ranking.js';
 
+// The shared region table (nakama/hostproto/regions.go), [id, label] in its order; a test keeps
+// this copy equal to it.
 export const REGIONS = [
-  ['us-west', 'US West'], ['us-east', 'US East'], ['eu', 'Europe'], ['sa', 'South America'], ['asia', 'Asia'], ['oce', 'Oceania'],
+  ['us-west', 'NA West'], ['us-east', 'NA East'], ['latam', 'Central America'], ['sa', 'South America'],
+  ['eu', 'Europe'], ['me', 'Middle East'], ['af', 'Africa'], ['sas', 'South Asia'],
+  ['sea', 'Southeast Asia'], ['asia', 'East Asia'], ['oce', 'Oceania'],
 ];
 
 const RE = {
