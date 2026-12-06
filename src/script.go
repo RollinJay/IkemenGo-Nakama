@@ -5005,6 +5005,7 @@ func systemScriptInit(l *lua.LState) {
 			{"room.playermenu.itemname.", []string{"lobby_info", "room", "playermenu"}},
 			{"tournament.menu.itemname.", []string{"lobby_info", "tournament", "menu"}},
 			{"tournament.organiser.menu.itemname.", []string{"lobby_info", "tournament", "organiser", "menu"}},
+			{"serverpicker.menu.itemname.", []string{"lobby_info", "serverpicker", "menu"}},
 		} {
 			populateItemName("Lobby Info", s.path, s.prefix, "flat", lTable)
 			buildFlatOrder("Lobby Info", s.path, s.prefix, lTable)

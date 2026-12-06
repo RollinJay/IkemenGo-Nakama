@@ -79,6 +79,19 @@ local ranking = require("ikemen_ranking")
 -- meet a tester (whichever ticket's query Nakama checks). With test AI off
 -- (the default without IKEMEN_TEST_AI_USERS), no ticket changes. A matched
 -- pair with a tester is never a ranked session.
+--
+-- Region priority (ikemen_regions.lua). Quick match and ranked tickets get
+-- the server's region terms after the test AI, rule and rank properties:
+-- the player's own region first, then the own and nearby regions, then
+-- worldwide, each stage a new ticket from the game, or worldwide at once
+-- for an OPEN search; the waits and whether OPEN is allowed are the server
+-- runner's (IKEMEN_REGION_MATCHING). The terms are mutual like the Elo
+-- window, so a worldwide or OPEN ticket never pulls a player out of their
+-- region early. They are ANDed with the rest of the query: ranked keeps its
+-- level window and generation, quick match its rules, test AI its pool.
+-- Older games search worldwide (or only their own region, as the server
+-- runner chooses) and carry the mutual terms too. A failure leaves the
+-- ticket as the game sent it.
 
 -- The Elo windows of ranked tickets are the ranking settings' (matching:
 -- near_range 200 by default, wide enough that a small server's players
@@ -100,6 +113,7 @@ local ranked = require("ikemen_ranked")
 local rating = require("ikemen_rating")
 local match_rules = require("ikemen_match_rules")
 local test_ai = require("ikemen_test_ai")
+local regions = require("ikemen_regions")
 
 -- The window of an open search: every Elo a player can have (ratings are
 -- clamped to at least 0 for matching).
@@ -235,6 +249,9 @@ local function before_matchmaker_add(context, envelope)
             end
         end
     end
+    -- Region priority (see the top of this file), for quick match and
+    -- ranked alike.
+    regions.apply(context, add)
     if add.string_properties.mode ~= "ranked" then
         return envelope
     end
@@ -327,6 +344,12 @@ local function matchmaker_matched(context, matched_users)
             end
             with_test_ai = true
         end
+    end
+    -- The pair's regions, for the log; under IKEMEN_REGION_MATCHING's
+    -- open "off" this also ends both players' search clocks.
+    local regions_ok, regions_err = pcall(regions.matched, context, matched_users)
+    if not regions_ok then
+        nk.logger_warn("ikemen matchmaker: region log: " .. tostring(regions_err))
     end
     if with_test_ai and mode == "ranked" then
         nk.logger_warn("ikemen matchmaker: a ranked pair with test AI: the session is unranked")

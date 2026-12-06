@@ -21,6 +21,7 @@ func TestMatchRulesScriptsParse(t *testing.T) {
 	for _, path := range []string{
 		"../external/script/lobby.lua", "../external/script/options.lua", "../external/script/main.lua",
 		"../nakama/modules/ikemen_match_rules.lua", "../nakama/modules/ikemen_matchmaker.lua",
+		"../nakama/modules/ikemen_regions.lua",
 		"../nakama/modules/ikemen_levels.lua", "../nakama/modules/ikemen_ranked.lua",
 		"../nakama/modules/ikemen_lobby.lua", "../nakama/modules/ikemen_session.lua",
 	} {
@@ -128,7 +129,7 @@ add = ticket({ mode = "unranked", game = "g", ranked_best_of = "9", ranked_switc
     "+properties.game:g +properties.mode:unranked +properties.ranked_best_of:9 +properties.ranked_switch_sides:true")
 p = add.string_properties
 check(p.ranked_best_of == "3" and p.ranked_switch_sides == "false" and p.ranked_rules == nil and p.ranked_gen == nil, "unranked properties")
-check(add.query == "+properties.game:g +properties.mode:unranked", "unranked query: %s", add.query)
+check((add.query:gsub(" [%+%-]?properties%.region[%w_]*:%S*", "")) == "+properties.game:g +properties.mode:unranked", "unranked query: %s", add.query)
 
 -- The built-in rules when the server sets none.
 server_rules = nil

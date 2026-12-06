@@ -26,7 +26,7 @@ libadwaita. On Windows and macOS, use IKEMEN Server Host.
 | File | What it does |
 |---|---|
 | `settings.env.example` | copy it to `settings.env`: the folder's id (`KIT_ID`, the name of the shared services), the window's title, where the programs are |
-| `add-server.sh` | adds a server: its own ports, database and `servers/<id>.env` (title, game folder, game id, build, region) |
+| `add-server.sh` | adds a server: its own ports, database and `servers/<id>.env` (title, game folder, game id, build, region: `us-west`, `us-east`, `latam`, `sa`, `eu`, `me`, `af`, `sas`, `sea`, `asia`, `oce`, or another id) |
 | `remove-server.sh` | removes a server, its service, its public name and its profile in the game folder; `--delete-data` also deletes its database |
 | `server.sh` | runs Nakama Matchmaker's `nakama-matchmaker-server` with this folder's `config/` |
 | `set-public-host.sh` | sets a server's public name in its game folder's `data/online/servers.json`, in `host-profiles/<id>.json`, in the server and in Caddy |

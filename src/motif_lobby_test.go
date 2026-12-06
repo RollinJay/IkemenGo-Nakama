@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
@@ -810,4 +812,65 @@ func TestLobbyUIExport(t *testing.T) {
 		check(lobby.ui.editText == I.editText, 'editText is not the lobby one')
 		check(lobby.ui.fmt('%d-%d', 2, 1) == '2-1', 'fmt')
 	`)
+}
+
+// The server picker's defaults: off, so other games keep their menus; the
+// rows' tags, the items, the keys (remove.key not among done.key, and
+// one of them not among the ONLINE SERVER screen's) and the texts the
+// scripts show; the rankings' unofficial line.
+func TestServerPickerMotifDefaults(t *testing.T) {
+	li := defaultLobbyInfo(t)
+	sp := li.ServerPicker
+	if sp.Popup {
+		t.Error("serverpicker.popup is on by default")
+	}
+	if sp.Title.Text != "CHOOSE A SERVER" || sp.Official.Text != "OFFICIAL" || sp.Unofficial.Text != "UNOFFICIAL" {
+		t.Errorf("texts %q %q %q", sp.Title.Text, sp.Official.Text, sp.Unofficial.Text)
+	}
+	if sp.Menu.Itemname["add"] != "ADD SERVER" || sp.Menu.Itemname["back"] != "BACK" {
+		t.Errorf("items %v", sp.Menu.Itemname)
+	}
+	if sp.Menu.Valuename["ping"] == "" || sp.Menu.Valuename["noping"] == "" {
+		t.Errorf("valuenames %v", sp.Menu.Valuename)
+	}
+	for _, key := range []string{"official", "unofficial", "add"} {
+		if sp.Info.Text[key] == "" {
+			t.Errorf("serverpicker.info.text.%s is empty", key)
+		}
+	}
+	if len(sp.Remove.Key) == 0 || len(sp.Menu.Done.Key) == 0 || len(sp.Menu.Cancel.Key) == 0 || len(sp.Menu.Next.Key) == 0 {
+		t.Fatalf("keys remove %v done %v cancel %v", sp.Remove.Key, sp.Menu.Done.Key, sp.Menu.Cancel.Key)
+	}
+	for _, k := range sp.Remove.Key {
+		for _, d := range sp.Menu.Done.Key {
+			if k == d {
+				t.Errorf("remove key %q is also a confirm key", k)
+			}
+		}
+	}
+	// The ONLINE SERVER screen leaves out the remove keys that confirm
+	// there (browser.menu.done.key); one must be left.
+	left := 0
+	for _, k := range sp.Remove.Key {
+		if !slices.Contains(li.Browser.Menu.Done.Key, k) {
+			left++
+		}
+	}
+	if left == 0 {
+		t.Errorf("remove keys %v are all confirm keys of the ONLINE SERVER screen %v", sp.Remove.Key, li.Browser.Menu.Done.Key)
+	}
+	if !sp.Panel["a"].Visible || sp.Cancel.Snd[0] < 0 {
+		t.Errorf("panel %+v cancel %v", sp.Panel["a"], sp.Cancel.Snd)
+	}
+	if !strings.Contains(sp.Ranked.Unofficial.Text, "OWN RANKING") {
+		t.Errorf("serverpicker.ranked.unofficial.text = %q", sp.Ranked.Unofficial.Text)
+	}
+	if li.Rankings.Unofficial.Text != "UNOFFICIAL: RANKING OF %s ONLY" {
+		t.Errorf("rankings.unofficial.text = %q", li.Rankings.Unofficial.Text)
+	}
+	for _, key := range []string{"serveraddress", "serverkey", "servername"} {
+		if li.TextInput.Text[key] == "" {
+			t.Errorf("textinput.text.%s is empty", key)
+		}
+	}
 }

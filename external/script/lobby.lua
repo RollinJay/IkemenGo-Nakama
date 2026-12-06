@@ -408,11 +408,13 @@ local function selectMenuItem(m, name)
 	end
 end
 
-local function menuMove(m)
+-- cursor: the move sound's owner ({move = {snd = ...}}), the lobby's when
+-- nil.
+local function menuMove(m, cursor)
 	if #m.items == 0 then
 		return
 	end
-	m.cursorPosY, m.moveTxt, m.item = main.f_menuCommonCalc(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, info().cursor)
+	m.cursorPosY, m.moveTxt, m.item = main.f_menuCommonCalc(m.items, m.item, m.cursorPosY, m.moveTxt, m.sec, cursor or info().cursor)
 end
 
 local function menuDraw(m, inactive)
@@ -1328,47 +1330,110 @@ function lobby.f_saveRankedMatching(scope)
 	savePrefs()
 end
 
+-- The REGION choice of a search by mode ('quickmatch', 'ranked'): 'priority'
+-- (MY REGION FIRST: the player's region, then nearby regions, then
+-- worldwide; the default) or 'open' (worldwide from the start); kept in
+-- save/lobby.json (region_search).
+function lobby.f_lastRegionSearch(mode)
+	local p = loadPrefs()
+	local t = type(p.region_search) == 'table' and p.region_search or {}
+	return t[mode] == 'open' and 'open' or 'priority'
+end
+
+function lobby.f_saveRegionSearch(mode, value)
+	local p = loadPrefs()
+	if type(p.region_search) ~= 'table' then
+		p.region_search = {}
+	end
+	p.region_search[mode] = value == 'open' and 'open' or 'priority'
+	savePrefs()
+end
+
+-- True when the screenpack shows the match settings' item name (an empty
+-- matchsettings.menu.itemname.<name> hides it).
+local function matchItemShown(name)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local names = ms ~= nil and ms.menu ~= nil and ms.menu.itemname or nil
+	if names == nil or names[name] == nil then
+		return false
+	end
+	if ms.menu.itemname_order == nil then
+		return true
+	end
+	for _, n in ipairs(ms.menu.itemname_order) do
+		if n == name then
+			return true
+		end
+	end
+	return false
+end
+
+-- The REGION choice a search of mode uses: the saved one while the screen
+-- shows the region item, else 'priority' (a hidden item sends no saved
+-- value: the player could neither see nor change it; the save is kept).
+function lobby.f_regionSearch(mode)
+	if lobby.f_matchSettingsShown(mode) and matchItemShown('region') then
+		return lobby.f_lastRegionSearch(mode)
+	end
+	return 'priority'
+end
+
 -- True when the screenpack shows the match settings (it has the confirm
 -- item; an empty matchsettings.menu.itemname.confirm turns them off). For
--- mode 'ranked', the matching item is needed too.
+-- mode 'ranked', the matching or the region item is needed too.
 function lobby.f_matchSettingsShown(mode)
 	local ms = info() ~= nil and info().matchsettings or nil
 	local shown = ms ~= nil and ms.menu ~= nil and ms.menu.itemname ~= nil and ms.menu.itemname.confirm ~= nil
 		and info().settings ~= nil and info().settings.menu ~= nil
 	if shown and mode == 'ranked' then
-		return ms.menu.itemname.matching ~= nil
+		return ms.menu.itemname.matching ~= nil or ms.menu.itemname.region ~= nil
 	end
 	return shown
 end
 
 -- The items of the match settings screen of mode, in order: a ranked
--- search shows only the matching scope (first, wherever the screenpack put
--- it), Start and Back; the others show everything but the matching scope.
+-- search shows only the matching scope and the region choice (first,
+-- wherever the screenpack put them), Start and Back; a quick match
+-- everything but the matching scope; hosting a P2P game neither (it has no
+-- search). An item the screenpack hides is dropped when the menu is made.
 function lobby.f_matchSettingsOrder(mode, order)
 	local out = {}
 	if mode == 'ranked' then
 		table.insert(out, 'matching')
+		table.insert(out, 'region')
 	end
 	for _, name in ipairs(order or {}) do
 		if mode == 'ranked' then
 			if name == 'confirm' or name == 'back' then
 				table.insert(out, name)
 			end
-		elseif name ~= 'matching' then
+		elseif name ~= 'matching' and (mode ~= 'host' or name ~= 'region') then
 			table.insert(out, name)
 		end
 	end
 	return out
 end
 
+-- The REGION item's value text.
+local function regionValue(v, region)
+	if region == 'open' then
+		return v.regionopen or 'OPEN'
+	end
+	return v.regionpriority or 'MY REGION FIRST'
+end
+
 -- The ranked search's screen: the matching scope, Start and Back. Returns
 -- {matching = 'near' | 'open'}, or nil when the player went back.
 local function rankedMatchSettings(menu, ms, v)
-	local scope = lobby.f_lastRankedMatching()
+	-- Only the region item shown: the search is near the player's level.
+	local scope = matchItemShown('matching') and lobby.f_lastRankedMatching() or 'near'
+	local region = lobby.f_regionSearch('ranked')
 	local done = settingsScreen(menu, {
 		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text.ranked or '',
 		value = function(name)
-			if name ~= 'matching' then
+			if name == 'region' then
+				return regionValue(v, region)
+			elseif name ~= 'matching' then
 				return nil
 			elseif scope == 'open' then
 				return v.matchopen or 'OPEN'
@@ -1376,7 +1441,10 @@ local function rankedMatchSettings(menu, ms, v)
 			return v.matchnear or 'NEAR MY LEVEL'
 		end,
 		cycle = function(name, dir)
-			if name ~= 'matching' then
+			if name == 'region' then
+				region = region == 'open' and 'priority' or 'open'
+				return true
+			elseif name ~= 'matching' then
 				return false
 			end
 			scope = scope == 'open' and 'near' or 'open'
@@ -1400,23 +1468,30 @@ local function rankedMatchSettings(menu, ms, v)
 	if not done then
 		return nil
 	end
-	lobby.f_saveRankedMatching(scope)
-	return {matching = scope}
+	if matchItemShown('matching') then
+		lobby.f_saveRankedMatching(scope)
+	end
+	if matchItemShown('region') then
+		lobby.f_saveRegionSearch('ranked', region)
+	end
+	return {matching = scope}, {region = region}
 end
 
 -- The match settings screen: mode is 'host' (a P2P game this player hosts:
 -- not set is the host's own options), 'quickmatch' (a quick match search:
 -- not set is Any) or 'ranked' (a ranked search: only whom it may meet, as
 -- the server sets the rules). Returns the chosen rules ({rounds = 2, ...},
--- the rules set; {matching = 'near' | 'open'} for 'ranked'), or nil when
--- the player went back. Without the screen (turned off by the screenpack)
--- returns at once: {} (the host's options, Any), {matching = 'near'}.
+-- the rules set; {matching = 'near' | 'open'} for 'ranked') and the search
+-- ({region = 'priority' | 'open'}: the REGION choice), or nil when the
+-- player went back. Without the screen (turned off by the screenpack)
+-- returns at once: {} (the host's options, Any), {matching = 'near'}, and
+-- {region = 'priority'}. The rules stay rules only (the search is apart).
 function lobby.f_matchSettings(mode)
 	if not lobby.f_matchSettingsShown(mode) then
 		if mode == 'ranked' then
-			return {matching = 'near'}
+			return {matching = 'near'}, {region = 'priority'}
 		end
-		return {}
+		return {}, {region = 'priority'}
 	end
 	local si = info().settings
 	local ms = info().matchsettings
@@ -1429,7 +1504,8 @@ function lobby.f_matchSettings(mode)
 	if mode == 'ranked' then
 		return rankedMatchSettings(menu, ms, v)
 	end
-	local rules = lobby.f_lastMatchRules(mode)
+	local rules = lobby.f_shownMatchRules(lobby.f_lastMatchRules(mode))
+	local region = mode == 'host' and 'priority' or lobby.f_regionSearch(mode)
 	local own = lobby.f_hostRules()
 	local function unset(key)
 		if mode == 'host' then
@@ -1444,6 +1520,9 @@ function lobby.f_matchSettings(mode)
 	local done = settingsScreen(menu, {
 		title = ms.title ~= nil and ms.title.text ~= nil and ms.title.text[mode] or '',
 		value = function(name)
+			if name == 'region' then
+				return regionValue(v, region)
+			end
 			local key = lobby.matchRuleItems[name]
 			if key == nil then
 				return nil
@@ -1453,6 +1532,10 @@ function lobby.f_matchSettings(mode)
 			return lobby.f_ruleText(key, rules[key])
 		end,
 		cycle = function(name, dir)
+			if name == 'region' then
+				region = region == 'open' and 'priority' or 'open'
+				return true
+			end
 			local key = lobby.matchRuleItems[name]
 			return key ~= nil and lobby.f_cycleRule(rules, key, dir)
 		end,
@@ -1480,7 +1563,33 @@ function lobby.f_matchSettings(mode)
 		return nil
 	end
 	lobby.f_saveMatchRules(mode, rules)
-	return lobby.f_cleanRules(rules)
+	if mode ~= 'host' and matchItemShown('region') then
+		lobby.f_saveRegionSearch(mode, region)
+	end
+	return lobby.f_cleanRules(rules), {region = region}
+end
+
+-- rules without the rules whose items the screenpack hides (an empty
+-- matchsettings.menu.itemname.<item>): a value saved in save/lobby.json
+-- before the item was hidden is not sent, since the player can no longer
+-- see or change it. Hidden rules are unset: Any in a quick match, the
+-- host's own options when hosting.
+function lobby.f_shownMatchRules(rules)
+	local ms = info() ~= nil and info().matchsettings or nil
+	local names = ms ~= nil and ms.menu ~= nil and ms.menu.itemname or nil
+	if names == nil or ms.menu.itemname_order == nil then
+		return rules
+	end
+	local inOrder = {}
+	for _, name in ipairs(ms.menu.itemname_order or {}) do
+		inOrder[name] = true
+	end
+	for name, key in pairs(lobby.matchRuleItems) do
+		if names[name] == nil or not inOrder[name] then
+			rules[key] = nil
+		end
+	end
+	return rules
 end
 
 -- What lobby.f_matchSettings(mode) returns when the player confirms the
@@ -1489,10 +1598,12 @@ end
 function lobby.f_savedMatchSettings(mode)
 	if not lobby.f_matchSettingsShown(mode) then
 		return lobby.f_matchSettings(mode)
-	elseif mode == 'ranked' then
-		return {matching = lobby.f_lastRankedMatching()}
 	end
-	return lobby.f_lastMatchRules(mode)
+	local search = {region = mode == 'host' and 'priority' or lobby.f_regionSearch(mode)}
+	if mode == 'ranked' then
+		return {matching = matchItemShown('matching') and lobby.f_lastRankedMatching() or 'near'}, search
+	end
+	return lobby.f_shownMatchRules(lobby.f_lastMatchRules(mode)), search
 end
 
 -- ---------------------------------------------------------------------------
@@ -4067,11 +4178,18 @@ local function drawRankingRow(li, r, x, y)
 end
 
 -- Draws the HOW RANKING WORKS panel: lines (lobby.f_rankingInfoLines)
--- from the first one, top.
+-- from the first one, top. With no lines but the unofficial one, the
+-- panel shows the empty text too.
 local function drawRankingInfo(ri, lines, top)
 	local ii = ri.info
 	if ii == nil then
 		return
+	end
+	-- The unofficial line's text is the screen's (rankings.unofficial),
+	-- unless the panel's own font sets one.
+	local unofficial = ii.unofficial
+	if unofficial ~= nil and (unofficial.text == nil or unofficial.text == '') and ri.unofficial ~= nil then
+		unofficial = setmetatable({text = ri.unofficial.text}, {__index = ii.unofficial})
 	end
 	drawPanels(ii.panel)
 	drawText(ii.title, ii.title.text)
@@ -4083,6 +4201,7 @@ local function drawRankingInfo(ri, lines, top)
 		system = ii.system, conservative = ii.conservative, points = ii.points, bonus = ii.bonus, ['repeat'] = ii['repeat'], placement = ii.placement,
 		tiersheader = ii.tiers and ii.tiers.header, floor = ii.floor, tier = ii.tier, apex = ii.apex, kept = ii.kept,
 		titlesheader = ii.titles and ii.titles.header, titleitem = ii.titleitem,
+		unofficial = unofficial,
 	}
 	local n = math.max(1, ii.visibleitems or 16)
 	-- Long lines are cut as far from the right edge as they start from
@@ -4099,6 +4218,30 @@ local function drawRankingInfo(ri, lines, top)
 			drawText(el, fmt(el.text, unpack(line.args)), x, y, window)
 		end
 	end
+	for _, line in ipairs(lines) do
+		if line.kind ~= 'unofficial' then
+			return
+		end
+	end
+	drawText(ii.empty, ii.empty.text)
+end
+
+-- On a server the player added (view.unofficial: its name), the line that
+-- its ranking is that server's own, not the game's.
+local function drawRankingUnofficial(ri, view)
+	if view ~= nil and view.unofficial ~= nil and ri.unofficial ~= nil then
+		drawText(ri.unofficial, fmt(ri.unofficial.text, view.unofficial))
+	end
+end
+
+-- The HOW RANKING WORKS lines (lobby.f_rankingInfoLines) of a server the
+-- player added (name, nil on the game's own servers): they start with
+-- the unofficial line.
+function lobby.f_rankingInfoForServer(lines, name)
+	if name ~= nil then
+		table.insert(lines, 1, {kind = 'unofficial', args = {name}})
+	end
+	return lines
 end
 
 local function drawRankings(data, page, more, loaded, view)
@@ -4108,6 +4251,7 @@ local function drawRankings(data, page, more, loaded, view)
 	drawText(ri.title, ri.title.text)
 	drawText(ri.page, fmt(ri.page.text, page))
 	drawText(ri.hint, ri.hint.text)
+	drawRankingUnofficial(ri, view)
 	if view ~= nil and view.lines ~= nil and ri.info ~= nil then
 		drawText(ri.info.hint, ri.info.hint.text)
 	end
@@ -4183,7 +4327,9 @@ function lobby.f_rankings()
 	-- The HOW RANKING WORKS panel: lines once the server answered (nil
 	-- until then, and on a server without ikemen_ranking_info), open while
 	-- shown, top its first line shown.
-	local view = {lines = nil, open = false, top = 1, asked = false}
+	-- unofficial: the name of the server when the player added it (its
+	-- ranking is its own), read once connected.
+	local view = {lines = nil, open = false, top = 1, asked = false, unofficial = nil}
 	local infoKeys = ri.info ~= nil and ri.info.key or nil
 	local function askInfo()
 		if view.asked or nakama.getRankingInfo == nil then
@@ -4198,7 +4344,7 @@ function lobby.f_rankings()
 		if view.lines == nil and reply ~= nil then
 			L.rankingInfoReply = nil
 			if reply.error == nil and type(reply.payload) == 'table' then
-				view.lines = lobby.f_rankingInfoLines(reply.payload)
+				view.lines = lobby.f_rankingInfoForServer(lobby.f_rankingInfoLines(reply.payload), view.unofficial)
 				print(string.format('Rankings info: %d lines', #view.lines))
 			else
 				print('Rankings info: ' .. tostring(reply.error))
@@ -4251,6 +4397,10 @@ function lobby.f_rankings()
 	end) then
 		warn(online.f_reasonText('service'))
 		return
+	end
+	if online.f_unofficialServer ~= nil then
+		local s = online.f_unofficialServer()
+		view.unofficial = s ~= nil and s.name or nil
 	end
 	bgReset(motif.lobbybgdef.BGDef)
 	fadeInInit(info().fadein.FadeData)
@@ -4332,6 +4482,10 @@ function lobby.f_rankingsMenu(t, item)
 		return nil
 	end
 	hook.run('main.t_itemname', t, item)
+	-- The server picker, when the screenpack has it: back stays in the menu.
+	if online.f_pickServer ~= nil and not online.f_pickServer('rankings', t[item].itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		lobby.f_rankings()
@@ -4353,6 +4507,10 @@ function lobby.f_menu(t, item)
 		return nil
 	end
 	hook.run('main.t_itemname', t, item)
+	-- The server picker, when the screenpack has it: back stays in the menu.
+	if online.f_pickServer ~= nil and not online.f_pickServer('lobby', t[item].itemname) then
+		return nil
+	end
 	return function()
 		main.f_waitForPreloads(true)
 		lobby.f_browser()
@@ -4364,8 +4522,23 @@ function lobby.f_menu(t, item)
 	end
 end
 
+-- The lobby's menu helpers, for the server picker (servers.lua): a menu
+-- that keeps its cursor on its item when the items change, drawn with
+-- main.f_menuCommonDraw over the screen.
+lobby.menuHelpers = {
+	new = newMenu,
+	setItems = setMenuItems,
+	select = selectMenuItem,
+	move = menuMove,
+	draw = menuDraw,
+	drawText = drawText,
+	drawPanels = drawPanels,
+}
+
 -- The room's internals, for the unit tests (src/motif_lobby_test.go).
 lobby.internal = {
+	drawRankingInfo = drawRankingInfo,
+	drawRankingUnofficial = drawRankingUnofficial,
 	editText = editText,
 	phaseRemaining = phaseRemaining,
 	matchElapsed = matchElapsed,
