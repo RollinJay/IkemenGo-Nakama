@@ -1732,9 +1732,163 @@ Commands (`nakama.lobbySend(kind, fields)`):
 | `pair_failed` | `seq`, `reason` (`p2p`, `session_failed`, `cancel`) | The pairing's players |
 | `no_contest` | `seq`, `reason` (`draw`, `aborted`) | The pairing's players |
 
+## Tournaments (phase 1)
+
+`ikemen_tournament.lua` is a tournament server: it holds an event's entrants, seeding, bracket and results, and is the only judge of them. An organiser makes a tournament, enters or imports the entrants, sets the format and the separation rules, opens check-in, starts it (which locks the bracket), and records results; players check in and claim the results of their own sets. The brackets, seeding and separation are plain Lua with no Nakama calls (`ikemen_tournament_core.lua`), tested offline with a fixed random seed.
+
+This is the first phase. There is no in-game organiser screen yet, no calls of matches to setups, no venue board and no notifications: organisers use the RPCs below, with `curl` or a tool of their own, and players' games do not show tournaments yet. There is no bracket-site sync either (start.gg, Challonge), but the export keeps stable entrant and set IDs, round numbers and scores, so that a later sync can map to them.
+
+Tournament results never change ranked ratings, on any server, and there is no tournament rating: the module writes only its own collections, and communities keep their own rankings from the export. Ratings are a server's own. Only a game's official servers count towards its ranking; an organiser's own server (unofficial, see [Running a tournament on a LAN](#running-a-tournament-on-a-lan)) can keep a ranking system of its own.
+
+### Formats
+
+| `format` | What it is |
+|---|---|
+| `single` | Single elimination. |
+| `double` | Double elimination: winners' and losers' brackets, then the grand final (`GF1`). With `grand_final_reset` (on by default), a second grand final (`GF2`) is played when the losers' side wins the first. |
+| `pools` | Round-robin pools, then a bracket: players are snake-seeded into the pools (1 2 3, 6 5 4, 7 8 9, ...), every pair of a pool plays once, and the top `advance` of each pool go to a single or double elimination bracket (`bracket`; a disqualified player's place goes to the next of their pool), placed by pool rank: the pool winners are the bracket's top seeds, so they meet late, and two players of one pool are kept apart until the final two by default (`pool_until`). |
+| `swiss` | Rounds of players with equal records (`swiss_rounds`, by default the rounds a single elimination bracket of the same size would have). Players meet someone of their score; nobody plays the same opponent twice when it can be avoided; with an odd number of players, the bye goes to the lowest-ranked player who has not had one, and nobody gets two while it can be avoided. A bye counts as a win. |
+
+With `redraw` (the "mystery" option), the survivors are paired again at random once each round is over: the next opponent is not known until the round before has ended. It fits single elimination and Swiss. In double elimination, where a loser drops to is fixed by the bracket, so a redraw only shuffles the players of the same round. The separation rules hold in every draw. The draws come from the tournament's own seeded random generator (`seed`, by default the tournament's ID), so the same results always give the same draws.
+
+### Seeding and separation
+
+The seeding order is the organiser's seeds first (`seed`, lowest first), then `points` (highest first: a community's own ranking points, or the players' ranked ratings with `use_ratings`), then the order of entry. The bracket is the standard one: 1 plays the lowest seed, 2 the second lowest, and so on, so the top seeds can meet only late, and the byes of a bracket that is not full go to the top seeds.
+
+Separation rules keep players apart until a set number of players is left (for example `team_until: 16`: players of one team do not meet before the top 16). The values are 0 (off) or a power of two from 2 to 1024. In priority order:
+
+1. The organiser's keep-apart pairs (`keep_apart`, each with its own `until`, or `keep_apart_until`, 2 by default: not before the final).
+2. The top seeds in different sections (`top_apart`: the top N seeds, 0 or 2 to 64, in different quarters for 4, eighths for 8, or different pools).
+3. Players of the same pool, in the bracket after pools (`pool_until`, 2 by default).
+4. The same team or crew (`team_until`).
+5. The same region (`region_until`).
+
+The bracket starts from standard seeding, then swaps players within the same seed tier (1, 2, 3–4, 5–8, 9–16, ...) until every rule holds, which moves seeds as little as possible. When the rules cannot all hold, the lowest-priority rule still broken is relaxed, and the view tells the organiser which, with the pairs that break it (`relaxed`). A rule with more pairs than the server looks at in one request (20,000) is relaxed at once, with `too_many`. In pools, every rule keeps its players in different pools. In Swiss, keep-apart pairs, teams and regions are kept from meeting when the pairing allows it, after rematches. A team or region with more than half the players gives way at once, and so does a rule the pairing cannot make hold within the work the server does for one round.
+
+The team used is the organiser's entry for the entrant; without one, the team the player gave at check-in. The same goes for the tag. A check-in without a `tag` or `team` (an organiser's, for example) keeps the one the player gave before; `""` clears it.
+
+Until the tournament starts, the organiser can swap players by hand (`swap`); the view reports any rule a swap breaks (`draft.broken`). A change to the entrants or the rules places the bracket again and drops the hand moves (the answer's `notes` says so).
+
+### Roles
+
+- **Organisers:** the tournament's creator and its admins (up to 16 user IDs, which only the creator changes). A call with the server's runtime HTTP key (`runtime.http_key`, no player session) is an organiser of every tournament.
+- **Players:** an entrant is linked to a player when an organiser gives it the player's Nakama user ID (`user_id`). A linked player checks in, and claims the results of their own sets. Players are not entrants by themselves yet: an organiser enters them.
+- **Everyone else** signed in reads tournaments (`get`, `list`, `export`). Only organisers see the user IDs entrants are linked to, the players' claims and the separation reports.
+
+### RPCs
+
+All take a JSON object and answer one. A player calls them with their session; an organiser with their session or the runtime HTTP key.
+
+| RPC | Payload | Answer | Who |
+|---|---|---|---|
+| `ikemen_tournament_create` | `{name, game, format, options, rules_text, admins, entrants}` | the view | Anyone (in `list` mode, the listed organisers) |
+| `ikemen_tournament_get` | `{id}` | the view | Anyone |
+| `ikemen_tournament_list` | `{state, limit, cursor, organiser}` | `{tournaments, cursor}` | Anyone |
+| `ikemen_tournament_update` | `{id, name, game, rules_text, format, options, admins, add, remove, edit, import, replace, keep_apart, checkin, use_ratings, swap}` | the view, with `notes` | Organisers |
+| `ikemen_tournament_checkin` | `{id, tag, team}`, or `{id, entrant}` (organisers) | the view | The linked player, organisers |
+| `ikemen_tournament_start` | `{id}` | the view, with `notes` | Organisers |
+| `ikemen_tournament_report` | `{id, set, winner, scores, dq, no_show, override, undo, confirm, claim}` | the view, with `result` | Organisers; the set's players (claims) |
+| `ikemen_tournament_dq` | `{id, entrant}` | the view | Organisers |
+| `ikemen_tournament_redraw` | `{id}` | the view, with `redrawn` | Organisers |
+| `ikemen_tournament_export` | `{id, format}` | `{json}`, or `{entrants, sets, standings}` | Anyone |
+| `ikemen_tournament_delete` | `{id}` | `{deleted}` | The creator (or the HTTP key) |
+
+**create:** `name` (required, at most 64 characters), `game` (the game ID, as in the game's server profile, at most 64; needed for `use_ratings`), `format` (`single` by default), `options`, `rules_text` (the event's rules for players, at most 4,000 characters, line breaks allowed), `admins` (user IDs) and `entrants` (a list, as `add`). `options`:
+
+| Option | Default | Range |
+|---|---|---|
+| `grand_final_reset` | `true` | Double elimination. |
+| `pools`, `pool_size` | pools of about 6 | `pools` 2–128 (or `pool_size` 3–32 picks the count). Each pool needs more players than `advance`. |
+| `advance` | 2 | 1–16 players of each pool go to the bracket. |
+| `bracket` | `single` | `single` or `double`, the bracket after pools. |
+| `swiss_rounds` | as a bracket of the same size | 1–30, and at most one fewer than the players (as many as the players when their number is odd). |
+| `redraw` | `false` | Single, double and Swiss. |
+| `best_of` | none | An odd number, 1–99: with it, a reported score must give the winner `(best_of + 1) / 2` games. |
+| `seed` | the tournament's ID | A number or text, the draws' random seed. |
+| `separation` | | `{team_until, region_until, pool_until, keep_apart_until, top_apart}`, see above. |
+
+**Entrants** (`add`, `create`'s `entrants`, `edit`): `name` (required, at most 32 characters, unique in the tournament whatever its case), `tag` (16), `team` or `crew` (32), `region` (16), `seed` (1–9999), `points` (a number; `rating` is taken as points too) and `user_id`. Each entrant gets a stable ID (`e1`, `e2`, ...) that never changes. `edit` is a list of `{id, ...fields}`; `""` clears a seed or points. Once the tournament has started, only names, tags, teams, regions and linked users change.
+
+**update:** every change of one call is made, or none (a refused call changes nothing). `format` and `options` change only before the start; `options` replaces the options (those left out take their defaults). `remove` is a list of entrant IDs (before the start; after it, disqualify). `import` is `{csv = "<text>"}` or `{json = [entrants]}` (or the object the JSON export writes): the columns or fields `name`, `tag`, `team` (or `crew`), `region`, `seed` and `points` (or `rating`), others ignored; a CSV has a header row. With `replace: true` the import replaces the entrants. `keep_apart` replaces the pairs: `[{a, b, until}]` (entrant IDs). `checkin`: `open` (players may check in, and those who have not when the tournament starts are left out), `close`, or `off` (no check-in needed). `use_ratings: true` sets the points of linked entrants from their ranked rating in the tournament's game (it reads the rating and writes none). `swap` is a pair of entrant IDs, or a list of pairs. `admins` replaces the admins (the creator only).
+
+**start:** places the bracket again if it is out of date, leaves out the entrants who did not check in (when check-in was used), gives each entrant their final seed, and makes the first sets. At least 2 entrants.
+
+**report:** `set` is a set ID; `winner` is `"a"`, `"b"` or an entrant ID; `scores` is `[a's games, b's games]` (0–99). An organiser's call records the result (`by: "organiser"`); with `dq: true` the loser is disqualified (and forfeits every set after), `no_show: true` records a no-show; `override: true` replaces a result already recorded; `undo: true` takes a result back when no result since depends on it (undo those first); `confirm: true` records the players' claims. A player's call (or an organiser playing the set, with `claim: true`) is a claim: when both players' claims name the same winner (and the same scores, where both gave them), the result is recorded (`result: "recorded"`); until then `"waiting"`; claims that disagree make the set `disputed`, for an organiser to report. A bye, and the forfeit of a disqualified player, are recorded by the server. A set's claims go when its players change (an undo or a redraw) or a result is recorded.
+
+**export:** `format: "json"` (the default) gives the tournament with stable IDs and no user IDs: `{format_version, id, name, game, format, state, phase, options, rules_text, created, started, finished, entrants, sets, standings}`. Each set has `id`, `phase`, `bracket` (`W`, `L` or `GF`; `P` in pools, `S` in Swiss), `round`, `round_signed` (as bracket sites number rounds: losers' rounds negative, grand finals after the winners' rounds), `pool`, `match`, `a`, `b`, `winner`, `loser`, `scores`, `status` and `kind` (`played`, `dq`, `no_show` or `bye`). `format: "csv"` gives three CSV texts with the same columns. Cells that start with `=`, `+`, `-` or `@` get a `'` in front, so spreadsheets do not run them; an import takes it off again.
+
+**list:** `state`: `open`, `running`, `finished` or `all` (the default); `limit` 1 to 100 (20 by default); `cursor`: the previous answer's, for the next page (`""` after the last); `organiser: true` lists only the caller's own tournaments. Each entry: `{id, name, game, format, state, phase, entrants, created, started, finished, updated, organiser}`. A page can hold fewer than `limit` before the last.
+
+**The view:** `{id, name, game, format, options, rules_text, state, phase, creator, admins, created, started, finished, checkin {open, used}, entrants, sets, standings, organiser, you}`; `you` is the caller's own entrant. Each entrant: `{id, name, tag, team, region, seed, points, linked, checked_in, dropped, absent, final_seed}`, and for organisers `user_id`, `organiser_tag` and `organiser_team`. Each set: `{id, phase, bracket, round, match, pool, a, b, status, winner, loser, kind, scores, by, disputed, next, next_slot, loser_next, loser_slot}`, `status` being `pending` (a player not known yet), `ready`, `done` or `dead` (nobody will come to it). Players see `claim_count`, organisers the `claims`. Before the start, `draft` is the bracket the tournament will start with (`slots`, or `pools`, or the Swiss `order`, with `moves` and, for organisers, `relaxed` and `broken`); after it, `bracket.seeds`, `pools` and `swiss {rounds, round}`, with the rules each draw relaxed for organisers. Times are Unix times in seconds.
+
+**Standings:** in elimination, by placement (the players knocked out in the same round share it: 5th for the four losers of the quarter-finals of single elimination), then seed; in pools, each pool's table by wins, head-to-head, game difference, games won, then seed, and the bracket's placements come first; in Swiss, by score (wins and byes), head-to-head, Buchholz (the sum of the opponents' scores), game difference, then seed.
+
+Errors: 3 `INVALID_ARGUMENT` (a field is wrong; the message says which), 5 `NOT_FOUND` (no such tournament, entrant or set), 7 `PERMISSION_DENIED` (not an organiser), 8 `RESOURCE_EXHAUSTED` (a cap, or too many requests), 9 `FAILED_PRECONDITION` (not now: the tournament has started, the set is not ready, check-in is not open, or tournaments are off) or 10 `ABORTED` (the tournament kept changing; call again).
+
+### Tournament settings
+
+Nakama runtime environment values (`runtime.env`; Nakama needs a restart to read them):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `IKEMEN_TOURNAMENT` | `on` | `off` refuses every tournament call. `list` lets only the users of `IKEMEN_TOURNAMENT_ORGANISERS` (and the runtime HTTP key) create tournaments; the admins they name still help run them, and players still read, check in and claim. Any other value is off, with a warning in Nakama's log. |
+| `IKEMEN_TOURNAMENT_ORGANISERS` | none | Comma-separated Nakama user IDs, for `list`. |
+| `IKEMEN_TOURNAMENT_PER_ORGANISER` | 3 | Open or running tournaments one organiser may have (0: no limit). Finished and deleted ones do not count. The HTTP key has no limit. |
+| `IKEMEN_TOURNAMENT_MAX` | 100 | Open or running tournaments on the whole server (0: no limit). |
+| `IKEMEN_TOURNAMENT_ENTRANTS` | 256 | Entrants per tournament, 2 to 1024. |
+| `IKEMEN_TOURNAMENT_REQUEST_BYTES` | 131072 | The largest request, 1024 to 2097152 bytes (a CSV import of 256 entrants is about 20 KB). |
+| `IKEMEN_TOURNAMENT_PER_MINUTE` | 30 | Changes (every RPC but get, list and export) one player may make in a minute (0: no limit). |
+| `IKEMEN_TOURNAMENT_READS_PER_MINUTE` | 60 | Reads one player may make in a minute (0: no limit). |
+
+Tournaments are system-owned objects in `ikemen_tournament` (the tournament), `ikemen_tournament_index` (a summary each, for the list) and `ikemen_tournament_owners` (each organiser's open tournaments, and the server's). Players cannot write or read them through Nakama's storage API (see `ikemen_storage_guard.lua`); they read through the RPCs. A change reads the tournament, changes it and writes it over the version it read, and starts again when another writer got in between.
+
+### Examples
+
+With a player's session: sign in (here with a device ID; `<server key>` is the server's `socket.server_key`, the `server_key` of the game's server profile), then call with the token.
+
+```text
+TOKEN=$(curl -s -u "<server key>:" "http://127.0.0.1:7350/v2/account/authenticate/device?create=true" \
+  -d '{"id": "organiser-laptop-0001"}' | jq -r .token)
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_create?unwrap" \
+  -d '{"name": "Friday Cup", "game": "my_game", "format": "double",
+       "options": {"best_of": 3, "separation": {"team_until": 8, "top_apart": 4}}}'
+```
+
+The answer's `id` names the tournament. Entrants from a CSV file, then check-in, the start, and a result:
+
+```text
+jq -Rs '{id: "<id>", import: {csv: .}}' entrants.csv | curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_update?unwrap" -d @-
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_update?unwrap" \
+  -d '{"id": "<id>", "checkin": "open"}'
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_start?unwrap" -d '{"id": "<id>"}'
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_report?unwrap" \
+  -d '{"id": "<id>", "set": "W1-1", "winner": "a", "scores": [2, 1]}'
+```
+
+`entrants.csv`:
+
+```text
+name,tag,team,region,seed,points
+Kai,KAI,Crew A,EU,1,
+Juzu,,Crew B,NA,,1650
+```
+
+Server to server, with the runtime HTTP key (an organiser of every tournament):
+
+```text
+curl -s "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_list?http_key=<runtime.http_key>&unwrap" -d '{"state": "running"}'
+curl -s "http://127.0.0.1:7350/v2/rpc/ikemen_tournament_export?http_key=<runtime.http_key>&unwrap" \
+  -d '{"id": "<id>", "format": "csv"}' | jq -r .standings > standings.csv
+```
+
+### Running a tournament on a LAN
+
+A venue without internet, or a community that wants its own events, runs its own server: IKEMEN Server Host ([hosting.md](hosting.md)), or `Ikemen_GO -server` on the organiser's PC (see [Optional dedicated-server launcher](#optional-dedicated-server-launcher)). Such a server is unofficial: its accounts and any ranking it keeps are its own and never count on the game's official servers. Players add it in the game's server picker, by its address and server key, or with a server profile file in `save/online_servers/` (the picker is being built; until it lands, a game reaches another server with `-nakama-config <file>`, see [Shipped client server profiles](#shipped-client-server-profiles)). The organiser then runs the event with the RPCs above against that server, with the runtime HTTP key of its Nakama settings or an organiser account.
+
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (sixteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (eighteen files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings), appends the mutual Elo window of the player's matching scope to the query, and writes the player's `rank_*` properties for the opponent's found screen over any a game sent (see [Ranked matching scope](#ranked-matching-scope)). It also writes the test AI properties (see [Test AI (online tests)](#test-ai-online-tests)). It creates an `ikemen_session` match for each pair, after checking the pair's test AI values again, and records a ranked session's first set (see [Ranked sets](#ranked-sets)). It refuses Nakama parties (`PartyCreate`, `PartyJoin`, `PartyMatchmakerAdd`): a party's ticket does not go through the `MatchmakerAdd` hook, and the game never uses parties.
@@ -1751,6 +1905,8 @@ Commands (`nakama.lobbySend(kind, fields)`):
 - `ikemen_account.lua` — the `ikemen_account_name` RPC (`{name}` → `{display_name}`), which sets the player's online name, a before-hook that applies the same rules to Nakama's account update, and before-hooks that keep a username Nakama would refuse from failing a sign-in (see [Online names](#online-names)).
 - `ikemen_storage_guard.lua` — refuses players' own storage writes and deletes: in every `ikemen_*` collection (ratings, ranked sets, replays, lobby codes), so nobody can write themselves a rating, and by default in every other collection too, since the game stores nothing itself and a player who may store what they like can fill the server's disk (`IKEMEN_STORAGE_GUARD=server` refuses only the `ikemen_*` ones). It also refuses the group and friend requests (`IKEMEN_SOCIAL=on` allows them), joins chat channels without persistence (`IKEMEN_CHAT_PERSIST=on` keeps a game's choice) and limits each player's chat messages (2 KB, 20 every 10 seconds). The modules' own writes are not affected. `main.lua` loads it first. The runtime env value `IKEMEN_STORAGE_GUARD=off` turns the storage part off, only for a scratch test server whose tests seed ratings through players' writes; never on a real server.
 - `ikemen_test_ai.lua` — which accounts may use test AI in online tests (`IKEMEN_TEST_AI`, `IKEMEN_TEST_AI_USERS`), for the matchmaker and the lobby module, and the `ikemen_test_ai` RPC (`{}` → `{enabled, allowed, user_id, max_level}`) the game asks before it searches or joins a lobby with test AI (see [Test AI (online tests)](#test-ai-online-tests)).
+- `ikemen_tournament.lua` — the tournament server (see [Tournaments (phase 1)](#tournaments-phase-1)): the RPCs `ikemen_tournament_create`, `_get`, `_list`, `_update`, `_checkin`, `_start`, `_report`, `_dq`, `_redraw`, `_export` and `_delete`, and the system-owned `ikemen_tournament` collections. It writes nothing else: tournaments never change ratings.
+- `ikemen_tournament_core.lua` — the tournament logic, plain Lua with no Nakama calls: entrants and imports, seeding, separation, single and double elimination, pools, Swiss, redraws, results, standings and the export, used by the tournament module; it registers nothing itself.
 - `ikemen_limits.lua` — the limits on what one player can make the server do, for the other modules; it registers nothing itself. Per-player rate limits of RPCs, in Nakama's local cache: `IKEMEN_LOBBY_CREATE_PER_MINUTE` (4), `IKEMEN_LOBBY_PER_USER` (lobbies a player made that run at once, 2), `IKEMEN_LOBBY_MAX` (lobbies on the server, 300), `IKEMEN_LOBBY_FIND_PER_MINUTE` (room ID lookups, 10), `IKEMEN_RELAY_PER_MINUTE` (`ikemen_relay` calls, 20); 0 turns one off. Each sender's message budget in a lobby or session (32 messages and 128 KB at once, 6 and 12 KB more each tick); what goes over is dropped. A lobby or session passes on only the IKEMEN op codes a player may send (never the server's own, such as the rematch decision) and, unless `IKEMEN_MATCH_CUSTOM_OPS=off`, mods' own op codes. A lobby counts a pairing's result when both players report the same winner (`IKEMEN_LOBBY_RESULTS=single` takes the first report, as older modules did), and a ranked win over a player with fewer than `IKEMEN_RANKED_NEW_OPPONENT_SETS` ranked sets gains part of what it would (off by default).
 
 The individual Lua modules explicitly import Nakama's `nakama` runtime module; they do not rely on an implicit global.
@@ -1778,6 +1934,7 @@ The modules limit what one player can make the server do. The defaults suit a pu
 | `IKEMEN_SOCIAL` | off | `on` allows Nakama's groups and friends, which the game does not use. |
 | `IKEMEN_CHAT_PERSIST` | off | `on` lets a game keep chat history in the database. Chat messages are limited to 2 KB, and 20 every 10 seconds per player, either way. |
 | `IKEMEN_RANKED_NEW_OPPONENT_SETS` | off | See [Ranked settings](#ranked-settings). |
+| `IKEMEN_TOURNAMENT` and the `IKEMEN_TOURNAMENT_*` caps | on | See [Tournament settings](#tournament-settings): `off`, or `list` for only some organisers; open tournaments per organiser (3) and on the server (100), entrants (256), request size and rate. |
 
 For the five rate limits, 0 turns the limit off. Some limits have no setting:
 
@@ -1840,6 +1997,7 @@ Implemented in this tree:
 - Online play through Nakama with rollback netcode always (see [Netcode](#netcode)).
 - Authoritative lobby creation/listing and up-to-8 lobby state.
 - Lobby ready states, queue and winner-stays rotation, round-robin and bracket tournaments, host settings and actions, room IDs and private lobbies, and lobby chat.
+- The tournament server's first phase: entrants, imports, seeding and separation, single and double elimination, pools into a bracket, Swiss and redraws, check-in, results and claims, standings and the export, through RPCs (see [Tournaments (phase 1)](#tournaments-phase-1)). No in-game organiser screen, calls to setups or bracket-site sync yet.
 - Lobby screens (lobby search, lobby settings and the lobby room, with states before, during and between matches) configured by the screenpack's `[Lobby Info]` and `[LobbyBgDef]`, and lobby matches played over the P2P netplay session.
 - Lobby game/build compatibility checks (for lobbies created with a game and build).
 - Watching lobby matches from the players' replay stream, from the start or late (the lobby keeps the match's stream), Turns matches included; spectators with different content are refused.

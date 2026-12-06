@@ -1,0 +1,1046 @@
+package ikemenmodules
+
+// The tournament core (ikemen_tournament_core.lua), offline: the seeded
+// generator, seeding and separation, single and double elimination (byes,
+// shapes, the losers' bracket and the grand-final reset), pools into a
+// bracket, Swiss, redraws, results and undo, standings and the export.
+// Every test stores the tournament as JSON between steps, as the server
+// does, so a table storage would break shows up here.
+
+import "testing"
+
+const tournamentCorePrelude = `
+core = require("ikemen_tournament_core")
+
+-- must returns v, or fails with the message.
+function must(v, msg)
+    if v == nil then error(tostring(msg), 2) end
+    return v
+end
+
+-- refused checks that a call failed with a message holding text.
+function refused(text, v, msg)
+    if v ~= nil then error("not refused: " .. text, 2) end
+    if not tostring(msg):find(text, 1, true) then
+        error(string.format("refused with %q, want %q", tostring(msg), text), 2)
+    end
+end
+
+-- stored: the tournament as storage gives it back (JSON).
+function stored(t)
+    local c = nk.json_decode(nk.json_encode(t))
+    core.ensure(c)
+    return c
+end
+
+function make(format, n, options, fields)
+    local t = must(core.new({ id = "t1", name = "Cup", format = format, options = options or {} }))
+    for i = 1, n do
+        local f = { name = "P" .. i }
+        if fields then for k, v in pairs(fields(i) or {}) do f[k] = v end end
+        must(core.add_entrant(t, f))
+    end
+    return t
+end
+
+function ready(t)
+    local out = {}
+    for _, s in ipairs(t.sets) do if s.status == "ready" then out[#out + 1] = s end end
+    return out
+end
+
+function seed_of(t, id) return core.find_entrant(t, id).final_seed end
+
+-- play reports every ready set until the tournament ends: pick(t, s)
+-- returns the winner (by default the better seed). Returns the stored
+-- tournament.
+function play(t, pick)
+    pick = pick or function(t, s) return seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b end
+    local guard = 0
+    while t.state == "running" do
+        guard = guard + 1
+        check(guard < 5000, "play does not end")
+        local list = ready(t)
+        check(#list > 0, "running with no ready set")
+        local s = list[1]
+        must(core.report(t, s.id, { winner = pick(t, s) }))
+        t = stored(t)
+    end
+    return t
+end
+
+-- A deterministic coin for random results.
+coin = core.rng(7)
+function random_pick(t, s) return core.rng_int(coin, 2) == 1 and s.a or s.b end
+
+function losses(t)
+    local l = {}
+    for _, s in ipairs(t.sets) do
+        if s.status == "done" and s.loser then l[s.loser] = (l[s.loser] or 0) + 1 end
+    end
+    return l
+end
+
+function count(t, pred)
+    local n = 0
+    for _, s in ipairs(t.sets) do if pred(s) then n = n + 1 end end
+    return n
+end
+
+SIZES = { 2, 3, 5, 8, 13, 16, 33 }
+`
+
+func tournamentHarness(t *testing.T) *luaHarness {
+	h := newLuaHarness(t)
+	h.run(t, tournamentCorePrelude)
+	return h
+}
+
+// The generator gives the same numbers everywhere (Park and Miller's
+// minimal standard), and shuffles follow from it.
+func TestTournamentRandom(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local r = core.rng(42)
+local want = { 2027382, 1226992407, 551494037, 961371815 }
+for i, w in ipairs(want) do
+    local got = core.rng_next(r)
+    check(got == w, "value %d: %s, want %d", i, tostring(got), w)
+end
+check(core.hash("cup") == 193488781, "hash %s", tostring(core.hash("cup")))
+local function shuffled(seed)
+    local l = {}
+    for i = 1, 20 do l[i] = i end
+    return table.concat(core.shuffle(core.rng(seed), l), ",")
+end
+check(shuffled("a") == shuffled("a"), "same seed, other shuffle")
+check(shuffled("a") ~= shuffled("b"), "other seeds, same shuffle")
+for _ = 1, 1000 do
+    local v = core.rng_int(r, 6)
+    check(v >= 1 and v <= 6 and v == math.floor(v), "rng_int %s", tostring(v))
+end
+`)
+}
+
+// Seeding: organiser seeds first, then points, then entry order; the
+// standard bracket order; byes to the top seeds.
+func TestTournamentSeeding(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = must(core.new({ id = "t", name = "Cup", format = "single" }))
+must(core.add_entrant(t, { name = "late" }))                     -- e1
+must(core.add_entrant(t, { name = "rated", points = 1500 }))     -- e2
+must(core.add_entrant(t, { name = "seed2", seed = 2 }))          -- e3
+must(core.add_entrant(t, { name = "rated high", points = 1800 }))-- e4
+must(core.add_entrant(t, { name = "seed1", seed = 1, points = 1 }))-- e5
+must(core.add_entrant(t, { name = "later" }))                    -- e6
+local order = table.concat(core.seed_order(t), ",")
+check(order == "e5,e3,e4,e2,e1,e6", "seed order %s", order)
+
+check(table.concat(core.bracket_order(8), ",") == "1,8,4,5,2,7,3,6", "order 8")
+check(table.concat(core.bracket_order(16), ",") == "1,16,8,9,4,13,5,12,2,15,7,10,3,14,6,11", "order 16")
+check(core.tier_of_seed(1) == 1 and core.tier_of_seed(2) == 2 and core.tier_of_seed(4) == 3 and core.tier_of_seed(5) == 4
+    and core.tier_of_seed(16) == 5, "tiers")
+check(core.meet_round(0, 1) == 1 and core.meet_round(0, 3) == 2 and core.meet_round(0, 7) == 3 and core.meet_round(5, 6) == 2, "meet")
+
+-- Byes go to the top seeds: 13 entrants in 16 slots, seeds 1-3 get them.
+local b = make("single", 13)
+must(core.start(b))
+local byes = {}
+for _, s in ipairs(b.sets) do
+    if s.kind == "bye" then byes[#byes + 1] = seed_of(b, s.winner) end
+end
+table.sort(byes)
+check(table.concat(byes, ",") == "1,2,3", "byes to %s", table.concat(byes, ","))
+-- Round one: 1-16 (bye), 8-9, 4-13, ...
+local w = core.find_set(b, "W1-2")
+check(seed_of(b, w.a) == 8 and seed_of(b, w.b) == 9, "W1-2 %s-%s", seed_of(b, w.a), seed_of(b, w.b))
+`)
+}
+
+// Single elimination: shapes, byes and placements for every sample size.
+func TestTournamentSingleElimination(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+for _, n in ipairs(SIZES) do
+    local t = make("single", n)
+    must(core.start(t))
+    t = stored(t)
+    local size = 1
+    while size < n do size = size * 2 end
+    check(#t.sets == size - 1, "%d: %d sets", n, #t.sets)
+    check(count(t, function(s) return s.kind == "bye" end) == size - n, "%d: byes", n)
+    t = play(t)
+    check(t.state == "finished", "%d: %s", n, t.state)
+    local st = core.standings(t)
+    check(#st == n, "%d: %d rows", n, #st)
+    check(st[1].placement == 1 and seed_of(t, st[1].id) == 1, "%d: champion", n)
+    check(st[2].placement == 2 and seed_of(t, st[2].id) == 2, "%d: runner-up", n)
+    if n >= 3 then check(st[3].placement == 3, "%d: third %s", n, tostring(st[3].placement)) end
+    if n >= 5 then check(st[5].placement == 5, "%d: fifth %s", n, tostring(st[5].placement)) end
+    -- Everyone but the champion lost exactly once.
+    local l = losses(t)
+    for _, r in ipairs(st) do
+        check((l[r.id] or 0) == (r.placement == 1 and 0 or 1), "%d: %s lost %d", n, r.id, l[r.id] or 0)
+    end
+end
+-- Random winners still end with one champion.
+for _, n in ipairs(SIZES) do
+    local t = make("single", n)
+    must(core.start(t))
+    t = play(t, random_pick)
+    local ones = 0
+    for _, r in ipairs(core.standings(t)) do if r.placement == 1 then ones = ones + 1 end end
+    check(ones == 1, "%d: %d champions", n, ones)
+end
+`)
+}
+
+// Double elimination: the losers' bracket takes every winners' side loser,
+// everyone but the champion leaves with two losses (with the reset), and
+// the grand final resets only when the losers' side wins it.
+func TestTournamentDoubleElimination(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+for _, n in ipairs(SIZES) do
+    for rep = 1, 3 do
+        local t = make("double", n)
+        must(core.start(t))
+        local pick = nil
+        if rep > 1 then pick = random_pick end
+        t = play(t, pick)
+        check(t.state == "finished", "%d: %s", n, t.state)
+        local st = core.standings(t)
+        local l = losses(t)
+        local champion = st[1]
+        check(champion.placement == 1, "%d: no champion", n)
+        if rep == 1 then check(seed_of(t, champion.id) == 1, "%d: champion seed %d", n, seed_of(t, champion.id)) end
+        check((l[champion.id] or 0) <= 1, "%d: champion lost %d", n, l[champion.id] or 0)
+        for _, r in ipairs(st) do
+            if r.id ~= champion.id then
+                check(l[r.id] == 2, "%d rep %d: %s lost %s times", n, rep, r.id, tostring(l[r.id]))
+                check(r.placement ~= nil and r.placement >= 2, "%d: %s placement %s", n, r.id, tostring(r.placement))
+            end
+        end
+        check(st[2].placement == 2, "%d: second", n)
+        if n >= 3 then check(st[3].placement == 3, "%d: third %s", n, tostring(st[3].placement)) end
+        if n >= 4 then check(st[4].placement == 4, "%d: fourth %s", n, tostring(st[4].placement)) end
+    end
+end
+
+-- The losers' bracket of 8: L1 takes W1's losers, L2 W2's (reversed),
+-- L4 the winners' final loser.
+local t = make("double", 8)
+must(core.start(t))
+check(core.find_set(t, "W1-1").loser_next == "L1-1" and core.find_set(t, "W1-2").loser_slot == "b", "W1 drops")
+check(core.find_set(t, "W2-1").loser_next == "L2-2" and core.find_set(t, "W2-2").loser_next == "L2-1", "W2 drops reversed")
+check(core.find_set(t, "W3-1").loser_next == "L4-1", "winners' final drop")
+check(core.find_set(t, "L4-1").next == "GF1" and core.find_set(t, "L4-1").next_slot == "b", "losers' final")
+
+-- The reset: the losers' side wins the first grand final.
+local function to_grand_final(reset)
+    local t = make("double", 4, { grand_final_reset = reset })
+    must(core.start(t))
+    while true do
+        local list = ready(t)
+        local s = list[1]
+        if s.id == "GF1" then return t, s end
+        must(core.report(t, s.id, { winner = seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b }))
+        t = stored(t)
+    end
+end
+local t2, gf = to_grand_final(true)
+local winners_side, losers_side = gf.a, gf.b
+must(core.report(t2, "GF1", { winner = losers_side, scores = { 1, 3 } }))
+t2 = stored(t2)
+local gf2 = core.find_set(t2, "GF2")
+check(gf2.status == "ready" and gf2.a == winners_side and gf2.b == losers_side, "reset %s", gf2.status)
+check(t2.state == "running", "finished before the reset")
+must(core.report(t2, "GF2", { winner = losers_side }))
+t2 = stored(t2)
+check(t2.state == "finished" and core.standings(t2)[1].id == losers_side, "reset winner")
+-- The winners' side wins the first grand final: no reset.
+local t3, gf3 = to_grand_final(true)
+must(core.report(t3, "GF1", { winner = gf3.a }))
+t3 = stored(t3)
+check(core.find_set(t3, "GF2").status == "dead" and t3.state == "finished", "no reset needed")
+-- Without the reset option, the first grand final decides.
+local t4, gf4 = to_grand_final(false)
+check(core.find_set(t4, "GF2") == nil, "a GF2 without the reset option")
+must(core.report(t4, "GF1", { winner = gf4.b }))
+t4 = stored(t4)
+check(t4.state == "finished" and core.standings(t4)[1].id == gf4.b, "no reset")
+`)
+}
+
+// Pools: snake seeding, a full round robin in each pool, and the top of
+// each pool placed in the bracket by pool rank, pool winners apart and
+// players of the same pool on opposite halves.
+func TestTournamentPools(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("pools", 12, { pools = 3, advance = 2 })
+local draft = must(core.place(t))
+local function names(list)
+    local out = {}
+    for i, id in ipairs(list) do out[i] = core.find_entrant(t, id).name end
+    return table.concat(out, ",")
+end
+-- Snake: 1 2 3 | 6 5 4 | 7 8 9 | 12 11 10
+check(names(draft.pools[1]) == "P1,P6,P7,P12", "pool 1 %s", names(draft.pools[1]))
+check(names(draft.pools[2]) == "P2,P5,P8,P11", "pool 2 %s", names(draft.pools[2]))
+check(names(draft.pools[3]) == "P3,P4,P9,P10", "pool 3 %s", names(draft.pools[3]))
+must(core.start(t))
+t = stored(t)
+check(count(t, function(s) return s.phase == "pools" end) == 3 * 6, "pool sets")
+-- Every pair of a pool meets once.
+local met = {}
+for _, s in ipairs(t.sets) do
+    local k = s.a < s.b and s.a .. s.b or s.b .. s.a
+    check(not met[k], "%s twice", k)
+    met[k] = true
+end
+-- Play the pools (better seed wins): the bracket starts.
+while t.phase == "pools" do
+    local s = ready(t)[1]
+    must(core.report(t, s.id, { winner = seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b, scores = seed_of(t, s.a) < seed_of(t, s.b) and { 2, 0 } or { 0, 2 } }))
+    t = stored(t)
+end
+check(t.phase == "bracket", "phase %s", tostring(t.phase))
+-- Pool winners P1 P2 P3 are the bracket's top seeds, then runners-up P6 P5 P4.
+check(names(t.bracket.seeds) == "P1,P2,P3,P6,P5,P4", "bracket seeds %s", names(t.bracket.seeds))
+-- Each pool's two players are on opposite halves (positions 0-3 and 4-7 of 8).
+local half = {}
+for i, id in ipairs(t.bracket.slots) do
+    if id ~= "" then half[id] = (i <= #t.bracket.slots / 2) and 1 or 2 end
+end
+for p, members in ipairs(t.pools) do
+    local adv = {}
+    for _, id in ipairs(members) do if half[id] then adv[#adv + 1] = id end end
+    check(#adv == 2 and half[adv[1]] ~= half[adv[2]], "pool %d players on one half", p)
+end
+t = play(t)
+check(t.state == "finished", "state %s", t.state)
+local st = core.standings(t)
+check(st[1].name == "P1" and st[1].placement == 1, "champion %s", st[1].name)
+-- Those who did not advance come after the bracket's six, third places first.
+check(st[7].placement == 7 and st[7].pool_rank == 3, "seventh %s rank %s", tostring(st[7].placement), tostring(st[7].pool_rank))
+check(st[10].placement == 10 and st[10].pool_rank == 4, "tenth %s", tostring(st[10].placement))
+
+-- Pools into a double-elimination bracket.
+local d = make("pools", 16, { pools = 4, advance = 2, bracket = "double" })
+must(core.start(d))
+d = play(d, random_pick)
+check(d.state == "finished" and core.find_set(d, "GF1") ~= nil, "pools into double")
+
+-- Too few entrants for the pools.
+refused("2 pools need at least 4 entrants", core.place(make("pools", 3)))
+refused("every pool needs more than 2", core.place(make("pools", 8, { pools = 4 })))
+`)
+}
+
+// Swiss: no rematches when they can be avoided, at most one bye each, to
+// the lowest-ranked player without one, and the default round count.
+func TestTournamentSwiss(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+for _, n in ipairs(SIZES) do
+    local t = make("swiss", n)
+    must(core.start(t))
+    local rounds = t.swiss.rounds
+    local want = 0
+    local p = 1
+    while p < n do p = p * 2; want = want + 1 end
+    check(rounds == want, "%d: %d rounds, want %d", n, rounds, want)
+    t = play(t, random_pick)
+    check(t.state == "finished" and t.swiss.round == rounds, "%d: %s round %d", n, t.state, t.swiss.round)
+    local met, byes = {}, {}
+    for _, s in ipairs(t.sets) do
+        if s.a and s.b then
+            local k = s.a < s.b and s.a .. "|" .. s.b or s.b .. "|" .. s.a
+            check(not met[k], "%d: rematch %s", n, k)
+            met[k] = true
+        elseif s.kind == "bye" then
+            check(not byes[s.winner], "%d: second bye for %s", n, s.winner)
+            byes[s.winner] = true
+        end
+    end
+    -- Every player plays (or has a bye) once a round.
+    for r = 1, rounds do
+        local seen = {}
+        for _, s in ipairs(t.sets) do
+            if s.round == r then
+                for _, id in ipairs({ s.a, s.b }) do
+                    if id then check(not seen[id], "%d: %s twice in round %d", n, id, r); seen[id] = true end
+                end
+            end
+        end
+        local k = 0
+        for _ in pairs(seen) do k = k + 1 end
+        check(k == n, "%d: round %d has %d players", n, r, k)
+    end
+    check(#core.standings(t) == n, "%d: standings", n)
+end
+
+-- Round one: the top half plays the bottom half; the bye goes to the
+-- lowest seed, and in round two to the lowest-ranked player without one.
+local t = make("swiss", 7)
+must(core.start(t))
+local function pairing(id)
+    local s = core.find_set(t, id)
+    return seed_of(t, s.a) .. "-" .. (s.b and seed_of(t, s.b) or "bye")
+end
+check(pairing("S1-1") == "1-4" and pairing("S1-2") == "2-5" and pairing("S1-3") == "3-6", "round 1 %s %s %s",
+    pairing("S1-1"), pairing("S1-2"), pairing("S1-3"))
+check(pairing("S1-bye") == "7-bye", "bye %s", pairing("S1-bye"))
+-- The better seed wins round 1: 1, 2, 3 and 7 (the bye) have a win; the
+-- lowest ranked of those without a win is 6, who gets the bye now.
+for _, id in ipairs({ "S1-1", "S1-2", "S1-3" }) do
+    local s = core.find_set(t, id)
+    must(core.report(t, id, { winner = s.a }))
+end
+t = stored(t)
+check(t.swiss.round == 2, "round %d", t.swiss.round)
+check(pairing("S2-bye") == "6-bye", "round 2 bye %s", pairing("S2-bye"))
+
+-- Too many rounds.
+refused("can play at most 3 Swiss rounds", core.place(make("swiss", 4, { swiss_rounds = 4 })))
+`)
+}
+
+// Swiss pairing stays quick when a rule cannot hold: a team with most of
+// the players is let go at once, and one work limit covers every search
+// (and every bye tried) of a level.
+func TestTournamentSwissWork(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- A search that cannot succeed stops at the limit, counting every player
+-- it looks at.
+local list, score = {}, {}
+for i = 1, 40 do list[i] = "p" .. i; score[list[i]] = 0 end
+local work = { left = 5000 }
+local r = core.pair_dfs(list, score, function(p, q) return p ~= "p40" and q ~= "p40" end, false, work)
+check(r == nil and work.left < 0 and work.left > -100, "search: %s, work left %s", tostring(r), tostring(work.left))
+work = { left = math.huge }
+check(#core.pair_dfs(list, score, function() return true end, false, work) == 20, "no rules: pairs")
+
+-- 200 of 255 on one team, apart until the final: the team rule gives way
+-- at once (it took over a minute).
+for _, n in ipairs({ 255, 256 }) do
+    local t = make("swiss", n, { separation = { team_until = 2 } }, function(i)
+        if i <= 200 then return { team = "Big" } end
+    end)
+    local c = os.clock()
+    must(core.start(t))
+    check(os.clock() - c < 5, "%d: round one took %.1f s", n, os.clock() - c)
+    local rel = t.swiss.relaxed.R1
+    check(rel and rel[1].rule == "same_team", "%d: relaxed %s", n, rel and rel[1].rule or "none")
+end
+
+-- A player kept apart from everyone else (no team or region to count):
+-- the levels with keep-apart pairs run out of work, quickly, and the
+-- pair gives way.
+local k = make("swiss", 255)
+local ka = {}
+for i = 1, 255 do if i ~= 200 then ka[#ka + 1] = { a = "e200", b = "e" .. i } end end
+must(core.set_keep_apart(k, ka))
+local c = os.clock()
+must(core.start(k))
+check(os.clock() - c < 5, "keep-apart: round one took %.1f s", os.clock() - c)
+local rel = k.swiss.relaxed.R1
+check(rel and rel[1].rule == "keep_apart" and #rel == 1, "keep-apart: relaxed %s", rel and rel[1].rule or "none")
+`)
+}
+
+// Redraws: deterministic for a seed; a round is drawn only once the round
+// before is over; double elimination shuffles within a round only.
+func TestTournamentRedraw(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local function run(format, n, seed)
+    local t = make(format, n, { redraw = true, seed = seed })
+    must(core.start(t))
+    t = stored(t)
+    -- Round two waits for round one.
+    if format ~= "swiss" then
+        local first = ready(t)[1]
+        must(core.report(t, first.id, { winner = first.a }))
+        t = stored(t)
+        for _, s in ipairs(t.sets) do
+            if s.round == 2 and s.bracket == "W" then check(s.status == "pending", "%s ready early", s.id) end
+        end
+    end
+    local log = {}
+    t = play(t, function(t, s)
+        log[#log + 1] = s.id .. ":" .. core.find_entrant(t, s.a).name .. "-" .. core.find_entrant(t, s.b).name
+        return seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b
+    end)
+    check(t.state == "finished", "%s %d: %s", format, n, t.state)
+    return table.concat(log, " "), t
+end
+for _, format in ipairs({ "single", "double", "swiss" }) do
+    for _, n in ipairs({ 8, 13, 16 }) do
+        local a, ta = run(format, n, "x")
+        local b = run(format, n, "x")
+        check(a == b, "%s %d: two runs differ", format, n)
+        local c = run(format, n, "other")
+        check(a ~= c, "%s %d: the seed changes nothing", format, n)
+        if format == "double" then
+            local l = losses(ta)
+            local champ = core.standings(ta)[1].id
+            for _, e in ipairs(ta.entrants) do
+                if e.id ~= champ then check(l[e.id] == 2, "double %d: %s lost %s", n, e.id, tostring(l[e.id])) end
+            end
+        end
+    end
+end
+
+-- The organiser draws an unplayed round again.
+local t = make("single", 8, { redraw = true, seed = 1 })
+must(core.start(t))
+for _ = 1, 4 do
+    local s = ready(t)[1]
+    must(core.report(t, s.id, { winner = s.a }))
+end
+local before = {}
+for _, s in ipairs(t.sets) do if s.round == 2 then before[#before + 1] = s.a .. s.b end end
+local drew
+for _ = 1, 5 do
+    drew = must(core.redraw(t))
+    local now = {}
+    for _, s in ipairs(t.sets) do if s.round == 2 then now[#now + 1] = s.a .. s.b end end
+    if table.concat(now) ~= table.concat(before) then break end
+end
+check(drew[1] == "W2", "redrew %s", tostring(drew[1]))
+-- Once a set of the round has a result, there is nothing to redraw.
+must(core.report(t, "W2-1", { winner = core.find_set(t, "W2-1").a }))
+refused("nothing to redraw", core.redraw(t))
+-- Without the option, no redraw once running.
+local plain = make("single", 4)
+must(core.start(plain))
+refused("does not redraw", core.redraw(plain))
+`)
+}
+
+// Separation: rules hold when they can, by swaps within seed tiers; when
+// they cannot, the lowest-priority broken rule is relaxed and reported.
+func TestTournamentSeparation(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- Seeds 1 and 16 share a team: they would meet in round one.
+local t = make("single", 16, { separation = { team_until = 8 } }, function(i)
+    if i == 1 or i == 16 then return { team = "Crew" } end
+end)
+local d = must(core.place(t))
+check(#d.relaxed == 0, "relaxed %d", #d.relaxed)
+check(#core.check(t) == 0, "rules broken")
+local pos = {}
+for i, id in ipairs(d.slots) do pos[id] = i - 1 end
+local one, sixteen = core.seed_order(t)[1], core.seed_order(t)[16]
+local r = core.meet_round(pos[one], pos[sixteen])
+check(16 / 2 ^ (r - 1) <= 8, "teammates meet in round %d", r)
+-- Seed 1 stays put; 16 moved within its tier (positions of seeds 9-16).
+check(pos[one] == 0, "seed 1 moved")
+
+-- Four teams of four in 16, apart until the top 4: every rule holds.
+local teams = make("single", 16, { separation = { team_until = 4 } }, function(i) return { team = "T" .. (i % 4) } end)
+local d2 = must(core.place(teams))
+check(#d2.relaxed == 0 and #core.check(teams) == 0, "four teams: %d relaxed", #d2.relaxed)
+
+-- Pools: teammates in different pools.
+local pools = make("pools", 12, { pools = 3, separation = { team_until = 2 } }, function(i)
+    if i == 1 or i == 6 or i == 7 then return { team = "Crew" } end
+end)
+local d3 = must(core.place(pools))
+check(#d3.relaxed == 0 and #core.check(pools) == 0, "pools: relaxed %d", #d3.relaxed)
+
+-- Impossible: everyone on one team, apart until the final. The team rule
+-- is relaxed and reported.
+local all = make("single", 8, { separation = { team_until = 2 } }, function() return { team = "One" } end)
+local d4 = must(core.place(all))
+check(#d4.relaxed == 1 and d4.relaxed[1].rule == "same_team" and #d4.relaxed[1].pairs > 0, "relaxed %s",
+    d4.relaxed[1] and d4.relaxed[1].rule or "none")
+
+-- A keep-apart pair and a region rule that cannot both hold: the region
+-- rule (lower priority) gives way, the pair stays apart.
+local kr = make("single", 4, { separation = { region_until = 2 } }, function(i)
+    return { region = (i % 2 == 1) and "EU" or "NA" }
+end)
+local ids = core.seed_order(kr)
+-- Seeds 1 and 4 meet in round one; kept apart until the final, 4 swaps
+-- with 3, and then 1 meets 3 (both EU) and 2 meets 4 (both NA).
+must(core.set_keep_apart(kr, { { a = ids[1], b = ids[4] } }))
+local d5 = must(core.place(kr))
+local p5 = {}
+for i, id in ipairs(d5.slots) do p5[id] = i - 1 end
+check(core.meet_round(p5[ids[1]], p5[ids[4]]) == 2, "keep-apart pair meets early")
+local rules = {}
+for _, x in ipairs(d5.relaxed) do rules[#rules + 1] = x.rule end
+check(table.concat(rules, ",") == "same_region", "relaxed %s", table.concat(rules, ","))
+
+-- Top seeds in different quarters hold, and a manual move that breaks
+-- them is reported.
+local top = make("single", 16, { separation = { top_apart = 4 } })
+must(core.place(top))
+check(#core.check(top) == 0, "top 4 broken")
+local o = core.seed_order(top)
+local broken = must(core.swap(top, o[2], o[5]))
+check(#broken == 1 and broken[1].rule == "top_seeds", "swap report %s", broken[1] and broken[1].rule or "none")
+check(top.draft.moves == 1, "moves")
+-- A change places the bracket again, dropping the move.
+must(core.add_entrant(top, { name = "new" }))
+local note = core.refresh(top)
+check(note and note:find("1 manual move", 1, true), "note %s", tostring(note))
+check(top.draft.moves == 0 and #core.check(top) == 0, "placed again")
+
+-- Redraws keep the rules: two teammates never meet in a drawn round while
+-- the rule holds.
+for seed = 1, 10 do
+    local rt = make("single", 16, { redraw = true, seed = seed, separation = { team_until = 4 } }, function(i)
+        if i == 1 or i == 2 or i == 3 or i == 4 then return { team = "Crew" } end
+    end)
+    must(core.start(rt))
+    rt = play(rt, function(t, s)
+        local ta, tb = core.find_entrant(t, s.a).team, core.find_entrant(t, s.b).team
+        if s.bracket == "W" and s.round <= 2 then
+            check(not (ta == "Crew" and tb == "Crew"), "seed %d: teammates meet in %s", seed, s.id)
+        end
+        return seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b
+    end)
+end
+
+-- A rule with more pairs than placement looks at is relaxed at once, and
+-- the report says why.
+core.MAX_CONSTRAINTS = 100
+local wide = make("single", 32, { separation = { region_until = 2 } }, function(i) return { region = "R" .. (i % 2) } end)
+local dw = must(core.place(wide))
+check(#dw.relaxed == 1 and dw.relaxed[1].rule == "same_region" and dw.relaxed[1].too_many, "too many: %s",
+    dw.relaxed[1] and dw.relaxed[1].rule or "none")
+local cw = core.check(wide)
+check(cw[1] and cw[1].rule == "same_region" and cw[1].too_many, "check of a rule with too many pairs")
+core.MAX_CONSTRAINTS = 20000
+
+-- 256 entrants in 32 teams place quickly and hold the rule.
+local big = make("double", 256, { separation = { team_until = 16, region_until = 64 } }, function(i)
+    return { team = "T" .. (i % 32), region = "R" .. (i % 5) }
+end)
+local d6 = must(core.place(big))
+for _, x in ipairs(d6.relaxed) do check(x.rule ~= "same_team", "256: team rule relaxed") end
+`)
+}
+
+// Results: validation, players' claims, undo (and what it refuses),
+// disqualifications and no-shows.
+func TestTournamentResults(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("single", 8, { best_of = 3 })
+must(core.start(t))
+local s = core.find_set(t, "W1-1")
+refused("winner must be one of", core.report(t, "W1-1", { winner = "e99" }))
+refused("no set", core.report(t, "W9-9", { winner = s.a }))
+refused("won more games", core.report(t, "W1-1", { winner = s.a, scores = { 1, 2 } }))
+refused("winner wins 2 games", core.report(t, "W1-1", { winner = s.a, scores = { 3, 0 } }))
+refused("two numbers", core.report(t, "W1-1", { winner = s.a, scores = { 2 } }))
+refused("not ready", core.report(t, "W2-1", { winner = s.a }))
+refused("not both", core.report(t, "W1-1", { winner = s.a, dq = true, no_show = true }))
+must(core.report(t, "W1-1", { winner = "a", scores = { 2, 1 } }))
+check(s.winner == s.a and s.kind == "played", "recorded")
+refused("has a result already", core.report(t, "W1-1", { winner = s.b }))
+
+-- Undo, and the override.
+must(core.report(t, "W1-2", { winner = core.find_set(t, "W1-2").b }))
+must(core.report(t, "W2-1", { winner = core.find_set(t, "W2-1").a }))
+refused("undo set W2-1 first", core.undo(t, "W1-1"))
+must(core.undo(t, "W2-1"))
+must(core.undo(t, "W1-1"))
+check(core.find_set(t, "W1-1").status == "ready" and core.find_set(t, "W2-1").a == nil, "undone")
+must(core.report(t, "W1-1", { winner = s.a, scores = { 2, 0 } }))
+must(core.report(t, "W1-1", { winner = s.b, scores = { 0, 2 }, override = true }))
+check(core.find_set(t, "W1-1").winner == s.b and core.find_set(t, "W2-1").a == s.b, "override moved on")
+refused("no result to undo", core.undo(t, "W1-3"))
+
+-- An undo through byes: 5 in double elimination; the bye cascade comes back.
+local d = make("double", 5)
+must(core.start(d))
+d = stored(d)
+local first = ready(d)[1]
+local before = nk.json_encode(d.sets)
+must(core.report(d, first.id, { winner = first.a }))
+d = stored(d)
+must(core.undo(d, first.id))
+d = stored(d)
+check(nk.json_encode(d.sets) == before, "undo did not restore the sets")
+
+-- Claims: both players must agree.
+local c = make("single", 4)
+must(core.start(c))
+local w = core.find_set(c, "W1-1")
+check(must(core.claim(c, "W1-1", w.a, { winner = w.a, scores = { 2, 1 } })) == "waiting", "first claim")
+check(must(core.claim(c, "W1-1", w.b, { winner = w.b })) == "disputed", "disagreeing claim")
+check(w.disputed and w.status == "ready", "disputed set")
+refused("disagree", core.confirm(c, "W1-1"))
+check(must(core.claim(c, "W1-1", w.b, { winner = w.a })) == "recorded", "agreeing claim")
+check(w.status == "done" and w.by == "players" and w.scores[1] == 2, "claim result")
+refused("only the set's players", core.claim(c, "W1-2", w.a, { winner = w.a }))
+refused("only organisers", core.claim(c, "W1-2", core.find_set(c, "W1-2").a, { winner = core.find_set(c, "W1-2").a, dq = true }))
+-- One claim, confirmed by the organiser.
+local w2 = core.find_set(c, "W1-2")
+must(core.claim(c, "W1-2", w2.b, { winner = w2.b }))
+must(core.confirm(c, "W1-2"))
+check(w2.winner == w2.b, "confirmed")
+
+-- A no-show forfeits the set only; a DQ takes the player out.
+local q = make("double", 4)
+must(core.start(q))
+local q1 = core.find_set(q, "W1-1")
+must(core.report(q, "W1-1", { winner = q1.a, no_show = true }))
+check(core.find_set(q, q1.loser_next)[q1.loser_slot] == q1.loser, "no-show drops to losers")
+local q2 = core.find_set(q, "W1-2")
+must(core.report(q, "W1-2", { winner = q2.a, dq = true }))
+q = stored(q)
+check(core.find_entrant(q, q2.loser).dropped, "dq entrant not out")
+check(core.find_set(q, "L1-1").status == "done" and core.find_set(q, "L1-1").kind == "bye", "L1 after a DQ %s", core.find_set(q, "L1-1").status)
+-- Undoing the DQ brings the player back.
+must(core.undo(q, "W1-2"))
+q = stored(q)
+check(not core.find_entrant(q, q2.loser).dropped and core.find_set(q, "L1-1").status == "pending", "undo dq")
+
+-- The dq call: the player forfeits the set they are in and every later one.
+local p = make("pools", 6, { pools = 2, advance = 1 })
+must(core.start(p))
+local victim = p.pools[1][2]
+must(core.dq(p, victim))
+p = stored(p)
+for _, x in ipairs(p.sets) do
+    if x.a == victim or x.b == victim then
+        check(x.status == "done" and x.loser == victim and x.kind == "dq", "%s not forfeited", x.id)
+    end
+end
+refused("out already", core.dq(p, victim))
+`)
+}
+
+// Claims belong to a set's players while it waits for a result: when its
+// players change (an undo, a redraw, a grand final taken back) or the
+// server records a result, the claims go.
+func TestTournamentStaleClaims(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- W2-1 is e1 against W1-2's winner; e1 claims; W1-2 is undone and given
+-- to the other player: the claim made against someone else goes.
+local t = make("single", 4)
+must(core.start(t))
+must(core.report(t, "W1-1", { winner = "a" }))
+must(core.report(t, "W1-2", { winner = "a" }))
+local w21 = core.find_set(t, "W2-1")
+local e1, first = w21.a, w21.b
+check(must(core.claim(t, "W2-1", e1, { winner = e1 })) == "waiting", "claim")
+must(core.undo(t, "W1-2"))
+t = stored(t)
+check(core.find_set(t, "W2-1").claims == nil, "the claim survived the undo")
+must(core.report(t, "W1-2", { winner = "b" }))
+w21 = core.find_set(t, "W2-1")
+check(w21.status == "ready" and w21.b ~= first and w21.claims == nil, "W2-1 %s %s", w21.status, tostring(w21.b))
+refused("no claim to confirm", core.confirm(t, "W2-1"))
+check(t.state == "running", "state %s", t.state)
+
+-- A redraw takes the drawn round's claims with it.
+local r = make("single", 8, { redraw = true, seed = 3 })
+must(core.start(r))
+for _ = 1, 4 do
+    local s = ready(r)[1]
+    must(core.report(r, s.id, { winner = s.a }))
+end
+local s = ready(r)[1]
+check(s.round == 2, "round %d", s.round)
+must(core.claim(r, s.id, s.a, { winner = s.a }))
+must(core.claim(r, s.id, s.b, { winner = s.b }))
+check(core.find_set(r, s.id).disputed, "not disputed")
+must(core.redraw(r))
+r = stored(r)
+for _, x in ipairs(r.sets) do
+    check(x.claims == nil and not x.disputed, "%s keeps claims after the redraw", x.id)
+end
+
+-- A grand-final reset taken back drops the reset's claims.
+local d = make("double", 4)
+must(core.start(d))
+d = play(d, function(t, s)
+    if s.bracket == "GF" then return s.b end
+    return seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b
+end)
+-- play ends only when finished: undo GF2 and claim it again.
+must(core.undo(d, "GF2"))
+local gf2 = core.find_set(d, "GF2")
+must(core.claim(d, "GF2", gf2.a, { winner = gf2.a }))
+must(core.undo(d, "GF1"))
+d = stored(d)
+gf2 = core.find_set(d, "GF2")
+check(gf2.claims == nil and gf2.a == nil, "GF2 claims %s", tostring(gf2.claims))
+must(core.report(d, "GF1", { winner = "b" }))
+check(core.find_set(d, "GF2").claims == nil, "the old GF2 claim came back")
+
+-- A disqualification records the forfeit, and the claims go.
+local q = make("single", 4)
+must(core.start(q))
+local q1 = core.find_set(q, "W1-1")
+must(core.claim(q, "W1-1", q1.a, { winner = q1.a }))
+must(core.dq(q, q1.b))
+check(q1.status == "done" and q1.claims == nil, "claims on a forfeit")
+`)
+}
+
+// Pools: a disqualified player who would go to the bracket is replaced by
+// the next of their pool; and an undo in pools after the pools ended goes
+// back to the pools, even when no bracket was made.
+func TestTournamentPoolsDisqualified(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- Pools of 4 (1 4 5 8 | 2 3 6 7), one player each to the bracket. Seed 2
+-- beats 3 and 6, then is disqualified in their last set (against 7):
+-- 2 tops pool 2 (beat 3, who also has 2 wins) but is out, so 3 goes.
+local t = make("pools", 8, { pools = 2, advance = 1 })
+must(core.start(t))
+local order = core.seed_order(t)
+local function seed(n) return order[n] end
+local two, seven = seed(2), seed(7)
+local last
+for _, s in ipairs(t.sets) do
+    if (s.a == two and s.b == seven) or (s.a == seven and s.b == two) then last = s.id end
+end
+for _, s in ipairs(ready(t)) do
+    if s.id ~= last then
+        must(core.report(t, s.id, { winner = seed_of(t, s.a) < seed_of(t, s.b) and s.a or s.b }))
+    end
+end
+check(t.phase == "pools", "phase %s", t.phase)
+must(core.report(t, last, { winner = seven, dq = true }))
+t = stored(t)
+check(t.state == "running" and t.phase == "bracket", "%s %s", t.state, t.phase)
+check(#t.bracket.seeds == 2 and t.bracket.seeds[1] == seed(1) and t.bracket.seeds[2] == seed(3),
+    "bracket seeds %s", table.concat(t.bracket.seeds, ","))
+t = play(t)
+check(t.state == "finished" and core.standings(t)[1].id == seed(1), "champion")
+
+-- Every player of pool 2 out: one player left, so no bracket; undoing a
+-- pool set goes back to the pools, and the pools can end again.
+local p = make("pools", 8, { pools = 2, advance = 1 })
+must(core.start(p))
+for _, id in ipairs(p.pools[2]) do must(core.dq(p, id)) end
+local played
+for _, s in ipairs(ready(p)) do
+    must(core.report(p, s.id, { winner = seed_of(p, s.a) < seed_of(p, s.b) and s.a or s.b }))
+    played = s.id
+end
+p = stored(p)
+check(p.state == "finished" and p.phase == "bracket" and #p.bracket.seeds == 1, "%s %s", p.state, p.phase)
+must(core.undo(p, played))
+p = stored(p)
+check(p.state == "running" and p.phase == "pools" and p.bracket == nil, "after undo: %s %s", p.state, p.phase)
+local s = core.find_set(p, played)
+must(core.report(p, played, { winner = s.a }))
+p = stored(p)
+check(p.state == "finished", "stuck after the undo: %s %s", p.state, p.phase)
+`)
+}
+
+// Standings: wins, then head to head, then game difference (pools) or
+// Buchholz (Swiss), then seed.
+func TestTournamentStandings(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+-- A pool of four: A and B have two wins each, A beat B, B has the better
+-- game difference: A ranks first. C and D have one each, D beat C.
+local t = make("pools", 8, { pools = 2, advance = 1 })
+must(core.start(t))
+local pool = t.pools[1]
+local A, B, C, D = pool[1], pool[2], pool[3], pool[4]
+local function result(x, y, sx, sy)
+    for _, s in ipairs(t.sets) do
+        if (s.a == x and s.b == y) or (s.a == y and s.b == x) then
+            local sa, sb = sx, sy
+            if s.a == y then sa, sb = sy, sx end
+            must(core.report(t, s.id, { winner = sx > sy and x or y, scores = { sa, sb } }))
+            return
+        end
+    end
+    error("no set")
+end
+result(A, B, 2, 1); result(A, C, 0, 2); result(A, D, 2, 1)
+result(B, C, 2, 0); result(B, D, 2, 0); result(C, D, 0, 2)
+local rows = {}
+for _, r in ipairs(core.standings(t)) do if r.pool == 1 then rows[r.pool_rank] = r.id end end
+check(rows[1] == A and rows[2] == B and rows[3] == D and rows[4] == C, "pool order %s %s %s %s", rows[1], rows[2], rows[3], rows[4])
+
+-- Swiss: A and B have one win each and never met; A's opponents won more
+-- (Buchholz), so A ranks above B though B is the better seed.
+local sw = {
+    id = "s", name = "S", format = "swiss", state = "finished", phase = "swiss",
+    options = { separation = {} }, swiss = { rounds = 2, round = 2 },
+    entrants = {
+        { id = "B", name = "B", order = 1, final_seed = 1 },
+        { id = "A", name = "A", order = 2, final_seed = 2 },
+        { id = "C", name = "C", order = 3, final_seed = 3 },
+        { id = "D", name = "D", order = 4, final_seed = 4 },
+        { id = "E", name = "E", order = 5, final_seed = 5 },
+        { id = "F", name = "F", order = 6, final_seed = 6 },
+    },
+    sets = {
+        { id = "S1-1", phase = "swiss", round = 1, a = "C", b = "A", status = "done", winner = "C", loser = "A", kind = "played" },
+        { id = "S1-2", phase = "swiss", round = 1, a = "B", b = "D", status = "done", winner = "B", loser = "D", kind = "played" },
+        { id = "S2-1", phase = "swiss", round = 2, a = "C", b = "E", status = "done", winner = "C", loser = "E", kind = "played" },
+        { id = "S2-2", phase = "swiss", round = 2, a = "A", b = "F", status = "done", winner = "A", loser = "F", kind = "played" },
+    },
+}
+local order = {}
+for _, r in ipairs(core.standings(sw)) do order[#order + 1] = r.id end
+check(table.concat(order, ",") == "C,A,B,E,D,F", "swiss order %s", table.concat(order, ","))
+local st = core.standings(sw)
+check(st[2].buchholz == 2 and st[3].buchholz == 0, "buchholz %s %s", tostring(st[2].buchholz), tostring(st[3].buchholz))
+`)
+}
+
+// Entrants and options are validated with clear messages.
+func TestTournamentValidation(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+refused("format must be", core.new({ name = "x", format = "ladder" }))
+refused("name is missing", core.new({ format = "single" }))
+refused("unknown option colour", core.new({ name = "x", options = { colour = 1 } }))
+refused("unknown separation rule", core.new({ name = "x", options = { separation = { teams = 2 } } }))
+refused("team_until must be 0 (off) or", core.new({ name = "x", options = { separation = { team_until = 6 } } }))
+refused("best_of must be odd", core.new({ name = "x", options = { best_of = 4 } }))
+refused("redraw works with", core.new({ name = "x", format = "pools", options = { redraw = true } }))
+refused("bracket must be single or double", core.new({ name = "x", format = "pools", options = { bracket = "triple" } }))
+refused("advance must be a whole number", core.new({ name = "x", options = { advance = 1.5 } }))
+refused("has control characters", core.new({ name = "bad\0name" }))
+refused("more than 64 characters", core.new({ name = string.rep("x", 65) }))
+must(core.new({ name = "ok", rules_text = "Best of 3.\nBest of 5 from top 8." }))
+
+local t = must(core.new({ id = "t", name = "Cup" }))
+refused("name is empty", core.add_entrant(t, { name = "  " }))
+refused("more than 32 characters", core.add_entrant(t, { name = string.rep("é", 33) }))
+must(core.add_entrant(t, { name = string.rep("é", 32) }))
+refused("control characters", core.add_entrant(t, { name = "a\tb" }))
+refused("unknown entrant field sede", core.add_entrant(t, { name = "x", sede = 1 }))
+refused("seed must be a whole number from 1 to 9999", core.add_entrant(t, { name = "x", seed = 0 }))
+refused("seed must be", core.add_entrant(t, { name = "x", seed = "two" }))
+refused("points must be a number", core.add_entrant(t, { name = "x", points = 1e12 }))
+refused("user_id must be", core.add_entrant(t, { name = "x", user_id = "a b" }))
+local k = must(core.add_entrant(t, { name = "Kai", user_id = "u-1" }))
+refused("already named", core.add_entrant(t, { name = "KAI" }))
+refused("already linked", core.add_entrant(t, { name = "Other", user_id = "u-1" }))
+refused("no entrant", core.edit_entrant(t, "e99", { tag = "x" }))
+must(core.edit_entrant(t, k.id, { tag = "EG", seed = 3 }))
+check(k.tag == "EG" and k.seed == 3, "edit")
+must(core.edit_entrant(t, k.id, { seed = "" }))
+check(k.seed == nil, "seed cleared")
+refused("a and b must be entrant ids", core.set_keep_apart(t, { { a = k.id, b = "e99" } }))
+refused("from themselves", core.set_keep_apart(t, { { a = k.id, b = k.id } }))
+refused("until must be", core.set_keep_apart(t, { { a = k.id, b = "e1", ["until"] = 3 } }))
+must(core.set_keep_apart(t, { { a = k.id, b = "e1", ["until"] = 4 }, { a = "e1", b = k.id } }))
+check(#t.keep_apart == 1, "duplicate pair kept")
+must(core.remove_entrant(t, "e1"))
+check(#t.keep_apart == 0, "pair of a removed entrant kept")
+
+-- CSV
+refused("no name column", core.import(t, "csv", "tag,team\nA,B\n"))
+refused("line 2: a quoted field does not end", core.import(t, "csv", 'name\n"Kai\n'))
+refused("line 3: seed must be", core.import(t, "csv", "name,seed\nA,1\nB,x\n"))
+refused("line 2: an entrant is already named", core.import(t, "csv", "name\nkai\n"))
+check(#t.entrants == 1, "a failed import added entrants")
+check(must(core.import(t, "csv", '\239\187\191Name,Crew,Rating,Extra\r\n"Doe, J","Team ""A"""\r\n\r\nZed,,1500,x\r\n')) == 2, "csv count")
+local doe = t.entrants[2]
+check(doe.name == "Doe, J" and doe.team == 'Team "A"' and t.entrants[3].points == 1500, "csv fields %s|%s", doe.name, doe.team)
+refused("entrant 1 is not an object", core.import(t, "json", { "x" }))
+check(must(core.import(t, "json", { entrants = { { name = "J1", tag = "T", seed = 2 } } }, true)) == 1, "json replace")
+check(#t.entrants == 1 and t.entrants[1].name == "J1", "replace")
+
+-- The cap on entrants.
+local small = must(core.new({ name = "s", max_entrants = 2 }))
+must(core.add_entrant(small, { name = "a" }))
+must(core.add_entrant(small, { name = "b" }))
+refused("at most 2 entrants", core.add_entrant(small, { name = "c" }))
+refused("at most 2 entrants", core.import(small, "csv", "name\nc\n"))
+
+-- After the start: no new entrants, only names and tags change.
+must(core.start(small))
+refused("only before the tournament starts", core.add_entrant(small, { name = "c" }))
+refused("seeds and points cannot change", core.edit_entrant(small, "e1", { seed = "" }))
+refused("only names, tags", core.edit_entrant(small, "e1", { seed = 2 }))
+must(core.edit_entrant(small, "e1", { tag = "NEW" }))
+refused("has started already", core.start(small))
+`)
+}
+
+// Check-in: once the window has been used, those who did not check in are
+// left out at the start; the organiser's tag and team win over the profile's.
+func TestTournamentCheckin(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("single", 5, {}, function(i) if i == 1 then return { team = "Org" } end end)
+t.checkin.open, t.checkin.used = true, true
+must(core.checkin(t, "e1", { tag = "PRO", team = "Mine" }))
+must(core.checkin(t, "e2", { team = "Crew" }))
+must(core.checkin(t, "e3"))
+refused("no entrant", core.checkin(t, "e9"))
+-- Checked in again without a team (an organiser's check-in): the team the
+-- player gave stays; "" clears it.
+must(core.checkin(t, "e2"))
+check(core.team_of(core.find_entrant(t, "e2")) == "Crew", "profile team lost")
+must(core.checkin(t, "e3", { team = "Gone" }))
+must(core.checkin(t, "e3", { team = "" }))
+check(core.team_of(core.find_entrant(t, "e3")) == "", "profile team not cleared")
+local e1 = core.find_entrant(t, "e1")
+check(core.team_of(e1) == "Org" and core.tag_of(e1) == "PRO", "organiser's team wins: %s %s", core.team_of(e1), core.tag_of(e1))
+check(core.team_of(core.find_entrant(t, "e2")) == "Crew", "profile team")
+local notes = must(core.start(t))
+check(notes[#notes]:find("2 entrant", 1, true), "note %s", tostring(notes[#notes]))
+check(core.find_entrant(t, "e4").absent and core.find_entrant(t, "e5").dropped, "absent")
+check(#t.sets == 3, "a bracket of 3 has %d sets", #t.sets)
+refused("check-in is over", core.checkin(t, "e4"))
+`)
+}
+
+// The export: stable ids, signed rounds for bracket sites, and JSON and
+// CSV that import back into the same entrants.
+func TestTournamentExport(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local t = make("double", 6, {}, function(i)
+    return { tag = (i == 2) and "=HYPERLINK" or "T" .. i, team = (i % 2 == 0) and "Even" or "", region = "EU", seed = i, points = 1000 + i }
+end)
+must(core.edit_entrant(t, "e3", { name = "-dash, \"quoted\"" }))
+must(core.start(t))
+t = play(t, random_pick)
+local x = core.export(t)
+check(x.format_version == 1 and #x.entrants == 6 and #x.sets == #t.sets and #x.standings == 6, "export sizes")
+check(nk.json_encode(core.export(stored(t))) == nk.json_encode(x), "export is not stable")
+local signed = {}
+for _, s in ipairs(x.sets) do signed[s.id] = s.round_signed end
+check(signed["W1-1"] == 1 and signed["L2-1"] == -2 and signed["GF1"] == 4 and signed["GF2"] == 5, "signed rounds %s %s %s",
+    tostring(signed["L2-1"]), tostring(signed["GF1"]), tostring(signed["GF2"]))
+for _, e in ipairs(x.entrants) do check(e.user_id == nil, "user ids exported") end
+
+-- JSON round trip.
+local back = must(core.new({ id = "b", name = "Back" }))
+check(must(core.import(back, "json", nk.json_decode(nk.json_encode(x)))) == 6, "json import")
+-- CSV round trip.
+local csv = core.export_csv(t)
+check(csv.entrants:find("'=HYPERLINK", 1, true), "formula not protected")
+local fromcsv = must(core.new({ id = "c", name = "CSV" }))
+check(must(core.import(fromcsv, "csv", csv.entrants)) == 6, "csv import")
+for i, e in ipairs(x.entrants) do
+    for _, other in ipairs({ back.entrants[i], fromcsv.entrants[i] }) do
+        check(other.name == e.name and other.tag == e.tag and other.team == e.team and other.region == e.region
+            and other.seed == e.seed and other.points == e.points, "entrant %d: %s|%s|%s vs %s|%s|%s", i,
+            other.name, other.tag, other.team, e.name, e.tag, e.team)
+    end
+end
+local rows = must(core.parse_csv(csv.sets))
+check(#rows == #t.sets + 1 and rows[1].fields[1] == "id" and rows[1].fields[5] == "round_signed", "sets csv")
+local st = must(core.parse_csv(csv.standings))
+check(#st == 7 and st[2].fields[1] == "1", "standings csv first %s", st[2].fields[1])
+`)
+}
