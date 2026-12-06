@@ -1751,7 +1751,7 @@ Lobby state:
 | `queue` | Queue formats: the line, as user ids. |
 | `streak` | Winner stays: the champion's `user_id` and straight wins (`count`). |
 | `last_result` | `seq`. For a win: `winner`, `loser`, `winner_name`, `loser_name`, `streak`, and `forfeit` when a tournament entrant left. For a match without a winner: `no_contest`, `reason`, `player1`, `player2`, `player1_name`, `player2_name`. |
-| `tournament` | Tournament formats: `started`, `finished`, `round`, `match_index`, `winner`, `winner_name`, `tied` and `tied_names` (a round robin without a single winner), `entrants`. |
+| `tournament` | Tournament formats: `started`, `finished`, `round`, `match_index`, `winner`, `winner_name`, `tied` and `tied_names` (a round robin without a single winner), `entrants`. Once a tournament has started (and after it finished, until the next one starts), the chart the room's BRACKET screen draws: `entrant_names` (in `entrants`' order, kept for entrants who left), and per match `a`, `b` and `winner` as indices into `entrants` (`b` absent for a bye, `winner` absent until decided). Round robin: `schedule` (every match in playing order; `skipped` when an entrant left or the match was given up on) and `schedule_index` (the match due). Bracket: `rounds` (round 1 first, each a list of matches, the current round last). Servers before these fields send none, and the room then offers no chart. |
 
 `player_count`, `players`, `format`, `max_games`, `seq` and `current_match` are also sent, for clients written for the lobby module's first version.
 
