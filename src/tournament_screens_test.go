@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -357,6 +358,66 @@ func TestDefaultMotifTournamentLayout(t *testing.T) {
 	if end := b.Recent.Pos[1] + 7*b.Live.Spacing[1]; end > bottom {
 		t.Errorf("recent results end at y=%v", end)
 	}
+	// Charts: the bracket and pools windows are on screen and end above
+	// the info line (where the highlighted set's line is); the 16-player
+	// single elimination bracket (4 columns, 8 boxes in the first) fits
+	// the bracket window without scrolling, the 8-player one too.
+	br, po := tr.Bracket, tr.Pools
+	for name, w := range map[string][4]float32{"bracket": br.Area, "pools": po.Area} {
+		inside(name+" window", w[0], w[1], w[2], w[3])
+		if w[3] >= bottom {
+			t.Errorf("the %s window ends at y=%v, the info line starts at %v", name, w[3], bottom)
+		}
+		if w[1] <= tr.Bracket.Title.Offset[1] {
+			t.Errorf("the %s window starts at y=%v, over the title", name, w[1])
+		}
+	}
+	if br.Detail.Offset[1] != tr.Info.Offset[1] {
+		t.Errorf("the bracket's detail line is at y=%v, not on the info line (%v)", br.Detail.Offset[1], tr.Info.Offset[1])
+	}
+	w, h, gx, gy := br.Size[0], br.Size[1], br.Spacing[0], br.Spacing[1]
+	innerW, innerH := br.Area[2]-br.Area[0]-br.Margin[0], br.Area[3]-br.Area[1]-br.Margin[1]
+	for _, n := range []float32{8, 16} {
+		cols := float32(math.Log2(float64(n)))
+		// Height: the last first-round box's bottom, (m-0.5)*unit + h/2
+		// (as tournament_chart.lua lays it out).
+		width, height := cols*(w+gx)-gx, (n/2)*(h+gy)-gy/2
+		if width > innerW || height > innerH {
+			t.Errorf("a %v-player bracket (%vx%v) does not fit the window's %vx%v", n, width, height, innerW, innerH)
+		}
+	}
+	// The boxes fill the layout's size (review: one size, not two): every
+	// style's coords only move the edges, by default not at all.
+	for name, el := range map[string]LobbyElementProperties{"set": br.Set, "self": br.Self, "live": br.Live,
+		"active": br.Active, "dead": br.Dead, "disputed": br.Disputed} {
+		if !el.Box.Visible || el.Box.Coords != [4]int32{} {
+			t.Errorf("bracket.%s.box: visible %v coords %v, want a visible box filling the size", name, el.Box.Visible, el.Box.Coords)
+		}
+	}
+	// The scores sit inside the box, right of the names' start.
+	for _, sc := range []TextProperties{br.Score1, br.Score2} {
+		if sc.Offset[0] <= br.P1.Offset[0] || sc.Offset[0] > w || sc.Offset[1] > h {
+			t.Errorf("bracket score at %v, outside the %vx%v box", sc.Offset, w, h)
+		}
+	}
+	if br.P2.Offset[1] > h || br.P1.Offset[1] >= br.P2.Offset[1] {
+		t.Errorf("bracket names at %v and %v in a box %v high", br.P1.Offset, br.P2.Offset, h)
+	}
+	// A 14-row pool fits the pools window; a 6-player pool's cells and
+	// totals fit beside the names.
+	cw, ch := po.Cell.Size[0], po.Cell.Size[1]
+	if rows := (po.Area[3] - po.Area[1] - po.Margin[1]) / ch; rows < 14 {
+		t.Errorf("the pools window shows %v rows, want 14", rows)
+	}
+	if width := po.Namewidth + 6*cw + po.Rank.Offset[0] + 8; width > po.Area[2]-po.Area[0] {
+		t.Errorf("a 6-player pool is %v wide", width)
+	}
+	if !br.Line.Visible || !br.Line.Self.Visible || br.Line.Col == br.Line.Self.Col || br.Linewidth != 1 {
+		t.Errorf("bracket lines: %+v, self %+v, width %v", br.Line.Col, br.Line.Self.Col, br.Linewidth)
+	}
+	if tr.Board.Bracketpages != 3 {
+		t.Errorf("board.bracketpages = %v", tr.Board.Bracketpages)
+	}
 }
 
 // The menus' order and hiding follow the INI, as in [Title Info]: the
@@ -364,7 +425,7 @@ func TestDefaultMotifTournamentLayout(t *testing.T) {
 func TestTournamentMenuOrder(t *testing.T) {
 	defs := collectMenuOrderEntries(defaultMotifINI(t), "Lobby Info", "tournament.menu.itemname.")
 	final, _ := menuItemOrder(nil, defs)
-	if want := []string{"confirmclaim", "problem", "signup", "leave", "checkin", "sets", "standings", "rules", "setup", "board", "organiser", "back"}; !reflect.DeepEqual(final, want) {
+	if want := []string{"confirmclaim", "problem", "signup", "leave", "checkin", "sets", "standings", "bracket", "rules", "setup", "board", "organiser", "back"}; !reflect.DeepEqual(final, want) {
 		t.Errorf("event menu %v, want %v", final, want)
 	}
 	odefs := collectMenuOrderEntries(defaultMotifINI(t), "Lobby Info", "tournament.organiser.menu.itemname.")
