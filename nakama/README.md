@@ -1917,10 +1917,10 @@ All take a JSON object and answer one. A player calls them with their session; a
 
 | RPC | Payload | Answer | Who |
 |---|---|---|---|
-| `ikemen_tournament_create` | `{name, game, format, options, rules_text, rules, admins, entrants}` | the view | Anyone (in `list` mode, the listed organisers) |
+| `ikemen_tournament_create` | `{name, game, format, options, rules_text, rules, admins, entrants, starts_at, starts_in, checkin_minutes}` | the view | Anyone (in `list` mode, the listed organisers) |
 | `ikemen_tournament_get` | `{id, since}` | the view (with `since`, `default_rules` and `default_best_of`), or `{unchanged, since}` | Anyone |
-| `ikemen_tournament_list` | `{state, limit, cursor, organiser, mine}` | `{tournaments, cursor, default_rules, default_best_of}` | Anyone |
-| `ikemen_tournament_update` | `{id, name, game, rules_text, format, options, admins, add, remove, edit, import, replace, keep_apart, checkin, use_ratings, swap, rules, requests}` | the view, with `notes` | Organisers |
+| `ikemen_tournament_list` | `{state, limit, cursor, organiser, mine, upcoming}` | `{tournaments, cursor, features, now, default_rules, default_best_of}` | Anyone |
+| `ikemen_tournament_update` | `{id, name, game, rules_text, format, options, admins, add, remove, edit, import, replace, keep_apart, checkin, use_ratings, swap, rules, requests, starts_at, starts_in, checkin_minutes}` | the view, with `notes` | Organisers |
 | `ikemen_tournament_checkin` | `{id, tag, team}`, or `{id, entrant}` (organisers) | the view | The linked player, organisers |
 | `ikemen_tournament_start` | `{id}` | the view, with `notes` | Organisers |
 | `ikemen_tournament_report` | `{id, set, winner, scores, dq, no_show, override, undo, confirm, claim}` | the view, with `result` | Organisers; the set's players (claims) |
@@ -1929,7 +1929,9 @@ All take a JSON object and answer one. A player calls them with their session; a
 | `ikemen_tournament_export` | `{id, format}` | `{json}`, or `{entrants, sets, standings}` | Anyone |
 | `ikemen_tournament_delete` | `{id}` | `{deleted}` | The creator (or the HTTP key) |
 
-**create:** `name` (required, at most 64 characters), `game` (the game ID, as in the game's server profile, at most 64; needed for `use_ratings`), `format` (`single` by default), `options`, `rules_text` (the event's rules for players, at most 4,000 characters, line breaks allowed), `admins` (user IDs) and `entrants` (a list, as `add`). `options`:
+Every view also carries `starts_at`, `starts_in`, `checkin_minutes`, `can_delete`, `features` and `now` (see [phase 4](#tournaments-phase-4-schedules-and-series)).
+
+**create:** `name` (required, at most 64 characters), `game` (the game ID, as in the game's server profile, at most 64; needed for `use_ratings`), `format` (`single` by default), `options`, `rules_text` (the event's rules for players, at most 4,000 characters, line breaks allowed), `admins` (user IDs), `entrants` (a list, as `add`), and a start time and check-in window (`starts_at` or `starts_in`, and `checkin_minutes`; see [phase 4](#tournaments-phase-4-schedules-and-series)). Other fields are ignored. `options`:
 
 | Option | Default | Range |
 |---|---|---|
@@ -1977,7 +1979,8 @@ Nakama runtime environment values (`runtime.env`; Nakama needs a restart to read
 | `IKEMEN_TOURNAMENT_ORGANISERS` | none | Comma-separated Nakama user IDs, for `list`. |
 | `IKEMEN_TOURNAMENT_PER_ORGANISER` | 10 | Open (scheduled or not) or running tournaments one host (the creator) may have (0: no limit). Finished and deleted ones do not count. The HTTP key has no limit. Over it, `create` is refused (8) with `You have N tournaments scheduled or running, the most this server allows. Finish or delete one first`. |
 | `IKEMEN_TOURNAMENT_RUNNING` | 1 | Running tournaments one host may have, 0 to 100 (0: no limit). See **One running tournament per host** above. The HTTP key's own events are exempt. |
-| `IKEMEN_TOURNAMENT_MAX` | 100 | Open or running tournaments on the whole server (0: no limit). |
+| `IKEMEN_TOURNAMENT_MAX` | 100 | Open (scheduled or not) or running tournaments on the whole server (0: no limit). A scheduled tournament counts from its creation until it finishes or is deleted. |
+| `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` | 90 | How far ahead a start time may be, 1 to 366 days. See [phase 4](#tournaments-phase-4-schedules-and-series). |
 | `IKEMEN_TOURNAMENT_ENTRANTS` | 256 | Entrants per tournament, 2 to 1024. |
 | `IKEMEN_TOURNAMENT_REQUEST_BYTES` | 131072 | The largest request, 1024 to 2097152 bytes (a CSV import of 256 entrants is about 20 KB). |
 | `IKEMEN_TOURNAMENT_PER_MINUTE` | 30 | Changes (every RPC but get, list, export and floor) one player may make in a minute (0: no limit). |
@@ -2280,6 +2283,48 @@ As phase 2's: nudges only, never persistent, IDs and small fields, never a user 
 | Session spam | Sessions are made only for a live online call with both players ready, one per call, within the online call cap. |
 | Rating writes | Tests check that every phase-3 path writes only `ikemen_tournament*`. |
 
+## Tournaments (phase 4): schedules and series
+
+Phase 4 lets a host plan events ahead: a tournament may have a start time and a check-in window before it. The host's rule of phase 1 still holds: one running tournament per host (`IKEMEN_TOURNAMENT_RUNNING`), and as many open ones, scheduled or not, as `IKEMEN_TOURNAMENT_PER_ORGANISER` allows (10). The server writes no rating and no ranked record for any of it.
+
+### Start times
+
+A **scheduled** tournament is an open one with a start time, `starts_at`: whole seconds since 1970, UTC. There is no new state: a scheduled tournament's `state` is `open`, as every tournament's before its start, so a game that knows nothing of start times lists and runs it as ever. **Nothing starts by itself** at the start time: an organiser presses START (`ikemen_tournament_start`), early or late, as for any tournament, and the running rule and the 2 entrants apply then. Once the start time has passed and the tournament is still open it is **due**; it is still scheduled, not running.
+
+`create` and `update` take:
+
+- `starts_at`: the start time, from a minute ago to `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` days ahead (90), or refused (3) with `starts_at must be within the next N days`. The start time a tournament has already may be sent back as it is, even once it has passed. `0` or `false` takes the start time off, and its check-in window with it; JSON `null` (or leaving it out) changes nothing.
+- `starts_in`: for tools, seconds from the server's own clock; the server stores that time rounded to the minute. `0` or `false` takes the start time off. Not with `starts_at`.
+- `checkin_minutes`: the check-in window, 0 (none, the default) to 240 minutes before the start time. A window needs a start time (`checkin_minutes needs a start time`).
+
+They change only while the tournament is open; after the start they are refused (9) with `the start time can change only before the tournament starts`. They never change the tournament's `options`.
+
+Every view (`get`, and the answers of `create`, `update` and the other changes) carries `starts_at`, `checkin_minutes` (0 without a window), `starts_in` (seconds to the start time from the server's clock, negative once it has passed; only with a start time), `now` (the server's time), `can_delete` (true for the creator and the HTTP key, who may `delete` the tournament) and `features`. A game counts down from `starts_in` and shows times from `now`, so a wrong clock on the player's device changes nothing.
+
+`features` is `{schedule: true, running, schedule_days}`: `running` is `IKEMEN_TOURNAMENT_RUNNING` (0: no limit) and `schedule_days` is `IKEMEN_TOURNAMENT_SCHEDULE_DAYS`. A game shows its start time, check-in window and delete items only when `features` is there: an older server's `create` drops the new fields without a word, and its `update` refuses them.
+
+### The check-in window
+
+With `checkin_minutes`, check-in opens by itself that many minutes before the start time, as if an organiser had sent `checkin: "open"`: players check in, and the start leaves out whoever has not. Nakama has no timers, so the window is lazy:
+
+- From when it is due, every read shows check-in open (`checkin.open` and `checkin.used` true in the view, `checkin` true in the list's row) with no write. `get`'s `since` gets `/w` at its end, so a game polling with `since` sees the change once.
+- The tournament's next write opens it for real, before the change is made: a player's `checkin` or `join`, an organiser's change or `start`, or any `floor` poll (the organiser desk, a setup, a player or the board), which writes it as it runs the server's timers. A game from before phase 4 therefore sees check-in open and checks in as ever.
+- It opens once per start time (the tournament keeps `checkin.auto_at`, the start time it opened for): an organiser's `checkin: "close"` or `"off"` afterwards stands. A new start time arms the window again.
+
+An organiser can still open, close or turn off check-in by hand at any time before the start, with or without a window.
+
+### The list
+
+`ikemen_tournament_list` rows carry `starts_at`, `starts_in` and `checkin` (check-in open, by hand or by a window that is due). `upcoming: true` keeps only the open and running tournaments (with `state`, both must hold); an older server ignores it. The answer carries `features` and `now`. Index rows written before phase 4 list as unscheduled until the tournament's next write.
+
+The list's index row (`ikemen_tournament_index`) keeps `starts_at`, `checkin_minutes`, `checkin_open` and `checkin_auto_at`, so the list shows a window without reading the tournaments. The export (`format: "json"`) carries `starts_at`; its `format_version` stays 1.
+
+### Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` | 90 | How far ahead a start time may be, 1 to 366 days. A scheduled tournament counts toward `IKEMEN_TOURNAMENT_PER_ORGANISER` and `IKEMEN_TOURNAMENT_MAX` from its creation, so this bounds how long a forgotten one holds a place. |
+
 ## Server modules
 
 [hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (twenty files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
@@ -2330,7 +2375,7 @@ The modules limit what one player can make the server do. The defaults suit a pu
 | `IKEMEN_SOCIAL` | off | `on` allows Nakama's groups and friends, which the game does not use. |
 | `IKEMEN_CHAT_PERSIST` | off | `on` lets a game keep chat history in the database. Chat messages are limited to 2 KB, and 20 every 10 seconds per player, either way. |
 | `IKEMEN_RANKED_NEW_OPPONENT_SETS` | off | See [Ranked settings](#ranked-settings). |
-| `IKEMEN_TOURNAMENT` and the `IKEMEN_TOURNAMENT_*` caps | on | See [Tournament settings](#tournament-settings): `off`, or `list` for only some organisers; open tournaments per organiser (3) and on the server (100), entrants (256), sign-up requests (64), setups (64), request size and rates (changes, reads and floor polls). |
+| `IKEMEN_TOURNAMENT` and the `IKEMEN_TOURNAMENT_*` caps | on | See [Tournament settings](#tournament-settings): `off`, or `list` for only some organisers; open or running tournaments per host (10, of which 1 running) and on the server (100), how far ahead a start time may be (90 days), entrants (256), sign-up requests (64), setups (64), request size and rates (changes, reads and floor polls). |
 
 For the five rate limits, 0 turns the limit off. Some limits have no setting:
 

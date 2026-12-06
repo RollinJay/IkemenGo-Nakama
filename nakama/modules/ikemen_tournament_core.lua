@@ -41,6 +41,13 @@
 -- the rules cannot all hold, it relaxes the lowest-priority rule still
 -- broken and reports it, with the pairs that break it.
 --
+-- A tournament may have a start time (starts_at, whole seconds since 1970,
+-- UTC) and a check-in window (checkin_minutes): nothing starts by itself at
+-- that time, but check-in opens by itself checkin_minutes before it. The
+-- window is lazy: window_due tells when it should be open, view shows it
+-- open from then on (with no write), and the server opens it for real
+-- (apply_window) on the tournament's next write.
+--
 -- Tournament results never touch ratings: nothing here reads or writes them.
 
 local M = {}
@@ -58,6 +65,10 @@ M.TITLE_CHARS = 64
 M.GAME_CHARS = 64
 M.RULES_TEXT_CHARS = 4000
 M.SEED_MAX = 9999
+-- The longest check-in window before a start time, in minutes, and how far
+-- in the past a new start time may be (a client's clock or a slow call).
+M.CHECKIN_MINUTES_MAX = 240
+M.SCHEDULE_SLACK = 60
 M.POINTS_MAX = 1000000000
 M.SCORE_MAX = 99
 M.CSV_MAX_BYTES = 1024 * 1024
@@ -406,6 +417,10 @@ local function ensure(t)
     end
     t.rules = type(t.rules) == "table" and t.rules or {}
     t.requests = type(t.requests) == "table" and t.requests or {}
+    -- The schedule, for a record made before it: no start time and no
+    -- check-in window.
+    t.starts_at = tonumber(t.starts_at)
+    t.checkin_minutes = tonumber(t.checkin_minutes) or 0
     -- A record from before set generations (or one such code changed
     -- since): its ready sets without one get theirs in the order of
     -- t.sets, so that a read and a later write agree.
@@ -1285,6 +1300,83 @@ function M.checkin(t, id, profile)
         changed(t)
     end
     return e
+end
+
+-- ---------------------------------------------------------------------------
+-- The start time and the check-in window
+
+-- set_schedule sets t's start time and check-in window, as asked at n (the
+-- server's time, whole seconds), before the tournament starts. starts_at
+-- nil keeps the start time; false or 0 takes it off, and the window with
+-- it; a time is whole seconds since 1970 (UTC), from SCHEDULE_SLACK
+-- seconds ago to days days ahead (the time t has already is taken as it
+-- is, even once it has passed, so a client can send its schedule back
+-- unchanged). checkin_minutes nil keeps the window; otherwise it is 0 (no
+-- window) to CHECKIN_MINUTES_MAX, and a window needs a start time. Nothing
+-- starts by itself at the start time: the window only opens check-in. A
+-- new start time arms the window again (window_due). Returns true, or nil,
+-- a message and a kind with t unchanged.
+function M.set_schedule(t, starts_at, checkin_minutes, n, days)
+    if starts_at == nil and checkin_minutes == nil then
+        return true
+    end
+    if t.state ~= "open" then
+        return state_err("the start time can change only before the tournament starts")
+    end
+    local at = tonumber(t.starts_at)
+    if starts_at == false or starts_at == 0 then
+        at = nil
+    elseif starts_at ~= nil then
+        if type(starts_at) ~= "number" or starts_at ~= starts_at or starts_at ~= math.floor(starts_at) then
+            return invalid("starts_at must be whole seconds since 1970 (UTC), or 0 for no start time")
+        end
+        if starts_at ~= at and (starts_at < n - M.SCHEDULE_SLACK or starts_at > n + days * 86400) then
+            return invalid(string.format("starts_at must be within the next %d days", days))
+        end
+        at = starts_at
+    end
+    local minutes = tonumber(t.checkin_minutes) or 0
+    if checkin_minutes ~= nil then
+        local v, err = whole(checkin_minutes, "checkin_minutes", 0, M.CHECKIN_MINUTES_MAX)
+        if v == nil then
+            return invalid(err or string.format("checkin_minutes must be a whole number from 0 to %d",
+                M.CHECKIN_MINUTES_MAX))
+        end
+        minutes = v
+    elseif at == nil then
+        minutes = 0
+    end
+    if minutes > 0 and at == nil then
+        return invalid("checkin_minutes needs a start time")
+    end
+    t.starts_at = at
+    t.checkin_minutes = minutes
+    return true
+end
+
+-- window_due reports whether t's check-in window should open at n: t is
+-- open, has a start time and a window, n is checkin_minutes or less before
+-- the start time (or after it), and the window has not opened for this
+-- start time yet (checkin.auto_at, which apply_window sets, is another
+-- time). Once it has opened, the organisers' own close or off stands.
+function M.window_due(t, n)
+    local at = tonumber(t.starts_at)
+    local minutes = tonumber(t.checkin_minutes) or 0
+    local c = type(t.checkin) == "table" and t.checkin or {}
+    return t.state == "open" and at ~= nil and minutes > 0 and type(n) == "number" and tonumber(c.auto_at) ~= at
+        and n >= at - 60 * minutes
+end
+
+-- apply_window opens t's check-in window (when window_due): check-in opens,
+-- and is used (the start leaves out who did not check in), unless it is
+-- open already, and checkin.auto_at notes the start time it opened for.
+function M.apply_window(t, n)
+    t.checkin = type(t.checkin) == "table" and t.checkin or {}
+    if not t.checkin.open then
+        t.checkin.open = true
+        t.checkin.used = true
+    end
+    t.checkin.auto_at = t.starts_at
 end
 
 -- ---------------------------------------------------------------------------
@@ -3990,6 +4082,7 @@ function M.export(t)
         created = t.created,
         started = t.started,
         finished = t.finished,
+        starts_at = t.starts_at,
         entrants = {},
         sets = {},
         standings = {},
@@ -4131,15 +4224,19 @@ end
 -- best_of and round_info ({key, n}, as round_info names it). opts.called
 -- is a set of the venue's called set ids: with hide_opponents, others see
 -- no players in a redraw group's set until it is called or done (a, b nil
--- and hidden = true).
+-- and hidden = true). opts.now is the server's time: from when the
+-- check-in window is due (window_due) check-in shows open (and used), as
+-- the next write makes it, so a game shows it with no write on a read.
 function M.view(t, organiser, opts)
     ensure(t)
     local called = type(opts) == "table" and opts.called or nil
+    local due = type(opts) == "table" and M.window_due(t, opts.now) or false
     local v = {
         id = t.id, name = t.name, game = t.game, format = t.format, options = copy(t.options),
         rules_text = t.rules_text, state = t.state, phase = t.phase, creator = t.creator,
         admins = copy(t.admins), created = t.created, started = t.started, finished = t.finished,
-        checkin = { open = t.checkin.open == true, used = t.checkin.used == true },
+        starts_at = t.starts_at, checkin_minutes = t.checkin_minutes,
+        checkin = { open = t.checkin.open == true or due, used = t.checkin.used == true or due },
         entrants = {}, sets = {}, standings = M.standings(t), organiser = organiser == true,
         rules = copy(t.rules),
     }

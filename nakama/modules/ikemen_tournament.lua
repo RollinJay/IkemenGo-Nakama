@@ -18,7 +18,12 @@
 -- automatic no-show, a lost session) run on the next write or poll.
 -- There is no bracket-site sync yet: the export keeps stable ids so that
 -- a later sync can map entrants, sets, rounds and scores to start.gg or
--- Challonge.
+-- Challonge. Phase 4 adds start times: an open tournament may have one
+-- (starts_at; a scheduled event) and a check-in window before it
+-- (checkin_minutes). Nothing starts by itself: an organiser presses START
+-- as ever. The window opens check-in by itself: reads show it open from
+-- when it is due (core.window_due, with no write), and the tournament's
+-- next write (update_both, or a floor poll) opens it for real.
 --
 -- Tournament results never change ranked ratings, and there is no
 -- tournament rating: nothing here writes outside the ikemen_tournament
@@ -66,8 +71,11 @@
 --                                  the creator: admins help run an event
 --                                  but hold no slot, and the http_key's
 --                                  own events are exempt
---   IKEMEN_TOURNAMENT_MAX          open or running tournaments on the
---                                  server (100; 0: no limit)
+--   IKEMEN_TOURNAMENT_MAX          open (scheduled or not) or running
+--                                  tournaments on the server (100; 0: no
+--                                  limit)
+--   IKEMEN_TOURNAMENT_SCHEDULE_DAYS  how far ahead a start time may be, in
+--                                  days (90; 1 to 366)
 --   IKEMEN_TOURNAMENT_ENTRANTS     entrants per tournament (256; 2-1024)
 --   IKEMEN_TOURNAMENT_REQUEST_BYTES  the largest request (131072; 1024 to
 --                                  2097152)
@@ -224,6 +232,7 @@ function M.settings(context)
         per_organiser = number_setting(context, "IKEMEN_TOURNAMENT_PER_ORGANISER", 10, 0, 1000),
         running = number_setting(context, "IKEMEN_TOURNAMENT_RUNNING", 1, 0, 100),
         max = number_setting(context, "IKEMEN_TOURNAMENT_MAX", 100, 0, 100000),
+        schedule_days = number_setting(context, "IKEMEN_TOURNAMENT_SCHEDULE_DAYS", 90, 1, 366),
         entrants = number_setting(context, "IKEMEN_TOURNAMENT_ENTRANTS", 256, 2, core.MAX_ENTRANTS),
         request_bytes = number_setting(context, "IKEMEN_TOURNAMENT_REQUEST_BYTES", 128 * 1024, 1024, 2 * 1024 * 1024),
         per_minute = number_setting(context, "IKEMEN_TOURNAMENT_PER_MINUTE", 30, 0, 100000),
@@ -310,7 +319,11 @@ local function read(id)
 end
 
 -- summary: the index row of t. members (the linked user ids) lets the list
--- find a player's tournaments; the list never answers it.
+-- find a player's tournaments; the list never answers it. The schedule's
+-- fields (starts_at, checkin_minutes, checkin_open and checkin_auto_at)
+-- let the list show a start time and an open check-in, its window's too
+-- (core.window_due over the row), with no read of the tournament. A row
+-- written before them reads as unscheduled until the next write.
 local function summary(t)
     local members = {}
     for _, e in ipairs(t.entrants) do
@@ -322,6 +335,8 @@ local function summary(t)
         id = t.id, name = t.name, game = t.game, format = t.format, state = t.state, phase = t.phase,
         creator = t.creator, admins = t.admins, entrants = #t.entrants, created = t.created,
         started = t.started, finished = t.finished, updated = t.updated, members = members,
+        starts_at = t.starts_at, checkin_minutes = t.checkin_minutes, checkin_open = t.checkin.open == true,
+        checkin_auto_at = t.checkin.auto_at,
     }
 end
 
@@ -562,13 +577,25 @@ local claim_running
 -- (a start, or an undo that takes a finished event back) claims the
 -- host's running slot (claim_running), whose owners write goes in the
 -- same storage write, over the version read.
+--
+-- A check-in window that is due (core.window_due) opens before fn sees the
+-- tournament, and is written with it: a player's checkin or join, or a
+-- start, finds check-in open as the reads showed it, and an organiser's
+-- close or off in the same write (or any later one) stands, as the window
+-- opens once per start time.
 function M.update_both(id, fn)
     for _ = 1, RETRIES do
         local t, tv = read(id)
         local before = t.state
+        local window = false
+        if t.state == "open" and core.window_due(t, now()) then
+            core.apply_window(t, now())
+            window = true
+        end
         local v, vv = read_venue(id)
         local ctl = { events = {}, writes = {} }
         local result, t_changed, v_changed, v_new = fn(t, v, ctl)
+        t_changed = t_changed or window
         if v_new then
             v = v_new
             v_changed = true
@@ -823,14 +850,38 @@ local function called_sets(t)
     return out
 end
 
+-- features: what this server's tournaments do beyond 49cf9e8d's, for a
+-- game to show only what the server takes (an older server's create drops
+-- the new fields without a word, and its update refuses them): schedule
+-- (starts_at, starts_in and checkin_minutes, and delete in the game), the
+-- running slots a host has (IKEMEN_TOURNAMENT_RUNNING, 0: no limit) and
+-- how far ahead a start time may be (schedule_days).
+local function features()
+    local s = active_settings()
+    return { schedule = true, running = s.running, schedule_days = s.schedule_days }
+end
+
+-- view: the core's view of t for user_id (core.view, the check-in window
+-- shown open from when it is due), with you (their entrant), requested,
+-- starts_in (seconds to the start time, from the server's clock: negative
+-- once it has passed, so a game needs no clock of its own), can_delete
+-- (the creator, or the http_key), features and now (the server's time),
+-- and the fields of extra.
 local function view(t, user_id, extra)
     local organiser = is_organiser(t, user_id)
-    local v = core.view(t, organiser, { called = not organiser and called_sets(t) or nil })
+    local n = now()
+    local v = core.view(t, organiser, { called = not organiser and called_sets(t) or nil, now = n })
     local e = linked_entrant(t, user_id)
     v.you = e and e.id or nil
     if not organiser and own_request(t, user_id) then
         v.requested = true
     end
+    if type(t.starts_at) == "number" then
+        v.starts_in = t.starts_at - n
+    end
+    v.can_delete = user_id == "" or user_id == t.creator
+    v.features = features()
+    v.now = n
     for k, x in pairs(extra or {}) do
         v[k] = x
     end
@@ -1071,11 +1122,36 @@ end
 
 local clean_venue_settings
 
+-- schedule_of: the start time data asks for at n, for core.set_schedule:
+-- starts_at as it is (nil: no change; false or 0: none), or starts_in
+-- (seconds from the server's now, for tools: now plus starts_in, rounded to
+-- the minute; false or 0: none). Not both.
+local function schedule_of(data, n)
+    if data.starts_at ~= nil and data.starts_in ~= nil then
+        fail("give starts_at or starts_in, not both")
+    end
+    local x = data.starts_in
+    if x == nil then
+        return data.starts_at
+    end
+    if x == false or x == 0 then
+        return false
+    end
+    if type(x) ~= "number" or x ~= x or x ~= math.floor(x) then
+        fail("starts_in must be whole seconds from now, or 0 for no start time")
+    end
+    return math.floor((n + x + 30) / 60) * 60
+end
+
 -- create {name, game, format, options, rules_text, rules, admins, entrants,
--- venue} -> the tournament's view. venue ({online_calls, host}) makes the
--- venue record at once, so an online event has its settings from the
--- start. Without rules, or options.best_of, the event gets the server's
--- ranked rules for its game (default_rules).
+-- venue, starts_at, starts_in, checkin_minutes} -> the tournament's view.
+-- venue ({online_calls, host}) makes the venue record at once, so an
+-- online event has its settings from the start. Without rules, or
+-- options.best_of, the event gets the server's ranked rules for its game
+-- (default_rules). starts_at (or starts_in) and checkin_minutes schedule
+-- it, as update does; a scheduled event counts toward the caps as any open
+-- one. Unknown fields are ignored, as ever (an older game's create works
+-- on any server).
 function M.create(context, data, s, user_id)
     if not M.may_create(context, user_id) then
         fail(M.CREATE_DENIED, PERMISSION_DENIED)
@@ -1112,6 +1188,8 @@ function M.create(context, data, s, user_id)
     if best_of_default ~= nil and t.options.best_of == nil then
         t.options.best_of = best_of_default
     end
+    local n = now()
+    must(core.set_schedule(t, schedule_of(data, n), data.checkin_minutes, n, s.schedule_days))
     if data.entrants ~= nil then
         if type(data.entrants) ~= "table" then
             fail("entrants must be a list")
@@ -1180,6 +1258,11 @@ function M.get(context, data, s, user_id)
         local _, vv = read_venue(data.id)
         version = tostring(version) .. "/" .. tostring(vv or "-")
     end
+    -- A check-in window that is due shows open with no write: since moves
+    -- once, so a game polling with since sees it open.
+    if core.window_due(t, now()) then
+        version = tostring(version) .. "/w"
+    end
     if data.since ~= nil and data.since == version then
         return { unchanged = true, since = version }
     end
@@ -1192,12 +1275,14 @@ end
 
 local STATES = { open = true, running = true, finished = true, all = true }
 
--- list {state, limit, cursor, organiser, mine} -> {tournaments, cursor,
--- default_rules, default_best_of} (the last two only on a server with
--- IKEMEN_RANKED_RULES).
+-- list {state, limit, cursor, organiser, mine, upcoming} -> {tournaments,
+-- cursor, features, now, default_rules, default_best_of} (the last two
+-- only on a server with IKEMEN_RANKED_RULES).
 -- organiser keeps the caller's tournaments as an organiser; mine, those
--- they organise or are an entrant of. Each row's you is "organiser",
--- "entrant" or nil.
+-- they organise or are an entrant of; upcoming, the open and running ones
+-- (an older server ignores it). Each row's you is "organiser", "entrant"
+-- or nil; starts_at and starts_in (from the server's now) are its start
+-- time, and checkin is whether check-in is open, its window's too.
 function M.list(context, data, s, user_id)
     local state = data.state or "all"
     if type(state) ~= "string" or not STATES[state] then
@@ -1214,13 +1299,16 @@ function M.list(context, data, s, user_id)
     end
     local organised = data.organiser == true
     local mine = data.mine == true
+    local upcoming = data.upcoming == true
+    local n = now()
     local out = {}
     for _ = 1, LIST_PAGES do
         local objects_, next_cursor = nk.storage_list(M.SYSTEM_USER, M.INDEX, limit - #out, cursor)
         for _, o in ipairs(objects_ or {}) do
             local v = o.value
             if (o.user_id == nil or o.user_id == "" or o.user_id == M.SYSTEM_USER) and type(v) == "table"
-                and (state == "all" or v.state == state) then
+                and (state == "all" or v.state == state)
+                and (not upcoming or v.state == "open" or v.state == "running") then
                 local organiser = is_organiser({ creator = v.creator, admins = type(v.admins) == "table" and v.admins or {} },
                     user_id)
                 local member = false
@@ -1233,10 +1321,14 @@ function M.list(context, data, s, user_id)
                 end
                 local you = organiser and "organiser" or (member and "entrant" or nil)
                 if (not organised or organiser) and (not mine or you ~= nil) then
+                    local starts_at = tonumber(v.starts_at)
+                    local due = core.window_due({ state = v.state, starts_at = starts_at,
+                        checkin_minutes = v.checkin_minutes, checkin = { auto_at = v.checkin_auto_at } }, n)
                     out[#out + 1] = {
                         id = v.id, name = v.name, game = v.game, format = v.format, state = v.state, phase = v.phase,
                         entrants = v.entrants, created = v.created, started = v.started, finished = v.finished,
-                        updated = v.updated, organiser = organiser, you = you,
+                        updated = v.updated, organiser = organiser, you = you, starts_at = starts_at,
+                        starts_in = starts_at and starts_at - n or nil, checkin = v.checkin_open == true or due,
                     }
                 end
             end
@@ -1252,7 +1344,8 @@ function M.list(context, data, s, user_id)
     -- them filled in; older games ignore them, and a server without
     -- IKEMEN_RANKED_RULES answers neither.
     local rules_default, best_of_default = default_rules(context, "")
-    return { tournaments = out, cursor = cursor, default_rules = rules_default, default_best_of = best_of_default }
+    return { tournaments = out, cursor = cursor, features = features(), now = n, default_rules = rules_default,
+        default_best_of = best_of_default }
 end
 
 -- Fills the points of linked entrants from their ranked rating in the
@@ -1287,7 +1380,8 @@ local CHECKIN = { open = true, close = true, off = true }
 local UPDATE_KEYS = {
     id = true, name = true, game = true, rules_text = true, format = true, options = true, admins = true,
     add = true, remove = true, edit = true, import = true, replace = true, keep_apart = true, checkin = true,
-    use_ratings = true, swap = true, rules = true, requests = true,
+    use_ratings = true, swap = true, rules = true, requests = true, starts_at = true, starts_in = true,
+    checkin_minutes = true,
 }
 
 local REQUEST_ACTION_KEYS = { user_id = true, action = true, entrant = true }
@@ -1354,9 +1448,12 @@ end
 
 -- update {id, name, game, rules_text, format, options, admins, add, remove,
 -- edit, import, replace, keep_apart, checkin, use_ratings, swap, rules,
--- requests} -> the view, with notes. Every change of one call is made, or
--- none. rules (the event's match rules) change in any state; requests
--- ({user_id, action = add, link or refuse, entrant}) only while open.
+-- requests, starts_at, starts_in, checkin_minutes} -> the view, with notes.
+-- Every change of one call is made, or none. rules (the event's match
+-- rules) change in any state; requests ({user_id, action = add, link or
+-- refuse, entrant}) and the schedule (starts_at or starts_in, and
+-- checkin_minutes: core.set_schedule; null is no change, 0 or false takes
+-- the start time off) only while open.
 function M.update_rpc(context, data, s, user_id)
     for k in pairs(data) do
         if type(k) ~= "string" or not UPDATE_KEYS[k] then
@@ -1439,6 +1536,10 @@ function M.update_rpc(context, data, s, user_id)
         end
         if data.keep_apart ~= nil then
             must(core.set_keep_apart(t, data.keep_apart))
+        end
+        if data.starts_at ~= nil or data.starts_in ~= nil or data.checkin_minutes ~= nil then
+            local n = now()
+            must(core.set_schedule(t, schedule_of(data, n), data.checkin_minutes, n, s.schedule_days))
         end
         if data.checkin ~= nil then
             if type(data.checkin) ~= "string" or not CHECKIN[data.checkin] then
@@ -2760,6 +2861,15 @@ function M.floor(context, data, s, user_id)
         end
     end
     local n = now()
+    -- A check-in window that is due opens on the first poll (a write, as the
+    -- server's timers below), so the floor's views and since follow it.
+    if t.state == "open" and core.window_due(t, n) then
+        M.update_both(data.id, function()
+            return nil, false, false
+        end)
+        t, tv = read(data.id)
+        v, vv = read_venue(data.id)
+    end
     local copy
     if v then
         copy = venue.ensure(core.copy(v))

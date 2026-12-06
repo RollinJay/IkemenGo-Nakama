@@ -1625,3 +1625,89 @@ check(j.options.gf_best_of == 5 and j.options.test_ai == true and j.options.conf
 check(js.claims[js.a].at == 77 and js.games[1] == 2, "set fields %s", nk.json_encode(js))
 `)
 }
+
+// Phase 4's start time and check-in window, offline: set_schedule's
+// checks (and t untouched when it refuses), the window's due time and its
+// once-per-start-time latch, the virtual check-in of view, ensure on a
+// record from before the schedule, and the export.
+func TestTournamentScheduleCore(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local N = 1800000000
+local t = make("single", 4)
+check(t.starts_at == nil and t.checkin_minutes == 0, "a new tournament is unscheduled")
+check(core.set_schedule(t, nil, nil, N, 90) == true and t.starts_at == nil, "no change")
+
+-- The start time: whole seconds, from a minute ago to days ahead.
+refused("within the next 90 days", core.set_schedule(t, N - 61, nil, N, 90))
+refused("within the next 90 days", core.set_schedule(t, N + 90 * 86400 + 1, nil, N, 90))
+refused("whole seconds", core.set_schedule(t, N + 0.5, nil, N, 90))
+refused("whole seconds", core.set_schedule(t, "tomorrow", nil, N, 90))
+refused("whole seconds", core.set_schedule(t, true, nil, N, 90))
+check(t.starts_at == nil and t.checkin_minutes == 0, "a refusal changed t")
+must(core.set_schedule(t, N - 60, nil, N, 90))
+must(core.set_schedule(t, N + 90 * 86400, nil, N, 90))
+check(t.starts_at == N + 90 * 86400, "starts_at %s", tostring(t.starts_at))
+-- The time t has is taken back as it is, even past the range now.
+must(core.set_schedule(t, N + 90 * 86400, 15, N + 86400, 1))
+check(t.checkin_minutes == 15, "the same time with a window")
+
+-- The window: 0 to 240 minutes, and only with a start time.
+refused("checkin_minutes must be a whole number from 0 to 240", core.set_schedule(t, nil, 241, N, 90))
+refused("checkin_minutes must be a whole number from 0 to 240", core.set_schedule(t, nil, 2.5, N, 90))
+refused("checkin_minutes must be a whole number from 0 to 240", core.set_schedule(t, nil, "", N, 90))
+check(t.checkin_minutes == 15, "a refusal changed the window")
+-- 0 and false take the start time off, and its window with it.
+must(core.set_schedule(t, 0, nil, N, 90))
+check(t.starts_at == nil and t.checkin_minutes == 0, "cleared %s %s", tostring(t.starts_at), tostring(t.checkin_minutes))
+refused("checkin_minutes needs a start time", core.set_schedule(t, nil, 30, N, 90))
+must(core.set_schedule(t, N + 3600, 30, N, 90))
+refused("checkin_minutes needs a start time", core.set_schedule(t, false, 30, N, 90))
+check(t.starts_at == N + 3600 and t.checkin_minutes == 30, "a refused clear changed t")
+
+-- Due from checkin_minutes before the start time, once per start time.
+local at = N + 3600
+check(not core.window_due(t, at - 1801), "due early")
+check(core.window_due(t, at - 1800) and core.window_due(t, at + 600), "not due in the window")
+check(not core.window_due(t, nil), "due without a time")
+-- view shows it open only with opts.now; nothing is written to t.
+check(core.view(t, false).checkin.open == false, "open without now")
+local pv = core.view(t, false, { now = at - 1800 })
+check(pv.checkin.open == true and pv.checkin.used == true and pv.starts_at == at and pv.checkin_minutes == 30,
+    "virtual check-in %s", nk.json_encode(pv.checkin))
+check(t.checkin.open == false and t.checkin.auto_at == nil, "view changed t")
+core.apply_window(t, at - 1800)
+check(t.checkin.open == true and t.checkin.used == true and t.checkin.auto_at == at, "applied %s",
+    nk.json_encode(t.checkin))
+t = stored(t)
+check(not core.window_due(t, at - 1700), "due again after it opened")
+-- The organisers' close stands; a new start time arms it again.
+t.checkin.open = false
+check(not core.window_due(t, at) and core.view(t, false, { now = at }).checkin.open == false, "close did not stand")
+must(core.set_schedule(t, at + 600, nil, at - 1700, 90))
+check(not core.window_due(t, at - 1700) and core.window_due(t, at - 1200), "re-armed")
+-- Already open by hand: it stays open, used as it was, and latches.
+t.checkin.open, t.checkin.used = true, true
+core.apply_window(t, at - 1200)
+check(t.checkin.open and t.checkin.used and t.checkin.auto_at == at + 600, "manual open %s", nk.json_encode(t.checkin))
+-- No window, or not open: never due.
+local w = make("single", 2)
+must(core.set_schedule(w, N + 60, nil, N, 90))
+check(not core.window_due(w, N + 120), "due without a window")
+must(core.set_schedule(w, nil, 10, N, 90))
+check(core.window_due(w, N), "a 10 minute window")
+must(core.start(w))
+check(not core.window_due(w, N) and core.view(w, false, { now = N }).checkin.open == false, "due while running")
+refused("only before the tournament starts", core.set_schedule(w, N + 120, nil, N, 90))
+refused("only before the tournament starts", core.set_schedule(w, nil, 0, N, 90))
+
+-- ensure: a record from before the schedule, and one stored as text.
+local old = core.ensure({ id = "old", name = "Old", state = "open", checkin = { open = false } })
+check(old.starts_at == nil and old.checkin_minutes == 0 and not core.window_due(old, N), "old record")
+local text = core.ensure({ id = "x", state = "open", starts_at = "1800003600", checkin_minutes = "30", checkin = {} })
+check(text.starts_at == N + 3600 and text.checkin_minutes == 30 and core.window_due(text, N + 1800), "text fields")
+
+-- The export carries the start time.
+check(core.export(t).starts_at == at + 600 and core.export(old).starts_at == nil, "export starts_at")
+`)
+}
