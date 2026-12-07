@@ -336,6 +336,44 @@ local function onlinePromptText()
 	return ik_rematch.sd.rematch.rematch.text
 end
 
+-- [RematchOnline] rematch.offset (optional): where the online prompt's title
+-- goes, so it can move off the fight screen's round-end texts without moving
+-- the offline prompt's. Without the key, [Rematch]'s rematch.offset.
+local function onlineTitlePos()
+	local cfg = ik_rematch.sd.rematchonline
+	local o = cfg ~= nil and type(cfg.rematch) == 'table' and cfg.rematch.offset or nil
+	if type(o) == 'table' and tonumber(o[1]) ~= nil and tonumber(o[2]) ~= nil then
+		return {tonumber(o[1]), tonumber(o[2])}
+	end
+	return rematchtxtpos()
+end
+
+-- [RematchOnline] overlay.window = x1, y1, x2, y2 (optional): a box drawn
+-- behind the online prompt, so it reads over a busy stage; overlay.col
+-- (default 0, 0, 0) and overlay.alpha (src, dst; default 20, 100) as a
+-- screenpack's overlay keys. Without overlay.window nothing is drawn.
+local onlineOverlay = nil
+local function drawOnlineOverlay()
+	local cfg = ik_rematch.sd.rematchonline and ik_rematch.sd.rematchonline.overlay
+	if type(cfg) ~= 'table' or type(cfg.window) ~= 'table' then return end
+	local w = cfg.window
+	local x1, y1, x2, y2 = tonumber(w[1]), tonumber(w[2]), tonumber(w[3]), tonumber(w[4])
+	if x1 == nil or y1 == nil or x2 == nil or y2 == nil then return end
+	if onlineOverlay == nil then
+		onlineOverlay = rectNew()
+		rectSetLocalcoord(onlineOverlay, onlineLocalcoord[1], onlineLocalcoord[2])
+	end
+	local col = type(cfg.col) == 'table' and cfg.col or {}
+	local alpha = type(cfg.alpha) == 'table' and cfg.alpha or {}
+	rectSetWindow(onlineOverlay, x1, y1, x2, y2)
+	rectSetColor(onlineOverlay, tonumber(col[1]) or 0, tonumber(col[2]) or 0, tonumber(col[3]) or 0)
+	rectSetAlpha(onlineOverlay, tonumber(alpha[1]) or 20, tonumber(alpha[2]) or 100)
+	-- the layer of the prompt's texts, which are drawn after it
+	rectSetLayerno(onlineOverlay, 2)
+	rectUpdate(onlineOverlay)
+	rectDraw(onlineOverlay)
+end
+
 -- For tests: the online menu's choices.
 ik_rematch.onlineChoiceCount = onlineChoiceCount
 ik_rematch.onlineChoiceAction = onlineChoiceAction
@@ -578,13 +616,15 @@ function ik_rematch.runOnline()
 		end
 	end
 
+	drawOnlineOverlay()
+	local titlePos = onlineTitlePos()
 	updatefont(ik_rematch.main.TextSpriteData, {
 		font = ik_rematch.sd.rematch.rematch.font[1],
 		bank = ik_rematch.sd.rematch.rematch.font[2],
 		align = ik_rematch.sd.rematch.rematch.font[3],
 		text = onlinePromptText(),
-		x = rematchtxtpos()[1],
-		y = rematchtxtpos()[2],
+		x = titlePos[1],
+		y = titlePos[2],
 		scaleX = ik_rematch.sd.rematch.rematch.scale[1],
 		scaleY = ik_rematch.sd.rematch.rematch.scale[2],
 		r = ik_rematch.sd.rematch.rematch.font[4],

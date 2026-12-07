@@ -69,6 +69,16 @@ waiting.scale = 1,1
 newset.prompt.text = "Play Another Set?"
 newset.prompt.font = 1,0,0,255,255,255
 
+; Optional. rematch.offset: where this prompt's title goes, so it can sit
+; below the round-end texts without moving the offline prompt's ([Rematch]'s
+; rematch.offset is used without it). overlay.window = x1, y1, x2, y2: a box
+; drawn behind the prompt so it reads over a busy stage, with overlay.col
+; (default 0, 0, 0) and overlay.alpha (default 20, 100); no box without it.
+;rematch.offset = 300,280
+;overlay.window = 0,228,640,440
+;overlay.col = 0,0,0
+;overlay.alpha = 20,100
+
 ; Frames the prompt waits for a choice (900 = 15 seconds; 0 = for ever).
 ; With no decision by then the game leaves the session (Exit). In a ranked
 ; set, a player who did not choose while the other did forfeits instead.
