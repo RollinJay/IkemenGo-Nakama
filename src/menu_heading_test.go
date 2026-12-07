@@ -12,14 +12,21 @@ import (
 // main.lua.
 func mainLuaFunctionSource(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile("../external/script/main.lua")
+	return scriptFunctionSource(t, "main.lua", name)
+}
+
+// scriptFunctionSource returns the source of a top-level function in
+// external/script/<file>.
+func scriptFunctionSource(t *testing.T, file, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("../external/script/" + file)
 	if err != nil {
 		t.Skip(err)
 	}
 	src := NormalizeNewlines(string(b))
 	i := strings.Index(src, "function "+name+"(")
 	if i < 0 {
-		t.Fatalf("main.lua lacks %s", name)
+		t.Fatalf("%s lacks %s", file, name)
 	}
 	j := strings.Index(src[i:], "\nend\n")
 	if j < 0 {
@@ -114,4 +121,34 @@ func TestMenuHeadingPrune(t *testing.T) {
 		options.f_pruneEmptySubmenus(m)
 		check(names(m) == 'spacer3,a,back', 'heading over a heading: ' .. names(m))
 	`)
+}
+
+// menu.resume.key closes the pause menu from anywhere, but only once the
+// key has been let go after the menu opened (it may be the key held to open
+// it); with no resume key set it never fires.
+func TestPauseMenuResumeKey(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	code := `
+		menu = {resumeArmed = false}
+		held, pressed = 0, false
+		getInputTime = function(_, keys) return keys[1] == 'm' and held or 0 end
+		getInput = function(_, keys) return keys[1] == 'm' and pressed end
+		function check(cond, what) if not cond then error(what, 2) end end
+	` + scriptFunctionSource(t, "menu.lua", "menu.f_resumePressed") + `
+		local sec = {menu = {resume = {key = {'m'}}}}
+		held, pressed = 20, true
+		check(not menu.f_resumePressed(sec), 'fired while the opening hold goes on')
+		check(not menu.f_resumePressed(sec), 'fired on the next frame of the hold')
+		held, pressed = 0, false
+		check(not menu.f_resumePressed(sec), 'fired on release')
+		held, pressed = 1, true
+		check(menu.f_resumePressed(sec), 'a fresh press did not resume')
+		menu.resumeArmed = false
+		check(not menu.f_resumePressed({menu = {resume = {key = {''}}}}), 'empty key fired')
+		check(not menu.f_resumePressed({menu = {}}), 'no key fired')
+	`
+	if err := l.DoString(code); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -393,6 +393,12 @@ type MenuProperties struct {
 	Done struct {
 		Key []string `ini:"key"`
 	} `ini:"done"`
+	// Closes the pause menu from any item or submenu, as its Resume item
+	// does, so a screenpack can show a heading ("Press Menu to Resume")
+	// instead of a Resume item. Only [Pause Menu] and [Training Pause Menu].
+	Resume struct {
+		Key []string `ini:"key"`
+	} `ini:"resume"`
 	Hiscore struct { // not used by [Option Info], [Option Info].keymenu, [Replay Info], [Pause Menu]
 		Key []string `ini:"key"`
 	} `ini:"hiscore"`
