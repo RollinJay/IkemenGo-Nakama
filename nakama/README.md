@@ -819,6 +819,7 @@ The ranked settings are Nakama runtime environment values (`runtime.env` in Naka
 | `IKEMEN_RANKED_NEW_OPPONENT_SETS` | 0 (off) | With a number n, a win over a player who has played fewer than n ranked sets gains only (their sets ÷ n) of the usual rating and points; the loser's loss counts in full. It makes farming rating off new throwaway accounts slower. Leave it off on a new server, where everyone starts with no sets; 3 is a fair value once a ladder has been running a while. |
 | `IKEMEN_RANKED_RULES` | The built-in rules | The rules of ranked sets and their matches (see [Ranked rules](#ranked-rules)). |
 | `IKEMEN_RANKING` | Classic Elo | How a ranked set changes the ratings, the levels players see and their titles (see [Ranking settings](#ranking-settings)). |
+| `IKEMEN_RANKING_UNLISTED` | Empty | User ids (separated by commas, spaces or new lines) that never appear on any game's leaderboard (RANKINGS): test or staff accounts. They still play ranked and keep their ratings. An entry such an account already had goes the next time anyone opens RANKINGS. Remove an id to list the account again after its next set. |
 
 ### Ranked rules
 
