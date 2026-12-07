@@ -360,6 +360,21 @@ local function sync_entry(user_id, username, game, record, cfg)
         return false
     end
     local id = leaderboard_id(game)
+    if ranking.unlisted(cfg, user_id) then
+        -- An unlisted account (IKEMEN_RANKING_UNLISTED) has no entry, and
+        -- loses one it had before it was listed there.
+        -- Never failing the settlement or the read that called it.
+        pcall(function()
+            if #nk.leaderboards_get_id({ id }) > 0 then
+                local _, owners = nk.leaderboard_records_list(id, { user_id }, 0, nil, 0)
+                if owners and owners[1] then
+                    nk.leaderboard_record_delete(id, user_id)
+                    nk.logger_info(string.format("ikemen ranked: leaderboard entry of %s for %s removed (unlisted account)", user_id, game))
+                end
+            end
+        end)
+        return false
+    end
     if cfg ~= nil and not ranking.listed(cfg, record) then
         if not ranking.active(cfg, record) and #nk.leaderboards_get_id({ id }) > 0 then
             local _, owners = nk.leaderboard_records_list(id, { user_id }, 0, nil, 0)
@@ -462,7 +477,7 @@ local function sweep(game, cfg, now)
     local removed, rewritten = 0, 0
     for _, entry in ipairs(records or {}) do
         local record = entry_record(entry)
-        if not ranking.active(cfg, record, now) then
+        if ranking.unlisted(cfg, entry.owner_id) or not ranking.active(cfg, record, now) then
             if pcall(nk.leaderboard_record_delete, id, entry.owner_id) then
                 removed = removed + 1
             end
@@ -478,6 +493,37 @@ local function sweep(game, cfg, now)
         nk.logger_info(string.format("ikemen ranked: leaderboard of %s swept: %d entries removed, %d rescored", game, removed, rewritten))
     end
     return removed, rewritten
+end
+
+-- Removes the entries of the server's unlisted accounts
+-- (IKEMEN_RANKING_UNLISTED) from the leaderboard id at once, so RANKINGS
+-- never lists or counts them (the sweep would too, but only every
+-- leaderboard.sweep_minutes).
+local function purge_unlisted(id, cfg)
+    if type(cfg.unlisted) ~= "table" or next(cfg.unlisted) == nil then
+        return
+    end
+    -- Only ids shaped like user ids (UUIDs): Nakama refuses the whole list
+    -- for one that is not, and a typo must not stop the others going.
+    local ids = {}
+    for uid in pairs(cfg.unlisted) do
+        if string.match(uid, "^" .. string.rep("%x", 8) .. "%-" .. string.rep("%x", 4) .. "%-" .. string.rep("%x", 4) .. "%-" .. string.rep("%x", 4) .. "%-" .. string.rep("%x", 12) .. "$") then
+            ids[#ids + 1] = uid
+        end
+    end
+    if #ids == 0 then
+        return
+    end
+    table.sort(ids)
+    local ok, _, owners = pcall(nk.leaderboard_records_list, id, ids, 0, nil, 0)
+    if not ok then
+        return
+    end
+    for _, r in ipairs(owners or {}) do
+        if type(r) == "table" and r.owner_id ~= nil and pcall(nk.leaderboard_record_delete, id, r.owner_id) then
+            nk.logger_info(string.format("ikemen ranked: leaderboard entry of %s removed from %s (unlisted account)", r.owner_id, id))
+        end
+    end
 end
 
 -- The sweep, when one is due, never failing its caller.
@@ -1374,7 +1420,9 @@ local function leaderboard(context, payload)
         return (string.gsub(nk.json_encode(out), '"records":{}', '"records":[]'))
     end
     if cursor == "" then
-        -- The first page: entries that time took off first.
+        -- The first page: entries that time took off first, and those of
+        -- unlisted accounts (the later pages come after it).
+        purge_unlisted(id, cfg)
         sweep_now(game, cfg, now)
     end
     -- No owners for a call without a player's session: an empty list would

@@ -1246,6 +1246,23 @@ end
 
 local GAME_CONFIG_FIELDS = { "initial_rating", "k_factor", "rating_scale", "upset_loss", "provisional_sets", "provisional_k_factor", "floor", "max_change" }
 
+-- IKEMEN_RANKING_UNLISTED: user ids (separated by commas, spaces or new
+-- lines) that never get a leaderboard entry, on any game: test or staff
+-- accounts. They still play and keep their ratings. As a set.
+local function unlisted_of(text)
+    local set = {}
+    for id in string.gmatch(tostring(text or ""), "[^%s,;]+") do
+        set[string.lower(id)] = true
+    end
+    return set
+end
+
+-- Whether user_id is one of the server's unlisted accounts (cfg: settings).
+function M.unlisted(cfg, user_id)
+    return type(cfg) == "table" and type(cfg.unlisted) == "table" and user_id ~= nil
+        and cfg.unlisted[string.lower(tostring(user_id))] == true
+end
+
 -- The settings of game (nil: the default) under context's runtime.env, made
 -- fresh. notes collects what resolving found wrong or overridden.
 local function build(env, game)
@@ -1489,11 +1506,13 @@ local function build(env, game)
     if cfg.tier_data ~= nil and #cfg.tier_data.apex > 0 then
         cfg.uses_rank = true
     end
+    cfg.unlisted = unlisted_of(env.IKEMEN_RANKING_UNLISTED)
     return cfg
 end
 
 local function env_key(env)
     return tostring(env.IKEMEN_RANKING or "") .. "\1" .. tostring(env.IKEMEN_LEVELS or "")
+        .. "\1" .. tostring(env.IKEMEN_RANKING_UNLISTED or "")
 end
 
 -- The settings made when the modules loaded: {key, default, games = {[id]
