@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -120,7 +121,7 @@ func TestDefaultMotifTournament(t *testing.T) {
 			t.Errorf("textinput.text.%s is missing", key)
 		}
 	}
-	for _, key := range []string{"tournamentoff", "tournamentjoined", "tournamentrequested", "tournamentclosed", "tournamentfull"} {
+	for _, key := range []string{"tournamentoff", "tournamentjoined", "tournamentrequested", "tournamentclosed", "tournamentfull", "tournamentrunning"} {
 		if li.Message[key] == "" {
 			t.Errorf("message.%s is missing", key)
 		}
@@ -209,6 +210,159 @@ func TestDefaultMotifTournament(t *testing.T) {
 		for _, part := range []string{"font", "offset", "text"} {
 			if !strings.Contains(ini, "\ttournament.claim."+line+"."+part+" = ") {
 				t.Errorf("tournament.claim.%s.%s is not written out", line, part)
+			}
+		}
+	}
+}
+
+// Phase 4 (start times and series): the default screenpack loads the time
+// texts, the list's SERIES row and the detail and event lines, the series
+// screen in the geometry of sets, and the new menu, ask, create and
+// organiser texts. Every element is written out with its font and offset.
+func TestDefaultMotifTournamentSchedule(t *testing.T) {
+	li := defaultLobbyInfo(t)
+	tr := li.Tournament
+	tm := tr.Time.Text
+	for key, want := range map[string]string{
+		"date": "{wd} {d} {mon} {hh}:{mi}", "short": "{d} {mon}", "day": "{wd} {d} {mon}", "days": "IN %dD %dH",
+		"hours": "IN %dH %02dM", "minutes": "IN %d MIN", "due": "STARTING", "late": "LATE",
+		"wday1": "SUN", "wday7": "SAT", "mon1": "JAN", "mon12": "DEC",
+	} {
+		if tm[key] != want {
+			t.Errorf("tournament.time.text.%s = %q, want %q", key, tm[key], want)
+		}
+	}
+	for i := 1; i <= 7; i++ {
+		if tm["wday"+strconv.Itoa(i)] == "" {
+			t.Errorf("tournament.time.text.wday%d is missing", i)
+		}
+	}
+	for i := 1; i <= 12; i++ {
+		if tm["mon"+strconv.Itoa(i)] == "" {
+			t.Errorf("tournament.time.text.mon%d is missing", i)
+		}
+	}
+	if tr.List.Series.Text != "SERIES" || tr.List.Series.Offset != tr.List.New.Offset || tr.List.Series.Font != tr.List.New.Font {
+		t.Errorf("list.series %+v, list.new %+v", tr.List.Series, tr.List.New)
+	}
+	d := tr.Detail
+	if d.When.Text != "%s" || d.When.Offset != [2]float32{0, 30} || d.Series.Text != "%s" || d.Series.Offset != [2]float32{0, 38} ||
+		d.Rules.Offset != [2]float32{0, 48} || d.Bestof.Offset != [2]float32{0, 100} {
+		t.Errorf("detail when %v series %v rules %v bestof %v", d.When.Offset, d.Series.Offset, d.Rules.Offset, d.Bestof.Offset)
+	}
+	// The detail lines stay in order and inside the panel's box.
+	if !(d.You.Offset[1] < d.When.Offset[1] && d.When.Offset[1] < d.Series.Offset[1] && d.Series.Offset[1] < d.Rules.Offset[1] &&
+		d.Rules.Offset[1] < d.Bestof.Offset[1] && d.Bestof.Offset[1] < float32(d.Box.Coords[3])) {
+		t.Errorf("detail lines out of order: you %v when %v series %v rules %v bestof %v box %v", d.You.Offset, d.When.Offset,
+			d.Series.Offset, d.Rules.Offset, d.Bestof.Offset, d.Box.Coords)
+	}
+	ev := tr.Event
+	if ev.When.Text != "%s" || ev.When.Offset[0] != ev.Phase.Offset[0] || ev.When.Offset[1] <= ev.Phase.Offset[1] ||
+		ev.When.Offset[1] > float32(ev.Panel["header"].Coords[3]) {
+		t.Errorf("event.when at %v (phase %v, header %v)", ev.When.Offset, ev.Phase.Offset, ev.Panel["header"].Coords)
+	}
+	if ev.Status.Text["scheduled"] != "STARTS %s" || tr.Filter.Text["upcoming"] != "SHOWING UPCOMING" {
+		t.Errorf("scheduled %q upcoming %q", ev.Status.Text["scheduled"], tr.Filter.Text["upcoming"])
+	}
+	if tr.Menu.Itemname["series"] != "SERIES" || tr.Info.Text["series"] == "" {
+		t.Errorf("event menu series %q, info %q", tr.Menu.Itemname["series"], tr.Info.Text["series"])
+	}
+	o := tr.Organiser
+	for key, want := range map[string]string{"schedule": "SCHEDULE", "series": "SERIES", "delete": "DELETE"} {
+		if o.Menu.Itemname[key] != want || o.Info.Text[key] == "" {
+			t.Errorf("organiser item %s = %q (info %q), want %q", key, o.Menu.Itemname[key], o.Info.Text[key], want)
+		}
+	}
+	for key, want := range map[string]string{"starts": "START TIME", "checkin_minutes": "CHECK-IN WINDOW", "series": "SERIES"} {
+		if o.Setting.Text[key] != want {
+			t.Errorf("tournament.organiser.setting.text.%s = %q, want %q", key, o.Setting.Text[key], want)
+		}
+	}
+	for _, key := range []string{"schedule", "linkseries", "leaveseries", "delete"} {
+		if o.Action.Text[key] == "" {
+			t.Errorf("tournament.organiser.action.text.%s is missing", key)
+		}
+	}
+	// action.text.link stays the sign-up request's LINK TO %s.
+	if o.Action.Text["link"] != "LINK TO %s" {
+		t.Errorf("tournament.organiser.action.text.link = %q", o.Action.Text["link"])
+	}
+	for key, want := range map[string]string{
+		"starts": "START TIME", "checkin": "CHECK-IN", "series": "SERIES", "none": "NONE", "newseries": "NEW SERIES",
+		"day": "DAY", "hour": "HOUR", "minute": "MINUTE", "nostart": "NO START TIME", "save": "SAVE",
+	} {
+		if tr.Create.Text[key] != want {
+			t.Errorf("tournament.create.text.%s = %q, want %q", key, tr.Create.Text[key], want)
+		}
+	}
+	for _, q := range []string{"delete", "deleteagain", "unlink", "deleteseries"} {
+		if tr.Ask.Text[q] == "" {
+			t.Errorf("tournament.ask.text.%s is missing", q)
+		}
+	}
+	if li.TextInput.Text["seriesname"] == "" || li.Status.Text["tournamentseries"] == "" ||
+		li.Message["tournamentrunning"] != "FINISH YOUR RUNNING TOURNAMENT FIRST." {
+		t.Errorf("seriesname %q, tournamentseries %q, tournamentrunning %q", li.TextInput.Text["seriesname"],
+			li.Status.Text["tournamentseries"], li.Message["tournamentrunning"])
+	}
+
+	se := tr.Series
+	for key, c := range map[string][2]string{
+		"title": {se.Title.Text, "%s"}, "count": {se.Count.Text, "%d EVENTS"}, "info": {se.Info.Text, "%s"},
+		"rank": {se.Rank.Text, "%d"}, "name": {se.Name.Text, "%s"}, "tag": {se.Tag.Text, "%s"},
+		"points": {se.Points.Text, "%d PTS"}, "events": {se.Events.Text, "%d"}, "eventname": {se.EventName.Text, "%s"},
+		"eventwhen": {se.EventWhen.Text, "%s"},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("tournament.series.%s.text = %q, want %q", key, c[0], c[1])
+		}
+	}
+	for _, key := range []string{"standings", "events", "all", "mine"} {
+		if se.Filter.Text[key] == "" {
+			t.Errorf("tournament.series.filter.text.%s is missing", key)
+		}
+	}
+	for _, key := range []string{"open", "running", "finished"} {
+		if se.EventState.Text[key] == "" {
+			t.Errorf("tournament.series.eventstate.text.%s is missing", key)
+		}
+	}
+	for key, want := range map[string]string{
+		"new": "NEW SERIES", "organiser": "ORGANISER", "rename": "RENAME", "points": "POINTS", "best": "COUNT BEST",
+		"add": "ADD EVENT", "remove": "REMOVE EVENT", "delete": "DELETE SERIES", "points_standard": "STANDARD",
+		"points_flat": "FLAT", "points_winner": "WINNER ONLY", "points_custom": "CUSTOM", "best_all": "ALL", "place": "%d",
+		"result": "%s/%d", "dropped": "(%s)",
+	} {
+		if se.Text[key] != want {
+			t.Errorf("tournament.series.text.%s = %q, want %q", key, se.Text[key], want)
+		}
+	}
+	// The series screen has the sets screen's geometry, so the rows fit as
+	// theirs do.
+	sets := tr.Sets
+	if se.Pos != sets.Pos || se.Spacing != sets.Spacing || se.VisibleItems != 9 || se.Box.Coords != sets.Box.Coords ||
+		se.Row.Box.Coords != sets.Row.Box.Coords || se.Self.Box.Coords != sets.Self.Box.Coords ||
+		se.Active.Box.Coords != sets.Active.Box.Coords || !se.Row.Box.Visible || !se.Active.Box.Visible {
+		t.Errorf("series geometry %+v, sets %+v", se, sets)
+	}
+	if se.Empty.Text == "" {
+		t.Error("tournament.series.empty.text is missing")
+	}
+	// No event or series region (owner decision of 2026-12-06).
+	ini := string(defaultMotif)
+	for _, key := range []string{"tournament.create.text.region", "tournament.organiser.setting.text.region", "tournament.series.text.region"} {
+		if strings.Contains(ini, key) {
+			t.Errorf("%s is in the default screenpack", key)
+		}
+	}
+	// Every element is written out (defaultLobbyInfo does not apply struct
+	// defaults).
+	for _, el := range []string{"list.series", "detail.when", "detail.series", "event.when", "series.title", "series.count",
+		"series.filter", "series.info", "series.rank", "series.name", "series.tag", "series.events", "series.points",
+		"series.eventname", "series.eventwhen", "series.eventstate", "series.empty"} {
+		for _, part := range []string{"font", "offset"} {
+			if !strings.Contains(ini, "\ttournament."+el+"."+part+" = ") {
+				t.Errorf("tournament.%s.%s is not written out", el, part)
 			}
 		}
 	}
@@ -425,12 +579,12 @@ func TestDefaultMotifTournamentLayout(t *testing.T) {
 func TestTournamentMenuOrder(t *testing.T) {
 	defs := collectMenuOrderEntries(defaultMotifINI(t), "Lobby Info", "tournament.menu.itemname.")
 	final, _ := menuItemOrder(nil, defs)
-	if want := []string{"confirmclaim", "problem", "signup", "leave", "checkin", "sets", "standings", "bracket", "rules", "setup", "board", "organiser", "back"}; !reflect.DeepEqual(final, want) {
+	if want := []string{"confirmclaim", "problem", "signup", "leave", "checkin", "sets", "standings", "bracket", "series", "rules", "setup", "board", "organiser", "back"}; !reflect.DeepEqual(final, want) {
 		t.Errorf("event menu %v, want %v", final, want)
 	}
 	odefs := collectMenuOrderEntries(defaultMotifINI(t), "Lobby Info", "tournament.organiser.menu.itemname.")
 	ofinal, _ := menuItemOrder(nil, odefs)
-	if want := []string{"attention", "calls", "setups", "players", "event", "checkin", "autocall", "callnext", "start", "redraw", "board", "site", "back"}; !reflect.DeepEqual(ofinal, want) {
+	if want := []string{"attention", "calls", "setups", "players", "event", "schedule", "series", "checkin", "autocall", "callnext", "start", "redraw", "board", "site", "delete", "back"}; !reflect.DeepEqual(ofinal, want) {
 		t.Errorf("organiser menu %v, want %v", ofinal, want)
 	}
 	user := collectMenuOrderEntries(menuOrderINI(t, "[Lobby Info]\ntournament.menu.itemname.board =\ntournament.menu.itemname.back = BACK\ntournament.menu.itemname.sets = SETS\n"),

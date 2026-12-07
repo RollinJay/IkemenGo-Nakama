@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/nakama/hostproto"
+	lua "github.com/yuin/gopher-lua"
 )
 
 func TestRegionForZone(t *testing.T) {
@@ -544,5 +545,100 @@ func TestServerRegionGuessFallbackOrder(t *testing.T) {
 		if got := d.preferRegionLocked(cands, cands[0]).Profile.ID; got != want {
 			t.Errorf("guess %s: picked %s, want %s", guess, got, want)
 		}
+	}
+}
+
+// nakama.localOffset(epoch) is time.Local's offset at epoch, daylight
+// saving included; with time.Local UTC (Android) it is the device's named
+// zone's, and 0 when that name does not load. time.Local is never changed
+// by it, and the test puts it back.
+func TestNakamaLocalOffset(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		t.Skip(err)
+	}
+	prevLocal, prevZone := time.Local, localOffsetZone
+	defer func() { time.Local, localOffsetZone = prevLocal, prevZone }()
+	prev := sys.nakama
+	sys.nakama = nil
+	defer func() { sys.nakama = prev }()
+	l := lua.NewState()
+	defer l.Close()
+	defer rankedClaims.setListener(nil)
+	nakamaScriptInit(l)
+	call := func(arg string) int {
+		t.Helper()
+		if err := l.DoString("result = nakama.localOffset(" + arg + ")"); err != nil {
+			t.Fatal(err)
+		}
+		n, ok := l.GetGlobal("result").(lua.LNumber)
+		if !ok {
+			t.Fatalf("localOffset(%s) = %v", arg, l.GetGlobal("result"))
+		}
+		return int(n)
+	}
+	// 2026-01-15 12:00 UTC (standard time) and 2026-07-15 12:00 UTC
+	// (daylight saving time); the US changes on 2026-03-08 at 07:00 UTC.
+	const jan, jul, before, after = 1768478400, 1784116800, 1772953200 - 60, 1772953200 + 60
+	time.Local = ny
+	localOffsetZone = func() *time.Location {
+		t.Error("the zone name was read while time.Local is not UTC")
+		return nil
+	}
+	for arg, want := range map[string]int{
+		"1768478400": -18000, "1784116800": -14400, "1772953140": -18000, "1772953260": -14400, "1768478400.9": -18000,
+	} {
+		if got := call(arg); got != want {
+			t.Errorf("New York localOffset(%s) = %d, want %d", arg, got, want)
+		}
+	}
+	if got, want := localOffsetAt(before, ny, nil), -18000; got != want {
+		t.Errorf("before the change %d, want %d", got, want)
+	}
+	if got, want := localOffsetAt(after, ny, nil), -14400; got != want {
+		t.Errorf("after the change %d, want %d", got, want)
+	}
+	if got := call(""); got != -18000 && got != -14400 {
+		t.Errorf("localOffset() = %d, want New York's offset now", got)
+	}
+	localOffsetZone = prevZone
+
+	// time.Local UTC (Android): the named zone's offset.
+	time.Local = time.UTC
+	localOffsetZone = func() *time.Location { return loadLocalZone(" Asia/Tokyo ", false) }
+	if got := call("1768478400"); got != 32400 {
+		t.Errorf("UTC with a Tokyo zone name: %d, want 32400", got)
+	}
+	localOffsetZone = func() *time.Location { return loadLocalZone("America/New_York", false) }
+	if got, want := call("1784116800"), -14400; got != want {
+		t.Errorf("UTC with a New York zone name in July: %d, want %d", got, want)
+	}
+	// A name that does not load, a Windows key and no name give 0.
+	for _, z := range []struct {
+		name    string
+		windows bool
+	}{{"Not/AZone", false}, {"Pacific Standard Time", true}, {"", false}} {
+		z := z
+		localOffsetZone = func() *time.Location { return loadLocalZone(z.name, z.windows) }
+		if got := call("1784116800"); got != 0 {
+			t.Errorf("UTC with zone %q (windows %v): %d, want 0", z.name, z.windows, got)
+		}
+	}
+	// A zone that is UTC all year (Iceland) counts as UTC, so the named
+	// zone decides; nil local too.
+	if reykjavik, err := time.LoadLocation("Atlantic/Reykjavik"); err == nil {
+		if got := localOffsetAt(jul, reykjavik, func() *time.Location { return tokyo }); got != 32400 {
+			t.Errorf("Reykjavik with a Tokyo name: %d", got)
+		}
+	}
+	if got := localOffsetAt(jan, nil, nil); got != 0 {
+		t.Errorf("nil local, nil zone: %d", got)
+	}
+	if time.Local != time.UTC {
+		t.Error("localOffset changed time.Local")
 	}
 }

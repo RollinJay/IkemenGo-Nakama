@@ -530,6 +530,23 @@ func nakamaScriptInit(l *lua.LState) {
 		return 1
 	}))
 
+	// localOffset([epoch]) is the device zone's UTC offset in seconds at
+	// epoch (Unix seconds UTC, whole seconds; now when left out):
+	// time.Local's, or, on a device whose time.Local is UTC while it names
+	// another zone (Android), that zone's; 0 when neither gives one.
+	// tournament.lua shows the server's start times with
+	// os.date("!*t", epoch + offset), so neither the device clock nor Lua's
+	// zone handling matters. It needs no connection and changes nothing
+	// (nakama_region_tz.go, localOffsetAt).
+	api.RawSetString("localOffset", l.NewFunction(func(l *lua.LState) int {
+		epoch := time.Now().Unix()
+		if v, ok := l.Get(1).(lua.LNumber); ok {
+			epoch = int64(v)
+		}
+		l.Push(lua.LNumber(localOffsetAt(epoch, time.Local, localOffsetZone)))
+		return 1
+	}))
+
 	api.RawSetString("clearError", l.NewFunction(func(*lua.LState) int {
 		if sys.nakama != nil {
 			sys.nakama.ClearLastError()
