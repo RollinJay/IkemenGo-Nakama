@@ -199,7 +199,13 @@ func newLuaHarness(t *testing.T) *luaHarness {
 			return 1
 		})
 		set("sha256_hash", func(l *lua.LState) int {
-			sum := sha256.Sum256([]byte(l.CheckString(1)))
+			// Like Nakama, which refuses an empty input.
+			in := l.CheckString(1)
+			if in == "" {
+				l.ArgError(1, "expects input string")
+				return 0
+			}
+			sum := sha256.Sum256([]byte(in))
 			l.Push(lua.LString(hex.EncodeToString(sum[:])))
 			return 1
 		})

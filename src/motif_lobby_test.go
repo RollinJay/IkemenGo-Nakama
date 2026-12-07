@@ -1197,7 +1197,7 @@ func TestLobbyUIExport(t *testing.T) {
 		local names = {
 			'info', 'fmt', 'snd', 'drawText', 'textWidth', 'drawBox', 'drawElement', 'drawBackground',
 			'drawPanels', 'drawForeground', 'drawStatus', 'playMusic',
-			'menuItems', 'newMenu', 'setMenuItems', 'menuMove', 'menuDraw', 'settingsScreen',
+			'menuItems', 'newMenu', 'setMenuItems', 'menuMove', 'selectMenuItem', 'menuDraw', 'settingsScreen',
 			'pressed', 'cancelPressed', 'warn', 'waitFor', 'editText', 'wrapText',
 		}
 		check(type(lobby.ui) == 'table', 'no lobby.ui')

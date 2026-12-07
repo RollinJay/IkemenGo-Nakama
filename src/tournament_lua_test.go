@@ -775,6 +775,13 @@ func TestTournamentPickWhen(t *testing.T) {
 		e = T.f_pickWhen('START TIME', base + 95 * 86400 + 3600)
 		tick = nil
 		check(e == base + 90 * 86400 - 300, 'saved past the last day: ' .. tostring(e))
+		-- DAY and MINUTE open on the value the picker has, so confirming
+		-- at once keeps it (they used to open on today and on 00).
+		local set2 = 1796641200 + 3 * 86400 + 1800
+		presses({'a', 'a', 'D', 'D', 'a', 'a', 'D', 'D', 'a'})
+		e = T.f_pickWhen('START TIME', set2)
+		tick = nil
+		check(e == set2, 'DAY and MINUTE kept: ' .. tostring(e))
 	`)
 }
 

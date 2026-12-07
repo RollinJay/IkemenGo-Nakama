@@ -998,7 +998,8 @@ end
 -- value} rows, read again when o.tick() returns true (new data) or after
 -- o.select(name), which returns 'back' to close the screen, 'done' to
 -- close it with true, or nil. There are no left/right keys: confirm acts.
--- o.title, o.info(name).
+-- o.title, o.info(name). o.start: the item the cursor starts on (by
+-- name; the first item without it or when there is none such).
 function T.f_listScreen(o)
 	local si = info().settings
 	local menu = copy(si.menu)
@@ -1022,6 +1023,9 @@ function T.f_listScreen(o)
 		end
 	end
 	rebuild()
+	if o.start ~= nil and ui.selectMenuItem ~= nil then
+		ui.selectMenuItem(m, o.start)
+	end
 	main.f_menuSnap(m.sec)
 	local guard = T.inputGuardFrames
 	resetKey()
@@ -4906,17 +4910,19 @@ function T.f_orgAction(id, name, a, draw)
 	return answer, err, code
 end
 
--- Picks one of rows ({name, text, value}); nil when cancelled.
+-- Picks one of rows ({name, text, value}), with the cursor starting on
+-- the row named start (the first row without it); nil when cancelled.
 --
 -- What a screen's closures hand back lives in a table (out, below), not
 -- in a local: gopher-lua closes every open upvalue when an error is
 -- raised, even one a pcall catches, after which a closure's writes to a
 -- local of the function that made it are no longer seen there (see
 -- T.f_list).
-function T.f_choose(title, rows, infoText)
+function T.f_choose(title, rows, infoText, start)
 	local out = {}
 	T.f_listScreen({
 		title = title,
+		start = start,
 		items = function()
 			return rows
 		end,
@@ -5065,7 +5071,7 @@ function T.f_pickWhen(title, epoch)
 				for i = 0, ahead do
 					table.insert(rows, {name = 'd' .. i, text = dayText(i), value = ''})
 				end
-				local d = T.f_choose(ct.day or 'DAY', rows)
+				local d = T.f_choose(ct.day or 'DAY', rows, nil, 'd' .. p.day)
 				if d ~= nil then
 					p.day = tonumber(d:sub(2)) or p.day
 				end
@@ -5079,7 +5085,7 @@ function T.f_pickWhen(title, epoch)
 				for _, mi in ipairs({0, 15, 30, 45}) do
 					table.insert(rows, {name = 'm' .. mi, text = string.format('%02d', mi), value = ''})
 				end
-				local mi = T.f_choose(ct.minute or 'MINUTE', rows)
+				local mi = T.f_choose(ct.minute or 'MINUTE', rows, nil, 'm' .. p.min)
 				if mi ~= nil then
 					p.min = tonumber(mi:sub(2)) or p.min
 				end
@@ -6557,7 +6563,10 @@ local function drawSeriesRow(r, x, y, window)
 		return fmt(type(el) == 'table' and el.text or nil, ...)
 	end
 	if r.kind == 'new' or r.kind == 'organiser' then
-		ui.drawText(s.eventname, seriesText(r.kind) or '', x, y)
+		-- With the row's window like the other kinds: a text sprite keeps the
+		-- last window it was given, so drawn without one it would be clipped
+		-- to the row drawn before it and vanish.
+		ui.drawText(s.eventname, seriesText(r.kind) or '', x, y, window)
 	elseif r.kind == 'series' then
 		ui.drawText(s.eventname, text(s.eventname, r.name), x, y, window)
 		ui.drawText(s.events, text(s.events, r.events), x, y)

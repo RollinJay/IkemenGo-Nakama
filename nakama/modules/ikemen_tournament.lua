@@ -2401,7 +2401,9 @@ function M.series_get(context, data, s, user_id)
             parts[#parts + 1] = tid .. "=" .. tostring(versions[tid])
         end
     end
-    local since = tostring(version) .. "/" .. string.sub(nk.sha256_hash(table.concat(parts, ",")), 1, 16)
+    -- (Nakama's sha256_hash refuses an empty string, and a series with no
+    -- events has no parts, so the input always starts with a prefix.)
+    local since = tostring(version) .. "/" .. string.sub(nk.sha256_hash("events:" .. table.concat(parts, ",")), 1, 16)
     if data.since ~= nil and data.since == since then
         return { unchanged = true, since = since }
     end
