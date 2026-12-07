@@ -82,8 +82,12 @@ nk.match_list = function(limit, authoritative, label, min_size, max_size, query)
     return out
 end
 
--- Storage.
+-- Storage. A write's version is a counter, so every write moves it; with
+-- the global content_versions true, it is the value's JSON instead (keys
+-- sorted, by the Go-backed json_encode), so that a write of an unchanged
+-- value keeps its version, as Nakama's (an MD5 of the value) does.
 store = {}
+content_versions = false
 local version = 0
 local function skey(c, k, u) return c .. "/" .. k .. "/" .. (u or "") end
 nk.storage_read = function(reads)
@@ -104,7 +108,9 @@ nk.storage_write = function(writes)
     end
     for _, w in ipairs(writes) do
         version = version + 1
-        store[skey(w.collection, w.key, w.user_id)] = { value = w.value, version = tostring(version) }
+        local v = tostring(version)
+        if content_versions == true then v = "h" .. nk.json_encode(w.value) end
+        store[skey(w.collection, w.key, w.user_id)] = { value = w.value, version = v }
     end
     return {}
 end
@@ -193,7 +199,13 @@ func newLuaHarness(t *testing.T) *luaHarness {
 			return 1
 		})
 		set("sha256_hash", func(l *lua.LState) int {
-			sum := sha256.Sum256([]byte(l.CheckString(1)))
+			// Like Nakama, which refuses an empty input.
+			in := l.CheckString(1)
+			if in == "" {
+				l.ArgError(1, "expects input string")
+				return 0
+			}
+			sum := sha256.Sum256([]byte(in))
 			l.Push(lua.LString(hex.EncodeToString(sum[:])))
 			return 1
 		})

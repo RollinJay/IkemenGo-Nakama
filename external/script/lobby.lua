@@ -5282,6 +5282,7 @@ lobby.ui = {
 	newMenu = newMenu,
 	setMenuItems = setMenuItems,
 	menuMove = menuMove,
+	selectMenuItem = selectMenuItem,
 	menuDraw = menuDraw,
 	settingsScreen = settingsScreen,
 	-- input and dialogs

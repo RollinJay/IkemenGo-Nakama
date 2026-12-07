@@ -379,3 +379,58 @@ func localRegionGuess() string {
 // regionGuessFunc is the guess new server directories use (tests replace
 // it).
 var regionGuessFunc = localRegionGuess
+
+// The device zone's UTC offset for the tournament screens'
+// nakama.localOffset(epoch): tournament.lua shows a start time the
+// server sends as epoch seconds UTC in the player's own zone, and turns a
+// picked day and hour back into epoch seconds, with os.date("!*t") and
+// this offset, never the device clock or Lua's own zone handling.
+//
+// It is time.Local's offset, except where time.Local is UTC all year
+// while the device names another zone: Android, where time.Local is UTC
+// and the zone is the persist.sys.timezone property. There localZone's
+// name, when time.LoadLocation can load it, gives the offset. A Windows
+// key never loads, and time.Local is right on Windows anyway. Nothing
+// here changes time.Local, so regionGuessFor and replay.lua's os.date
+// are unaffected.
+
+// localOffsetZone is the zone localOffsetAt falls back to when time.Local
+// is UTC all year: localZone's name, loaded once; nil when the device has
+// none or it does not load. Tests replace it.
+var localOffsetZone = sync.OnceValue(func() *time.Location {
+	return loadLocalZone(localZone())
+})
+
+// loadLocalZone is the location of a localZone name, nil for a Windows
+// key, an empty name or one time.LoadLocation cannot load.
+func loadLocalZone(name string, windows bool) *time.Location {
+	name = strings.TrimSpace(name)
+	if windows || name == "" {
+		return nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil
+	}
+	return loc
+}
+
+// localOffsetAt is the UTC offset in seconds at epoch (Unix seconds) of
+// local, or of zone() when local is UTC all year (nil local counts as
+// UTC); 0 when zone() is nil too.
+func localOffsetAt(epoch int64, local *time.Location, zone func() *time.Location) int {
+	at := time.Unix(epoch, 0)
+	if local != nil {
+		if jan, jul := zoneOffsets(local, at); jan != 0 || jul != 0 {
+			_, off := at.In(local).Zone()
+			return off
+		}
+	}
+	if zone != nil {
+		if loc := zone(); loc != nil {
+			_, off := at.In(loc).Zone()
+			return off
+		}
+	}
+	return 0
+}

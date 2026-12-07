@@ -3,7 +3,8 @@ package ikemenmodules
 // The tournament core (ikemen_tournament_core.lua), offline: the seeded
 // generator, seeding and separation, single and double elimination (byes,
 // shapes, the losers' bracket and the grand-final reset), pools into a
-// bracket, Swiss, redraws, results and undo, standings and the export.
+// bracket, Swiss, redraws, results and undo, standings and the export,
+// the schedule, and series points (placement snapshots and standings).
 // Every test stores the tournament as JSON between steps, as the server
 // does, so a table storage would break shows up here.
 
@@ -1623,5 +1624,366 @@ js = core.find_set(j, js.id)
 check(j.options.gf_best_of == 5 and j.options.test_ai == true and j.options.confirm_seconds == 60
     and j.options.auto_no_show == true and j.options.hide_opponents == true, "options %s", nk.json_encode(j.options))
 check(js.claims[js.a].at == 77 and js.games[1] == 2, "set fields %s", nk.json_encode(js))
+`)
+}
+
+// Phase 4's start time and check-in window, offline: set_schedule's
+// checks (and t untouched when it refuses), the window's due time and its
+// once-per-start-time latch, the virtual check-in of view, ensure on a
+// record from before the schedule, and the export.
+func TestTournamentScheduleCore(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local N = 1800000000
+local t = make("single", 4)
+check(t.starts_at == nil and t.checkin_minutes == 0, "a new tournament is unscheduled")
+check(core.set_schedule(t, nil, nil, N, 90) == true and t.starts_at == nil, "no change")
+
+-- The start time: whole seconds, from a minute ago to days ahead.
+refused("starts_at is in the past", core.set_schedule(t, N - 61, nil, N, 90))
+refused("within the next 90 days", core.set_schedule(t, N + 90 * 86400 + 1, nil, N, 90))
+refused("whole seconds", core.set_schedule(t, N + 0.5, nil, N, 90))
+refused("whole seconds", core.set_schedule(t, "tomorrow", nil, N, 90))
+refused("whole seconds", core.set_schedule(t, true, nil, N, 90))
+check(t.starts_at == nil and t.checkin_minutes == 0, "a refusal changed t")
+must(core.set_schedule(t, N - 60, nil, N, 90))
+must(core.set_schedule(t, N + 90 * 86400, nil, N, 90))
+check(t.starts_at == N + 90 * 86400, "starts_at %s", tostring(t.starts_at))
+-- The time t has is taken back as it is, even past the range now.
+must(core.set_schedule(t, N + 90 * 86400, 15, N + 86400, 1))
+check(t.checkin_minutes == 15, "the same time with a window")
+
+-- The window: 0 to 240 minutes, and only with a start time.
+refused("checkin_minutes must be a whole number from 0 to 240", core.set_schedule(t, nil, 241, N, 90))
+refused("checkin_minutes must be a whole number from 0 to 240", core.set_schedule(t, nil, 2.5, N, 90))
+refused("checkin_minutes must be a whole number from 0 to 240", core.set_schedule(t, nil, "", N, 90))
+check(t.checkin_minutes == 15, "a refusal changed the window")
+-- 0 and false take the start time off, and its window with it.
+must(core.set_schedule(t, 0, nil, N, 90))
+check(t.starts_at == nil and t.checkin_minutes == 0, "cleared %s %s", tostring(t.starts_at), tostring(t.checkin_minutes))
+refused("checkin_minutes needs a start time", core.set_schedule(t, nil, 30, N, 90))
+must(core.set_schedule(t, N + 3600, 30, N, 90))
+refused("checkin_minutes needs a start time", core.set_schedule(t, false, 30, N, 90))
+check(t.starts_at == N + 3600 and t.checkin_minutes == 30, "a refused clear changed t")
+
+-- Due from checkin_minutes before the start time, once per start time.
+local at = N + 3600
+check(not core.window_due(t, at - 1801), "due early")
+check(core.window_due(t, at - 1800) and core.window_due(t, at + 600), "not due in the window")
+check(not core.window_due(t, nil), "due without a time")
+-- view shows it open only with opts.now; nothing is written to t.
+check(core.view(t, false).checkin.open == false, "open without now")
+local pv = core.view(t, false, { now = at - 1800 })
+check(pv.checkin.open == true and pv.checkin.used == true and pv.starts_at == at and pv.checkin_minutes == 30,
+    "virtual check-in %s", nk.json_encode(pv.checkin))
+check(t.checkin.open == false and t.checkin.auto_at == nil, "view changed t")
+core.apply_window(t, at - 1800)
+check(t.checkin.open == true and t.checkin.used == true and t.checkin.auto_at == at, "applied %s",
+    nk.json_encode(t.checkin))
+t = stored(t)
+check(not core.window_due(t, at - 1700), "due again after it opened")
+-- The organisers' close stands; a new start time arms it again.
+t.checkin.open = false
+check(not core.window_due(t, at) and core.view(t, false, { now = at }).checkin.open == false, "close did not stand")
+must(core.set_schedule(t, at + 600, nil, at - 1700, 90))
+check(not core.window_due(t, at - 1700) and core.window_due(t, at - 1200), "re-armed")
+-- Already open by hand: it stays open, used as it was, and latches.
+t.checkin.open, t.checkin.used = true, true
+core.apply_window(t, at - 1200)
+check(t.checkin.open and t.checkin.used and t.checkin.auto_at == at + 600, "manual open %s", nk.json_encode(t.checkin))
+-- No window, or not open: never due.
+local w = make("single", 2)
+must(core.set_schedule(w, N + 60, nil, N, 90))
+check(not core.window_due(w, N + 120), "due without a window")
+must(core.set_schedule(w, nil, 10, N, 90))
+check(core.window_due(w, N), "a 10 minute window")
+must(core.start(w))
+check(not core.window_due(w, N) and core.view(w, false, { now = N }).checkin.open == false, "due while running")
+refused("only before the tournament starts", core.set_schedule(w, N + 120, nil, N, 90))
+refused("only before the tournament starts", core.set_schedule(w, nil, 0, N, 90))
+
+-- ensure: a record from before the schedule, and one stored as text.
+local old = core.ensure({ id = "old", name = "Old", state = "open", checkin = { open = false } })
+check(old.starts_at == nil and old.checkin_minutes == 0 and not core.window_due(old, N), "old record")
+local text = core.ensure({ id = "x", state = "open", starts_at = "1800003600", checkin_minutes = "30", checkin = {} })
+check(text.starts_at == N + 3600 and text.checkin_minutes == 30 and core.window_due(text, N + 1800), "text fields")
+
+-- The export carries the start time.
+check(core.export(t).starts_at == at + 600 and core.export(old).starts_at == nil, "export starts_at")
+`)
+}
+
+// Series points: the points table's checks, the points a placement scores
+// (ties share them), and the standings added up from placement snapshots:
+// only finished events with a snapshot, count_best, the tiebreaks (points,
+// best placement, firsts, events, then name), shared ranks, the name of
+// the newest counted event, and no keys or user ids in the answer.
+func TestTournamentSeriesCore(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+check(core.SERIES_EVENTS == 64 and core.SERIES_PLACES == 256, "series limits")
+
+-- The default table is a valid one; a JSON round trip gives it back.
+local def = must(core.clean_points(nk.json_decode(nk.json_encode(core.SERIES_POINTS))))
+check(nk.json_encode(def) == nk.json_encode(core.SERIES_POINTS), "default table %s", nk.json_encode(def))
+local flat = must(core.clean_points({ { place = 1, points = 10 }, { place = 2, points = "7" }, { place = 3, points = 5 },
+    { place = 5, points = 3 }, { place = 9, points = 1, note = "x" } }))
+check(flat[2].points == 7 and flat[5].note == nil, "clean copy %s", nk.json_encode(flat))
+must(core.clean_points({ { place = 1, points = 1 }, { place = 2, points = 0 } }))
+must(core.clean_points({ { place = 1, points = 0 }, { place = 1024, points = 10000 } }))
+
+-- Bad tables.
+local rows33 = {}
+for i = 1, 33 do rows33[i] = { place = i, points = 33 - i } end
+refused("points_table must be a list of 1 to 32 rows", core.clean_points(rows33))
+rows33[33] = nil
+must(core.clean_points(rows33))
+refused("points_table must be a list of 1 to 32 rows", core.clean_points({}))
+refused("points_table must be a list of 1 to 32 rows", core.clean_points(nil))
+refused("points_table must be a list of 1 to 32 rows", core.clean_points("100,75"))
+refused("points_table must be a list of 1 to 32 rows", core.clean_points({ { place = 1, points = 1 }, x = 1 }))
+refused("points_table row 2 needs a place and points", core.clean_points({ { place = 1, points = 1 }, { place = 2 } }))
+refused("points_table row 1 needs a place and points", core.clean_points({ 100 }))
+refused("points_table row 2 place must be after row 1 place",
+    core.clean_points({ { place = 1, points = 9 }, { place = 1, points = 8 } }))
+refused("points_table row 3 place must be after row 2 place",
+    core.clean_points({ { place = 1, points = 9 }, { place = 3, points = 8 }, { place = 2, points = 7 } }))
+refused("points_table must start at place 1", core.clean_points({ { place = 2, points = 9 } }))
+refused("points_table row 1 points must be a whole number from 0 to 10000",
+    core.clean_points({ { place = 1, points = -1 } }))
+refused("points_table row 2 points must be a whole number from 0 to 10000",
+    core.clean_points({ { place = 1, points = 1 }, { place = 2, points = 10001 } }))
+refused("points_table row 1 points must be a whole number from 0 to 10000",
+    core.clean_points({ { place = 1, points = 2.5 } }))
+refused("points_table row 2 place must be a whole number from 1 to 1024",
+    core.clean_points({ { place = 1, points = 1 }, { place = 1025, points = 1 } }))
+local _, _, kind = core.clean_points({})
+check(kind == "invalid", "kind %s", tostring(kind))
+
+-- The points of a placement: the last row at or above it.
+local want = { [1] = 100, [2] = 75, [3] = 60, [4] = 50, [5] = 40, [6] = 40, [7] = 32, [8] = 32, [9] = 24, [12] = 24,
+    [13] = 18, [16] = 18, [17] = 12, [24] = 12, [25] = 8, [33] = 5, [48] = 5, [49] = 3, [64] = 3, [65] = 2, [96] = 2,
+    [97] = 1, [256] = 1 }
+for p, w in pairs(want) do
+    check(core.series_points(nil, p) == w, "place %d scores %s, want %d", p, tostring(core.series_points(nil, p)), w)
+end
+check(core.series_points(nil, nil) == 0 and core.series_points(nil, 0) == 0, "no placement scores")
+check(core.series_points(flat, 4) == 5 and core.series_points(flat, 8) == 3 and core.series_points(flat, 100) == 1, "flat")
+local winner = { { place = 1, points = 1 }, { place = 2, points = 0 } }
+check(core.series_points(winner, 1) == 1 and core.series_points(winner, 2) == 0 and core.series_points(winner, 9) == 0,
+    "winner only")
+
+-- Standings with the default table. E3 was undone back to running, E4
+-- has no snapshot, E5 is not in the series, E1 is listed twice.
+local U = "11111111-2222-3333-4444-555555555555"
+local places = {
+    E1 = { id = "E1", finished = 200, entrants = 6, rows = {
+        { k = "u:" .. U, n = "Alice", g = "AA", p = 1 },
+        { k = "n:bob", n = "Bob", g = "", p = 2 },
+        { k = "n:carl", n = "Carl", g = "", p = 3 },
+        { k = "n:dan", n = "Dan", g = "D", p = 3 },
+        { k = "n:eve", n = "Eve", g = "", p = 5 },
+        { k = "n:eve", n = "Eve", g = "", p = 6 },
+    } },
+    E2 = { id = "E2", finished = 300, entrants = 2, rows = {
+        { k = "n:bob", n = "BOB", g = "B", p = 1 },
+        { k = "u:" .. U, n = "ALICE", g = "A2", p = 2 },
+    } },
+    E3 = { id = "E3", finished = 400, rows = { { k = "n:carl", n = "Carl", g = "", p = 1 } } },
+    E5 = { id = "E5", finished = 500, rows = { { k = "n:dan", n = "Dan", g = "", p = 1 } } },
+}
+local index = {
+    E1 = { state = "finished" }, E2 = { state = "finished" }, E3 = { state = "running" },
+    E4 = { state = "finished" }, E5 = { state = "finished" },
+}
+local series = { id = "S", events = { "E1", "E2", "E3", "E4", "E1" } }
+local function line(rows)
+    local out = {}
+    for _, r in ipairs(rows) do
+        out[#out + 1] = string.format("%d %s %d/%d/%d/%d", r.rank, r.name, r.points, r.events, r.best, r.firsts)
+    end
+    return table.concat(out, ", ")
+end
+local st = core.series_standings(series, places, index, U)
+check(line(st) == "1 ALICE 175/2/1/1, 1 BOB 175/2/1/1, 3 Carl 60/1/3/0, 3 Dan 60/1/3/0, 5 Eve 40/1/5/0",
+    "standings %s", line(st))
+-- Alice and Bob tie on points, best and firsts and events: they share a
+-- rank, in name order; the newest event (E2, finished last) gives their
+-- names and tags.
+check(st[1].rank == 1 and st[2].rank == 1 and st[1].tag == "A2" and st[2].tag == "B", "shared rank and newest name")
+check(st[1].you == true and not st[2].you and not st[3].you, "you")
+check(#st[1].results == 2 and st[1].results[1].event == "E1" and st[1].results[1].p == 1
+    and st[1].results[1].points == 100 and st[1].results[2].points == 75 and st[1].results[2].counted, "results %s",
+    nk.json_encode(st[1].results))
+local text = nk.json_encode(st)
+check(not text:find(U, 1, true) and not text:find("u:", 1, true) and not text:find("n:", 1, true)
+    and not text:find('"k"', 1, true), "keys in the answer %s", text)
+check(not core.series_standings(series, places, index, nil)[1].you, "you with no viewer")
+check(not core.series_standings(series, places, index, "")[1].you, "you with an empty viewer")
+
+-- count_best = 1: Alice's best (E1, 100) counts and E2 does not, so her
+-- name comes from E1; Bob's 1st in E2 (100) counts, not his 2nd in E1.
+series.count_best = 1
+st = core.series_standings(series, places, index, U)
+check(line(st) == "1 Alice 100/2/1/1, 1 BOB 100/2/1/1, 3 Carl 60/1/3/0, 3 Dan 60/1/3/0, 5 Eve 40/1/5/0",
+    "count_best %s", line(st))
+check(st[1].results[1].counted and not st[1].results[2].counted and not st[2].results[1].counted
+    and st[2].results[2].counted, "counted flags %s", nk.json_encode(st))
+-- Equal scores: the earlier event counts.
+local same = {
+    A = { rows = { { k = "n:x", n = "X1", g = "", p = 1 } } },
+    B = { rows = { { k = "n:x", n = "X2", g = "", p = 1 } } },
+}
+st = core.series_standings({ events = { "A", "B" }, count_best = 1 }, same,
+    { A = { state = "finished" }, B = { state = "finished" } })
+check(st[1].points == 100 and st[1].results[1].counted and not st[1].results[2].counted and st[1].name == "X1",
+    "equal scores %s", nk.json_encode(st))
+series.count_best = 0
+
+-- Undone E1 drops out; a finished E3 with its snapshot counts.
+index.E1.state = "running"
+index.E3.state = "finished"
+check(line(core.series_standings(series, places, index)) == "1 BOB 100/1/1/1, 1 Carl 100/1/1/1, 3 ALICE 75/1/2/0",
+    "after undo %s", line(core.series_standings(series, places, index)))
+index.E1.state, index.E3.state = "finished", "running"
+
+-- A new points table scores every event again; a broken stored one
+-- scores as the default.
+series.points_table = winner
+check(line(core.series_standings(series, places, index)) ==
+    "1 ALICE 1/2/1/1, 1 BOB 1/2/1/1, 3 Carl 0/1/3/0, 3 Dan 0/1/3/0, 5 Eve 0/1/5/0", "winner only %s",
+    line(core.series_standings(series, places, index)))
+series.points_table = { { place = 2, points = 1 } }
+check(core.series_standings(series, places, index)[1].points == 175, "broken table")
+series.points_table = nil
+
+-- The tiebreaks, with the table 1st 10, 2nd 6, 3rd 4, 4th and below 0:
+-- U beats V on firsts, P and Q tie on all four (name order, without
+-- regard to case), R is behind them on best, Z beats Y on events.
+local tb = { { place = 1, points = 10 }, { place = 2, points = 6 }, { place = 3, points = 4 }, { place = 4, points = 0 } }
+local function r(k, p) return { k = "n:" .. k, n = k, g = "", p = p } end
+local tp = {
+    S1 = { rows = { r("U", 1), r("V", 2), r("pat", 1), r("Quin", 3), r("R", 3), r("Y", 2), r("Z", 2) } },
+    S2 = { rows = { r("U", 1), r("V", 3), r("pat", 3), r("Quin", 1), r("R", 3), r("Y", 3), r("Z", 3) } },
+    S3 = { r("V", 1), r("R", 2), r("Z", 4) },
+}
+local ti = { S1 = { state = "finished" }, S2 = { state = "finished" }, S3 = { state = "finished" } }
+st = core.series_standings({ events = { "S1", "S2", "S3" }, points_table = tb }, tp, ti, "U")
+check(line(st) == "1 U 20/2/1/2, 2 V 20/3/1/1, 3 pat 14/2/1/1, 3 Quin 14/2/1/1, 5 R 14/3/2/0, 6 Z 10/3/2/0, 7 Y 10/2/2/0",
+    "tiebreaks %s", line(st))
+check(not st[1].you, "a name key is never you")
+check(#core.series_standings({}, nil, nil) == 0 and #core.series_standings({ events = { "S1" } }, tp, {}) == 0, "empty")
+
+-- ensure: a record from before series has none; "" is none.
+check(core.ensure({ id = "o" }).series == nil and core.ensure({ id = "o", series = "" }).series == nil
+    and core.ensure({ id = "o", series = 5 }).series == nil and core.ensure({ id = "o", series = "s1" }).series == "s1",
+    "ensure series")
+`)
+}
+
+// Placement snapshots for a series: every format's placed players, best
+// first, ties sharing a placement, keyed by account or by name (lower
+// case, trimmed), at most SERIES_PLACES rows and placements.
+func TestTournamentPlaces(t *testing.T) {
+	h := tournamentHarness(t)
+	h.run(t, `
+local U = "11111111-2222-3333-4444-555555555555"
+-- snap checks t's snapshot against its standings and returns the
+-- placements in order.
+local function snap(t)
+    local s = core.places(t)
+    check(s.id == t.id and s.series == t.series and s.finished == t.finished and s.entrants == #t.entrants, "snapshot head")
+    local want = {}
+    for _, r in ipairs(core.standings(t)) do
+        if r.placement and r.placement <= 256 then want[#want + 1] = r.placement end
+    end
+    table.sort(want)
+    check(#s.rows == math.min(#want, 256), "rows %d, want %d", #s.rows, #want)
+    local ps = {}
+    for i, r in ipairs(s.rows) do
+        check(r.p == want[i], "row %d placement %s, want %s", i, tostring(r.p), tostring(want[i]))
+        check(type(r.k) == "string" and type(r.n) == "string" and type(r.g) == "string", "row %d fields", i)
+        ps[i] = tostring(r.p)
+    end
+    return table.concat(ps, ","), s
+end
+
+-- Single elimination of 8: ties share 3rd and 5th. P1 is linked; P2 is
+-- entered by name with spaces and capitals.
+local t = make("single", 8, {}, function(i)
+    if i == 1 then return { user_id = U, tag = "ONE" } end
+    if i == 2 then return { name = "  Mixed Case  " } end
+    return { tag = "T" .. i }
+end)
+t.series = "S1"
+must(core.start(t))
+t = play(t)
+check(t.state == "finished", "single not finished")
+local ps, s = snap(t)
+check(ps == "1,2,3,3,5,5,5,5", "single %s", ps)
+check(s.series == "S1", "series %s", tostring(s.series))
+check(s.rows[1].k == "u:" .. U and s.rows[1].n == "P1" and s.rows[1].g == "ONE", "linked row %s", nk.json_encode(s.rows[1]))
+check(s.rows[2].k == "n:mixed case" and s.rows[2].n == "Mixed Case" and s.rows[2].g == "", "name row %s",
+    nk.json_encode(s.rows[2]))
+check(s.rows[3].k == "n:p3" or s.rows[3].k == "n:p4", "third %s", s.rows[3].k)
+-- It survives storage as it is.
+check(nk.json_encode(core.places(stored(t))) == nk.json_encode(s), "snapshot not stable")
+
+-- A running event: only those already placed.
+local live = make("single", 4)
+must(core.start(live))
+must(core.report(live, ready(live)[1].id, { winner = ready(live)[1].a }))
+ps = snap(live)
+check(ps == "3", "running %s", ps)
+
+-- Double elimination, Swiss and pools into a bracket.
+local d = make("double", 6)
+must(core.start(d))
+d = play(d, random_pick)
+ps = snap(d)
+check(ps:sub(1, 4) == "1,2," and #core.places(d).rows == 6, "double %s", ps)
+local sw = make("swiss", 6)
+must(core.start(sw))
+sw = play(sw, random_pick)
+ps = snap(sw)
+check(ps == "1,2,3,4,5,6", "swiss %s", ps)
+local pl = make("pools", 8, { pools = 2, advance = 2 })
+must(core.start(pl))
+pl = play(pl, random_pick)
+ps = snap(pl)
+check(ps == "1,2,3,3,5,5,7,7", "pools %s", ps)
+
+-- 300 players: the 44 who lost the first round place 257th and are left
+-- out, which leaves 256 rows.
+local big = make("single", 300)
+must(core.start(big))
+while big.state == "running" do
+    for _, x in ipairs(ready(big)) do
+        must(core.report(big, x.id, { winner = seed_of(big, x.a) < seed_of(big, x.b) and x.a or x.b }))
+    end
+end
+big = stored(big)
+ps, s = snap(big)
+check(#s.rows == 256 and s.rows[256].p == 129 and s.entrants == 300, "big %d %s", #s.rows, tostring(s.rows[256].p))
+
+-- At most 256 rows even when a tie crosses 256th.
+local real = core.standings
+core.standings = function(t)
+    local rows = {}
+    for i, e in ipairs(t.entrants) do rows[i] = { id = e.id, placement = i <= 250 and i or 251 } end
+    return rows
+end
+local ok, err = pcall(function()
+    local s = core.places(big)
+    check(#s.rows == 256 and s.rows[250].p == 250 and s.rows[256].p == 251, "cap %d", #s.rows)
+    -- Placements past 256th are left out even when the rows would fit.
+    core.standings = function(t)
+        return { { id = t.entrants[1].id, placement = 1 }, { id = t.entrants[2].id, placement = 257 } }
+    end
+    s = core.places(big)
+    check(#s.rows == 1 and s.rows[1].p == 1, "past 256th %d", #s.rows)
+end)
+core.standings = real
+check(ok, "%s", tostring(err))
 `)
 }
