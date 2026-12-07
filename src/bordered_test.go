@@ -224,6 +224,42 @@ func TestBorderWindowSize(t *testing.T) {
 	}
 }
 
+// The log hint for a canvas that does not fit names a smaller canvas that
+// does, and nothing when the canvas in use is already the smallest one.
+func TestBorderFitHint(t *testing.T) {
+	cases := []struct {
+		cw, ch, uw, uh int32
+		want           string
+	}{
+		// 1080p Bordered on a 1366x768 laptop: 720p fits.
+		{1920, 1080, 1366, 728, " (use 720p Bordered, a 1280x720 canvas, for pixel-exact output)"},
+		// 4K canvas on a 1920x1040 work area: 1600x900 is the largest that fits.
+		{3840, 2160, 1920, 1040, " (use 900p Bordered, a 1600x900 canvas, for pixel-exact output)"},
+		// 1920x1200 on 1920x1080: 16:9 1080p fits.
+		{1920, 1200, 1920, 1080, " (use 1080p Bordered, a 1920x1080 canvas, for pixel-exact output)"},
+		// 2560x1600 on 1920x1200: the 16:10 1920x1200 fits.
+		{2560, 1600, 1920, 1200, " (use a 1920x1200 bordered canvas for pixel-exact output)"},
+		// 540p Bordered on an 800x500 area: it is the smallest, no hint
+		// (the retest log suggested 540p Bordered while it was in use).
+		{960, 540, 800, 500, ""},
+		// 720p on the same area: 540p does not fit either.
+		{1280, 720, 800, 500, ""},
+		// 720p on 1024x600: 540p fits.
+		{1280, 720, 1024, 600, " (use 540p Bordered, a 960x540 canvas, for pixel-exact output)"},
+		// A small custom canvas never suggests a larger one.
+		{800, 450, 640, 400, ""},
+	}
+	for _, c := range cases {
+		if got := borderFitHint(c.cw, c.ch, c.uw, c.uh); got != c.want {
+			t.Errorf("borderFitHint(%d,%d,%d,%d) = %q, want %q", c.cw, c.ch, c.uw, c.uh, got, c.want)
+		}
+		// Each case is one the log line is written for.
+		if _, _, changed := borderWindowSize(c.cw, c.ch, c.uw, c.uh); !changed {
+			t.Errorf("case %v: the canvas fits, the hint would never be logged", c)
+		}
+	}
+}
+
 // T6: the border picture loads from an RGB PNG as RGBA, covers 1920x1080
 // at 1.5 and 960x540 at 0.75, and a missing file is an error, not a panic.
 func TestLoadBorderImage(t *testing.T) {
