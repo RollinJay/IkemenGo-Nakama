@@ -898,11 +898,47 @@ end
 -- with these words. Other code 9 refusals show the server's own text.
 T.runningDenied = 'You already have a tournament running'
 
-local function serverError(err, code)
-	if code == 5 or code == 12 then
+-- The starts of the server's own NOT_FOUND (code 5) refusals: a record
+-- that is gone (No such series, tournament, set or setup) or an account
+-- that is not in the event. Any other code 5 is Nakama's answer for an RPC
+-- the server does not have (its tournament modules are not loaded), shown
+-- as message.tournamentoff, as is code 12.
+T.notFoundTexts = {'No such ', 'No entrant of this tournament', 'You are not in this tournament',
+	'This account is not a setup', 'requests '}
+
+function T.serverRefusal(err)
+	if type(err) ~= 'string' then
+		return false
+	end
+	for _, prefix in ipairs(T.notFoundTexts) do
+		if err:sub(1, #prefix) == prefix then
+			return true
+		end
+	end
+	return false
+end
+
+-- A series that is gone (deleted while a screen showed it).
+function T.seriesGone(err, code)
+	return code == 5 and type(err) == 'string' and err:sub(1, 14) == 'No such series'
+end
+
+-- The text of a refusal (err, code). opts.host false: the player is not
+-- the event's host (an admin), so a running refusal names the host's
+-- event (message.tournamenthostrunning, %s) rather than saying "your".
+local function serverError(err, code, opts)
+	if code == 12 or (code == 5 and not T.serverRefusal(err)) then
 		return message('tournamentoff')
 	end
 	if code == 9 and type(err) == 'string' and string.find(err, T.runningDenied, 1, true) ~= nil then
+		if type(opts) == 'table' and opts.host == false then
+			local m = (info().message or {}).tournamenthostrunning
+			local name = string.match(err, '%((.*)%)')
+			if m ~= nil and name ~= nil then
+				return fmt(m, name)
+			end
+			return tostring(err)
+		end
 		return message('tournamentrunning')
 	end
 	return tostring(err or '')
@@ -1437,7 +1473,8 @@ end
 -- player's online call, not started yet). An open event with a start time
 -- says when it starts (scheduled: the time left within a day of it, else
 -- its start time in full) to a player who is in it or watches, until
--- check-in opens.
+-- check-in opens; once its start time has passed (nothing starts by
+-- itself) it says so (due: STARTING or LATE, as tournament.time.text).
 function T.eventStatus(view, floor)
 	view = view or {}
 	floor = floor or {}
@@ -1448,9 +1485,11 @@ function T.eventStatus(view, floor)
 	end
 	local checkinOpen = type(view.checkin) == 'table' and view.checkin.open == true
 	local secs = view.state == 'open' and not checkinOpen and T.secondsTo(view) or nil
-	local scheduled = nil
+	local scheduled, schedKey = nil, 'scheduled'
 	if secs ~= nil then
-		if secs > 0 and secs <= 86400 then
+		if secs <= 0 then
+			scheduled, schedKey = T.timeLeft(secs), 'due'
+		elseif secs <= 86400 then
 			scheduled = T.timeLeft(secs)
 		else
 			scheduled = T.timeText(((ti().time or {}).text or {}).date, T.timeFields(view.starts_at))
@@ -1476,7 +1515,7 @@ function T.eventStatus(view, floor)
 			return 'notentered'
 		end
 		if scheduled ~= nil then
-			return 'scheduled', scheduled
+			return schedKey, scheduled
 		end
 		return 'watching'
 	end
@@ -1489,7 +1528,7 @@ function T.eventStatus(view, floor)
 		elseif checkinOpen then
 			return 'checkin'
 		elseif scheduled ~= nil then
-			return 'scheduled', scheduled
+			return schedKey, scheduled
 		end
 	end
 	return 'waiting'
@@ -1653,6 +1692,9 @@ local function drawEvent(m, view, floor, st)
 		local text = (ev.status.text or {})[key]
 		if text == nil and key == 'online' then
 			text = ((tr.online or {}).title or {}).text
+		elseif text == nil and key == 'due' then
+			-- A screenpack from before the key: the time left alone.
+			text = '%s'
 		end
 		ui.drawText(ev.status, fmt(text or '', arg or ''))
 	end
@@ -2101,7 +2143,8 @@ end
 -- A scrolling list screen over rows: draw(sel, top), select(row) when
 -- confirm is pressed on a row (only when select is given; 'close' closes
 -- the screen), extra() when the extra key is pressed, tick() each frame
--- (true: rows changed; rows() gives them again). o.geometry is the
+-- (true: rows changed; rows() gives them again; 'close' closes the
+-- screen). o.geometry is the
 -- element whose visibleitems it scrolls by (tournament.sets by default).
 local function scrollScreen(o)
 	local m = menuKeys()
@@ -2115,8 +2158,13 @@ local function scrollScreen(o)
 		if not T.f_keepConnected(conn) then
 			return
 		end
-		if o.tick ~= nil and o.tick() then
-			rows = o.rows()
+		if o.tick ~= nil then
+			local r = o.tick()
+			if r == 'close' then
+				return
+			elseif r then
+				rows = o.rows()
+			end
 		end
 		local visible = math.max(1, s.visibleitems or 9)
 		if guard > 0 then
@@ -4846,13 +4894,14 @@ T.orgActions = {
 	end,
 }
 
--- Runs organiser action name with a; a refusal shows the server's message.
+-- Runs organiser action name with a; a refusal shows the server's message
+-- (a.host false: the player is not the event's host, see serverError).
 -- Returns the answer, err and code.
 function T.f_orgAction(id, name, a, draw)
 	local rpc, payload = T.orgActions[name](id, a or {})
 	local answer, err, code = T.call(rpc, payload, draw)
 	if answer == nil and err ~= 'cancel' then
-		warn(serverError(err, code))
+		warn(serverError(err, code, {host = (a or {}).host}))
 	end
 	return answer, err, code
 end
@@ -4940,12 +4989,28 @@ function T.checkinValue(minutes)
 	return valueName('minutes', tonumber(minutes))
 end
 
+-- The start times the server takes at base (its clock, whole seconds),
+-- with schedule_days ahead: from base, rounded up to the next quarter
+-- hour, to base + ahead days, rounded down to one. epoch is moved into
+-- that range, unless it is keep (the start time the event has already,
+-- which the server takes back as it is even once it has passed).
+function T.clampWhen(epoch, base, ahead, keep)
+	if epoch == keep then
+		return epoch
+	end
+	local lo = math.ceil(base / 900) * 900
+	local hi = math.floor((base + ahead * 86400) / 900) * 900
+	return math.max(lo, math.min(hi, epoch))
+end
+
 -- The time picker: DAY (today to features.schedule_days ahead, by
 -- tournament.time.text.day), HOUR (0 to 23), MINUTE (00, 15, 30, 45),
 -- NO START TIME, SAVE and BACK, in the player's own zone. It starts on
 -- epoch, or, without one, on tomorrow at the next whole hour, both from
--- the server's clock. Returns the Unix time picked, 0 for NO START TIME,
--- or nil when cancelled.
+-- the server's clock. A time the server would refuse (earlier today, or
+-- later in the day on the last day) is moved to the nearest one it takes
+-- (T.clampWhen), which the SAVE row shows. Returns the Unix time picked,
+-- 0 for NO START TIME, or nil when cancelled.
 function T.f_pickWhen(title, epoch)
 	local ct = createText()
 	local tt = (ti().time or {}).text or {}
@@ -4969,9 +5034,10 @@ function T.f_pickWhen(title, epoch)
 	local function dayText(i)
 		return T.timeText(tt.day, dayFields(i))
 	end
+	local keep = (tonumber(epoch) or 0) > 0 and tonumber(epoch) or nil
 	local function picked()
 		local f = dayFields(p.day)
-		return T.epochOf(f.year, f.month, f.day, p.hour, p.min)
+		return T.clampWhen(T.epochOf(f.year, f.month, f.day, p.hour, p.min), T.serverNow() or os.time(), ahead, keep)
 	end
 	T.f_listScreen({
 		title = title,
@@ -6145,7 +6211,9 @@ function T.f_organiser(id)
 				T.f_orgAction(id, 'run')
 			elseif name == 'start' then
 				if T.f_ask('start') == 'yes' then
-					T.f_orgAction(id, 'start')
+					-- can_delete: the creator, whose running slot START takes
+					-- (an older server's view has no can_delete: as before).
+					T.f_orgAction(id, 'start', {host = org.view.can_delete ~= false})
 				end
 			elseif name == 'redraw' then
 				if T.f_ask('redraw') == 'yes' then
@@ -6420,10 +6488,25 @@ function T.seriesRows(data, view)
 	return rows
 end
 
+-- The widest info line (tournament.series.info), in lobby units: a
+-- regular's results past it are left out, oldest first.
+T.seriesInfoWidth = 300
+
+-- The width of text as tournament.series.info draws it (about 4 units a
+-- character, as f-4x6, where the lobby cannot measure it).
+local function seriesInfoWidth(text)
+	local w = ui.textWidth ~= nil and ui.textWidth(se().info, text) or 0
+	if w > 0 then
+		return w
+	end
+	return #text * 4
+end
+
 -- The info line of the highlighted row: a standings row's results in the
 -- series' order, each its place (tournament.series.text.place) and points
--- (text.result), a result COUNT BEST leaves out in text.dropped; an open
--- event's start time in full with the time left.
+-- (text.result), a result COUNT BEST leaves out in text.dropped; as many
+-- of the newest as fit T.seriesInfoWidth, after '...' when older ones are
+-- left out; an open event's start time in full with the time left.
 function T.seriesInfo(row)
 	if type(row) ~= 'table' then
 		return ''
@@ -6439,7 +6522,19 @@ function T.seriesInfo(row)
 				table.insert(parts, part)
 			end
 		end
-		return table.concat(parts, '  ')
+		local text = table.concat(parts, '  ')
+		if seriesInfoWidth(text) <= T.seriesInfoWidth then
+			return text
+		end
+		local shown = {}
+		for i = #parts, 1, -1 do
+			table.insert(shown, 1, parts[i])
+			if #shown > 1 and seriesInfoWidth('...  ' .. table.concat(shown, '  ')) > T.seriesInfoWidth then
+				table.remove(shown, 1)
+				break
+			end
+		end
+		return '...  ' .. table.concat(shown, '  ')
 	elseif row.kind == 'event' and row.state == 'open' then
 		return T.whenText(row.event)
 	end
@@ -6580,6 +6675,17 @@ function T.f_seriesList()
 	})
 end
 
+-- Whether the series of sp (a series_get poller) is gone: deleted while
+-- it showed (its poll, or a change, answered No such series). The first
+-- time, the server's text is shown; the series screens then close.
+function T.noteSeriesGone(sp)
+	if not sp.gone and T.seriesGone(sp.err, sp.code) then
+		sp.gone = true
+		warn(serverError(sp.err, sp.code))
+	end
+	return sp.gone == true
+end
+
 -- series_save over the series sp (a series_get poller) shows: its name,
 -- points table and COUNT BEST as they are, with changes over them (so a
 -- server that takes only the fields it is given and one that takes them
@@ -6597,6 +6703,7 @@ local function seriesSave(sp, changes)
 		if e ~= 'cancel' then
 			warn(serverError(e, c))
 		end
+		sp.gone = sp.gone or T.seriesGone(e, c)
 		return nil
 	end
 	if type(a.id) == 'string' then
@@ -6606,10 +6713,12 @@ local function seriesSave(sp, changes)
 	return a
 end
 
--- ADD EVENT: one of the player's tournaments in no series (list {mine}),
--- linked with the tournament's own update {id, series}.
-local function addSeriesEvent(sp)
-	local answer, err, code = T.call('list', {state = 'all', mine = true, limit = 100}, nil, 'tournaments')
+-- ADD EVENT: one of the tournaments the player organises in no series
+-- (list {organiser}; rows the player only entered are left out too, as
+-- the server links only an organiser's), linked with the tournament's own
+-- update {id, series}.
+function T.addSeriesEvent(sp)
+	local answer, err, code = T.call('list', {state = 'all', organiser = true, limit = 100}, nil, 'tournaments')
 	if answer == nil then
 		if err ~= 'cancel' then
 			warn(serverError(err, code))
@@ -6619,7 +6728,7 @@ local function addSeriesEvent(sp)
 	local states = (se().eventstate or {}).text or {}
 	local rows = {}
 	for _, r in ipairs(T.listRows(answer)) do
-		if type(r.series) ~= 'string' or r.series == '' then
+		if r.organiser == true and (type(r.series) ~= 'string' or r.series == '') then
 			table.insert(rows, {name = 't:' .. r.id, text = tostring(r.name or ''), value = states[r.state or ''] or ''})
 		end
 	end
@@ -6658,7 +6767,8 @@ end
 
 -- The series' ORGANISER menu over sp (the series screen's poller).
 -- Returns 'deleted' once DELETE SERIES (asked twice:
--- tournament.ask.text.deleteseries, then deleteagain) deleted it.
+-- tournament.ask.text.deleteseries, then deleteagain) deleted it, or the
+-- series turned out to be gone (T.noteSeriesGone).
 function T.f_seriesOrganiser(sp)
 	local out = {}
 	T.f_listScreen({
@@ -6667,7 +6777,11 @@ function T.f_seriesOrganiser(sp)
 			return T.seriesOrganiserRows(sp.data)
 		end,
 		tick = function()
-			return T.pollTick(sp)
+			local changed = T.pollTick(sp)
+			if T.noteSeriesGone(sp) then
+				return 'close'
+			end
+			return changed
 		end,
 		select = function(name)
 			local d = sp.data or {}
@@ -6698,7 +6812,7 @@ function T.f_seriesOrganiser(sp)
 					seriesSave(sp, {count_best = n})
 				end
 			elseif name == 'add' then
-				addSeriesEvent(sp)
+				T.addSeriesEvent(sp)
 			elseif name == 'remove' then
 				local states = (se().eventstate or {}).text or {}
 				local rows = {}
@@ -6719,12 +6833,13 @@ function T.f_seriesOrganiser(sp)
 						return 'back'
 					elseif e ~= 'cancel' then
 						warn(serverError(e, c))
+						sp.gone = sp.gone or T.seriesGone(e, c)
 					end
 				end
 			end
 		end,
 	})
-	if out.deleted then
+	if out.deleted or sp.gone then
 		return 'deleted'
 	end
 	return nil
@@ -6753,8 +6868,13 @@ function T.f_series(id)
 		rows = function()
 			return T.seriesRows(sp.data, st.view)
 		end,
+		-- Closes once the series is gone (deleted by another organiser).
 		tick = function()
-			return T.pollTick(sp)
+			local changed = T.pollTick(sp)
+			if T.noteSeriesGone(sp) then
+				return 'close'
+			end
+			return changed
 		end,
 		extra = function()
 			st.view = st.view == 'standings' and 'events' or 'standings'

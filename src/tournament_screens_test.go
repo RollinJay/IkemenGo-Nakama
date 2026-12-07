@@ -261,6 +261,9 @@ func TestDefaultMotifTournamentSchedule(t *testing.T) {
 		ev.When.Offset[1] > float32(ev.Panel["header"].Coords[3]) {
 		t.Errorf("event.when at %v (phase %v, header %v)", ev.When.Offset, ev.Phase.Offset, ev.Panel["header"].Coords)
 	}
+	if ev.Status.Text["due"] != "%s, WAITING FOR THE ORGANISER" {
+		t.Errorf("status.text.due %q", ev.Status.Text["due"])
+	}
 	if ev.Status.Text["scheduled"] != "STARTS %s" || tr.Filter.Text["upcoming"] != "SHOWING UPCOMING" {
 		t.Errorf("scheduled %q upcoming %q", ev.Status.Text["scheduled"], tr.Filter.Text["upcoming"])
 	}
@@ -299,6 +302,9 @@ func TestDefaultMotifTournamentSchedule(t *testing.T) {
 		if tr.Ask.Text[q] == "" {
 			t.Errorf("tournament.ask.text.%s is missing", q)
 		}
+	}
+	if li.Message["tournamenthostrunning"] != "THE HOST MUST FINISH %s FIRST." {
+		t.Errorf("tournamenthostrunning %q", li.Message["tournamenthostrunning"])
 	}
 	if li.TextInput.Text["seriesname"] == "" || li.Status.Text["tournamentseries"] == "" ||
 		li.Message["tournamentrunning"] != "FINISH YOUR RUNNING TOURNAMENT FIRST." {

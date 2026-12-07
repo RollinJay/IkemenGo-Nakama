@@ -635,6 +635,33 @@ func TestTournamentRunningMessage(t *testing.T) {
 		main.f_warning = function(text) warned = text end
 		T.f_orgAction('t1', 'start')
 		check(warned == 'FINISH YOUR RUNNING TOURNAMENT FIRST.', 'start: ' .. tostring(warned))
+		-- An admin who is not the host: the host's event, not "your".
+		check(T.serverError(denied, 9, {host = true}) == 'FINISH YOUR RUNNING TOURNAMENT FIRST.', 'host')
+		check(T.serverError(denied, 9, {host = false}) == denied, 'admin, no key: the server text')
+		motif.lobby_info.message.tournamenthostrunning = 'THE HOST MUST FINISH %s FIRST.'
+		check(T.serverError(denied, 9, {host = false}) == 'THE HOST MUST FINISH FRIDAY FIRST.', 'admin: '
+			.. T.serverError(denied, 9, {host = false}))
+		T.f_orgAction('t1', 'start', {host = false})
+		check(warned == 'THE HOST MUST FINISH FRIDAY FIRST.', 'admin start: ' .. tostring(warned))
+	`)
+}
+
+// Code 5 is message.tournamentoff only when it is Nakama's own (an RPC
+// the server does not have); the server's NOT_FOUND refusals (No such
+// series, a tournament gone, not in it) keep their text. Code 12 is
+// always tournamentoff.
+func TestTournamentNotFoundMessage(t *testing.T) {
+	runTournamentLua(t, `
+		motif.lobby_info.message.tournamentoff = 'TOURNAMENTS ARE OFF ON THIS SERVER.'
+		local off = 'TOURNAMENTS ARE OFF ON THIS SERVER.'
+		check(T.serverError('No such series', 5) == 'No such series', 'series: ' .. T.serverError('No such series', 5))
+		check(T.serverError('No such tournament', 5) == 'No such tournament', 'tournament')
+		check(T.serverError('You are not in this tournament', 5) == 'You are not in this tournament', 'not in it')
+		check(T.serverError('RPC function not found', 5) == off, 'unregistered RPC')
+		check(T.serverError(nil, 5) == off and T.serverError('error', 5) == off, 'bare code 5')
+		check(T.serverError('No such series', 12) == off, 'code 12')
+		check(T.seriesGone('No such series', 5) and not T.seriesGone('No such series', 9)
+			and not T.seriesGone('No such tournament', 5), 'seriesGone')
 	`)
 }
 
@@ -659,6 +686,17 @@ func TestTournamentEventSchedule(t *testing.T) {
 		key = T.eventStatus({state = 'open', options = {signup = 'open'}, checkin = {open = false}, starts_at = n + 7200}, {})
 		check(key == 'notentered', 'sign-up still asked')
 		check(T.eventStatus({state = 'open', options = {}, checkin = {open = false}}, {}) == 'watching', 'no start time')
+		-- Past the start time, not started: STARTING, then LATE (not the
+		-- start time in full, as the line above says).
+		local past = {state = 'open', options = {signup = 'closed'}, checkin = {open = false}, starts_at = n - 600, you = 'e1'}
+		key, arg = T.eventStatus(past, {you = {entrant = 'e1'}})
+		check(key == 'due' and arg == 'STARTING', 'just past: ' .. tostring(key) .. ' ' .. tostring(arg))
+		past.starts_at = n - 5400
+		key, arg = T.eventStatus(past, {})
+		check(key == 'due' and arg == 'LATE', 'late: ' .. tostring(key) .. ' ' .. tostring(arg))
+		past.you = nil
+		key, arg = T.eventStatus(past, {})
+		check(key == 'due' and arg == 'LATE', 'watching, late: ' .. tostring(key))
 		local linked = {state = 'open', options = {}, series = 's1', series_name = 'WINTER'}
 		local f_series = T.f_series
 		T.f_series = nil
@@ -723,6 +761,20 @@ func TestTournamentPickWhen(t *testing.T) {
 		e = T.f_pickWhen('START TIME', 0)
 		tick = nil
 		check(e == 1796641200 + 3600, 'hour + 1: ' .. tostring(e))
+		-- The range the server takes: from now (10:20) up to the next
+		-- quarter hour, to 90 days ahead down to one; a time it has
+		-- already is kept as it is.
+		local base = 1796552400
+		check(T.clampWhen(base - 3600, base, 90, nil) == base + 600, 'earlier today: ' .. T.clampWhen(base - 3600, base, 90, nil))
+		check(T.clampWhen(base + 90 * 86400 + 3600, base, 90, nil) == base + 90 * 86400 - 300, 'last day, later')
+		check(T.clampWhen(base + 7200, base, 90, nil) == base + 7200, 'in range')
+		check(T.clampWhen(base - 3600, base, 90, base - 3600) == base - 3600, 'kept')
+		-- The picker: a start time past the last day comes back moved into
+		-- the range when saved changed (its DAY is the last).
+		presses({'D', 'D', 'D', 'D', 'a'})
+		e = T.f_pickWhen('START TIME', base + 95 * 86400 + 3600)
+		tick = nil
+		check(e == base + 90 * 86400 - 300, 'saved past the last day: ' .. tostring(e))
 	`)
 }
 
@@ -804,6 +856,15 @@ func TestTournamentSeriesRows(t *testing.T) {
 		check(T.seriesInfo(rows[2]) == '1/100  2/75', 'info: ' .. T.seriesInfo(rows[2]))
 		check(T.seriesInfo(rows[3]) == '3/60  (5/40)', 'dropped: ' .. T.seriesInfo(rows[3]))
 		check(T.seriesInfo(rows[1]) == '' and T.seriesInfo(nil) == '', 'organiser info')
+		-- A regular of 20 events: the newest that fit, after '...'.
+		local many = {}
+		for i = 1, 20 do
+			table.insert(many, {event = 't' .. i, p = i % 9 + 1, points = 100 - i, counted = true})
+		end
+		local info = T.seriesInfo({kind = 'standing', results = many})
+		check(#info * 4 <= T.seriesInfoWidth and info:sub(1, 5) == '...  ' and info:sub(-4) == '3/80', 'many: ' .. info)
+		local shownN = select(2, info:gsub('/', ''))
+		check(shownN >= 8 and shownN < 20, 'shown ' .. shownN)
 		data.organiser = false
 		rows = T.seriesRows(data, 'events')
 		check(#rows == 4 and rows[1].kind == 'event', 'no organiser row')
@@ -916,7 +977,11 @@ func TestTournamentSeriesOrganiser(t *testing.T) {
 			elseif id == 'ikemen_tournament_series_get' then
 				return {unchanged = true, since = p.since}
 			elseif id == 'ikemen_tournament_list' then
-				return {tournaments = {{id = 't5', name = 'CUP 5', state = 'open'}, {id = 't6', name = 'CUP 6', state = 'open', series = 's9'}}}
+				-- t0 the player only entered (an older server that ignores
+				-- organiser answers it too): left out.
+				return {tournaments = {{id = 't0', name = 'CUP 0', state = 'open', organiser = false, you = 'entrant'},
+					{id = 't5', name = 'CUP 5', state = 'open', organiser = true, you = 'organiser'},
+					{id = 't6', name = 'CUP 6', state = 'open', series = 's9', organiser = true}}}
 			elseif id == 'ikemen_tournament_update' then
 				return {id = p.id}
 			end
@@ -959,7 +1024,7 @@ func TestTournamentSeriesOrganiser(t *testing.T) {
 		steps({'D', 'D', 'D', 'a', 'a', 'm'}, 24)
 		T.f_seriesOrganiser(sp)
 		local l = last('list')
-		check(l.mine == true and l.state == 'all', 'add: the player own events')
+		check(l.organiser == true and l.mine == nil and l.state == 'all', 'add: the events the player organises')
 		local u = last('update')
 		check(u ~= nil and u.id == 't5' and u.series == 's1', 'add: linked by the tournament update')
 
@@ -980,5 +1045,57 @@ func TestTournamentSeriesOrganiser(t *testing.T) {
 		check(#sent('series_delete') == 1 and last('series_delete').id == 's1', 'delete payload')
 		tick = nil
 		check(warned == nil, 'warned: ' .. tostring(warned))
+	`)
+}
+
+// A series deleted while it shows: opening it, a change in its ORGANISER
+// menu, or its poll answers No such series (code 5), which shows as the
+// server's text (not TOURNAMENTS ARE OFF), and the series screens close.
+func TestTournamentSeriesGone(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+tournamentListScreenStubs+tournamentSeriesTexts+`
+		online.f_ensureConnected = function() return true end
+		motif.lobby_info.message.tournamentoff = 'TOURNAMENTS ARE OFF ON THIS SERVER.'
+		-- A table, not a local: gopher-lua closes upvalues when an error is
+		-- raised, even inside a pcall (T.f_list).
+		local W = {list = {}}
+		main.f_warning = function(text) table.insert(W.list, text) end
+		lobby.f_input = function(key, value) return 'SPRING' end
+		T.f_event = function() end
+		local gone = {get = false}
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_series_get' and (gone.get or p.since ~= nil) then
+				return nil, 'No such series', 5
+			elseif id == 'ikemen_tournament_series_get' then
+				return {id = p.id, name = 'WINTER', organiser = false, since = 'v1',
+					events = {{id = 't1', name = 'CUP 1', state = 'open'}}, standings = {}}
+			elseif id == 'ikemen_tournament_series_save' then
+				return nil, 'No such series', 5
+			end
+			return {}
+		end
+		-- Opening it.
+		gone.get = true
+		T.f_series('s1')
+		check(#W.list == 1 and W.list[1] == 'No such series', 'open: ' .. tostring(W.list[1]))
+		-- Its poll, after an event screen: events, open CUP 1; the poll
+		-- answers No such series and the screen closes by itself (the
+		-- back press at step 8 is never needed).
+		gone.get = false
+		W.list = {}
+		steps({'s', 'a', nil, nil, nil, nil, nil, 'm'}, 24)
+		T.f_series('s1')
+		local at = frameNo
+		tick = nil
+		check(#W.list == 1 and W.list[1] == 'No such series', 'poll: ' .. table.concat(W.list, ' | '))
+		check(at < 24 * 8, 'closed by itself at frame ' .. at)
+		-- RENAME in the ORGANISER menu: the menu reports it gone.
+		W.list = {}
+		local sp = T.newPoller('series_get', {id = 's1'}, 10, nil)
+		sp.data = {id = 's1', name = 'WINTER', organiser = true, points_table = T.seriesPoints.standard, count_best = 0}
+		sp.at = now + 600
+		steps({'a', nil, nil, nil, 'm'}, 24)
+		check(T.f_seriesOrganiser(sp) == 'deleted', 'organiser menu')
+		tick = nil
+		check(#W.list == 1 and W.list[1] == 'No such series' and sp.gone, 'rename: ' .. table.concat(W.list, ' | '))
 	`)
 }

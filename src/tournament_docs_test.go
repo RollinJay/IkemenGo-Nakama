@@ -67,7 +67,8 @@ func TestTournamentScreensDocumented(t *testing.T) {
 		"WINNER KEEPS", "RESET SESSION", "CONFIRM CLAIM", "PLAY (VENUE",
 		// Phase 4: start times, series and the running rule.
 		"#### Start times and series (phase 4)", "nakama.localOffset(epoch)", "status.text.tournamentseries",
-		"textinput.text.seriesname", "message.tournamentrunning", "README.md#tournaments-phase-4-schedules-and-series",
+		"textinput.text.seriesname", "message.tournamentrunning", "message.tournamenthostrunning",
+		"tournament.event.status.text.due", "README.md#tournaments-phase-4-schedules-and-series",
 		"series = 10", "tournament.pollSeconds.series", "ORGANISER row", "tournament.ask.text.deleteseries"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("lobby-screenpack.md does not mention %s", want)
