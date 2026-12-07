@@ -31,6 +31,22 @@ for lib in "$HERE"/programs/postgresql/usr/lib/*-linux-gnu; do
 		export LD_LIBRARY_PATH
 	fi
 done
+# After a crash or a reboot, PostgreSQL's lock (postmaster.pid) can be left
+# behind naming a PID that another program now has; PostgreSQL then refuses
+# to start and a service restarts it over and over. Before running a server,
+# keep the lock only while that PID works in this server's database folder,
+# and otherwise move it aside (renamed, not deleted).
+if [ "$1" = run ] && [ -n "$2" ]; then
+	db="$HERE/config/servers/$2/postgres"
+	lock="$db/postmaster.pid"
+	if [ -f "$lock" ]; then
+		pid=$(head -n 1 "$lock" | tr -dc 0-9)
+		if [ -z "$pid" ] || [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" != "$(readlink -f "$db")" ]; then
+			mv "$lock" "$lock.stale-$(date +%Y%m%d-%H%M%S)" &&
+				echo "server.sh: moved aside a stale PostgreSQL lock ($lock; PID ${pid:-none} is not this server's database)" >&2
+		fi
+	fi
+fi
 # Nakama sends anonymous usage statistics to Heroic Labs unless this is 0.
 NAKAMA_TELEMETRY=${NAKAMA_TELEMETRY:-0}
 export NAKAMA_TELEMETRY
