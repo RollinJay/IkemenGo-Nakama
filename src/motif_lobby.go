@@ -659,6 +659,14 @@ type LobbyTournamentProperties struct {
 	// its best-of), any (no fixed score), default (%d: a setup's best-of
 	// when the event has none).
 	Bestof LobbyTextMap `ini:"bestof"`
+	// time.text.<key>: start times in the player's own zone (phase 4).
+	// date, short and day take the tokens {wd} {d} {mon} {hh} {mi} {yyyy}
+	// (a start time in full, a date alone, a day on the time picker);
+	// days (%d, %d: days, hours), hours (%d, %02d: hours, minutes) and
+	// minutes (%d) are the time left; due (from the start time to an hour
+	// after it) and late (after that); wday1..wday7 (Sunday first) and
+	// mon1..mon12 are the names {wd} and {mon} draw.
+	Time LobbyTextMap `ini:"time"`
 
 	// The list (the title menu item's first screen).
 	Panel map[string]*LobbyBoxProperties `ini:"panel"`
@@ -680,8 +688,10 @@ type LobbyTournamentProperties struct {
 		// player is in it or organises it.
 		State TextMapProperties `ini:"state"`
 		// The NEW TOURNAMENT row (when this account may create one).
-		New   TextProperties `ini:"new"`
-		Empty TextProperties `ini:"empty"`
+		New TextProperties `ini:"new"`
+		// The SERIES row under it (when the server has series, phase 4).
+		Series TextProperties `ini:"series"`
+		Empty  TextProperties `ini:"empty"`
 		// Keys that move through the list (tournament.menu's when empty).
 		Next     LobbyKeyProperties `ini:"next"`
 		Previous LobbyKeyProperties `ini:"previous"`
@@ -696,9 +706,12 @@ type LobbyTournamentProperties struct {
 		Name   TextProperties     `ini:"name"`   // %s
 		Format TextProperties     `ini:"format"` // %s
 		// text.<state>: organiser, entrant, requested.
-		You    TextMapProperties `ini:"you"`
-		Rules  TextProperties    `ini:"rules"`  // %s: the match rules
-		Bestof TextProperties    `ini:"bestof"` // %s: best-of per stage
+		You TextMapProperties `ini:"you"`
+		// The start time and the time left (%s), and the series (%s).
+		When   TextProperties `ini:"when"`
+		Series TextProperties `ini:"series"`
+		Rules  TextProperties `ini:"rules"`  // %s: the match rules
+		Bestof TextProperties `ini:"bestof"` // %s: best-of per stage
 	} `ini:"detail"`
 
 	// The event screen.
@@ -707,9 +720,12 @@ type LobbyTournamentProperties struct {
 		Name     TextProperties                 `ini:"name"`     // %s
 		Phase    TextProperties                 `ini:"phase"`    // %s, %s: format, phase
 		Entrants TextProperties                 `ini:"entrants"` // %d
+		// The start time and the time left (%s), under the phase while the
+		// event is open with a start time.
+		When TextProperties `ini:"when"`
 		// text.<key>: notentered, watching, requested, checkin, checkedin, waiting,
 		// called (%s: the setup), playing, eliminated, finished (%s: the
-		// winner).
+		// winner), scheduled (%s: the start time).
 		Status TextMapProperties `ini:"status"`
 		// The player's next set.
 		Next struct {
@@ -726,7 +742,7 @@ type LobbyTournamentProperties struct {
 	} `ini:"event"`
 	// Menu items: confirmclaim, problem (an online set's claim waiting for
 	// this player), signup, leave, checkin, sets, standings, bracket,
-	// rules, setup, board, organiser, back. Its keys are every tournament screen's.
+	// series, rules, setup, board, organiser, back. Its keys are every tournament screen's.
 	Menu LobbyTournamentMenuProperties `ini:"menu"`
 	// text.<item>: the highlighted event menu item's description.
 	Info TextMapProperties `ini:"info"`
@@ -766,6 +782,49 @@ type LobbyTournamentProperties struct {
 		Record TextProperties                 `ini:"record"` // %d, %d: wins, losses
 		Empty  TextProperties                 `ini:"empty"`
 	} `ini:"standings"`
+	// A series (phase 4): its standings (placement points summed over its
+	// finished events) or its events, one row each in the geometry of
+	// sets and standings; the extra key swaps the two, and on the series
+	// list it shows all series or the player's own.
+	Series struct {
+		Panel map[string]*LobbyBoxProperties `ini:"panel"`
+		Title TextProperties                 `ini:"title"` // %s: the series' name
+		Count TextProperties                 `ini:"count"` // %d: its events
+		// The highlighted standings row's results, event by event (%s).
+		Info TextProperties `ini:"info"`
+		// text.standings, text.events (a series); text.all, text.mine (the
+		// series list).
+		Filter       TextMapProperties      `ini:"filter"`
+		Pos          [2]float32             `ini:"pos"`
+		Spacing      [2]float32             `ini:"spacing"`
+		VisibleItems int32                  `ini:"visibleitems" default:"9"`
+		Box          LobbyBoxProperties     `ini:"box"`
+		Row          LobbyElementProperties `ini:"row"`
+		Self         LobbyElementProperties `ini:"self"`   // the player's own row
+		Active       LobbyElementProperties `ini:"active"` // the highlighted row
+		// Standings rows.
+		Rank   TextProperties `ini:"rank"`   // %d
+		Name   TextProperties `ini:"name"`   // %s
+		Tag    TextProperties `ini:"tag"`    // %s
+		Points TextProperties `ini:"points"` // %d
+		Events TextProperties `ini:"events"` // %d: events played
+		// Event rows; the list of series draws a series' name with
+		// eventname and its number of events with events.
+		EventName TextProperties `ini:"eventname"` // %s
+		EventWhen TextProperties `ini:"eventwhen"` // %s: the start time, or the winner
+		// text.<state>: open, running, finished.
+		EventState TextMapProperties `ini:"eventstate"`
+		Empty      TextProperties    `ini:"empty"`
+		// text.<key>: new (the NEW SERIES row); the series organiser's
+		// rows organiser, rename, points, best, add, remove, delete; the
+		// POINTS presets points_standard, points_flat, points_winner and
+		// points_custom (a table set by a tool); best_all (COUNT BEST:
+		// every event); place (%d: a result's place in info), result (%s,
+		// %d: that place and the result's points) and dropped (%s: a
+		// result COUNT BEST leaves out). Flat keys: a text map's key
+		// cannot also be a group.
+		Text map[string]string `ini:"text"`
+	} `ini:"series"`
 	// The bracket screen (BRACKET on the event menu) and the venue
 	// board's bracket pages: brackets as boxes joined by lines. Positions
 	// inside the chart window are chart pixels; boxes are size apart by
@@ -990,8 +1049,9 @@ type LobbyTournamentProperties struct {
 	// confirm on a value cycles it.
 	Organiser struct {
 		Title LobbyTextOnly `ini:"title"`
-		// Items: attention, calls, setups, players, event, checkin,
-		// autocall, callnext, start, redraw, board, back.
+		// Items: attention, calls, setups, players, event, schedule,
+		// series, checkin, autocall, callnext, start, redraw, board, site,
+		// delete, back.
 		Menu struct {
 			Itemname map[string]string `ini:"itemname"`
 		} `ini:"menu"`

@@ -272,6 +272,33 @@ for k, v in pairs(options.t_itemname) do
 	end
 end
 
+-- True when the pause menu's menu.resume.key is pressed. The key must be
+-- let go first after the menu opens (it may be the key that was held to
+-- open it). No resume key set: never.
+menu.resumeArmed = false
+function menu.f_resumePressed(sec)
+	local keys = sec.menu ~= nil and sec.menu.resume ~= nil and sec.menu.resume.key or nil
+	if type(keys) ~= 'table' then
+		return false
+	end
+	local set = {}
+	for _, k in ipairs(keys) do
+		if type(k) == 'string' and k:match('%S') then
+			set[#set + 1] = k
+		end
+	end
+	if #set == 0 then
+		return false
+	end
+	if not menu.resumeArmed then
+		if getInputTime(-1, set) == 0 then
+			menu.resumeArmed = true
+		end
+		return false
+	end
+	return getInput(-1, set)
+end
+
 -- Shared menu loop logic
 function menu.f_createMenu(tbl, sec, bg, bool_main)
 	return function()
@@ -293,7 +320,16 @@ function menu.f_createMenu(tbl, sec, bg, bool_main)
 		tbl.cursorPosY, tbl.moveTxt, tbl.item = main.f_menuCommonCalc(t, tbl.item, tbl.cursorPosY, tbl.moveTxt, sec, sec.cursor)
 		textImgReset(sec.title.TextSpriteData)
 		textImgSetText(sec.title.TextSpriteData, tbl.title)
-		if esc() or getInput(-1, sec.menu.cancel.key) then
+		if menu.f_resumePressed(sec) then
+			-- menu.resume.key: leave the pause menu from wherever the cursor is
+			sndPlay(motif.Snd, sec.exit.snd[1], sec.exit.snd[2])
+			menu.pauseExitDelay = gameOption('Input.PauseExitDelay')
+			if menu.currentMenu[1] ~= menu.currentMenu[2] then
+				main.f_menuSnap(sec)
+			end
+			menu.currentMenu[1] = menu.currentMenu[2]
+			return
+		elseif esc() or getInput(-1, sec.menu.cancel.key) then
 			if bool_main then
 				sndPlay(motif.Snd, sec.exit.snd[1], sec.exit.snd[2])
 				menu.pauseExitDelay = gameOption('Input.PauseExitDelay')
@@ -571,6 +607,7 @@ menu.movelistChar = 1
 function menu.f_init()
 	esc(false)
 	main.pauseMenuActive = true
+	menu.resumeArmed = false
 	bgReset(motif.optionbgdef.BGDef)
 	local id = f_pauseMenuIdFromKey(f_pauseMenuKey(gameMode()))
 	if id == '' or menu.t_menuIndex == nil or menu.t_menuIndex[id] == nil then

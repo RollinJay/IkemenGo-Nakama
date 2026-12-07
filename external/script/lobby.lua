@@ -2587,7 +2587,9 @@ local function barDraw(m, inactive)
 	local x, y = bar.pos[1], bar.pos[2]
 	drawBox(bar.box, x, y)
 	for i, it in ipairs(m.items) do
-		local text = it.displayname or ''
+		-- One line: an item name broken in two for the room menu's narrow
+		-- column (HDBZ's WATCH:\nAUTO) would hang its second line below the bar.
+		local text = (string.gsub(it.displayname or '', '\n', ' '))
 		local w = textWidth(bar.item, text)
 		if i == m.item and not inactive then
 			drawBox(bar.cursor, x, y, w)
@@ -5282,6 +5284,7 @@ lobby.ui = {
 	newMenu = newMenu,
 	setMenuItems = setMenuItems,
 	menuMove = menuMove,
+	selectMenuItem = selectMenuItem,
 	menuDraw = menuDraw,
 	settingsScreen = settingsScreen,
 	-- input and dialogs

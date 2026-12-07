@@ -265,9 +265,11 @@ ok("mallory", "create", { name = "Anyone's" })
 func TestTournamentRPCCaps(t *testing.T) {
 	h := tournamentRPCHarness(t)
 	h.run(t, `
+-- 3, not the default 10 (tournament_running_test.go checks that).
+ENV.IKEMEN_TOURNAMENT_PER_ORGANISER = "3"
 local ids = {}
 for i = 1, 3 do ids[i] = ok("alice", "create", { name = "Cup " .. i }).id end
-denied(8, "3 tournaments open or running", "alice", "create", { name = "Cup 4" })
+denied(8, "You have 3 tournaments scheduled or running", "alice", "create", { name = "Cup 4" })
 -- Deleting one (or finishing it) makes room.
 ok("alice", "delete", { id = ids[1] })
 ok("alice", "create", { name = "Cup 4" })

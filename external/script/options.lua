@@ -2409,10 +2409,20 @@ end
 -- submenu with nothing in it but Back and spacers: one whose items were all
 -- hidden, moved elsewhere by the screenpack or left out on this platform.
 -- Spacers at the start or the end of a menu go too (a default spacer that a
--- screenpack's own menu leaves out is added after its Back).
+-- screenpack's own menu leaves out is added after its Back), except a
+-- heading at the start; a heading with no item of its own under it goes.
 function options.f_pruneEmptySubmenus(tbl)
 	local function isSpacer(v)
 		return v.itemname:match('^spacer%d*$') ~= nil
+	end
+	-- a heading: a spacer named with a text other than "-" (as
+	-- main.f_isMenuHeading, which draws it)
+	local function isHeading(v)
+		if not isSpacer(v) then
+			return false
+		end
+		local name = tostring(v.displayname or ''):match('^%s*(.-)%s*$')
+		return name ~= '' and name ~= '-'
 	end
 	for i = #tbl.items, 1, -1 do
 		local name = tbl.items[i].itemname
@@ -2437,8 +2447,27 @@ function options.f_pruneEmptySubmenus(tbl)
 	while #tbl.items > 0 and isSpacer(tbl.items[#tbl.items]) do
 		table.remove(tbl.items)
 	end
-	while #tbl.items > 0 and isSpacer(tbl.items[1]) do
+	-- a heading stays at the start (it names the items under it); gaps go
+	while #tbl.items > 0 and isSpacer(tbl.items[1]) and not isHeading(tbl.items[1]) do
 		table.remove(tbl.items, 1)
+	end
+	-- a heading with only spacers, Back or nothing under it goes too
+	for i = #tbl.items, 1, -1 do
+		if isHeading(tbl.items[i]) then
+			local named = false
+			for j = i + 1, #tbl.items do
+				local n = tbl.items[j].itemname
+				if isHeading(tbl.items[j]) then
+					break
+				elseif n ~= 'back' and not isSpacer(tbl.items[j]) then
+					named = true
+					break
+				end
+			end
+			if not named then
+				table.remove(tbl.items, i)
+			end
+		end
 	end
 end
 

@@ -41,6 +41,23 @@
 -- the rules cannot all hold, it relaxes the lowest-priority rule still
 -- broken and reports it, with the pairs that break it.
 --
+-- A tournament may have a start time (starts_at, whole seconds since 1970,
+-- UTC) and a check-in window (checkin_minutes): nothing starts by itself at
+-- that time, but check-in opens by itself checkin_minutes before it. The
+-- window is lazy: window_due tells when it should be open, view shows it
+-- open from then on (with no write), and the server opens it for real
+-- (apply_window) on the tournament's next write.
+--
+-- A tournament may belong to a series (t.series, the series id): a named,
+-- ordered list of up to SERIES_EVENTS tournaments whose standings add up
+-- placement points over its finished events. places takes a finished
+-- tournament's snapshot (who placed where, keyed by account or by name),
+-- and series_standings adds the snapshots up with a points table
+-- (clean_points, series_points; SERIES_POINTS by default). The server
+-- stores the series and the snapshots; standings are worked out on every
+-- read and never stored, so a new points table scores every event again.
+-- Series points are not a rating.
+--
 -- Tournament results never touch ratings: nothing here reads or writes them.
 
 local M = {}
@@ -58,7 +75,30 @@ M.TITLE_CHARS = 64
 M.GAME_CHARS = 64
 M.RULES_TEXT_CHARS = 4000
 M.SEED_MAX = 9999
+-- The longest check-in window before a start time, in minutes, and how far
+-- in the past a new start time may be (a client's clock or a slow call).
+M.CHECKIN_MINUTES_MAX = 240
+M.SCHEDULE_SLACK = 60
 M.POINTS_MAX = 1000000000
+-- Series: the most tournaments in one, the most rows (and the worst
+-- placement) a tournament's placement snapshot keeps, and the limits of a
+-- points table (rows, places, points).
+M.SERIES_EVENTS = 64
+M.SERIES_PLACES = 256
+M.POINTS_ROWS = 32
+M.POINTS_PLACE_MAX = 1024
+M.POINTS_VALUE_MAX = 10000
+-- The default points table: a placement scores the points of the last row
+-- whose place is at or above it (so 3rd and 4th score 60, 5th to 6th 40,
+-- and so on), and everyone placed down to 256th scores at least 1. It
+-- rewards turning up at grassroots sizes as well as winning.
+M.SERIES_POINTS = {
+    { place = 1, points = 100 }, { place = 2, points = 75 }, { place = 3, points = 60 },
+    { place = 4, points = 50 }, { place = 5, points = 40 }, { place = 7, points = 32 },
+    { place = 9, points = 24 }, { place = 13, points = 18 }, { place = 17, points = 12 },
+    { place = 25, points = 8 }, { place = 33, points = 5 }, { place = 49, points = 3 },
+    { place = 65, points = 2 }, { place = 97, points = 1 },
+}
 M.SCORE_MAX = 99
 M.CSV_MAX_BYTES = 1024 * 1024
 -- The most separation pairs placement looks at (a rule with more is relaxed).
@@ -406,6 +446,14 @@ local function ensure(t)
     end
     t.rules = type(t.rules) == "table" and t.rules or {}
     t.requests = type(t.requests) == "table" and t.requests or {}
+    -- The schedule, for a record made before it: no start time and no
+    -- check-in window.
+    t.starts_at = tonumber(t.starts_at)
+    t.checkin_minutes = tonumber(t.checkin_minutes) or 0
+    -- The series, for a record made before series: none ("" is none too).
+    if type(t.series) ~= "string" or t.series == "" then
+        t.series = nil
+    end
     -- A record from before set generations (or one such code changed
     -- since): its ready sets without one get theirs in the order of
     -- t.sets, so that a read and a later write agree.
@@ -1285,6 +1333,87 @@ function M.checkin(t, id, profile)
         changed(t)
     end
     return e
+end
+
+-- ---------------------------------------------------------------------------
+-- The start time and the check-in window
+
+-- set_schedule sets t's start time and check-in window, as asked at n (the
+-- server's time, whole seconds), before the tournament starts. starts_at
+-- nil keeps the start time; false or 0 takes it off, and the window with
+-- it; a time is whole seconds since 1970 (UTC), from SCHEDULE_SLACK
+-- seconds ago to days days ahead (the time t has already is taken as it
+-- is, even once it has passed, so a client can send its schedule back
+-- unchanged; a time further back is refused as in the past).
+-- checkin_minutes nil keeps the window; otherwise it is 0 (no
+-- window) to CHECKIN_MINUTES_MAX, and a window needs a start time. Nothing
+-- starts by itself at the start time: the window only opens check-in. A
+-- new start time arms the window again (window_due). Returns true, or nil,
+-- a message and a kind with t unchanged.
+function M.set_schedule(t, starts_at, checkin_minutes, n, days)
+    if starts_at == nil and checkin_minutes == nil then
+        return true
+    end
+    if t.state ~= "open" then
+        return state_err("the start time can change only before the tournament starts")
+    end
+    local at = tonumber(t.starts_at)
+    if starts_at == false or starts_at == 0 then
+        at = nil
+    elseif starts_at ~= nil then
+        if type(starts_at) ~= "number" or starts_at ~= starts_at or starts_at ~= math.floor(starts_at) then
+            return invalid("starts_at must be whole seconds since 1970 (UTC), or 0 for no start time")
+        end
+        if starts_at ~= at and starts_at < n - M.SCHEDULE_SLACK then
+            return invalid(string.format("starts_at is in the past: it must be within the next %d days", days))
+        end
+        if starts_at ~= at and starts_at > n + days * 86400 then
+            return invalid(string.format("starts_at must be within the next %d days", days))
+        end
+        at = starts_at
+    end
+    local minutes = tonumber(t.checkin_minutes) or 0
+    if checkin_minutes ~= nil then
+        local v, err = whole(checkin_minutes, "checkin_minutes", 0, M.CHECKIN_MINUTES_MAX)
+        if v == nil then
+            return invalid(err or string.format("checkin_minutes must be a whole number from 0 to %d",
+                M.CHECKIN_MINUTES_MAX))
+        end
+        minutes = v
+    elseif at == nil then
+        minutes = 0
+    end
+    if minutes > 0 and at == nil then
+        return invalid("checkin_minutes needs a start time")
+    end
+    t.starts_at = at
+    t.checkin_minutes = minutes
+    return true
+end
+
+-- window_due reports whether t's check-in window should open at n: t is
+-- open, has a start time and a window, n is checkin_minutes or less before
+-- the start time (or after it), and the window has not opened for this
+-- start time yet (checkin.auto_at, which apply_window sets, is another
+-- time). Once it has opened, the organisers' own close or off stands.
+function M.window_due(t, n)
+    local at = tonumber(t.starts_at)
+    local minutes = tonumber(t.checkin_minutes) or 0
+    local c = type(t.checkin) == "table" and t.checkin or {}
+    return t.state == "open" and at ~= nil and minutes > 0 and type(n) == "number" and tonumber(c.auto_at) ~= at
+        and n >= at - 60 * minutes
+end
+
+-- apply_window opens t's check-in window (when window_due): check-in opens,
+-- and is used (the start leaves out who did not check in), unless it is
+-- open already, and checkin.auto_at notes the start time it opened for.
+function M.apply_window(t, n)
+    t.checkin = type(t.checkin) == "table" and t.checkin or {}
+    if not t.checkin.open then
+        t.checkin.open = true
+        t.checkin.used = true
+    end
+    t.checkin.auto_at = t.starts_at
 end
 
 -- ---------------------------------------------------------------------------
@@ -3970,6 +4099,7 @@ end
 -- for a later sync with bracket sites (entrant ids, set ids, rounds, with
 -- round_signed as those sites number them: losers' rounds negative, grand
 -- finals after the winners' rounds, and scores). User ids are left out.
+-- starts_at and series (the series id) are there when t has them.
 function M.export(t)
     ensure(t)
     local standings = M.standings(t)
@@ -3990,6 +4120,8 @@ function M.export(t)
         created = t.created,
         started = t.started,
         finished = t.finished,
+        starts_at = t.starts_at,
+        series = t.series,
         entrants = {},
         sets = {},
         standings = {},
@@ -4104,6 +4236,244 @@ function M.export_csv(t)
 end
 
 -- ---------------------------------------------------------------------------
+-- Series: placement points and standings
+
+-- clean_points checks a series points table: a list of 1 to POINTS_ROWS
+-- rows {place, points}, the places whole numbers from 1 to
+-- POINTS_PLACE_MAX going up row by row from place 1, the points whole
+-- numbers from 0 to POINTS_VALUE_MAX (they need not go down). Returns a
+-- clean copy (numbers, no other fields), or nil, a message and a kind.
+function M.clean_points(list)
+    local n = type(list) == "table" and #list or 0
+    if n < 1 or n > M.POINTS_ROWS then
+        return invalid(string.format("points_table must be a list of 1 to %d rows", M.POINTS_ROWS))
+    end
+    for k in pairs(list) do
+        if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+            return invalid(string.format("points_table must be a list of 1 to %d rows", M.POINTS_ROWS))
+        end
+    end
+    local out = {}
+    for i, row in ipairs(list) do
+        if type(row) ~= "table" or row.place == nil or row.points == nil then
+            return invalid(string.format("points_table row %d needs a place and points", i))
+        end
+        local place, err = whole(row.place, string.format("points_table row %d place", i), 1, M.POINTS_PLACE_MAX)
+        if place == nil then
+            return invalid(err)
+        end
+        local points
+        points, err = whole(row.points, string.format("points_table row %d points", i), 0, M.POINTS_VALUE_MAX)
+        if points == nil then
+            return invalid(err)
+        end
+        if i == 1 and place ~= 1 then
+            return invalid("points_table must start at place 1")
+        end
+        if i > 1 and place <= out[i - 1].place then
+            return invalid(string.format("points_table row %d place must be after row %d place", i, i - 1))
+        end
+        out[i] = { place = place, points = points }
+    end
+    return out
+end
+
+-- series_points: the points placement p scores with the points table tbl
+-- (SERIES_POINTS when nil): those of the last row whose place is p or
+-- better, so players tied on a placement score the same. 0 for no
+-- placement.
+function M.series_points(tbl, p)
+    p = tonumber(p)
+    if p == nil or p < 1 then
+        return 0
+    end
+    local points = 0
+    for _, row in ipairs(tbl or M.SERIES_POINTS) do
+        if row.place > p then
+            break
+        end
+        points = row.points
+    end
+    return points
+end
+
+-- The key a player's series results add up under: the account an entrant
+-- is linked to, otherwise the name without regard to case (players entered
+-- by name in one event and linked in another count as two).
+local function series_key(e)
+    if type(e.user_id) == "string" and e.user_id ~= "" then
+        return "u:" .. e.user_id
+    end
+    return "n:" .. lower(trim(type(e.name) == "string" and e.name or ""))
+end
+
+-- places: t's placement snapshot for its series, {id, series, finished,
+-- entrants (how many entered), rows}, the rows {k, n, g, p} (key, name,
+-- tag, placement) of the players placed SERIES_PLACES or better, best
+-- first and at most SERIES_PLACES of them; players tied on a placement
+-- share it, as standings gives it. Taken when t finishes (the server
+-- stores it with the finished tournament); the keys hold user ids, so a
+-- snapshot is never answered as it is (series_standings leaves them out).
+function M.places(t)
+    ensure(t)
+    local placed = {}
+    for i, r in ipairs(M.standings(t)) do
+        local p = tonumber(r.placement)
+        local e = entrant(t, r.id)
+        if p ~= nil and p >= 1 and p <= M.SERIES_PLACES and e ~= nil then
+            placed[#placed + 1] = { k = series_key(e), n = e.name, g = tag_of(e), p = p, i = i }
+        end
+    end
+    table.sort(placed, function(a, b)
+        if a.p ~= b.p then
+            return a.p < b.p
+        end
+        return a.i < b.i
+    end)
+    local rows = {}
+    for i = 1, math.min(#placed, M.SERIES_PLACES) do
+        local r = placed[i]
+        rows[i] = { k = r.k, n = r.n, g = r.g, p = r.p }
+    end
+    return { id = t.id, series = t.series, finished = t.finished, entrants = #t.entrants, rows = rows }
+end
+
+-- series_standings: the standings of series (its events in order, its
+-- points_table, SERIES_POINTS when it has none, and count_best) from
+-- places_by_event (event id -> its places snapshot, or just the rows) and
+-- index_by_event (event id -> its index row, for its state). Only the
+-- events in series.events whose index row says finished and that have a
+-- snapshot count: one undone back to running drops out until it finishes
+-- again. Each player (by key) gets points (the sum of the event scores
+-- that count: all of them, or with count_best > 0 only the best
+-- count_best), events (played), best (the best placement), firsts (events
+-- won) and results ({event, p, points, counted}, in series order), with the
+-- name and tag of the newest event that counts. The rows are in order of
+-- points, best, firsts and events (rows equal on those four share a rank),
+-- then name; each is {rank, name, tag, points, events, best, firsts,
+-- results, you}, you true on viewer's own row (viewer a user id, or nil).
+-- No key or user id is in the answer.
+function M.series_standings(series, places_by_event, index_by_event, viewer)
+    series = type(series) == "table" and series or {}
+    places_by_event = type(places_by_event) == "table" and places_by_event or {}
+    index_by_event = type(index_by_event) == "table" and index_by_event or {}
+    -- The stored table was checked when saved; a broken one scores as the
+    -- default rather than failing the read.
+    local tbl = (series.points_table ~= nil and M.clean_points(series.points_table)) or M.SERIES_POINTS
+    local best_n = tonumber(series.count_best) or 0
+    local players, list = {}, {}
+    local seen = {}
+    for order, tid in ipairs(type(series.events) == "table" and series.events or {}) do
+        local idx, snap = index_by_event[tid], places_by_event[tid]
+        if not seen[tid] and type(idx) == "table" and idx.state == "finished" and type(snap) == "table" then
+            seen[tid] = true
+            local rows = type(snap.rows) == "table" and snap.rows or snap
+            local when = tonumber(snap.finished) or tonumber(idx.finished) or 0
+            -- One result per player and event (the best, should a snapshot
+            -- hold a key twice).
+            local mine = {}
+            for _, r in ipairs(rows) do
+                local p = type(r) == "table" and tonumber(r.p) or nil
+                if p ~= nil and p >= 1 and type(r.k) == "string" then
+                    if mine[r.k] == nil or p < mine[r.k].p then
+                        mine[r.k] = { p = p, n = r.n, g = r.g }
+                    end
+                end
+            end
+            for k, r in pairs(mine) do
+                local pl = players[k]
+                if pl == nil then
+                    pl = { k = k, results = {} }
+                    players[k] = pl
+                    list[#list + 1] = pl
+                end
+                pl.results[#pl.results + 1] = {
+                    event = tid, p = r.p, points = M.series_points(tbl, r.p), counted = true,
+                    order = order, when = when, n = r.n, g = r.g,
+                }
+            end
+        end
+    end
+    for _, pl in ipairs(list) do
+        table.sort(pl.results, function(a, b) return a.order < b.order end)
+        if best_n > 0 and #pl.results > best_n then
+            -- Only the best scores count (the earlier event of two equal).
+            local by_score = {}
+            for i, r in ipairs(pl.results) do
+                by_score[i] = r
+            end
+            table.sort(by_score, function(a, b)
+                if a.points ~= b.points then
+                    return a.points > b.points
+                end
+                return a.order < b.order
+            end)
+            for i = best_n + 1, #by_score do
+                by_score[i].counted = false
+            end
+        end
+        pl.points, pl.events, pl.firsts = 0, #pl.results, 0
+        local newest
+        for _, r in ipairs(pl.results) do
+            if r.counted then
+                pl.points = pl.points + r.points
+                if newest == nil or r.when > newest.when or (r.when == newest.when and r.order > newest.order) then
+                    newest = r
+                end
+            end
+            if pl.best == nil or r.p < pl.best then
+                pl.best = r.p
+            end
+            if r.p == 1 then
+                pl.firsts = pl.firsts + 1
+            end
+        end
+        newest = newest or pl.results[#pl.results]
+        pl.name = type(newest.n) == "string" and newest.n or ""
+        pl.tag = type(newest.g) == "string" and newest.g or ""
+    end
+    local function ahead(a, b)
+        if a.points ~= b.points then
+            return a.points > b.points
+        end
+        if a.best ~= b.best then
+            return a.best < b.best
+        end
+        if a.firsts ~= b.firsts then
+            return a.firsts > b.firsts
+        end
+        return a.events > b.events
+    end
+    table.sort(list, function(a, b)
+        if ahead(a, b) or ahead(b, a) then
+            return ahead(a, b)
+        end
+        local la, lb = lower(a.name), lower(b.name)
+        if la ~= lb then
+            return la < lb
+        end
+        return a.k < b.k
+    end)
+    local me = (type(viewer) == "string" and viewer ~= "") and ("u:" .. viewer) or nil
+    local out = {}
+    for i, pl in ipairs(list) do
+        local rank = i
+        if i > 1 and not ahead(list[i - 1], pl) then
+            rank = out[i - 1].rank
+        end
+        local results = {}
+        for j, r in ipairs(pl.results) do
+            results[j] = { event = r.event, p = r.p, points = r.points, counted = r.counted }
+        end
+        out[i] = {
+            rank = rank, name = pl.name, tag = pl.tag, points = pl.points, events = pl.events,
+            best = pl.best, firsts = pl.firsts, results = results, you = me ~= nil and pl.k == me,
+        }
+    end
+    return out
+end
+
+-- ---------------------------------------------------------------------------
 -- The view a client gets
 
 -- hides: whether players do not see the opponents of a redraw group's
@@ -4131,15 +4501,20 @@ end
 -- best_of and round_info ({key, n}, as round_info names it). opts.called
 -- is a set of the venue's called set ids: with hide_opponents, others see
 -- no players in a redraw group's set until it is called or done (a, b nil
--- and hidden = true).
+-- and hidden = true). opts.now is the server's time: from when the
+-- check-in window is due (window_due) check-in shows open (and used), as
+-- the next write makes it, so a game shows it with no write on a read.
+-- series is the id of the series t belongs to (none: nil).
 function M.view(t, organiser, opts)
     ensure(t)
     local called = type(opts) == "table" and opts.called or nil
+    local due = type(opts) == "table" and M.window_due(t, opts.now) or false
     local v = {
         id = t.id, name = t.name, game = t.game, format = t.format, options = copy(t.options),
         rules_text = t.rules_text, state = t.state, phase = t.phase, creator = t.creator,
         admins = copy(t.admins), created = t.created, started = t.started, finished = t.finished,
-        checkin = { open = t.checkin.open == true, used = t.checkin.used == true },
+        starts_at = t.starts_at, checkin_minutes = t.checkin_minutes, series = t.series,
+        checkin = { open = t.checkin.open == true or due, used = t.checkin.used == true or due },
         entrants = {}, sets = {}, standings = M.standings(t), organiser = organiser == true,
         rules = copy(t.rules),
     }

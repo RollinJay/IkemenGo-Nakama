@@ -306,3 +306,244 @@ func TestTournamentSetupNumberRows(t *testing.T) {
 		check(#T.numberRows(full, nil) == 0 and T.numberRows(full, 999)[1].number == 999, 'numbers past 999')
 	`)
 }
+
+// Phase 4's TO items: SCHEDULE (open) and SERIES once the server says it
+// has them, DELETE for whoever may delete the event.
+func TestTournamentOrganiserScheduleItems(t *testing.T) {
+	runTournamentLua(t, `
+		local order = {'attention', 'calls', 'setups', 'players', 'event', 'schedule', 'series', 'checkin', 'autocall', 'callnext', 'start', 'redraw', 'board', 'site', 'delete', 'back'}
+		local function items(view)
+			local shown = T.organiserItems(view, {})
+			local out = {}
+			for _, k in ipairs(order) do
+				if shown[k] then
+					table.insert(out, k)
+				end
+			end
+			return table.concat(out, ' ')
+		end
+		local features = {schedule = true, series = true, running = 1, schedule_days = 90}
+		local open = items({state = 'open', options = {}, features = features, can_delete = true})
+		check(open == 'attention setups players event schedule series checkin autocall start board delete back', 'open: ' .. open)
+		local running = items({state = 'running', options = {}, features = features, can_delete = false})
+		check(running == 'attention calls setups players event series autocall callnext board back', 'running: ' .. running)
+		local finished = items({state = 'finished', options = {}, features = features, can_delete = true})
+		check(finished == 'series board delete back', 'finished: ' .. finished)
+		-- An older server: none of them.
+		check(items({state = 'open', options = {}}) == 'attention setups players event checkin autocall start board back', 'old server')
+	`)
+}
+
+// Phase 4's payloads: SCHEDULE, the series link and DELETE; a create
+// sends starts_at, checkin_minutes, series and rules only when set, so
+// that without them it is byte for byte the create of before.
+func TestTournamentOrganiserSchedulePayloads(t *testing.T) {
+	runTournamentLua(t, `
+		autoReply = function() return {} end
+		local function last()
+			return rpcs[#rpcs].id, rpcs[#rpcs].payload
+		end
+		local function keys(p)
+			local out = {}
+			for k in pairs(p) do
+				table.insert(out, k)
+			end
+			table.sort(out)
+			return table.concat(out, ' ')
+		end
+		T.f_orgAction('t1', 'schedule', {starts_at = 1796641200, checkin_minutes = 30})
+		local id, p = last()
+		check(id == 'ikemen_tournament_update' and keys(p) == 'checkin_minutes id starts_at' and p.starts_at == 1796641200 and p.checkin_minutes == 30, 'schedule: ' .. keys(p))
+		T.f_orgAction('t1', 'schedule', {starts_at = 0, checkin_minutes = 0})
+		id, p = last()
+		check(p.starts_at == 0 and p.checkin_minutes == 0, 'clear')
+		T.f_orgAction('t1', 'link', {series = 's9'})
+		id, p = last()
+		check(id == 'ikemen_tournament_update' and keys(p) == 'id series' and p.series == 's9', 'link')
+		T.f_orgAction('t1', 'link', {series = ''})
+		id, p = last()
+		check(p.series == '', 'leave')
+		T.f_orgAction('t1', 'delete')
+		id, p = last()
+		check(id == 'ikemen_tournament_delete' and keys(p) == 'id' and p.id == 't1', 'delete')
+		T.f_orgAction(nil, 'create', {name = 'FRIDAY', format = 'single', options = {signup = 'open'}})
+		id, p = last()
+		check(id == 'ikemen_tournament_create' and keys(p) == 'format name options', 'old create: ' .. keys(p))
+		T.f_orgAction(nil, 'create', {name = 'FRIDAY', format = 'single', options = {signup = 'open'}, starts_at = 0, checkin_minutes = 30, series = ''})
+		id, p = last()
+		check(keys(p) == 'format name options', 'unset fields sent: ' .. keys(p))
+		T.f_orgAction(nil, 'create', {name = 'FRIDAY', format = 'single', options = {signup = 'open'}, venue = {online_calls = 'all'},
+			starts_at = 1796641200, checkin_minutes = 30, series = 's9', rules = {rounds = 2, time = 99}})
+		id, p = last()
+		check(keys(p) == 'checkin_minutes format name options rules series starts_at venue', 'new create: ' .. keys(p))
+		check(p.starts_at == 1796641200 and p.checkin_minutes == 30 and p.series == 's9' and p.rules.rounds == 2, 'new create values')
+	`)
+}
+
+// tournamentFormStubs lets a test drive the TO menu and NEW TOURNAMENT:
+// D moves down a row, presses(steps) presses steps[i] at frame 16 * i,
+// and shown(name) gives the rows of the last screen named name, with
+// their values.
+const tournamentFormStubs = `
+motif.lobby_info.settings = {menu = {window = {visibleitems = 20}}, title = {}, info = {}}
+main.f_menuSnap = function() end
+main.f_menuCommonDraw = function() end
+main.f_menuCommonCalc = function(t, item, y, mt, sec)
+	if getInput(-1, {'D'}) and item < #t then
+		return y + 1, mt, item + 1
+	end
+	return y, mt, item
+end
+function presses(steps)
+	frameNo = 0
+	tick = function()
+		local i = frameNo / 16
+		if steps[i] ~= nil then
+			inputs['-1:' .. steps[i]] = true
+		end
+	end
+end
+screens = {}
+local listScreen = T.f_listScreen
+T.f_listScreen = function(o)
+	local name = o.title or ''
+	screens[name] = o
+	return listScreen(o)
+end
+function shown(title)
+	local out = {}
+	for _, r in ipairs(screens[title].items()) do
+		table.insert(out, r.name .. '=' .. tostring(r.value))
+	end
+	return table.concat(out, ' ')
+end
+`
+
+// DELETE asks twice, then deletes the tournament, and the TO menu says
+// so (the screens behind it go back to the list); a no sends nothing.
+func TestTournamentOrganiserDelete(t *testing.T) {
+	runTournamentLua(t, tournamentFormStubs+`
+		local tr = motif.lobby_info.tournament
+		tr.organiser.title = {text = 'ORGANISER'}
+		tr.organiser.info = {text = {}}
+		tr.organiser.menu = {itemname = {board = 'VENUE BOARD', delete = 'DELETE', back = 'BACK'}, itemname_order = {'board', 'delete', 'back'}}
+		tr.ask.text = {delete = 'DELETE THIS TOURNAMENT?', deleteagain = 'IT CANNOT BE UNDONE. DELETE?'}
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_get' then
+				return {id = 't1', state = 'finished', options = {}, entrants = {}, sets = {}, organiser = true, checkin = {}, can_delete = true}
+			elseif id == 'ikemen_tournament_floor' then
+				return {settings = {}, attention = {}, setups = {}, queue = {}, calls = {}}
+			elseif id == 'ikemen_tournament_delete' then
+				return {deleted = p.id}
+			end
+			return {}
+		end
+		local function deletes()
+			local n = 0
+			for _, r in ipairs(rpcs) do
+				if r.id == 'ikemen_tournament_delete' then
+					n = n + 1
+				end
+			end
+			return n
+		end
+		-- Down to DELETE, confirm; yes (D then confirm) to the first
+		-- question, no (confirm) to the second, then back.
+		presses({'D', 'a', 'D', 'a', 'a', 'm'})
+		check(T.f_organiser('t1') == nil and deletes() == 0, 'deleted after a no')
+		presses({'D', 'a', 'D', 'a', 'D', 'a'})
+		local r = T.f_organiser('t1')
+		tick = nil
+		check(r == 'deleted' and deletes() == 1 and rpcs[#rpcs].payload.id == 't1', 'not deleted: ' .. tostring(r))
+	`)
+}
+
+// NEW TOURNAMENT on a phase 4 server: BEST OF, ROUNDS and TIME come
+// filled in with the server's defaults (sent only when changed), START
+// TIME, CHECK-IN and SERIES show, and the create carries the start time.
+func TestTournamentCreateSchedule(t *testing.T) {
+	runTournamentLua(t, tournamentTimeTexts+tournamentFormStubs+`
+		local tr = motif.lobby_info.tournament
+		tr.create = {text = {title = 'NEW TOURNAMENT', starts = 'START TIME', checkin = 'CHECK-IN', series = 'SERIES', none = 'NONE'}}
+		tr.organiser.valuename = {number = 'SETUP %d', any = 'ANY', off = 'OFF', bestof = 'BEST OF %d', minutes = '%d MIN'}
+		tr.organiser.setting = {text = {rounds = 'ROUNDS', time = 'TIME'}}
+		tr.organiser.title = {text = 'ORGANISER'}
+		tr.organiser.info = {text = {}}
+		tr.organiser.menu = {itemname = {back = 'BACK'}, itemname_order = {'back'}}
+		lobby.f_ruleText = function(key, v) return tostring(v) end
+		T.clock = {now = 1796552400, at = now}
+		T.features = {schedule = true, series = true, schedule_days = 90}
+		T.defaults = {rules = {rounds = 3, time = 99}, best_of = 3}
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_create' then
+				return {id = 't9'}
+			elseif id == 'ikemen_tournament_get' then
+				return {id = 't9', state = 'open', options = {}, entrants = {}, sets = {}, organiser = true, checkin = {}}
+			elseif id == 'ikemen_tournament_floor' then
+				return {settings = {}}
+			end
+			return {}
+		end
+		-- START TIME (the 8th row): SAVE on the picker's default; CHECK-IN
+		-- (now the 9th) once: 15 MIN; down to CREATE (the 11th); then
+		-- back out of the TO menu.
+		local steps = {}
+		local function add(...)
+			for _, k in ipairs({...}) do
+				table.insert(steps, k)
+			end
+		end
+		add('D', 'D', 'D', 'D', 'D', 'D', 'D', 'a')
+		add('D', 'D', 'D', 'D', 'a')
+		add('D', 'a', 'D', 'D', 'a', 'm')
+		presses(steps)
+		local id = T.f_create()
+		tick = nil
+		check(id == 't9', 'created: ' .. tostring(id))
+		local rows = shown('NEW TOURNAMENT')
+		check(rows:find('bestof=BEST OF 3 rounds=3 time=99 ', 1, true) ~= nil, 'defaults: ' .. rows)
+		check(rows:find('starts=MON 7 DEC 11:00 checkin=15 MIN series=NONE create=', 1, true) ~= nil, 'schedule rows: ' .. rows)
+		local p
+		for _, r in ipairs(rpcs) do
+			if r.id == 'ikemen_tournament_create' then
+				p = r.payload
+			end
+		end
+		check(p ~= nil and p.starts_at == 1796641200 and p.checkin_minutes == 15 and p.series == nil, 'create payload')
+		check(p.options.best_of == 3 and p.rules == nil, 'defaults sent: ' .. tostring(p.rules))
+	`)
+}
+
+// The series picker: NONE (when asked for), the player's series, and NEW
+// SERIES, which names one and makes it with series_save.
+func TestTournamentPickSeries(t *testing.T) {
+	runTournamentLua(t, tournamentFormStubs+`
+		local tr = motif.lobby_info.tournament
+		tr.create = {text = {none = 'NONE', newseries = 'NEW SERIES'}}
+		tr.series = {count = {text = '%d EVENTS'}}
+		autoReply = function(id, p)
+			if id == 'ikemen_tournament_series_list' then
+				return {series = {{id = 's1', name = 'WINTER', events = 3, organiser = true}, {id = 's3', name = 'NOT MINE', organiser = false}}}
+			elseif id == 'ikemen_tournament_series_save' then
+				return {id = 's2', name = p.name}
+			end
+			return {}
+		end
+		presses({'a'})
+		check(T.f_pickSeries('SERIES', true) == false, 'NONE')
+		check(shown('SERIES') == 'none= s:s1=3 EVENTS new=', 'rows: ' .. shown('SERIES'))
+		check(rpcs[1].id == 'ikemen_tournament_series_list' and rpcs[1].payload.mine == true, 'list payload')
+		presses({'a'})
+		local x = T.f_pickSeries('SERIES', false)
+		check(type(x) == 'table' and x.id == 's1' and x.name == 'WINTER', 'a series')
+		lobby.f_input = function(key, default, limit)
+			check(key == 'seriesname', 'text input ' .. key)
+			return 'SPRING'
+		end
+		presses({'D', 'a'})
+		x = T.f_pickSeries('SERIES', false)
+		tick = nil
+		check(type(x) == 'table' and x.id == 's2' and x.name == 'SPRING', 'new series')
+		check(rpcs[#rpcs].id == 'ikemen_tournament_series_save' and rpcs[#rpcs].payload.name == 'SPRING', 'save payload')
+	`)
+}
