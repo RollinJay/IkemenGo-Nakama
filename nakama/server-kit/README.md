@@ -170,6 +170,11 @@ Each has its own service, ports, database, accounts and ratings.
   id: ratings and leaderboards are kept per game id.
 - **Logs**: the window's Logs page, `journalctl --user -u mygame-server`, or
   `config/servers/mygame/server.log`.
+- **After a crash or a reboot**: `./server.sh run` moves aside a PostgreSQL
+  lock (`config/servers/mygame/postgres/postmaster.pid`) that no longer
+  belongs to this server's database, renamed `postmaster.pid.stale-<time>`,
+  so the service does not restart over and over on it. A lock held by the
+  server's running database is kept.
 - **Moderation**: the console (the window's Open and Password buttons, or
   `./server.sh show mygame --secrets`), and the ranked sets:
   `./server.sh ranked mygame`, `ranked-replay` and `ranked-settle`
