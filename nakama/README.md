@@ -2301,7 +2301,7 @@ A **scheduled** tournament is an open one with a start time, `starts_at`: whole 
 
 `create` and `update` take:
 
-- `starts_at`: the start time, from a minute ago to `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` days ahead (90), or refused (3) with `starts_at must be within the next N days`. The start time a tournament has already may be sent back as it is, even once it has passed. `0` or `false` takes the start time off, and its check-in window with it; JSON `null` (or leaving it out) changes nothing.
+- `starts_at`: the start time, from a minute ago to `IKEMEN_TOURNAMENT_SCHEDULE_DAYS` days ahead (90), or refused (3) with `starts_at must be within the next N days` (a time more than a minute back: `starts_at is in the past: it must be within the next N days`). The start time a tournament has already may be sent back as it is, even once it has passed. `0` or `false` takes the start time off, and its check-in window with it; JSON `null` (or leaving it out) changes nothing.
 - `starts_in`: for tools, seconds from the server's own clock; the server stores that time rounded to the minute. `0` or `false` takes the start time off. Not with `starts_at`.
 - `checkin_minutes`: the check-in window, 0 (none, the default) to 240 minutes before the start time. A window needs a start time (`checkin_minutes needs a start time`).
 
@@ -2317,7 +2317,7 @@ With `checkin_minutes`, check-in opens by itself that many minutes before the st
 
 - From when it is due, every read shows check-in open (`checkin.open` and `checkin.used` true in the view, `checkin` true in the list's row) with no write. `get`'s `since` gets `/w` at its end, so a game polling with `since` sees the change once.
 - The tournament's next write opens it for real, before the change is made: a player's `checkin` or `join`, an organiser's change or `start`, or any `floor` poll (the organiser desk, a setup, a player or the board), which writes it as it runs the server's timers. A game from before phase 4 therefore sees check-in open and checks in as ever.
-- It opens once per start time (the tournament keeps `checkin.auto_at`, the start time it opened for): an organiser's `checkin: "close"` or `"off"` afterwards stands. A new start time arms the window again.
+- It opens once per start time (the tournament keeps `checkin.auto_at`, the start time it opened for): an organiser's `checkin: "close"` or `"off"` afterwards stands. A new start time arms the window again. An `update` that moves or takes off the start time (or changes `checkin_minutes`) while a window is due but not yet written leaves check-in as it was, so a postpone arms the window for the new time and taking the start time off does not leave check-in open (and used, which would make the start leave out everyone who had not checked in); a `checkin` in the same call still applies.
 
 An organiser can still open, close or turn off check-in by hand at any time before the start, with or without a window.
 

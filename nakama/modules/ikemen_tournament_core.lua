@@ -1344,7 +1344,8 @@ end
 -- it; a time is whole seconds since 1970 (UTC), from SCHEDULE_SLACK
 -- seconds ago to days days ahead (the time t has already is taken as it
 -- is, even once it has passed, so a client can send its schedule back
--- unchanged). checkin_minutes nil keeps the window; otherwise it is 0 (no
+-- unchanged; a time further back is refused as in the past).
+-- checkin_minutes nil keeps the window; otherwise it is 0 (no
 -- window) to CHECKIN_MINUTES_MAX, and a window needs a start time. Nothing
 -- starts by itself at the start time: the window only opens check-in. A
 -- new start time arms the window again (window_due). Returns true, or nil,
@@ -1363,7 +1364,10 @@ function M.set_schedule(t, starts_at, checkin_minutes, n, days)
         if type(starts_at) ~= "number" or starts_at ~= starts_at or starts_at ~= math.floor(starts_at) then
             return invalid("starts_at must be whole seconds since 1970 (UTC), or 0 for no start time")
         end
-        if starts_at ~= at and (starts_at < n - M.SCHEDULE_SLACK or starts_at > n + days * 86400) then
+        if starts_at ~= at and starts_at < n - M.SCHEDULE_SLACK then
+            return invalid(string.format("starts_at is in the past: it must be within the next %d days", days))
+        end
+        if starts_at ~= at and starts_at > n + days * 86400 then
             return invalid(string.format("starts_at must be within the next %d days", days))
         end
         at = starts_at

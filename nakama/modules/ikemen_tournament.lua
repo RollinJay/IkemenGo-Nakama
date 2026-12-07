@@ -627,18 +627,26 @@ local claim_running
 -- tournament, and is written with it: a player's checkin or join, or a
 -- start, finds check-in open as the reads showed it, and an organiser's
 -- close or off in the same write (or any later one) stands, as the window
--- opens once per start time.
+-- opens once per start time. ctl.unopened is then the check-in as it was
+-- before the window opened (nil when no window opened in this call): an
+-- organiser's update that moves or takes off the start time puts it back
+-- (rearm_window), as nobody can have used a window that never was written.
 function M.update_both(id, fn)
     for _ = 1, RETRIES do
         local t, tv = read(id)
         local before = t.state
         local window = false
+        local unopened
         if t.state == "open" and core.window_due(t, now()) then
+            unopened = {}
+            for k, val in pairs(type(t.checkin) == "table" and t.checkin or {}) do
+                unopened[k] = val
+            end
             core.apply_window(t, now())
             window = true
         end
         local v, vv = read_venue(id)
-        local ctl = { events = {}, writes = {} }
+        local ctl = { events = {}, writes = {}, unopened = unopened }
         local result, t_changed, v_changed, v_new = fn(t, v, ctl)
         t_changed = t_changed or window
         if v_new then
@@ -1735,6 +1743,24 @@ local function handle_requests(t, list)
     end
 end
 
+-- rearm_window: after an update moved t's start time or window (at n), a
+-- window that opened only because this same call read t (update_both's
+-- ctl.unopened) is put back as it was, and opens again only when the new
+-- schedule is due too. So postponing an event during its window arms the
+-- window for the new time, and taking the start time off leaves check-in
+-- as it was, rather than open and used (which would make START drop
+-- everyone who had not checked in).
+local function rearm_window(t, ctl, n)
+    if type(ctl) ~= "table" or type(ctl.unopened) ~= "table" then
+        return
+    end
+    t.checkin = ctl.unopened
+    ctl.unopened = nil
+    if core.window_due(t, n) then
+        core.apply_window(t, n)
+    end
+end
+
 -- update {id, name, game, rules_text, format, options, admins, add, remove,
 -- edit, import, replace, keep_apart, checkin, use_ratings, swap, rules,
 -- requests, starts_at, starts_in, checkin_minutes, series} -> the view,
@@ -1837,7 +1863,11 @@ function M.update_rpc(context, data, s, user_id)
         end
         if data.starts_at ~= nil or data.starts_in ~= nil or data.checkin_minutes ~= nil then
             local n = now()
+            local at, minutes = t.starts_at, t.checkin_minutes
             must(core.set_schedule(t, schedule_of(data, n), data.checkin_minutes, n, s.schedule_days))
+            if t.starts_at ~= at or t.checkin_minutes ~= minutes then
+                rearm_window(t, ctl, n)
+            end
         end
         if data.checkin ~= nil then
             if type(data.checkin) ~= "string" or not CHECKIN[data.checkin] then

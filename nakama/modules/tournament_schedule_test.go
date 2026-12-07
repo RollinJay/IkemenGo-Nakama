@@ -44,7 +44,7 @@ local id = v.id
 local options = nk.json_encode(stored(id).value.options)
 check(v.starts_at == nil and v.starts_in == nil and v.checkin_minutes == 0, "unscheduled %s", nk.json_encode(v))
 
-denied(3, "starts_at must be within the next 90 days", "alice", "update", { id = id, starts_at = N - 120 })
+denied(3, "starts_at is in the past: it must be within the next 90 days", "alice", "update", { id = id, starts_at = N - 120 })
 denied(3, "starts_at must be within the next 90 days", "alice", "update", { id = id, starts_at = N + 90 * 86400 + 60 })
 denied(3, "whole seconds", "alice", "update", { id = id, starts_at = N + 3600.5 })
 denied(3, "whole seconds", "alice", "update", { id = id, starts_at = "tomorrow" })
@@ -92,7 +92,7 @@ denied(7, "organisers", "bob", "update", { id = id, starts_at = N + 600 })
 check(nk.json_encode(stored(id).value.options) == options, "options changed %s", nk.json_encode(stored(id).value.options))
 
 -- create takes them as update does.
-denied(3, "starts_at must be within the next 90 days", "alice", "create", { name = "Past", starts_at = N - 120 })
+denied(3, "starts_at is in the past", "alice", "create", { name = "Past", starts_at = N - 120 })
 denied(3, "checkin_minutes needs a start time", "alice", "create", { name = "Window", checkin_minutes = 30 })
 v = ok("alice", "create", { name = "Later", starts_in = 86400, checkin_minutes = 60, options = { best_of = 5 } })
 check(v.starts_at == N + 86400 and v.checkin_minutes == 60 and v.options.best_of == 5, "create %s", nk.json_encode(v))
@@ -226,6 +226,54 @@ local early = ok("alice", "create", { name = "Early", entrants = linked3(), star
 ok("alice", "report", { id = id, set = v.sets[1].id, winner = "a" })
 v = ok("alice", "start", { id = early })
 check(v.state == "running" and v.checkin.used == false and not entrant_of(v, "Dan").dropped, "early start")
+`)
+}
+
+// An organiser's update that moves or takes off the start time while the
+// window is due (and nobody has written it open yet) does not latch it
+// open: a postpone arms the window for the new time, taking the start
+// time off leaves check-in off (so START keeps everyone), and a move that
+// is still in its window opens it for the new time. An organiser's own
+// checkin in the same call still stands.
+func TestTournamentScheduleWindowRearm(t *testing.T) {
+	h := tournamentScheduleHarness(t)
+	h.run(t, `
+local T0 = N + 3600
+local a = ok("alice", "create", { name = "Postponed", entrants = linked3(), starts_at = T0, checkin_minutes = 30 }).id
+local b = ok("alice", "create", { name = "Cleared", entrants = linked3(), starts_at = T0, checkin_minutes = 30 }).id
+local c = ok("alice", "create", { name = "Nudged", entrants = linked3(), starts_at = T0, checkin_minutes = 30 }).id
+local d = ok("alice", "create", { name = "Reopened", entrants = linked3(), starts_at = T0, checkin_minutes = 30 }).id
+now_ms = BASE_MS + 31 * 60 * 1000
+
+-- Postponed a day: check-in stays closed and unused, and the window opens
+-- again 30 minutes before the new time.
+local v = ok("alice", "update", { id = a, starts_at = T0 + 86400 })
+local s = stored(a).value.checkin
+check(v.checkin.open == false and v.checkin.used == false and s.open == false and s.used == false
+    and s.auto_at == nil, "postponed %s", nk.json_encode(s))
+now_ms = (T0 + 86400 - 29 * 60) * 1000
+check(ok("bob", "get", { id = a }).checkin.open == true, "the new window did not open")
+ok("bob", "checkin", { id = a })
+check(stored(a).value.checkin.auto_at == T0 + 86400, "auto_at %s", nk.json_encode(stored(a).value.checkin))
+now_ms = BASE_MS + 31 * 60 * 1000
+
+-- Start time taken off: check-in off, and START keeps all three.
+v = ok("alice", "update", { id = b, starts_at = 0 })
+s = stored(b).value.checkin
+check(v.starts_at == nil and s.open == false and s.used == false, "cleared %s", nk.json_encode(s))
+v = ok("alice", "start", { id = b })
+check(v.state == "running" and not entrant_of(v, "Bob").dropped and not entrant_of(v, "Carol").dropped
+    and not entrant_of(v, "Dan").dropped, "start after clearing %s", nk.json_encode(v.entrants))
+
+-- Moved 5 minutes earlier, still in its window: open for the new time.
+v = ok("alice", "update", { id = c, starts_at = T0 - 300 })
+s = stored(c).value.checkin
+check(s.open == true and s.used == true and s.auto_at == T0 - 300, "nudged %s", nk.json_encode(s))
+
+-- Postponed with an organiser's checkin = open in the same call: it stands.
+v = ok("alice", "update", { id = d, starts_at = T0 + 86400, checkin = "open" })
+s = stored(d).value.checkin
+check(s.open == true and s.used == true, "reopened %s", nk.json_encode(s))
 `)
 }
 

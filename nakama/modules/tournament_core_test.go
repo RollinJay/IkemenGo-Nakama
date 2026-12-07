@@ -1640,7 +1640,7 @@ check(t.starts_at == nil and t.checkin_minutes == 0, "a new tournament is unsche
 check(core.set_schedule(t, nil, nil, N, 90) == true and t.starts_at == nil, "no change")
 
 -- The start time: whole seconds, from a minute ago to days ahead.
-refused("within the next 90 days", core.set_schedule(t, N - 61, nil, N, 90))
+refused("starts_at is in the past", core.set_schedule(t, N - 61, nil, N, 90))
 refused("within the next 90 days", core.set_schedule(t, N + 90 * 86400 + 1, nil, N, 90))
 refused("whole seconds", core.set_schedule(t, N + 0.5, nil, N, 90))
 refused("whole seconds", core.set_schedule(t, "tomorrow", nil, N, 90))
