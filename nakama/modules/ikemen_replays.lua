@@ -21,7 +21,8 @@ local limits = require("ikemen_limits")
 --   The settled ranked sets of user_id that have a kept replay, newest
 --   first. Each set: match_id (the set id), set (its number in the
 --   session), game, best_of, created and ended (Unix seconds), players
---   ({user_id, username, won} in the players' order) and bytes (the size of
+--   ({user_id, username, name, won} in the players' order; name is the
+--   player's online name now, as RANKINGS shows it) and bytes (the size of
 --   the replay that would be served). game, when given, keeps that game's
 --   sets only. One call reads at most PAGES pages of the set index; cursor
 --   is "" once the index has been read to its end, otherwise the cursor to
@@ -146,7 +147,7 @@ function M.listed_set(value, user_id, game)
         elseif value.winner ~= nil then
             won = value.winner == p.user_id
         end
-        players[#players + 1] = { user_id = p.user_id, username = p.username or "", won = won }
+        players[#players + 1] = { user_id = p.user_id, username = p.username or "", name = p.username or "", won = won }
     end
     return {
         match_id = value.match_id,
@@ -158,6 +159,57 @@ function M.listed_set(value, user_id, game)
         players = players,
         bytes = bytes,
     }
+end
+
+-- A name as the lists show it: no control characters, trimmed, at most 32
+-- bytes, never cut inside a UTF-8 character.
+local function clean_name(s)
+    s = string.gsub(tostring(s or ""), "%c", "")
+    s = string.match(s, "^%s*(.-)%s*$") or ""
+    if #s > 32 then
+        local cut = 32
+        while cut > 0 do
+            local b = string.byte(s, cut + 1)
+            if b < 0x80 or b >= 0xC0 then
+                break
+            end
+            cut = cut - 1
+        end
+        s = string.sub(s, 1, cut)
+    end
+    return s
+end
+
+-- Players' online names by user id: the display name chosen in the game,
+-- else the account's username (as RANKINGS names them). Sets store the
+-- username, which for many players is not the name they play under. Ids it
+-- can't read are left out.
+function M.online_names(ids)
+    local names = {}
+    local i = 1
+    while i <= #ids do
+        local batch = {}
+        for j = i, math.min(#ids, i + 99) do
+            batch[#batch + 1] = ids[j]
+        end
+        i = i + 100
+        local ok, users = pcall(nk.users_get_id, batch)
+        if ok and type(users) == "table" then
+            for _, u in ipairs(users) do
+                if type(u) == "table" then
+                    local id = u.user_id or u.id
+                    local name = clean_name(u.display_name)
+                    if name == "" then
+                        name = clean_name(u.username)
+                    end
+                    if type(id) == "string" and name ~= "" then
+                        names[id] = name
+                    end
+                end
+            end
+        end
+    end
+    return names
 end
 
 local function replay_sets(context, payload)
@@ -210,6 +262,21 @@ local function replay_sets(context, payload)
         cursor = next_cursor or ""
         pages = pages + 1
     until cursor == "" or pages >= M.PAGES
+    local ids, seen = {}, {}
+    for _, set in ipairs(sets) do
+        for _, p in ipairs(set.players) do
+            if type(p.user_id) == "string" and not seen[p.user_id] then
+                seen[p.user_id] = true
+                ids[#ids + 1] = p.user_id
+            end
+        end
+    end
+    local names = M.online_names(ids)
+    for _, set in ipairs(sets) do
+        for _, p in ipairs(set.players) do
+            p.name = names[p.user_id] or p.name
+        end
+    end
     local answer = ranked.encode({ sets = sets, cursor = cursor, days = ranked.replay_days(context) })
     limits.cache_put(cache_key, answer, M.SETS_CACHE_SECONDS)
     return answer
@@ -258,7 +325,23 @@ local function built_file(context, value, best)
     if type(text) ~= "string" or type(info) ~= "table" then
         local matches
         text, matches = ranked.replay_file(best)
-        info = { matches = matches, file_name = ranked.replay_file_name(value, best), complete = best.complete == true }
+        -- The file is named with the players' online names, not the stored
+        -- usernames.
+        local ids = {}
+        for _, p in ipairs(value.players or {}) do
+            ids[#ids + 1] = p.user_id
+        end
+        local names = M.online_names(ids)
+        local named = {}
+        for k, v in pairs(value) do
+            named[k] = v
+        end
+        named.players = {}
+        for i, p in ipairs(value.players or {}) do
+            named.players[i] = { user_id = p.user_id, username = names[p.user_id] or p.username }
+        end
+        local whose = { username = names[best.user_id] or best.username }
+        info = { matches = matches, file_name = ranked.replay_file_name(named, whose), complete = best.complete == true }
         limits.cache_put(key, text, M.FILE_CACHE_SECONDS)
         limits.cache_put(key .. ":meta", nk.json_encode(info), M.FILE_CACHE_SECONDS)
     end

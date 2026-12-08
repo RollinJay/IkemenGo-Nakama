@@ -501,3 +501,49 @@ func TestReplaysSetsCache(t *testing.T) {
 	h.run(t, replaysPrelude)
 	h.run(t, replaysSetsCacheScript)
 }
+
+// Lists and file names use the players' online names (display name, else
+// username), not the username stored with the set.
+const replaysNamesScript = `
+local asked = 0
+nk.users_get_id = function(ids)
+    asked = asked + 1
+    local out = {}
+    for _, id in ipairs(ids) do
+        if id == A then out[#out + 1] = { user_id = A, username = "xQzRandom1", display_name = "  Goku\tMain  " } end
+        if id == B then out[#out + 1] = { user_id = B, username = "VegetaUser", display_name = "" } end
+    end
+    return out
+end
+put_set("n1")
+put_set("n2", { p1 = A, p2 = C })
+local out = nk.json_decode(sets_call(ctx(A), { user_id = A }))
+check(asked == 1, "one users_get_id call for the page: %d", asked)
+local s1, s2 = out.sets[1], out.sets[2]
+check(s1.players[1].name == "GokuMain", "display name, cleaned: %q", s1.players[1].name)
+check(s1.players[1].username == "one", "username kept: %q", s1.players[1].username)
+check(s1.players[2].name == "VegetaUser", "no display name: username: %q", s1.players[2].name)
+check(s2.players[2].name == "two", "unknown user: the stored username: %q", s2.players[2].name)
+
+local file = nk.json_decode(file_call(ctx(A), { match_id = "n1" }))
+check(string.find(file.file_name, "GokuMain vs VegetaUser", 1, true) ~= nil, "file name: %s", file.file_name)
+check(string.find(file.file_name, ", GokuMain).replay", 1, true) ~= nil, "whose replay: %s", file.file_name)
+
+-- users_get_id failing falls back to the stored names.
+nk.users_get_id = function() error("down") end
+cache = {}
+out = nk.json_decode(sets_call(ctx(A), { user_id = A }))
+check(out.sets[1].players[1].name == "one", "fallback: %q", out.sets[1].players[1].name)
+
+-- A long name is cut on a character boundary.
+nk.users_get_id = function(ids) return { { user_id = A, username = "u", display_name = string.rep("a", 31) .. "\195\169xyz" } } end
+cache = {}
+out = nk.json_decode(sets_call(ctx(A), { user_id = A }))
+check(out.sets[1].players[1].name == string.rep("a", 31), "cut before the two-byte character: %q", out.sets[1].players[1].name)
+`
+
+func TestReplaysOnlineNames(t *testing.T) {
+	h := newLuaHarness(t)
+	h.run(t, replaysPrelude)
+	h.run(t, replaysNamesScript)
+}
