@@ -815,6 +815,7 @@ The ranked settings are Nakama runtime environment values (`runtime.env` in Naka
 |---|---|---|
 | `IKEMEN_RANKED_CLAIM_MINUTES` | 15 | Minutes after the set's end within which the second claim must come; later, the set is disputed (or void when nobody claimed). |
 | `IKEMEN_RANKED_REPLAY_DAYS` | 30 | Days a replay is kept. 0 keeps none: the sessions do not keep the streams. |
+| `IKEMEN_RANKED_REPLAYS_PUBLIC` | `on` | `off` keeps the kept replays for the moderators; `on` lets players list and download the replays of settled sets (see [Ranked replays for players](#ranked-replays-for-players)). |
 | `IKEMEN_RANKED_REPLAY_MAX_BYTES` | 16777216 | The most bytes of stream messages kept per player and set. |
 | `IKEMEN_RANKED_NEW_OPPONENT_SETS` | 0 (off) | With a number n, a win over a player who has played fewer than n ranked sets gains only (their sets ÷ n) of the usual rating and points; the loser's loss counts in full. It makes farming rating off new throwaway accounts slower. Leave it off on a new server, where everyone starts with no sets; 3 is a fair value once a ladder has been running a while. |
 | `IKEMEN_RANKED_RULES` | The built-in rules | The rules of ranked sets and their matches (see [Ranked rules](#ranked-rules)). |
@@ -906,6 +907,23 @@ For example, with `curl` and `jq`:
 curl -s "http://127.0.0.1:7350/v2/rpc/ikemen_ranked_replay?http_key=<key>&unwrap" -d '{"match_id": "<set ID>"}' > answer.json
 jq -r .replay answer.json | base64 -d > "save/replays/$(jq -r .file_name answer.json)"
 ```
+
+### Ranked replays for players
+
+`ikemen_replays.lua` lets any signed-in player list a player's settled ranked sets and download the server's kept replay of one, to watch it as a moderator would (see [Watching a ranked set's replay](#watching-a-ranked-sets-replay)). A set that is open, disputed or void is never listed or served: a disputed set's replays are the moderators' evidence. `IKEMEN_RANKED_REPLAYS_PUBLIC` = `off` in `runtime.env` keeps the replays for the moderators only (both RPCs answer code 7); it is `on` by default.
+
+The two RPCs are named `ikemen_tournament_*` although they are not about tournaments: a game's scripts can call only RPCs with that prefix (`nakama.rpc`, `src/nakama_script.go`), so games already released can use them with a screenpack mod and no new engine. Each is limited per player and minute (30 lists, 240 parts; code 8 past it).
+
+**`ikemen_tournament_replay_sets`** `{user_id, game, cursor}` → `{sets, cursor, days}`
+
+- `user_id`: the player (a user ID, for example from RANKINGS). `game` (optional): that game's sets only.
+- `sets`, newest first: `[{match_id, set, game, best_of, created, ended, players, bytes}]`, `players` being `[{user_id, username, won}]` in the players' order and `bytes` the size of the replay `ikemen_tournament_replay_file` serves.
+- One call reads at most 10 pages of 100 sets of the set index; `cursor` is `""` once the index has been read to its end, otherwise the cursor for the next call (a call can return no sets and a cursor). `days` is `IKEMEN_RANKED_REPLAY_DAYS`.
+
+**`ikemen_tournament_replay_file`** `{match_id, part}` → `{file_name, part, parts, text, bytes, matches, complete}`
+
+- The set's replay as a match replay file (the one `ikemen_ranked_replay` gives without `user_id`), in parts of at most 512 KiB: `text` is part `part` (1 by default) of `parts`; the game joins them in order into a file of `bytes` bytes named `file_name`.
+- Code 5 for a set that is not settled or has no replay kept, or whose replay expired.
 
 ## Ranking settings
 
@@ -2384,7 +2402,7 @@ Everyone placed down to 256th scores at least 1 point.
 
 ## Server modules
 
-[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (twenty files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
+[hosting.md](hosting.md) walks through running a server with these modules for your game's players, step by step, with IKEMEN Server Host (`ikemen-host`), which installs them by itself; the [server kit](server-kit/README.md) does the same on Linux. To install them by hand: the runtime entrypoint is `nakama/modules/main.lua`. Install every `.lua` file in `nakama/modules` (twenty-one files) into Nakama's runtime module path; the modules load each other, so Nakama does not start when one is missing:
 
 - `main.lua` — loads the supporting modules. Lua match handlers are resolved by module name through `nk.match_create("ikemen_session", ...)`; the Lua runtime has no `register_match`.
 - `ikemen_matchmaker.lua` — uses Nakama's own matchmaker. Buckets come from the client's `+properties.*` query clauses; a `MatchmakerAdd` realtime before-hook writes the server's ranked rules into every ranked ticket (see [Ranked rules](#ranked-rules)), replaces the ranked ticket's Elo with the stored rating (read by `ikemen_rating.lua`, with its settings), appends the mutual Elo window of the player's matching scope to the query, and writes the player's `rank_*` properties for the opponent's found screen over any a game sent (see [Ranked matching scope](#ranked-matching-scope)). It also writes the test AI properties (see [Test AI (online tests)](#test-ai-online-tests)). It creates an `ikemen_session` match for each pair, after checking the pair's test AI values again, and records a ranked session's first set (see [Ranked sets](#ranked-sets)). It refuses Nakama parties (`PartyCreate`, `PartyJoin`, `PartyMatchmakerAdd`): a party's ticket does not go through the `MatchmakerAdd` hook, and the game never uses parties.
@@ -2397,6 +2415,7 @@ Everyone placed down to 256th scores at least 1 point.
 - `ikemen_match_rules.lua` — the server's ranked rules, from `IKEMEN_RANKED_RULES` (see [Ranked rules](#ranked-rules)), and the rules lobbies keep, used by the matchmaker and the lobby module; it registers nothing itself.
 - `ikemen_ranked.lua` — the ranked sets' records and their replays, shared by the modules above and the next one; it registers nothing itself.
 - `ikemen_moderation.lua` — the moderator RPCs `ikemen_ranked_list`, `ikemen_ranked_replay` and `ikemen_ranked_settle`, called with the runtime HTTP key (see [Moderator RPCs](#moderator-rpcs)).
+- `ikemen_replays.lua` — the players' RPCs `ikemen_tournament_replay_sets` and `ikemen_tournament_replay_file`: a player's settled ranked sets and their kept replays (see [Ranked replays for players](#ranked-replays-for-players)); it writes no records.
 - `ikemen_relay.lua` — the relay match of a P2P session's two players (see [The connection ladder](#the-connection-ladder)), which the session and lobby modules make, and the `ikemen_relay` RPC (`{match_id, peer_id}` → `{match_id}`): the caller's relay with `peer_id`, made by the session or lobby `match_id` when it paired the two, error 9 otherwise. It never answers "not found", which a game takes for a server without it. A relay ends when one of its players leaves it, and after 30 seconds without data.
 - `ikemen_telemetry.lua` — the route of each pairing's P2P session as the games report it, for the lobby and session modules, which log it (see [Connection telemetry](#connection-telemetry)); it registers nothing itself.
 - `ikemen_account.lua` — the `ikemen_account_name` RPC (`{name}` → `{display_name}`), which sets the player's online name, a before-hook that applies the same rules to Nakama's account update, and before-hooks that keep a username Nakama would refuse from failing a sign-in (see [Online names](#online-names)).

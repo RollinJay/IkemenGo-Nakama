@@ -602,10 +602,36 @@ end
 -- inputs and its end. A Turns match has a session per character change
 -- (segments 1, 2... of its streams). The game reads the file as it is, or
 -- gzip-compressed. Returns the text and the number of matches.
+-- A stream message the session kept is the raw text the player's game sent
+-- (it was checked to be JSON, but not re-encoded): a line break in it would
+-- split the file's lines, and could add lines of the sender's making. A
+-- game never sends one, so the file ends before the first stream that has
+-- one.
+local function one_line(text)
+    return type(text) ~= "string" or not string.find(text, "[\r\n]")
+end
+
+local function stream_one_line(s)
+    if not one_line(s.header) or not one_line(s.final) then
+        return false
+    end
+    for _, chunk in ipairs(s.chunks or {}) do
+        if not one_line(chunk) then
+            return false
+        end
+    end
+    return true
+end
+
 function M.replay_file(replay)
     local lines = {}
     local matches = 0
     for _, s in ipairs(replay.streams or {}) do
+        if not stream_one_line(s) then
+            nk.logger_warn("ikemen ranked: a replay stream of " .. tostring(replay.match_id)
+                .. " has a line break; the file ends before it")
+            break
+        end
         local header = decode(s.header)
         if header ~= nil then
             local final = decode(s.final)
