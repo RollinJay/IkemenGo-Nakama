@@ -40,6 +40,10 @@ require("ikemen_regions")
 require("ikemen_matchmaker")
 require("ikemen_rating")
 require("ikemen_moderation")
+-- ikemen_replays (players' RPCs for the kept replays of settled ranked
+-- sets: a player's sets and the replay files, ikemen_tournament_replay_*)
+-- reads the ranked module's records and writes none.
+require("ikemen_replays")
 require("ikemen_lobby")
 require("ikemen_account")
 require("ikemen_relay")
