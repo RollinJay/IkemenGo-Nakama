@@ -17,8 +17,8 @@ require (
 	github.com/mdouchement/hdr v0.2.5
 	github.com/qmuntal/gltf v0.24.2
 	github.com/sqweek/dialog v0.0.0-20220809060634-e981b270ebbf
-	github.com/tidwall/gjson v1.20.7
-	github.com/tidwall/sjson v1.2.11
+	github.com/tidwall/gjson v1.21.2
+	github.com/tidwall/sjson v1.2.12
 	github.com/ulikunitz/xz v0.5.18
 	github.com/veandco/go-sdl2 v0.5.0-alpha.7.0.20250220045537-7f43f67a3a12
 	github.com/xtaci/kcp-go/v5 v5.7.11
@@ -49,8 +49,8 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/puzpuzpuz/xsync/v4 v4.5.0 // indirect
 	github.com/samhocevar/go-meltysynth v0.0.0-20230403180939-aca4a036cb16 // indirect
-	github.com/tidwall/match v1.1.1 // indirect
-	github.com/tidwall/pretty v1.3.0 // indirect
+	github.com/tidwall/match v1.2.0 // indirect
+	github.com/tidwall/pretty v1.3.1 // indirect
 	golang.org/x/exp v0.0.0-20261117202309-7a49493bfd90 // indirect
 	golang.org/x/net v0.63.0 // indirect
 )
