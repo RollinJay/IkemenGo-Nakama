@@ -23,10 +23,10 @@ require (
 	github.com/veandco/go-sdl2 v0.5.0-alpha.7.0.20250220045537-7f43f67a3a12
 	github.com/xtaci/kcp-go/v5 v5.7.11
 	github.com/yuin/gopher-lua v1.1.2
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mobile v0.0.0-20261117202452-47699113848a
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.44.0
 	gopkg.in/ini.v1 v1.68.0
 )
