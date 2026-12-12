@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"net"
 	"sync"
@@ -169,6 +170,50 @@ type p2pUDPPath struct {
 	// sim, when it holds links, shapes what the path sends (netsim.go):
 	// the session's (NakamaP2P.sim).
 	sim *atomic.Pointer[netsimPair]
+	// room, when the players are in a friends' room, is the port of
+	// nakama-room on this computer (nakama/room's Match) that takes the
+	// datagrams for the room's addresses, each with its address in front, and
+	// gives what comes from them in the same way. Nothing goes elsewhere.
+	room atomic.Pointer[net.UDPAddr]
+}
+
+// p2pRoomHead is the length of the address in front of a room's datagram.
+const p2pRoomHead = 6
+
+// put sends a sealed datagram.
+func (p *p2pUDPPath) put(b []byte, to *net.UDPAddr) error {
+	room := p.room.Load()
+	if room == nil {
+		_, err := p.conn.WriteToUDP(b, to)
+		return err
+	}
+	ip := to.IP.To4()
+	if ip == nil {
+		return net.InvalidAddrError("a room has IPv4 addresses only")
+	}
+	packet := append(make([]byte, 0, p2pRoomHead+len(b)), ip...)
+	packet = binary.BigEndian.AppendUint16(packet, uint16(to.Port))
+	_, err := p.conn.WriteToUDP(append(packet, b...), room)
+	return err
+}
+
+// read reads a sealed datagram from conn, p's socket.
+func (p *p2pUDPPath) read(conn *net.UDPConn, buf []byte) (int, *net.UDPAddr, error) {
+	for {
+		n, from, err := conn.ReadFromUDP(buf)
+		if err != nil || p == nil {
+			return n, from, err
+		}
+		room := p.room.Load()
+		if room == nil {
+			return n, from, nil
+		}
+		if from.Port != room.Port || !from.IP.Equal(room.IP) || n < p2pRoomHead {
+			continue
+		}
+		from = &net.UDPAddr{IP: net.IPv4(buf[0], buf[1], buf[2], buf[3]), Port: int(binary.BigEndian.Uint16(buf[4:]))}
+		return copy(buf, buf[p2pRoomHead:n]), from, nil
+	}
 }
 
 // netsimOut returns the link that shapes what a path of a session with
@@ -195,12 +240,12 @@ func (p *p2pUDPPath) write(b []byte, to net.Addr) error {
 		return err
 	}
 	if l := netsimOut(p.sim); l != nil {
-		hook, conn := p.sendHook, p.conn
+		hook := p.sendHook
 		l.submit(sealed, func(b []byte) {
 			if hook != nil {
 				_ = hook(b, addr)
 			} else {
-				_, _ = conn.WriteToUDP(b, addr)
+				_ = p.put(b, addr)
 			}
 		})
 		return nil
@@ -208,8 +253,7 @@ func (p *p2pUDPPath) write(b []byte, to net.Addr) error {
 	if p.sendHook != nil {
 		return p.sendHook(sealed, addr)
 	}
-	_, err = p.conn.WriteToUDP(sealed, addr)
-	return err
+	return p.put(sealed, addr)
 }
 
 // p2pRelayer joins the relay a session falls back to. The Nakama client

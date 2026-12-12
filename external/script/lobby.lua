@@ -124,9 +124,15 @@ local prefs = nil
 local function loadPrefs()
 	if prefs == nil then
 		prefs = {}
-		local ok, t = pcall(jsonDecode, lobby.prefsPath)
-		if ok and type(t) == 'table' then
-			prefs = t
+		-- A missing file must not raise an error, not even in a pcall: with
+		-- any error gopher-lua parts the locals of the functions that are
+		-- running from the functions inside them that use those (its
+		-- closeAllUpvalues), and lobby.f_browser's list stays empty.
+		if main == nil or main.f_fileExists == nil or main.f_fileExists(lobby.prefsPath) then
+			local ok, t = pcall(jsonDecode, lobby.prefsPath)
+			if ok and type(t) == 'table' then
+				prefs = t
+			end
 		end
 	end
 	return prefs
@@ -136,6 +142,26 @@ local function savePrefs()
 	local ok, err = pcall(jsonEncode, loadPrefs(), lobby.prefsPath)
 	if not ok then
 		print('Lobby: ' .. tostring(err))
+	end
+end
+
+-- The name the player goes by, as they chose it last on any server.
+local function savedName()
+	local name = loadPrefs().name
+	if type(name) ~= 'string' then
+		return ''
+	end
+	return name
+end
+
+function lobby.f_savedName()
+	return savedName()
+end
+
+local function saveName(name)
+	if type(name) == 'string' and name ~= '' and name ~= savedName() then
+		loadPrefs().name = name
+		savePrefs()
 	end
 end
 
@@ -501,7 +527,8 @@ end
 
 -- Full-screen text entry (textinput.text.<key>). Returns the text, or nil
 -- when cancelled. tick() runs every frame and may return true to abort.
-function lobby.f_input(key, default, limit, tick)
+-- masked: the text shows as stars (a secret, such as a token).
+function lobby.f_input(key, default, limit, tick, masked)
 	local ti = info().textinput
 	local entry = {text = default or ''}
 	resetKey()
@@ -519,7 +546,36 @@ function lobby.f_input(key, default, limit, tick)
 		drawBackground()
 		rectDraw(ti.overlay.RectData)
 		local prompt = ti.text ~= nil and ti.text[key] or ''
-		drawText(ti, (prompt or '') .. '\n\n' .. entry.text .. '_')
+		local shown = entry.text
+		if masked then
+			shown = string.rep('*', math.min(charCount(entry.text), 40))
+		end
+		drawText(ti, (prompt or '') .. '\n\n' .. shown .. '_')
+		drawForeground()
+		refresh()
+	end
+end
+
+-- Full-screen message that changes, over the status overlay: text() runs
+-- every frame and gives it, or nil when it is over (true is returned).
+-- Back leaves it early (false).
+function lobby.f_show(text)
+	local s = info().status
+	resetKey()
+	while true do
+		if esc() then
+			esc(false)
+			resetKey()
+			return false
+		end
+		local t = text()
+		if t == nil then
+			resetKey()
+			return true
+		end
+		drawBackground()
+		rectDraw(s.overlay.RectData)
+		drawText(s, t)
 		drawForeground()
 		refresh()
 	end
@@ -632,6 +688,16 @@ function lobby.f_poll()
 		L.me = nil
 	end
 	L.version = version
+	-- The player hears in the chat log, once, when their matches have more
+	-- delay.
+	if L.frame % 30 == 0 and online.f_slowText ~= nil then
+		local slow = online.f_slowText()
+		if slow ~= nil and slow ~= L.slow then
+			addChat({kind = 'error', text = slow})
+			eventSnd('error')
+			L.slow = slow
+		end
+	end
 	for _, ev in ipairs(nakama.lobbyEvents()) do
 		if ev.kind == 'chat' then
 			if not L.muted[ev.user_id] then
@@ -883,6 +949,7 @@ function lobby.f_join(matchId, code)
 		return false, reason
 	end
 	L.chat = {}
+	L.slow = nil
 	L.muted = {}
 	L.handledSeq = L.state.current ~= nil and L.state.current.seq or -1
 	L.reportedPing = nil
@@ -1628,8 +1695,19 @@ function lobby.f_accountName(first)
 	if nakama.displayName ~= nil then
 		name = nakama.displayName()
 	end
+	-- A new account starts with the name the player has elsewhere; in a
+	-- friends' room, where every account is new, it is taken as it is.
+	local unasked = false
+	if name == '' then
+		name = savedName()
+		unasked = first and name ~= '' and lobby.f_inFriendsRoom()
+	end
 	while true do
-		local text = lobby.f_input(first and 'firstaccount' or 'account', name, lobby.nameLength[2])
+		local text = name
+		if not unasked then
+			text = lobby.f_input(first and 'firstaccount' or 'account', name, lobby.nameLength[2])
+		end
+		unasked = false
 		if text == nil then
 			return false
 		end
@@ -1668,6 +1746,7 @@ function lobby.f_accountName(first)
 				reply = L.accountReply
 			end
 			if reply ~= nil and reply.error == nil then
+				saveName(text)
 				snd(info().cursor.done.snd)
 				return true
 			end
@@ -1725,8 +1804,25 @@ local function checkAccountName()
 		return
 	end
 	local account = L.accountInfo.payload
-	if type(account) == 'table' and (account.display_name or '') == '' then
-		lobby.f_accountName(true)
+	if type(account) == 'table' then
+		if (account.display_name or '') == '' then
+			lobby.f_accountName(true)
+		else
+			saveName(account.display_name)
+		end
+	end
+end
+
+-- Whether the player is in a friends' room (src/nakama_room.go).
+function lobby.f_inFriendsRoom()
+	return nakama ~= nil and nakama.room ~= nil and nakama.room().in_use == true
+end
+
+-- In a friends' room the player's account is new: it gets its name
+-- before the other screens too.
+function lobby.f_roomName()
+	if lobby.f_inFriendsRoom() then
+		checkAccountName()
 	end
 end
 
@@ -1856,7 +1952,10 @@ local function drawBrowser(b, list, sel, top)
 end
 
 -- Lobby search. Returns when the player backs out.
-function lobby.f_browser()
+-- fromRoom: the player comes from a friends' room that is a lobby
+-- (servers.f_goTo): its host creates the lobby, and a friend goes into it,
+-- at once.
+function lobby.f_browser(fromRoom)
 	local bi = info().browser
 	local b = newMenu(bi.menu)
 	local filter = 'all'
@@ -1950,6 +2049,24 @@ function lobby.f_browser()
 		return
 	end
 	search()
+	if fromRoom then
+		local ok, err
+		if #list > 0 then
+			ok, err = lobby.f_join(list[1].match_id, list[1].code)
+		elseif nakama.room().hosting then
+			local settings = copy(lobby.defaultSettings)
+			settings.name = myName()
+			ok, err = lobby.f_create(settings)
+		end
+		if ok then
+			if not enterRoom() then
+				leaveLobby()
+				return
+			end
+		elseif err ~= nil then
+			warn(err)
+		end
+	end
 	local guard = lobby.inputGuardFrames
 	-- Backing out fades out (fadeout) before returning to the title menu.
 	local closing = false
@@ -2071,6 +2188,15 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Lobby room
+
+-- The code that friends join with: in a friends' room (src/nakama_room.go)
+-- the room's, which they need to reach this lobby at all.
+local function roomCode(s)
+	if lobby.f_inFriendsRoom() and nakama.room().code ~= '' then
+		return nakama.room().code
+	end
+	return s.code or ''
+end
 
 -- With a configured border ([Video] Border) the room uses room.bordered.*
 -- instead of room.* (nakama/lobby-screenpack.md, "Lobby room with a
@@ -2648,7 +2774,7 @@ local function drawRoom(rs, m, focus, cursorIndex, entry, layout)
 		x, y = at('comment')
 		drawText(r.comment, fmt(r.comment.text, set.comment or ''), x, y)
 		x, y = at('code')
-		drawText(r.code, fmt(r.code.text, s.code or ''), x, y)
+		drawText(r.code, fmt(r.code.text, roomCode(s)), x, y)
 		x, y = at('count')
 		drawText(r.count, fmt(r.count.text, #(s.members or {}), set.size or 8), x, y)
 		x, y = at('rules')
@@ -2667,7 +2793,7 @@ local function drawRoom(rs, m, focus, cursorIndex, entry, layout)
 	drawPanels(r.panel)
 	drawText(r.title, fmt(r.title.text, set.name or ''))
 	drawText(r.comment, fmt(r.comment.text, set.comment or ''))
-	drawText(r.code, fmt(r.code.text, s.code or ''))
+	drawText(r.code, fmt(r.code.text, roomCode(s)))
 	drawText(r.count, fmt(r.count.text, #(s.members or {}), set.size or 8))
 	drawText(r.rules, fmt(r.rules.text, lobby.f_rules(set, (v.separator or ',') .. ' ')))
 	if layout ~= nil then

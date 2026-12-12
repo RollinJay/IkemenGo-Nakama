@@ -200,6 +200,7 @@ type NakamaP2P struct {
 	// peer's as its signal says; predicted are the ports hellos went to by
 	// prediction (sendPunches), and lastSpray when they last did.
 	nat        *P2PNATInfo
+	askedSTUN  bool // a STUN server, for nat
 	peerNAT    *P2PNATInfo
 	predicted  map[string]bool
 	lastSpray  time.Time
@@ -250,6 +251,19 @@ type NakamaP2P struct {
 }
 
 func NewNakamaP2P(matchID string, localPort int, signal func(P2PSignal) error) (*NakamaP2P, error) {
+	return newNakamaP2P(matchID, net.IPv4zero, localPort, signal)
+}
+
+// newNakamaP2PFor makes a session that is going to use these STUN servers.
+// In a friends' room only nakama-room, on this computer, is to reach it.
+func newNakamaP2PFor(stunServers []string, matchID string, localPort int, signal func(P2PSignal) error) (*NakamaP2P, error) {
+	if _, ok := roomSTUNServer(stunServers); ok {
+		return newNakamaP2P(matchID, net.IPv4(127, 0, 0, 1), 0, signal)
+	}
+	return NewNakamaP2P(matchID, localPort, signal)
+}
+
+func newNakamaP2P(matchID string, localIP net.IP, localPort int, signal func(P2PSignal) error) (*NakamaP2P, error) {
 	// A VPN may have come up since the last session (classifyRoute).
 	go refreshVPNAdapterNets()
 	if matchID == "" {
@@ -266,7 +280,7 @@ func NewNakamaP2P(matchID string, localPort int, signal func(P2PSignal) error) (
 	if err != nil {
 		return nil, fmt.Errorf("generate p2p key: %w", err)
 	}
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: localPort})
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP, Port: localPort})
 	if err != nil {
 		return nil, fmt.Errorf("bind p2p UDP socket: %w", err)
 	}
@@ -385,8 +399,14 @@ func (p *NakamaP2P) Start(ctx context.Context, stunServers []string) error {
 	// IPv6 from the start, alongside STUN: the first signal carries the
 	// IPv6 candidates. The router's port waits for extrasDelay (punchLoop),
 	// so a session that finds a direct way at once holds none.
-	p.startIPv6()
-	local, err := p.gatherCandidates(ctx, stunServers)
+	var local []P2PCandidate
+	var err error
+	if server, ok := roomSTUNServer(stunServers); ok {
+		local, err = p.enterRoom(ctx, server)
+	} else {
+		p.startIPv6()
+		local, err = p.gatherCandidates(ctx, stunServers)
+	}
 	if err != nil {
 		p.Close()
 		return err
@@ -598,6 +618,47 @@ func p2pDeriveKeys(secret []byte, matchID, token, remoteToken string) *p2pKeys {
 	}
 }
 
+// p2pRoomPrefix begins the STUN server of a friends' room (nakama/room's
+// Match): the port of nakama-room on this computer.
+const p2pRoomPrefix = "room:"
+
+// roomSTUNServer returns the room's STUN server in a list, if it has one.
+func roomSTUNServer(servers []string) (string, bool) {
+	for _, s := range servers {
+		if strings.HasPrefix(strings.TrimSpace(s), p2pRoomPrefix) {
+			return strings.TrimSpace(s), true
+		}
+	}
+	return "", false
+}
+
+// inRoom reports whether the session is one in a friends' room.
+func (p *NakamaP2P) inRoom() bool { return p.udp4.room.Load() != nil }
+
+// enterRoom has the session go through nakama-room, and returns the only
+// candidate there is in a room: this player's address in it. The players
+// learn no other address of each other.
+func (p *NakamaP2P) enterRoom(ctx context.Context, server string) ([]P2PCandidate, error) {
+	notReady := errors.New("the room's connection is not ready")
+	room, err := netip.ParseAddrPort(strings.TrimPrefix(server, p2pRoomPrefix))
+	if err != nil || !room.Addr().Is4() || !room.Addr().IsLoopback() || room.Port() == 0 {
+		return nil, notReady
+	}
+	p.mu.Lock()
+	conn := p.conn
+	p.mu.Unlock()
+	if conn == nil {
+		return nil, errors.New("p2p UDP socket is closed")
+	}
+	addr := net.UDPAddrFromAddrPort(room)
+	mine, err := stunBinding(ctx, conn, addr)
+	if err != nil {
+		return nil, notReady
+	}
+	p.udp4.room.Store(addr)
+	return []P2PCandidate{{Type: "host", Address: mine.IP.String(), Port: mine.Port}}, nil
+}
+
 func (p *NakamaP2P) gatherCandidates(ctx context.Context, stunServers []string) ([]P2PCandidate, error) {
 	p.mu.Lock()
 	conn := p.conn
@@ -633,6 +694,9 @@ func (p *NakamaP2P) gatherCandidates(ctx context.Context, stunServers []string) 
 		servers = append(servers, addr)
 	}
 	if len(servers) > 0 {
+		p.mu.Lock()
+		p.askedSTUN = true
+		p.mu.Unlock()
 		mapped, err := stunBindings(ctx, conn, servers)
 		if err != nil {
 			log.Printf("P2P STUN query failed: %v", err)
@@ -996,6 +1060,65 @@ func (p *NakamaP2P) RouteName() string {
 	return p.classifyRoute(r)
 }
 
+// Why the other players cannot connect to this computer directly, so that
+// its matches run over a relay and have more delay. nakama/room finds the
+// same ones for a room (its Event.Cause).
+const (
+	slowHide    = "hide"    // a room: the player hides their address
+	slowRouter  = "router"  // the NAT gives every connection another port
+	slowBlocked = "blocked" // no STUN server's answer comes through
+	slowUnknown = "unknown" // neither player's side shows a reason
+)
+
+// slowCause is a cause that another program names, or slowUnknown.
+func slowCause(s string) string {
+	switch s {
+	case "", slowHide, slowRouter, slowBlocked:
+		return s
+	}
+	return slowUnknown
+}
+
+// SlowCause tells the player why their session runs over a relay: "" when
+// it does not, or when the reason is on the other player's side only, who
+// is told instead.
+func (p *NakamaP2P) SlowCause() string {
+	if !strings.HasPrefix(p.RouteName(), "relay") {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	mine := p2pFault(p.nat, p.local)
+	if mine == slowBlocked && !p.askedSTUN {
+		mine = ""
+	}
+	if mine == "" && p2pFault(p.peerNAT, p.remote) == "" {
+		return slowUnknown
+	}
+	return mine
+}
+
+// p2pFault is what a player's NAT and candidates show to be in the way of a
+// direct connection.
+func p2pFault(nat *P2PNATInfo, candidates []P2PCandidate) string {
+	public := false
+	for _, c := range candidates {
+		switch c.Type {
+		case "pcp", "natpmp", "upnp":
+			return "" // the router lets everything in there
+		case "srflx":
+			public = true
+		}
+	}
+	if !public {
+		return slowBlocked
+	}
+	if nat != nil && nat.Type == "symmetric" {
+		return slowRouter
+	}
+	return ""
+}
+
 // Upgrades is how often the session moved to a higher-ranked route than the
 // one it ran on (off a relay to a direct route, or from the websocket relay
 // to the UDP relay); falls back to a relay, and moves between direct routes,
@@ -1182,6 +1305,9 @@ func p2pVPNAddress(ip net.IP) bool {
 // host candidates, which reach the peer without NAT. The new candidates go
 // out in a signal at once.
 func (p *NakamaP2P) startIPv6() {
+	if p.inRoom() {
+		return
+	}
 	p.ipv6Once.Do(func() {
 		if p.openIPv6() {
 			p.resignal()
@@ -1195,6 +1321,9 @@ func (p *NakamaP2P) startIPv6() {
 // or once it runs on a relay), so the router does not hold a port for every
 // session.
 func (p *NakamaP2P) startRouterPort() {
+	if p.inRoom() {
+		return
+	}
 	p.routerOnce.Do(func() { go p.openRouterPort() })
 }
 
@@ -1346,7 +1475,7 @@ func (p *NakamaP2P) joinRelay(relayer p2pRelayer) {
 		// signal must have arrived; until then there is nobody to relay to.
 		// The signal also says which relay the peer's game joins.
 		if keys != nil {
-			if ur, ok := relayer.(p2pUDPRelayer); ok && server && !triedUDP && udpRelay == nil {
+			if ur, ok := relayer.(p2pUDPRelayer); ok && server && !p.inRoom() && !triedUDP && udpRelay == nil {
 				triedUDP = true
 				if p.joinUDPRelay(ur, peerID) {
 					return
@@ -1641,7 +1770,7 @@ func (p *NakamaP2P) readHandshake() error {
 	_ = conn.SetReadDeadline(time.Now().Add(p.interval / 2))
 	buf := make([]byte, 2048)
 	for {
-		n, addr, err := conn.ReadFromUDP(buf)
+		n, addr, err := udp4.read(conn, buf)
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				return nil

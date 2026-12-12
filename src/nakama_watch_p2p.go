@@ -387,7 +387,7 @@ func (w *nakamaWatchP2P) sendCommand(kind string, fields map[string]any) {
 // own (the pairing's session may hold the configured one), with the watch
 // purpose, and without the server relay (see above).
 func (w *nakamaWatchP2P) newSession(matchID, peer string) (*NakamaP2P, error) {
-	p, err := NewNakamaP2P(matchID, 0, func(s P2PSignal) error { return w.n.PublishSignal(s) })
+	p, err := newNakamaP2PFor(w.stunServers(), matchID, 0, func(s P2PSignal) error { return w.n.PublishSignal(s) })
 	if err != nil {
 		return nil, err
 	}
@@ -401,8 +401,9 @@ func (w *nakamaWatchP2P) newSession(matchID, peer string) (*NakamaP2P, error) {
 
 func (w *nakamaWatchP2P) stunServers() []string {
 	w.n.mu.Lock()
-	defer w.n.mu.Unlock()
-	return append([]string(nil), w.n.stunServers...)
+	servers := append([]string(nil), w.n.stunServers...)
+	w.n.mu.Unlock()
+	return w.n.roomServers(servers)
 }
 
 // lobbyCurrent reads the lobby state's current match: its players, seq and
