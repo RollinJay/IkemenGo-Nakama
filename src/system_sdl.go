@@ -359,6 +359,10 @@ func (s *System) scaledViewportIn(winWidth, winHeight, cover int32, coverFromBot
 	return x, y + bottom, resizedWidth, resizedHeight, false
 }
 
+func (w *Window) SetClipboardString(s string) bool {
+	return sdl.SetClipboardText(s) == nil
+}
+
 func (w *Window) GetClipboardString() string {
 	s, err := sdl.GetClipboardText()
 	if err != nil {

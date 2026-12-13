@@ -807,6 +807,26 @@ func (n *NakamaClient) disconnect(keepSession bool) {
 	}
 }
 
+// roomServers returns the STUN servers for a direct session: on a friends'
+// room's server the room's alone, so that its players never learn each
+// other's address on the internet.
+func (n *NakamaClient) roomServers(servers []string) []string {
+	n.mu.Lock()
+	own := append([]string(nil), n.stunServers...)
+	n.mu.Unlock()
+	if st := currentRoom.state(); st.port != 0 {
+		if host, port := n.hostPort(); host == "127.0.0.1" && port == st.port {
+			return []string{st.stunServer()}
+		}
+	}
+	for _, list := range [][]string{own, servers} {
+		if s, ok := roomSTUNServer(list); ok {
+			return []string{s}
+		}
+	}
+	return servers
+}
+
 func (n *NakamaClient) StartP2P(localPort int, stunServers []string) error {
 	n.mu.Lock()
 	matchID := n.matchID
@@ -814,17 +834,18 @@ func (n *NakamaClient) StartP2P(localPort int, stunServers []string) error {
 		stunServers = append([]string(nil), n.stunServers...)
 	}
 	n.mu.Unlock()
+	stunServers = n.roomServers(stunServers)
 	if matchID == "" {
 		return errors.New("cannot start P2P before joining a Nakama match")
 	}
 	n.StopP2P()
 	publish := func(signal P2PSignal) error { return n.PublishSignal(signal) }
-	p, err := NewNakamaP2P(matchID, localPort, publish)
+	p, err := newNakamaP2PFor(stunServers, matchID, localPort, publish)
 	if err != nil && localPort != 0 {
 		// The port only matters for players who forward it; another instance
 		// on the same machine may already hold it.
 		log.Printf("Nakama P2P could not bind UDP port %d (%v); using an ephemeral port", localPort, err)
-		p, err = NewNakamaP2P(matchID, 0, publish)
+		p, err = newNakamaP2PFor(stunServers, matchID, 0, publish)
 	}
 	if err != nil {
 		return err
@@ -1052,6 +1073,9 @@ type NakamaStatus struct {
 	P2PStage string
 	P2PRoute string
 	P2PError string
+	// Slow is why this player's matches have more delay (NakamaP2P.SlowCause,
+	// or the room's reason), "" when nothing on their side makes it so.
+	Slow string
 	// WatchLinks is the number of lobby members this client, as the host
 	// of a match, sends the match's stream to directly (nakama_watch_p2p.go).
 	WatchLinks int
@@ -1088,12 +1112,16 @@ func (n *NakamaClient) Status() NakamaStatus {
 		st.P2P = p.State()
 		st.P2PStage = p.Stage()
 		st.P2PRoute = p.Route()
+		st.Slow = p.SlowCause()
 		if p.OldPeer() {
 			st.P2PError = "old_peer"
 		}
 		if rtt, samples := p.RTT(); samples > 0 {
 			st.P2PRTT = rtt
 		}
+	}
+	if room := currentRoom.state(); room.InUse && room.Slow != "" {
+		st.Slow = room.Slow
 	}
 	st.WatchLinks = n.watchP2P.HostLinks()
 	return st

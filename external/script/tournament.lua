@@ -6264,6 +6264,11 @@ function T.f_create()
 	local s = {name = ct.default or 'TOURNAMENT', format = 'single', options = {signup = 'closed', best_of = defaults.best_of},
 		play = 'off', starts_at = 0, checkin_minutes = 0, series = nil, seriesName = nil, rules = nil, rulesChanged = false,
 		created = nil}
+	-- A friends' room: everyone in it was invited, and plays from home.
+	if lobby.f_inFriendsRoom ~= nil and lobby.f_inFriendsRoom() then
+		s.options.signup = 'open'
+		s.play = 'all'
+	end
 	if type(defaults.rules) == 'table' then
 		s.rules = copy(defaults.rules)
 	end
@@ -6967,6 +6972,9 @@ function T.f_run(boot)
 	bgReset(motif.lobbybgdef.BGDef)
 	fadeInInit(info().fadein.FadeData)
 	ui.playMusic(false)
+	if lobby.f_roomName ~= nil then
+		lobby.f_roomName()
+	end
 	T.f_loadPending()
 	T.f_flushReports()
 	local p = T.f_prefs()

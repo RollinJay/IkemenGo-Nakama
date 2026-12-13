@@ -783,6 +783,17 @@ jobs:
             cp -r lib/* deploy/lib/ 2>/dev/null || true
           fi
 
+          # nakama-room, the program of the friends' rooms, beside the game.
+          # -mod=mod: the sums of the modules that only Windows builds with
+          # are not in its go.sum; Go's checksum database checks them.
+          roomdir="$PWD/deploy"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            roomdir="$PWD/deploy/I.K.E.M.E.N-Go.app/Contents/MacOS"
+          fi
+          (cd nakama/room && CGO_ENABLED=0 GOOS=${{ matrix.cfg.goos }} GOARCH=${{ matrix.cfg.goarch }} \
+            go build -mod=mod -trimpath -o "$roomdir/" ./cmd/nakama-room)
+          git checkout -- nakama/room
+
           # 2) Bring in runtime assets
           # At the commit the tag job chose: the one pinned in build/pins.sh,
           # or the head of a manual run's screenpackBranch (a branch only).

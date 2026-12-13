@@ -378,3 +378,134 @@ func TestServerPickerDocumented(t *testing.T) {
 		}
 	}
 }
+
+// PLAY WITH FRIENDS: the server screen at its rooms. From a room that has a
+// screen of its own the player goes there instead of to the mode they picked.
+func TestServerPickerRooms(t *testing.T) {
+	runServerPickerLua(t, `
+motif.lobby_info.serverpicker.menu.itemname.rooms = 'PLAY WITH FRIENDS'
+check(#servers.f_popupRows(serverList()) == 4, 'the row in a build without rooms')
+nakama.room = function() return {state = ''} end
+nakama.hostRoom = function() end
+local rows = servers.f_popupRows(serverList())
+check(#rows == 5 and rows[1].kind == 'rooms' and rows[1].name == 'PLAY WITH FRIENDS', 'the row')
+local answer, at, went
+servers.f_screen = function(atRooms) at = atRooms return answer end
+servers.f_goTo = function(screen) went = screen end
+local function pick(screen)
+	answer, at, went = screen, nil, nil
+	press({[13] = 'U', [14] = 'a', [40] = 'm'})
+	return servers.f_popup()
+end
+motif.lobby_info.fadein = {FadeData = {}}
+main.background = main.background or 'titlebgdef'
+motif[main.background] = {bgclearcolor = {0, 0, 0}}
+clearColor = function() end
+bgDraw = function() end
+bgReset = bgReset or function() end
+fadeInInit = fadeInInit or function() end
+check(pick('lobby') == false and at == true and went == 'lobby', 'to the lobbies')
+check(pick('tournament') == false and went == 'tournament', 'to the tournaments')
+check(pick(nil) == false and at == true and went == nil, 'back to the popup, then out of it')
+`)
+}
+
+// A community's own relay: the row among the rooms', who is asked in a
+// room, and the steps of setting it up (or no longer using it).
+func TestServerPickerRelay(t *testing.T) {
+	runServerPickerLua(t, `
+local relay, tipOff, room = '', false, {state = ''}
+local opened, tokens, stopped = {}, {}, false
+nakama.room = function() return room end
+nakama.hostRoom = function() end
+nakama.roomHidden = function() return true end
+nakama.roomRelay = function(url)
+	if url ~= nil then relay = url stopped = url == '' end
+	return relay
+end
+nakama.relayTipOff = function(off)
+	if off then tipOff = true end
+	return tipOff
+end
+nakama.openCloudflare = function(page) table.insert(opened, page) return true end
+local setup = {state = ''}
+nakama.setUpRelay = function(token) table.insert(tokens, token) setup = {state = 'working', text = 'Checking the token'} return true end
+local shows, askOld, answered = 0, false, {}
+nakama.relaySetup = function()
+	if setup.state == 'working' and shows >= 3 and askOld then
+		setup = {state = 'asking', old_keys = 2}
+	elseif setup.state == 'working' and shows >= 3 then
+		setup = {state = 'done', url = 'https://r.example.workers.dev/', ready = true}
+		relay = setup.url
+	end
+	return setup
+end
+nakama.relayOldKeys = function(remove)
+	check(setup.state == 'asking', 'answered when asked')
+	table.insert(answered, remove)
+	setup, shows, askOld = {state = 'working', text = 'Checking the token'}, 0, false
+	return true
+end
+lobby.f_input = function(key, default, limit, tick, masked)
+	check(key == 'relaytoken' and masked == true, 'the token is entered masked')
+	return 'cfut_secret'
+end
+lobby.f_show = function(text)
+	while true do
+		local t = text()
+		if t == nil then return true end
+		check(t:find('Checking the token', 1, true) ~= nil, 'the step shows: ' .. t)
+		shows = shows + 1
+	end
+end
+local function find(rows, kind)
+	for _, r in ipairs(rows) do
+		if r.kind == kind then return r end
+	end
+end
+local r = find(servers.f_roomRows(), 'roomrelay')
+check(r ~= nil and r.name == 'COMMUNITY RELAY', 'the row')
+for _, c in ipairs({
+	{room = {state = 'open', hosting = true, type = 'server'}, tip = true},
+	{room = {state = 'open', hosting = true, type = 'tournament'}, tip = true},
+	{room = {state = 'open', hosting = true, type = 'lobby'}, tip = false},
+	{room = {state = 'open', hosting = false, type = 'server'}, tip = false},
+	{room = {state = 'open', hosting = false, type = 'lobby', relay_full = true}, tip = true},
+}) do
+	room = c.room
+	check((find(servers.f_roomRows(), 'roomrelay') ~= nil) == c.tip, 'asked in a room: ' .. c.room.type)
+end
+
+-- Not now, in a community's room: not asked again.
+room = {state = 'open', hosting = true, type = 'server'}
+warnAnswer = false
+servers.f_relay()
+check(tipOff and #opened == 0 and find(servers.f_roomRows(), 'roomrelay') == nil, 'not asked again')
+room = {state = 'open', hosting = false, type = 'lobby', relay_full = true}
+check(find(servers.f_roomRows(), 'roomrelay') ~= nil, 'asked once the shared one is full')
+
+-- The steps.
+warnAnswer = true
+warnings = {}
+servers.f_relay()
+check(opened[1] == 'signup' and opened[2] == 'tokens', 'the pages: ' .. table.concat(opened, ','))
+check(tokens[1] == 'cfut_secret' and #tokens == 1, 'the token went to the setup')
+check(relay == 'https://r.example.workers.dev/', 'the relay is used')
+check(warnings[#warnings]:find('Your relay is ready', 1, true) ~= nil, 'it says so: ' .. tostring(warnings[#warnings]))
+check(find(servers.f_roomRows(), 'roomrelay') == nil, 'not asked any more')
+room = {state = ''}
+check(find(servers.f_roomRows(), 'roomrelay').name == 'COMMUNITY RELAY: ON', 'the row says it is on')
+
+-- No longer.
+servers.f_relay()
+check(stopped and relay == '', 'it stops being used')
+
+-- Set up again: asked whether to remove the keys it no longer uses.
+askOld, shows, warnings = true, 0, {}
+servers.f_relay()
+check(#answered == 1 and answered[1] == true, 'the answer went to the setup')
+local said = table.concat(warnings, '|')
+check(said:find('no longer uses 2 older key', 1, true) ~= nil, 'it asks: ' .. said)
+check(relay == 'https://r.example.workers.dev/', 'and it is done')
+`)
+}

@@ -544,7 +544,7 @@ func (m *p2pMux) run(readMu *sync.Mutex) {
 	_ = m.conn.SetReadDeadline(time.Time{})
 	buf := make([]byte, 64*1024)
 	for {
-		n, from, err := m.conn.ReadFromUDP(buf)
+		n, from, err := m.udp.read(m.conn, buf)
 		if err != nil {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {

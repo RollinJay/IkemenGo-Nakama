@@ -2686,6 +2686,27 @@ nakama.removeServer(id)       -- -> true, or nil and the reason; added servers o
                               -- those of save/online_servers/); disconnects from it
 ```
 
+### Friends' rooms
+
+A room is a private server that a player opens on their own computer through the program `nakama-room` ([room/README.md](room/README.md): what it is, for players too). While the player is in one, it is in `nakama.serverList()` as a server with `room = true` and is the selected one. Android and iOS builds have no program for it: `hostRoom` and `joinRoom` then say why.
+
+```lua
+nakama.hostRoom({name = "...", type = "lobby"|"tournament"|"server"})  -- true, or false and the reason
+nakama.joinRoom("ABCD-EFGH-JKMN-PQRS")  -- true, or false and the reason
+nakama.leaveRoom()            -- closes it, for the host
+nakama.copyRoomCode() -> bool -- puts the code on the clipboard
+nakama.room() -> {
+  state = ""|"starting"|"open"|"waiting",  -- "": in none; waiting: the host was lost
+  hosting = bool, type = "lobby"|"tournament"|"server", code = "...", name = "...",
+  guests = n,                 -- the host's; without the host
+  findable = bool,            -- it was found or announced on the Internet
+  in_use = bool, id = "...",  -- its server is the selected one; its id in the list
+  problem = "...",            -- for the player; with state "", why it ended
+  slow = ""|"hide"|"router"|"blocked"|"unknown",  -- why matches have more delay,
+                              -- when this player's side is the reason
+}
+```
+
 For tests, an engine built with `-tags nakamatest` reads `IKEMEN_NAKAMA_TEST_RESOLVE=name=127.0.0.1:port,...` (a host, or host:port, mapped to a local address for the list, the pings and the Nakama client) and `IKEMEN_NAKAMA_TEST_CA=<pem file>` (a test CA). Release builds never read them.
 
 ## Optional dedicated-server launcher

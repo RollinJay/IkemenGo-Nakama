@@ -68,6 +68,12 @@ online.text = {
 	p2p = 'Could not open a connection to the other player,\neither directly or through the server.',
 	p2p_old = 'The other player\'s game is an older version.\nBoth players need the latest download.',
 	session_failed = 'The netplay session with the other player could not start.',
+	-- The player's matches have more delay than they could, for a reason on
+	-- this player's side (status().slow; the other player is not told).
+	slow_hide = 'SLOWER CONNECTION: your IP is hidden. With friends you trust, turn HIDE MY IP off and open or join the room again.',
+	slow_router = 'SLOWER CONNECTION: your router or internet provider does not let other players connect to you directly.',
+	slow_blocked = 'SLOWER CONNECTION: your network or firewall blocks direct connections to other players.',
+	slow_unknown = 'SLOWER CONNECTION: you and the other player could not connect directly.',
 	-- The screen after a ranked set: while it waits for the result, then
 	-- who won it and the player's level before and after it, or another
 	-- final answer about it.
@@ -161,6 +167,21 @@ local searchMode = nil
 local searchRating = nil
 local ratingRequest = 0
 
+-- Why this player's matches have more delay now, as text; nil when they do
+-- not. The reason is kept to be shown again before the next match, since
+-- the screen between two players who found each other is short.
+local slowSeen = nil
+local slowShown = nil
+
+function online.f_slowText()
+	local slow = status().slow
+	if slow == nil or slow == '' then
+		return nil
+	end
+	slowSeen = slow
+	return online.text['slow_' .. slow]
+end
+
 -- The text of a status key, with the player's level under "searching" in a
 -- ranked search once the server has sent it.
 function online.f_statusText(key)
@@ -184,6 +205,12 @@ function online.f_statusText(key)
 		return text
 	end
 	local text = online.text[key] or tostring(key)
+	if key == 'session' then
+		local slow = online.f_slowText()
+		if slow ~= nil then
+			text = text .. '\n\n' .. (servers ~= nil and servers.f_wrap ~= nil and servers.f_wrap(slow, servers.messageWidth) or slow)
+		end
+	end
 	if key == 'searching' then
 		local stage = online.f_stageText(status())
 		if searchMode == 'ranked' then
@@ -500,6 +527,9 @@ function online.f_chooseServer(interactive, draw)
 	elseif sl.better ~= nil and sl.better ~= shownBetter then
 		shownBetter = sl.better
 		text = string.format(servers.text.better, sl.better_name or sl.better)
+	elseif slowSeen ~= nil and slowSeen ~= slowShown then
+		slowShown = slowSeen
+		text = online.text['slow_' .. slowSeen]
 	end
 	if text ~= nil then
 		main.f_warning(servers.f_wrap(text, servers.messageWidth), motif.title_info, motif[main.background])
@@ -736,6 +766,7 @@ function online.f_openSession(interactive, host, draw)
 	end
 	sessionActive = true
 	r = wait('session', online.sessionFrames, interactive, function()
+		online.f_slowText()
 		if connected() then
 			return true
 		end

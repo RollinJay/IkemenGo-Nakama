@@ -577,8 +577,11 @@ func (d *serverDirectory) entryScope(host string, port int) string {
 // a shipped profile of the same id. The servers the player added come
 // last, except one whose address an official server has now (that one is
 // offered instead).
-func (d *serverDirectory) candidatesLocked() []serverCandidate {
-	out := d.officialCandidatesLocked()
+func (d *serverDirectory) candidatesLocked() (out []serverCandidate) {
+	out = d.officialCandidatesLocked()
+	if room, _, ok := d.roomCandidate(); ok {
+		defer func() { out = append(out, room) }()
+	}
 	if len(d.added) == 0 {
 		return out
 	}
@@ -803,6 +806,9 @@ func (d *serverDirectory) resolveLocked(cands []serverCandidate) (serverCandidat
 // resolveDueLocked is resolveLocked, with whether a pick is due whatever
 // the player answered (or not yet) about the automatic choice.
 func (d *serverDirectory) resolveDueLocked(cands []serverCandidate) (serverCandidate, bool) {
+	if room, inUse, ok := d.roomCandidate(); ok && inUse {
+		return room, false
+	}
 	d.regionGuessMoveLocked(cands)
 	c := d.choice
 	if c.ServerID != "" {
@@ -1515,6 +1521,14 @@ func (d *serverDirectory) ready() bool {
 // selectServer is nakama.selectServer(id): "auto" for the automatic
 // choice, else a candidate's id (a manual choice). It is saved.
 func (d *serverDirectory) selectServer(id string) error {
+	if isRoomServerID(id) {
+		if currentRoom.state().id != id || !currentRoom.use(true) {
+			return fmt.Errorf("server %q is not offered", id)
+		}
+		d.changed()
+		return nil
+	}
+	currentRoom.use(false)
 	d.mu.Lock()
 	cands := d.candidatesLocked()
 	if id == serverModeAuto {
@@ -1585,6 +1599,9 @@ func (d *serverDirectory) markLoggedIn(cfg NakamaConfig) {
 	}
 	cand, _ := d.resolveLocked(d.candidatesLocked())
 	p := cand.Profile
+	if isRoomServerID(p.ID) {
+		return
+	}
 	port := p.Port
 	if port == 0 {
 		port = 7350
@@ -1627,6 +1644,8 @@ type serverView struct {
 	// SameAccount: another region row of the selected server (the same
 	// account and ranking).
 	SameAccount bool
+	// Room: a friend's room (nakama_room.go).
+	Room bool
 }
 
 type serverListView struct {
@@ -1668,7 +1687,7 @@ func (d *serverDirectory) view() serverListView {
 	}
 	v := serverListView{
 		State:         d.stateLocked(),
-		Auto:          flagServer() == "" && d.choice.Mode != serverModeManual,
+		Auto:          flagServer() == "" && d.choice.Mode != serverModeManual && !isRoomServerID(sel.Profile.ID),
 		AutoAllowed:   d.choice.AutoAllowed,
 		AutoAvailable: d.autoAvailableLocked(cands),
 		PickDue:       due || d.closerAskLocked(cands),
@@ -1681,7 +1700,7 @@ func (d *serverDirectory) view() serverListView {
 		NoticeID:      d.noticeID,
 		FlagServer:    flagServer(),
 	}
-	if d.choice.Better.Count >= serverBetterRuns && d.choice.Better.ID != sel.Profile.ID {
+	if !isRoomServerID(sel.Profile.ID) && d.choice.Better.Count >= serverBetterRuns && d.choice.Better.ID != sel.Profile.ID {
 		if c, ok := findCandidate(cands, d.choice.Better.ID); ok {
 			v.Better, v.BetterName = c.Profile.ID, c.Profile.Name
 		}
@@ -1722,7 +1741,8 @@ func (d *serverDirectory) view() serverListView {
 			Official:    c.Source != serverSourceAdded,
 			SameAccount: siblings(cands, sel.Profile.ID, c.Profile.ID),
 		}
-		if !sv.Official {
+		sv.Room = isRoomServerID(sv.ID)
+		if !sv.Official && !sv.Room {
 			sv.Host, sv.Port = c.Profile.Host, c.Profile.Port
 		}
 		v.Servers = append(v.Servers, sv)

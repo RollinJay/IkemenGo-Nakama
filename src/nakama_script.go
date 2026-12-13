@@ -238,6 +238,13 @@ func nakamaScriptInit(l *lua.LState) {
 	}))
 
 	nakamaServerListInit(l, api, callbacks)
+	nakamaRoomInit(l, api, func() *serverDirectory {
+		d, err := serverDirectoryFor(nakamaProfilesPath())
+		if err != nil {
+			return nil
+		}
+		return d
+	})
 
 	api.RawSetString("disconnect", l.NewFunction(func(*lua.LState) int {
 		if sys.nakama != nil {
@@ -508,6 +515,11 @@ func nakamaScriptInit(l *lua.LState) {
 		// p2p_error: why the P2P handshake failed, when known: "old_peer"
 		// (the other player's game is an older version); "" otherwise.
 		t.RawSetString("p2p_error", lua.LString(st.P2PError))
+		// slow: why this player's matches have more delay, when others
+		// cannot connect to this computer directly: "hide", "router",
+		// "blocked" or "unknown" (src/nakama_p2p.go); "" when that is not
+		// so, or the reason is on the others' side.
+		t.RawSetString("slow", lua.LString(st.Slow))
 		// netplay: none, connecting, connected or failed (session handshake
 		// over the P2P stream; see nakama.enterNetPlay).
 		netplay := "none"
@@ -1921,6 +1933,10 @@ func serverListLuaTable(l *lua.LState, v serverListView) *lua.LTable {
 		e.RawSetString("official", lua.LBool(s.Official))
 		// same_account: another region row of the selected server.
 		e.RawSetString("same_account", lua.LBool(s.SameAccount))
+		// room: a friend's room, listed until the player leaves it.
+		if s.Room {
+			e.RawSetString("room", lua.LTrue)
+		}
 		if s.Host != "" {
 			e.RawSetString("host", lua.LString(s.Host))
 			e.RawSetString("port", lua.LNumber(s.Port))
