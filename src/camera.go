@@ -62,6 +62,7 @@ type stageCamera struct {
 	prevZbackest            float32
 	lowest                  float32
 	prevLowest              float32
+	trackedY                bool // a character moves the camera on Y, even from an infinite height
 	leftest                 float32
 	prevLeftest             float32
 	rightest                float32
@@ -220,6 +221,7 @@ func (c *Camera) ResetTracking() {
 	c.rightest = -math.MaxFloat32
 	c.highest = math.MaxFloat32
 	c.lowest = -math.MaxFloat32
+	c.trackedY = false
 	c.zfrontest = math.MaxFloat32
 	c.zbackest = -math.MaxFloat32
 	c.leftestvel = 0
@@ -236,9 +238,37 @@ func (c *Camera) setScreenPos(x, y, scl float32) {
 	c.Pos[1] = y
 }
 
+// mugenCameraTargets reports whether the camera picks its target the way MUGEN
+// does: only when someone moves it on X and someone moves it on Y (ScreenBound
+// movecamera). It applies when none of the match's fighters is made for IKEMEN.
+// Attached stage characters never move the camera, so they don't count.
+func (s *System) mugenCameraTargets() bool {
+	found := false
+	for i := 0; i < MaxSimul*2 && i < len(s.chars); i++ {
+		if len(s.chars[i]) == 0 {
+			continue
+		}
+		if s.cgi[i].ikemenver[0] != 0 || s.cgi[i].ikemenver[1] != 0 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // Use last known good positions if the current ones are invalid
-// Mugen does not do this. Instead, if either axis is not updated (if no character has movecamera) the camera does not move at all
+// In MUGEN the X and Y targets go together: while no character moves the camera
+// on one of the axes, neither target changes, even if a character still moves
+// it on the other axis. With an IKEMEN character in the match each axis is on
+// its own.
 func (c *Camera) SaveRestoreTracking() {
+	noX := c.leftest == math.MaxFloat32 || c.rightest == -math.MaxFloat32
+	if noX == c.trackedY && sys.mugenCameraTargets() {
+		c.leftest, c.rightest = math.MaxFloat32, -math.MaxFloat32
+		c.highest, c.lowest = math.MaxFloat32, -math.MaxFloat32
+		c.leftestvel, c.rightestvel = 0, 0
+	}
+
 	if c.highest == math.MaxFloat32 {
 		c.highest = c.prevHighest
 	} else {

@@ -12919,6 +12919,9 @@ func (c *Char) track() {
 	}
 
 	// Y axis
+	if c.csf(CSF_movecamera_y) {
+		sys.cam.trackedY = true
+	}
 	if c.csf(CSF_movecamera_y) && !math.IsInf(float64(c.pos[1]), 0) {
 		sys.cam.highest = Min(c.interPos[1]*c.localscl, sys.cam.highest)
 		sys.cam.lowest = Max(c.interPos[1]*c.localscl, sys.cam.lowest)
