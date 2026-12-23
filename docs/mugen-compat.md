@@ -1,4 +1,4 @@
-# MUGEN push and corner rules (mugencompat)
+# MUGEN push, corner and helper rules (mugencompat)
 
 IKEMEN GO changed how two players push each other and how they meet the edge of the screen. Most content never notices. Some moves made for an older MUGEN do: a corner steal made for MUGEN 1.0 can fail in IKEMEN, because IKEMEN keeps a defender who is being hit in the corner when both players end on the same spot at the wall, and MUGEN 1.0 gives the corner to the attacker who has turned around.
 
@@ -11,7 +11,7 @@ Values: `ikemen`, `winmugen`, `1.0` and `1.1`. WinMUGEN means the 2002.04.14 Win
 | Layer | Where | Changes |
 |---|---|---|
 | Stage | stage `.def`, `[Bound] mugencompat = 1.0` | Only how the stage and the camera keep players in: the screen bound and the stage's left/right bound. Never the character push rules. |
-| Character | character `.def`, `[Info] mugencompat = 1.0`, optionally `mugencompat.parts = ...` | The push and corner rules of that version (all of them, or the parts named), for the character and its helpers. |
+| Character | character `.def`, `[Info] mugencompat = 1.0`, optionally `mugencompat.parts = ...` | The push, corner and helper rules of that version (all of them, or the parts named), for the character and its helpers. |
 | Move | `[Statedef] mugencompat = 1.0` or `= ikemen`, optionally `mugencompat.parts = ...` (one state); `AssertSpecial flag = mugencompat`, `flag = mugencompat.<part>` or `flag = nomugencompat` (one frame) | The same rules as the character layer, for one move. A move wins over the character. |
 
 For a character the order is: AssertSpecial, then the StateDef, then `[Info]`, then IKEMEN's rules. `flag = mugencompat` names no version: it uses the version the state or the character names, or 1.0, and the parts the state or the character names, or all. A character in another character's custom state (a throw) follows the state owner's `[Info]` setting, as it follows that state's StateDef. This holds for the whole frame, so the push, the corner checks and the `MugenCompat` trigger always agree (IKEMEN's `mugenversion` checks instead switch to the thrown character's own setting outside the state's run).
@@ -28,12 +28,13 @@ For a character the order is: AssertSpecial, then the StateDef, then `[Info]`, t
 | Widths | Floats | Rounded to whole game pixels (GameWidth 640: half a 320 pixel) | Whole 320 pixels |
 | Cornerpush | Given on every hit; applied once the target reaches the corner | Given only when the target is within 5 game pixels (2.5 pixels at 320) of the screen edge as the hit lands | Within 4 pixels |
 | Where a falling player lands (`air.gethit.groundlevel` when the constants leave it out) | 25 (KFM's value) | 10 | No such constant (IKEMEN's 25 is kept) |
+| Which helper `helper(ID)` finds when several share the ID | The oldest | The one in the lowest place of the helper list (see below) | Same |
 
 Distances are in 320-wide screen pixels. MUGEN 1.0 and 1.1 keep positions in game resolution pixels; the emulation assumes MUGEN's default (and HDBZ's) GameWidth of 640.
 
 ### Parts
 
-The character and move layers can ask for some of these rules only, with `mugencompat.parts`: a list of part names separated by commas (or spaces or `+`). Naming only the version asks for all five parts; `all` does too.
+The character and move layers can ask for some of these rules only, with `mugencompat.parts`: a list of part names separated by commas (or spaces or `+`). Naming only the version asks for all six parts; `all` does too.
 
 | Part | Rules it switches to the version's | Rows of the table above |
 |---|---|---|
@@ -42,14 +43,25 @@ The character and move layers can ask for some of these rules only, with `mugenc
 | `boxes` | Which boxes gate and shape the push: Clsn2 overlap and the height rule instead of the size boxes' overlap, and widths from size plus Width player (the hitbox/hurtbox/pushbox part) | When players push |
 | `cornerpush` | When a hit gives cornerpush | Cornerpush |
 | `landing` | The default of `air.gethit.groundlevel`, the height at which the common states (5035, 5050) put a falling player into state 5100. It only applies when the character's constants do not set the value | Where a falling player lands |
+| `helperorder` | Which helper `helper(ID)` finds when several of the player's helpers share the ID. It follows the character (or helper) that does the lookup | Which helper `helper(ID)` finds |
 
 A part that is not named keeps IKEMEN's rule. With `tiebreak` or `boxes` but not `push`, the pair is pushed IKEMEN's way (by weight and pushfactor, the free player taking the whole push when the other is cornered, one pass) with MUGEN's tie rule or MUGEN's gate and widths. With `push` but not `boxes`, MUGEN's split uses the size boxes' overlap, after IKEMEN's size box gate. With `push` but not `tiebreak`, the push uses IKEMEN's tie rule.
 
-`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the five (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`, `.landing`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
+`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the six (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`, `.landing`, `.helperorder`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
 
 When two players ask for different settings, the rules below pick one player's, and the pair uses that player's version with that player's parts.
 
 PlayerPush priority is an IKEMEN feature and keeps its meaning: when the two players' priorities differ, the push uses IKEMEN's rules. MUGEN rules apply in 2D stages only (not with the z-axis on). `SizePushOnly` still works: the size boxes stand in for Clsn2.
+
+### Helper order
+
+A character can have several helpers with the same ID, and `helper(ID)` has to pick one. IKEMEN picks the oldest. MUGEN keeps the helpers of all players in one list, gives a new helper the first free place in it, and picks the helper in the lowest place. So a newer helper that took the place of a destroyed one (of either player) is found before an older helper further down the list. `helper` without an ID, or with ID 0, takes the lowest place of all the player's helpers in the same way.
+
+The index of `helper(ID, index)` is an IKEMEN feature. With this part, it counts in MUGEN's order too, and so does the index of `isHelper(ID, index)`. `helperIndex(n)`, `playerIndex(n)` and the order in which helpers run do not change.
+
+A helper leaves its place when it is destroyed, also for a helper created later in the same frame. The place a helper has does not depend on the setting, so a single move can ask for this part while its helpers are already out.
+
+This matters for characters whose code looks a helper up by an ID it uses more than once, such as a super that reads `helper(9001), StateNo` to pick its ending: with the other helper, the move can take a different ending. If a move was changed to work with IKEMEN's order, give it `[Statedef] mugencompat = ikemen`, or name the parts the character needs without `helperorder`.
 
 ### What the stage layer changes
 
@@ -79,7 +91,7 @@ Everything this looks at is game state of the current frame, so both players of 
 
 ## Online play, replays and rollback
 
-The settings are read when the character and the stage load. The per-move setting comes from the current state and the AssertSpecial flags, which rollback already saves, so nothing new is saved.
+The settings are read when the character and the stage load. The per-move setting comes from the current state and the AssertSpecial flags, which rollback already saves. A helper's place in the helper list is saved with the helper.
 
 Character and stage `.def` files are not part of the netplay content check. The check now also covers the `mugencompat` value (and a character's `mugencompat.parts`) of every character and stage `select.def` names (by the path written there), so two players whose files disagree are told their content differs. Characters and stages that only arcade paths, storyboards or the training options add are left out: whether they are loaded depends on what a player did before connecting, and including them would make identical installations disagree. List such a character or stage in `select.def` too (it can be hidden) if online play must check its setting. A roster where nothing sets `mugencompat` gives the same digest as before. Update both players' files together; replays recorded before a change will play differently on the changed content.
 
@@ -241,5 +253,7 @@ The scripted loops are shorter than the players' ones (the scripted Gotenks drop
 - The WinMUGEN z-axis push gate.
 
 ## Where the rules come from
+
+The helper lookup is the same in all three versions. The helper order was also checked in play in MUGEN 1.0 only: a test character that destroys and creates helpers with a shared ID, with the opponent's helpers taking and leaving places, finds the same helper in both engines at every change.
 
 The rules were read from the executables of WinMUGEN 2002.04.14, MUGEN 1.0 (2011.01.18) and MUGEN 1.1 beta 1 with Ghidra. All three share one push routine (a height rule, ordering by x with a tie rule, a 10 pixel snap and a 50/50 split) and run it twice per frame, before and after hit detection. WinMUGEN has no tie rule and works in whole 320 pixels; 1.0 added the tie rule and game-resolution rounding; 1.1 kept the push as in 1.0, switched to double precision positions and float screen bounds, and stopped holding 1.1 characters inside the stage bound when ScreenBound is off.
