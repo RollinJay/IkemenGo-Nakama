@@ -3695,8 +3695,9 @@ type Char struct {
 	cmd                 []CommandList
 	ss                  StateState
 	controller          int
-	playerNo            int // Location in sys.chars[]
-	helperIndex         int // Location in sys.chars[][]
+	playerNo            int   // Location in sys.chars[]
+	helperIndex         int   // Location in sys.chars[][]
+	helperSlot          int32 // Place in MUGEN's helper list, see freeHelperSlot (mugencompat.go)
 	id                  int32
 	helperId            int32
 	parentId            int32
@@ -5253,25 +5254,11 @@ func (c *Char) helperTrigger(id int32, idx int) *Char {
 		return nil
 	}
 
-	var count int
-	for _, h := range sys.charList.creationOrder {
-		// Skip roots, helpers from other players and destroyed helpers
-		// Mugen confirmed to skip helpers under DestroySelf in the same frame
-		if h.helperIndex == 0 || h.playerNo != c.playerNo || h.csf(CSF_destroy) {
-			continue
-		}
-
-		// Skip if helper ID doesn't match (except id <= 0, which matches any)
-		if id > 0 && h.helperId != id {
-			continue
-		}
-
-		// Found a valid helper
-		if count == idx {
-			return h
-		}
-
-		count++
+	// Helpers from other players and destroyed helpers do not count
+	// Mugen confirmed to skip helpers under DestroySelf in the same frame
+	// An ID <= 0 matches any helper
+	if h := c.nthHelper(id, id <= 0, idx); h != nil {
+		return h
 	}
 
 	// No valid helper found
@@ -5886,35 +5873,11 @@ func (c *Char) isHelper(id int32, idx int) bool {
 		return c.helperId == id
 	}
 
-	// Check specific ID or index
-	var count int
-	for _, h := range sys.charList.creationOrder {
-		// Skip roots, helpers from other players and destroyed helpers
-		// Mugen does not skip DestroySelf helpers here. What it does is clear helperId when DestroySelf is called
-		// However, skipping them is more consistent with the other helper triggers
-		if h.helperIndex == 0 || h.playerNo != c.playerNo || h.csf(CSF_destroy) {
-			continue
-		}
-
-		// Check specific ID
-		if id >= 0 && h.helperId != id {
-			continue
-		}
-
-		// Check any index
-		if idx < 0 {
-			if h == c {
-				return true
-			}
-			continue
-		}
-
-		// Check specific index
-		if count == idx {
-			return h == c
-		}
-
-		count++
+	// Check specific index
+	// Mugen does not skip DestroySelf helpers here. What it does is clear helperId when DestroySelf is called
+	// However, skipping them is more consistent with the other helper triggers
+	if idx >= 0 {
+		return c.nthHelper(id, id < 0, idx) == c
 	}
 
 	return false
@@ -7229,6 +7192,9 @@ func (c *Char) newHelper() (h *Char) {
 	h.guardPoints, h.guardPointsMax = c.guardPointsMax, c.guardPointsMax
 	h.redLife = h.lifeMax
 	h.prepareNextRound()
+
+	// Only read by mugencompat's helperorder part, but always kept, since a move can ask for it at any time
+	h.helperSlot = sys.charList.freeHelperSlot()
 
 	// Add to player lists
 	c.children = append(c.children, h.id)

@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -597,7 +599,9 @@ func TestParseMugenParts(t *testing.T) {
 		{" TieBreak , boxes ", MugenPartTieBreak | MugenPartBoxes, true},
 		{"push+cornerpush", MugenPartPush | MugenPartCornerPush, true},
 		{"tiebreak push boxes cornerpush", MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush, true},
-		{"tiebreak push boxes cornerpush landing", MugenPartsAll, true},
+		{"tiebreak push boxes cornerpush landing", MugenPartsAll &^ MugenPartHelperOrder, true},
+		{"tiebreak push boxes cornerpush landing helperorder", MugenPartsAll, true},
+		{"HelperOrder", MugenPartHelperOrder, true},
 		{"landing", MugenPartLanding, true},
 		{"all", MugenPartsAll, true},
 		{"\"tiebreak\" ; comment", MugenPartTieBreak, true},
@@ -890,5 +894,111 @@ func TestMugenPushGotenksRiseUnderAirborne(t *testing.T) {
 	// stop this push
 	if !mcHeightOK(&gotenks, &satan) {
 		t.Error("height rule applied to two airborne players")
+	}
+}
+
+// mcTestHelper adds a helper as newHelper does: the first free place, then the
+// end of the list.
+func mcTestHelper(pn int, id, helperID int32) *Char {
+	h := mcTestChar(pn, id, 0, 1, MT_I)
+	h.helperIndex = int(id)
+	h.helperId = helperID
+	h.helperSlot = sys.charList.freeHelperSlot()
+	sys.charList.creationOrder = append(sys.charList.creationOrder, h)
+	return h
+}
+
+func mcTestRemoveHelper(h *Char) {
+	sys.charList.creationOrder = SliceDelete(sys.charList.creationOrder, slices.Index(sys.charList.creationOrder, h))
+	h.helperIndex = -1
+	h.setCSF(CSF_destroy, true)
+}
+
+// The sequence checked in MUGEN 1.0: a newer helper that takes a freed place is
+// found before an older one, whichever player's helper left that place.
+func TestMugenCompatHelperOrder(t *testing.T) {
+	mcTestWorld(t)
+	sys.charList = CharList{}
+	p1, p2 := mcTestChar(0, 1, 0, 1, MT_I), mcTestChar(1, 2, 0, -1, MT_I)
+	sys.charList.creationOrder = []*Char{p1, p2}
+	check := func(step string, ikemen, mugen *Char) {
+		t.Helper()
+		for _, tc := range []struct {
+			name string
+			m    MugenCompat
+			p    MugenParts
+			want *Char
+		}{
+			{"no setting", MugenCompatUnset, 0, ikemen},
+			{"ikemen", MugenCompatIkemen, 0, ikemen},
+			{"1.0 without the part", MugenCompat10, MugenPartsAll &^ MugenPartHelperOrder, ikemen},
+			{"1.0", MugenCompat10, 0, mugen},
+			{"1.1", MugenCompat11, 0, mugen},
+			{"winmugen", MugenCompatWinMugen, 0, mugen},
+			{"only the part", MugenCompatUnset, MugenPartHelperOrder, mugen},
+		} {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = tc.m, tc.p
+			if tc.m == MugenCompatUnset && tc.p != 0 {
+				// How [Info] mugencompat.parts without a version loads
+				sys.cgi[0].mugenCompat = MugenCompat10
+			}
+			if got := p1.helperTrigger(9001, 0); got != tc.want {
+				t.Errorf("%s, %s: helper(9001) is %d, want %d", step, tc.name, got.id, tc.want.id)
+			}
+		}
+		sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompatUnset, 0
+	}
+
+	first := mcTestHelper(0, 10, 9000)
+	foe := mcTestHelper(1, 11, 9001) // the opponent's never counts for p1
+	old := mcTestHelper(0, 12, 9001)
+	check("one", old, old)
+	first.setCSF(CSF_destroy, true) // DestroySelf earlier in the frame frees the place
+	newer := mcTestHelper(0, 13, 9001)
+	if newer.helperSlot != first.helperSlot {
+		t.Errorf("place freed in the same frame: got %d, want %d", newer.helperSlot, first.helperSlot)
+	}
+	mcTestRemoveHelper(first)
+	check("newer in a lower place", old, newer)
+	mcTestRemoveHelper(newer)
+	check("newer gone", old, old)
+	mcTestRemoveHelper(foe)
+	free := mcTestHelper(0, 14, 9000)
+	last := mcTestHelper(0, 15, 9001)
+	check("place the opponent's helper left", old, last)
+
+	// The index and isHelper follow the same order, and count every helper once
+	order := func(id int32) (ids []int32) {
+		for i := 0; i < 4; i++ {
+			if h := p1.nthHelper(id, id <= 0, i); h != nil {
+				ids = append(ids, h.id)
+				if !h.isHelper(id, i) {
+					t.Errorf("isHelper(%d, %d) is false for helper %d", id, i, h.id)
+				}
+			}
+		}
+		return
+	}
+	if got := order(9001); !reflect.DeepEqual(got, []int32{12, 15}) {
+		t.Errorf("IKEMEN order %v", got)
+	}
+	sys.cgi[0].mugenCompat = MugenCompat10
+	if got := order(9001); !reflect.DeepEqual(got, []int32{15, 12}) {
+		t.Errorf("MUGEN order %v", got)
+	}
+	if got := order(-1); !reflect.DeepEqual(got, []int32{free.id, last.id, old.id}) {
+		t.Errorf("MUGEN order, any ID %v", got)
+	}
+
+	// A move wins over the character, and the lookup follows whoever does it
+	p1.ss.sb.mugenCompat = MugenCompatIkemen
+	if got := p1.helperTrigger(9001, 0); got != old {
+		t.Errorf("StateDef ikemen on a 1.0 character: helper %d, want %d", got.id, old.id)
+	}
+	if got := old.helperTrigger(9001, 0); got != last {
+		t.Errorf("lookup by the helper: %d, want %d", got.id, last.id)
+	}
+	if got := p2.nthHelper(9001, false, 0); got != nil {
+		t.Errorf("P2 found P1's helper %d", got.id)
 	}
 }

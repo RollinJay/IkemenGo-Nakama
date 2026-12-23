@@ -13,20 +13,21 @@ package main
 //   - Stage, [Bound] mugencompat: how the stage and camera confine players
 //     (screen bound rounding, the stage left/right bound with ScreenBound 0).
 //     It never switches the character push rules.
-//   - Character, [Info] mugencompat in the character .def: the push and corner
-//     rules of that version for the character and its helpers.
+//   - Character, [Info] mugencompat in the character .def: the push, corner and
+//     helper rules of that version for the character and its helpers.
 //   - Move, StateDef mugencompat (for one state) or AssertSpecial
 //     flag = mugencompat / nomugencompat (for one frame). A move wins over the
 //     character setting.
 //
 // The character and move layers can ask for parts of a version's rules only
 // (mugencompat.parts, see MugenParts): the corner tie-break, the push itself,
-// which boxes gate and shape the push, cornerpush, and where a falling player
-// lands. Naming only the version asks for all of them.
+// which boxes gate and shape the push, cornerpush, where a falling player lands,
+// and which helper helper(ID) finds. Naming only the version asks for all of them.
 //
 // Everything here is read at load time or derived from state that rollback
 // already saves (the current state's bytecode pointer and the AssertSpecial
-// flags), so no new rollback state is needed.
+// flags), except a helper's place in the helper list (Char.helperSlot), a plain
+// field rollback copies with the rest of the Char.
 
 import (
 	"math"
@@ -135,8 +136,12 @@ const (
 	// character's constants do not set it, so the common states land a
 	// falling player earlier, while it still moves sideways
 	MugenPartLanding
+	// helperorder: which helper helper(ID) finds when several share the ID.
+	// MUGEN takes the one in the lowest place of its helper list, where a new
+	// helper takes the first free place; IKEMEN takes the oldest
+	MugenPartHelperOrder
 
-	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush | MugenPartLanding
+	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush | MugenPartLanding | MugenPartHelperOrder
 )
 
 var mugenPartNames = []struct {
@@ -148,11 +153,12 @@ var mugenPartNames = []struct {
 	{"boxes", MugenPartBoxes},
 	{"cornerpush", MugenPartCornerPush},
 	{"landing", MugenPartLanding},
+	{"helperorder", MugenPartHelperOrder},
 }
 
 // parseMugenParts reads a mugencompat.parts value: part names separated by
 // commas, spaces or plus signs (tiebreak, push, boxes, cornerpush, landing,
-// or all).
+// helperorder, or all).
 // Case is ignored. An empty value is "not named" (zero).
 func parseMugenParts(s string) (MugenParts, bool) {
 	if i := strings.IndexAny(s, ";"); i >= 0 {
@@ -331,6 +337,63 @@ func (c *Char) mugenCompatMode() MugenCompat {
 func (c *Char) mugenCompatPart(p MugenParts) (MugenCompat, bool) {
 	r, _ := c.mugenCompatEffective()
 	return r.mode, r.has(p)
+}
+
+// freeHelperSlot returns the first free place of the helper list, for a new
+// helper. MUGEN keeps the helpers of all players in one list, and a helper keeps
+// its place until it is destroyed; one destroyed earlier in the same frame has
+// already left its place.
+func (cl *CharList) freeHelperSlot() int32 {
+	for slot := int32(0); ; slot++ {
+		used := false
+		for _, h := range cl.creationOrder {
+			if h.helperIndex > 0 && !h.csf(CSF_destroy) && h.helperSlot == slot {
+				used = true
+				break
+			}
+		}
+		if !used {
+			return slot
+		}
+	}
+}
+
+// nthHelper returns this player's idx-th helper (from 0) with the ID, or of any
+// ID, or nil. IKEMEN counts from the oldest helper. With MUGEN rules (part
+// helperorder) the count goes by place in the helper list, so a newer helper
+// that took a freed place can come before an older one. MUGEN itself has no
+// index; WinMUGEN, 1.0 and 1.1 all return the first.
+func (c *Char) nthHelper(id int32, anyID bool, idx int) *Char {
+	matches := func(h *Char) bool {
+		return h.helperIndex != 0 && h.playerNo == c.playerNo && !h.csf(CSF_destroy) &&
+			(anyID || h.helperId == id)
+	}
+	if _, ok := c.mugenCompatPart(MugenPartHelperOrder); ok {
+		// Living helpers never share a place, so each step finds the next one
+		last := int32(-1)
+		for ; ; idx-- {
+			var next *Char
+			for _, h := range sys.charList.creationOrder {
+				if matches(h) && h.helperSlot > last && (next == nil || h.helperSlot < next.helperSlot) {
+					next = h
+				}
+			}
+			if next == nil || idx <= 0 {
+				return next
+			}
+			last = next.helperSlot
+		}
+	}
+	for _, h := range sys.charList.creationOrder {
+		if !matches(h) {
+			continue
+		}
+		if idx <= 0 {
+			return h
+		}
+		idx--
+	}
+	return nil
 }
 
 // resolveMugenCompatPair decides which rules a push between two players uses
