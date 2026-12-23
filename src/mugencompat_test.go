@@ -599,8 +599,9 @@ func TestParseMugenParts(t *testing.T) {
 		{" TieBreak , boxes ", MugenPartTieBreak | MugenPartBoxes, true},
 		{"push+cornerpush", MugenPartPush | MugenPartCornerPush, true},
 		{"tiebreak push boxes cornerpush", MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush, true},
-		{"tiebreak push boxes cornerpush landing", MugenPartsAll &^ MugenPartHelperOrder, true},
-		{"tiebreak push boxes cornerpush landing helperorder", MugenPartsAll, true},
+		{"tiebreak push boxes cornerpush landing helperorder", MugenPartsAll &^ MugenPartSlideTime, true},
+		{"tiebreak push boxes cornerpush landing helperorder slidetime", MugenPartsAll, true},
+		{"SlideTime", MugenPartSlideTime, true},
 		{"HelperOrder", MugenPartHelperOrder, true},
 		{"landing", MugenPartLanding, true},
 		{"all", MugenPartsAll, true},
@@ -1000,5 +1001,108 @@ func TestMugenCompatHelperOrder(t *testing.T) {
 	}
 	if got := p2.nthHelper(9001, false, 0); got != nil {
 		t.Errorf("P2 found P1's helper %d", got.id)
+	}
+}
+
+// GetHitVar(slidetime): MUGEN sets it only when the target stays on the ground
+func TestMugenCompatSlideTime(t *testing.T) {
+	mcTestWorld(t)
+	for _, tc := range []struct {
+		name    string
+		st      StateType
+		guarded bool
+		yvel    float32
+		ground  HitType
+		keeps   bool
+	}{
+		{"standing", ST_S, false, 0, HT_High, false},
+		{"crouching", ST_C, false, 0, HT_Low, false},
+		{"standing, launched", ST_S, false, -5, HT_High, true},
+		{"standing, falls", ST_S, false, -0.001, HT_High, true},
+		{"standing, ground.type none", ST_S, false, 0, HT_None, true},
+		{"in the air", ST_A, false, 0, HT_High, true},
+		{"lying", ST_L, false, 0, HT_High, true},
+		{"standing guard", ST_S, true, 0, HT_High, false},
+		{"standing guard with a y velocity", ST_S, true, -2, HT_High, false},
+		{"air guard", ST_A, true, 0, HT_High, true},
+	} {
+		for _, r := range []struct {
+			m  MugenCompat
+			p  MugenParts
+			on bool
+		}{
+			{MugenCompatUnset, 0, false},
+			{MugenCompatIkemen, 0, false},
+			{MugenCompat10, MugenPartsAll &^ MugenPartSlideTime, false},
+			{MugenCompat10, MugenPartSlideTime, true},
+			{MugenCompat10, 0, true},
+			{MugenCompat11, 0, true},
+			{MugenCompatWinMugen, 0, true},
+		} {
+			sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = r.m, r.p
+			c := mcTestChar(0, 1, 0, 1, MT_I)
+			c.ss.stateType, c.ghv.yvel, c.ghv.groundtype = tc.st, tc.yvel, tc.ground
+			if got, want := c.keepsSlideTime(tc.guarded), tc.keeps && r.on; got != want {
+				t.Errorf("%s, %v (%v): keeps the slide time is %v, want %v", tc.name, r.m, r.p, got, want)
+			}
+		}
+	}
+	sys.cgi[0].mugenCompat, sys.cgi[0].mugenParts = MugenCompatUnset, 0
+}
+
+// The same rule through hitResultCheck, so its place after the velocities (KO
+// velocity included) is checked too
+func TestMugenCompatSlideTimeOnHit(t *testing.T) {
+	const old, hit, guard = 7, 12, 9
+	for _, tc := range []struct {
+		name        string
+		st          StateType
+		guards      bool
+		damage      int32
+		yvel        float32
+		mugen, ours int32
+	}{
+		{"standing", ST_S, false, 10, 0, hit, hit},
+		{"standing, launched", ST_S, false, 10, -5, old, hit},
+		{"in the air", ST_A, false, 10, 0, old, hit},
+		{"standing, knocked out", ST_S, false, 1000, 0, old, hit},
+		{"standing guard", ST_S, true, 10, 0, guard, guard},
+		{"air guard", ST_A, true, 10, 0, old, guard},
+	} {
+		for _, m := range []MugenCompat{MugenCompatUnset, MugenCompat10} {
+			mcTestWorld(t)
+			sys.cgi[1].mugenCompat = m
+			for i := range sys.cgi {
+				sys.cgi[i].velocity.init()
+			}
+			a, b := mcTestChar(0, 1, 0, 1, MT_A), mcTestChar(1, 2, 20, -1, MT_I)
+			for _, c := range []*Char{a, b} {
+				c.life, c.lifeMax, c.kovelocity = 1000, 1000, true
+				c.attackMul = [4]float32{1, 1, 1, 1}
+				c.finalDefense = 1
+				sys.cgi[c.playerNo].attackBase = 100
+			}
+			a.hitdef.reset(a, nil)
+			hd := &a.hitdef
+			hd.ground_type, hd.air_type = HT_High, HT_High
+			hd.hitdamage, hd.guarddamage, hd.kill, hd.guard_kill = tc.damage, 0, true, true
+			hd.ground_velocity, hd.air_velocity = [3]float32{-4, tc.yvel, 0}, [3]float32{-4, -3, 0}
+			hd.ground_slidetime, hd.guard_slidetime = hit, guard
+			hd.guardflag = int32(HF_H | HF_L | HF_A)
+			b.setSCF(SCF_guard, tc.guards)
+			b.ss.stateType, b.ghv.slidetime = tc.st, old
+
+			want := tc.ours
+			if m == MugenCompat10 {
+				want = tc.mugen
+			}
+			res := a.hitResultCheck(b, nil, false)
+			if guarded := res == 2; res <= 0 || guarded != tc.guards {
+				t.Fatalf("%s: hit result %d", tc.name, res)
+			}
+			if b.ghv.slidetime != want {
+				t.Errorf("%s, mugencompat %v: slide time %d, want %d (y velocity %v)", tc.name, m, b.ghv.slidetime, want, b.ghv.yvel)
+			}
+		}
 	}
 }

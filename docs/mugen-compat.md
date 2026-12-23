@@ -29,12 +29,13 @@ For a character the order is: AssertSpecial, then the StateDef, then `[Info]`, t
 | Cornerpush | Given on every hit; applied once the target reaches the corner | Given only when the target is within 5 game pixels (2.5 pixels at 320) of the screen edge as the hit lands | Within 4 pixels |
 | Where a falling player lands (`air.gethit.groundlevel` when the constants leave it out) | 25 (KFM's value) | 10 | No such constant (IKEMEN's 25 is kept) |
 | Which helper `helper(ID)` finds when several share the ID | The oldest | The one in the lowest place of the helper list (see below) | Same |
+| Slide time of a hit (`GetHitVar(slidetime)`) | Set by every hit; a reversal sets it to 0 | Set only by a hit that leaves its target on the ground (see below) | Same |
 
 Distances are in 320-wide screen pixels. MUGEN 1.0 and 1.1 keep positions in game resolution pixels; the emulation assumes MUGEN's default (and HDBZ's) GameWidth of 640.
 
 ### Parts
 
-The character and move layers can ask for some of these rules only, with `mugencompat.parts`: a list of part names separated by commas (or spaces or `+`). Naming only the version asks for all six parts; `all` does too.
+The character and move layers can ask for some of these rules only, with `mugencompat.parts`: a list of part names separated by commas (or spaces or `+`). Naming only the version asks for all seven parts; `all` does too.
 
 | Part | Rules it switches to the version's | Rows of the table above |
 |---|---|---|
@@ -44,10 +45,11 @@ The character and move layers can ask for some of these rules only, with `mugenc
 | `cornerpush` | When a hit gives cornerpush | Cornerpush |
 | `landing` | The default of `air.gethit.groundlevel`, the height at which the common states (5035, 5050) put a falling player into state 5100. It only applies when the character's constants do not set the value | Where a falling player lands |
 | `helperorder` | Which helper `helper(ID)` finds when several of the player's helpers share the ID. It follows the character (or helper) that does the lookup | Which helper `helper(ID)` finds |
+| `slidetime` | Which hits set `GetHitVar(slidetime)`. It follows the character (or helper) that is hit; when the hit puts it in the attacker's state (`p2stateno`), the attacker, as for any custom state | Slide time of a hit |
 
 A part that is not named keeps IKEMEN's rule. With `tiebreak` or `boxes` but not `push`, the pair is pushed IKEMEN's way (by weight and pushfactor, the free player taking the whole push when the other is cornered, one pass) with MUGEN's tie rule or MUGEN's gate and widths. With `push` but not `boxes`, MUGEN's split uses the size boxes' overlap, after IKEMEN's size box gate. With `push` but not `tiebreak`, the push uses IKEMEN's tie rule.
 
-`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the six (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`, `.landing`, `.helperorder`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
+`mugencompat.parts` without `mugencompat` asks for MUGEN 1.0 (in a StateDef: the character's MUGEN version, if it names one). It cannot be combined with `mugencompat = ikemen`. A part name that is not one of the seven (a typo such as `tiebrake`) is a load error in a StateDef; in `[Info]` the engine logs a warning and ignores the whole setting, version included, so a typo meant to narrow the rules never turns all of them on. In a frame, `AssertSpecial flag = mugencompat.tiebreak` (also `.push`, `.boxes`, `.cornerpush`, `.landing`, `.helperorder`, `.slidetime`) asks for MUGEN rules with that part; several such flags add up, and they win over the parts the state or the character names. `IsAsserted(mugencompat)` is true with any of them.
 
 When two players ask for different settings, the rules below pick one player's, and the pair uses that player's version with that player's parts.
 
@@ -62,6 +64,12 @@ The index of `helper(ID, index)` is an IKEMEN feature. With this part, it counts
 A helper leaves its place when it is destroyed, also for a helper created later in the same frame. The place a helper has does not depend on the setting, so a single move can ask for this part while its helpers are already out.
 
 This matters for characters whose code looks a helper up by an ID it uses more than once, such as a super that reads `helper(9001), StateNo` to pick its ending: with the other helper, the move can take a different ending. If a move was changed to work with IKEMEN's order, give it `[Statedef] mugencompat = ikemen`, or name the parts the character needs without `helperorder`.
+
+### Slide time of a hit
+
+IKEMEN sets `GetHitVar(slidetime)` on every hit, to `ground.slidetime` (`guard.slidetime` when guarded). In MUGEN only a hit that leaves its target on the ground sets it: a standing or crouching target that is not launched, or that guards. A hit on an airborne or lying target, a launch (a hit that knocks out a player always is one), an air guard or a reversal (`ReversalDef`) keeps the value from the last hit that did set it (0 when there was none).
+
+This matters for air hit states that read the slide time. A helper that waits `GetHitVar(slidetime)` ticks in an air state before it falls would, with IKEMEN's value, still be in that state when it touches the ground, and could land in its owner's state 52.
 
 ### What the stage layer changes
 
@@ -254,6 +262,6 @@ The scripted loops are shorter than the players' ones (the scripted Gotenks drop
 
 ## Where the rules come from
 
-The helper lookup is the same in all three versions. The helper order was also checked in play in MUGEN 1.0 only: a test character that destroys and creates helpers with a shared ID, with the opponent's helpers taking and leaving places, finds the same helper in both engines at every change.
+The slide time rule is the same in all three versions, and was checked in play in MUGEN 1.0 only. The helper lookup is the same in all three versions. The helper order was also checked in play in MUGEN 1.0 only: a test character that destroys and creates helpers with a shared ID, with the opponent's helpers taking and leaving places, finds the same helper in both engines at every change.
 
 The rules were read from the executables of WinMUGEN 2002.04.14, MUGEN 1.0 (2011.01.18) and MUGEN 1.1 beta 1 with Ghidra. All three share one push routine (a height rule, ordering by x with a tie rule, a 10 pixel snap and a 50/50 split) and run it twice per frame, before and after hit detection. WinMUGEN has no tie rule and works in whole 320 pixels; 1.0 added the tie rule and game-resolution rounding; 1.1 kept the push as in 1.0, switched to double precision positions and float screen bounds, and stopped holding 1.1 characters inside the stage bound when ScreenBound is off.

@@ -22,7 +22,8 @@ package main
 // The character and move layers can ask for parts of a version's rules only
 // (mugencompat.parts, see MugenParts): the corner tie-break, the push itself,
 // which boxes gate and shape the push, cornerpush, where a falling player lands,
-// and which helper helper(ID) finds. Naming only the version asks for all of them.
+// which helper helper(ID) finds, and which hits set the slide time. Naming only
+// the version asks for all of them.
 //
 // Everything here is read at load time or derived from state that rollback
 // already saves (the current state's bytecode pointer and the AssertSpecial
@@ -140,8 +141,12 @@ const (
 	// MUGEN takes the one in the lowest place of its helper list, where a new
 	// helper takes the first free place; IKEMEN takes the oldest
 	MugenPartHelperOrder
+	// slidetime: which hits set GetHitVar(slidetime). In MUGEN only a hit that
+	// leaves its target on the ground does; any other keeps the old value.
+	// IKEMEN sets it on every hit
+	MugenPartSlideTime
 
-	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush | MugenPartLanding | MugenPartHelperOrder
+	MugenPartsAll = MugenPartTieBreak | MugenPartPush | MugenPartBoxes | MugenPartCornerPush | MugenPartLanding | MugenPartHelperOrder | MugenPartSlideTime
 )
 
 var mugenPartNames = []struct {
@@ -154,11 +159,12 @@ var mugenPartNames = []struct {
 	{"cornerpush", MugenPartCornerPush},
 	{"landing", MugenPartLanding},
 	{"helperorder", MugenPartHelperOrder},
+	{"slidetime", MugenPartSlideTime},
 }
 
 // parseMugenParts reads a mugencompat.parts value: part names separated by
 // commas, spaces or plus signs (tiebreak, push, boxes, cornerpush, landing,
-// helperorder, or all).
+// helperorder, slidetime, or all).
 // Case is ignored. An empty value is "not named" (zero).
 func parseMugenParts(s string) (MugenParts, bool) {
 	if i := strings.IndexAny(s, ";"); i >= 0 {
@@ -1039,4 +1045,20 @@ func (c *Char) airGethitGroundLevel() float32 {
 		return v * (mugenAirGethitGroundLevel / ikemenAirGethitGroundLevel)
 	}
 	return v
+}
+
+// keepsSlideTime reports whether a hit leaves this char's GetHitVar(slidetime)
+// as it was (part slidetime). WinMUGEN, 1.0 and 1.1 set it only for a standing
+// or crouching target, and on a hit only when the target is not launched (a
+// falling hit without an upward velocity gets a tiny one, so it counts as a
+// launch) and ground.type is not None. It must run after the hit has set ghv.yvel,
+// KO velocity included: a hit that knocks out a player always launches.
+func (c *Char) keepsSlideTime(guarded bool) bool {
+	if _, ok := c.mugenCompatPart(MugenPartSlideTime); !ok {
+		return false
+	}
+	if c.ss.stateType != ST_S && c.ss.stateType != ST_C {
+		return true
+	}
+	return !guarded && (c.ghv.yvel != 0 || c.ghv.groundtype == HT_None)
 }

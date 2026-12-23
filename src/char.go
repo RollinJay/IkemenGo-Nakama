@@ -11686,6 +11686,7 @@ func (c *Char) hitResultCheck(getter *Char, proj *Projectile, hitTraded bool) (h
 		if getter.bindToId == c.id {
 			getter.resetBind()
 		}
+		oldSlideTime := getter.ghv.slidetime
 		if hd.KeepState && ghvset {
 			getter.ghv.keepstate = hd.KeepState
 			if hitResult == 2 {
@@ -12069,6 +12070,12 @@ func (c *Char) hitResultCheck(getter *Char, proj *Projectile, hitTraded bool) (h
 			} else {
 				getter.ghv.damage = getter.life - 1
 			}
+		}
+
+		// Mugen only sets the slide time when the hit leaves the target on the ground
+		// Must be placed after the KO velocity, which launches the target
+		if getter.keepsSlideTime(hitResult == 2) {
+			getter.ghv.slidetime = oldSlideTime
 		}
 	}
 
@@ -14320,7 +14327,12 @@ func (cl *CharList) hitDetectionPlayer(c *Char) {
 				}
 
 				// Clear GetHitVars while stacking those that need it
+				oldSlideTime := getter.ghv.slidetime
 				getter.ghv.selectiveReset(getter)
+				// A reversal is not a hit that sets the slide time, so Mugen's rule keeps it
+				if _, ok := getter.mugenCompatPart(MugenPartSlideTime); ok {
+					getter.ghv.slidetime = oldSlideTime
+				}
 
 				getter.ghv.attr = c.hitdef.attr
 				getter.ghv.hitid = c.hitdef.id
