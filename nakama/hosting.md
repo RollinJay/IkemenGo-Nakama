@@ -124,7 +124,7 @@ You also need about 2 GB of free disk space.
 
 ## 2. Download and start IKEMEN Server Host
 
-Download the file for your computer from the fork's [Releases page](https://github.com/RollinJay/IkemenGo-Nakama/releases): `ikemen-host-<version>-<os>-<arch>`, where `<os>` is `windows`, `macos` or `linux` and `<arch>` is `amd64` (Intel and AMD) or `arm64` (Apple silicon, Windows on Arm, Raspberry Pi). Choose a tagged release; `nightly` (files named `ikemen-host-dev-…`) changes every day.
+Download the file for your computer from the fork's [Releases page](https://github.com/RollinJay/IkemenGo-Nakama/releases): `ikemen-host-<version>-<os>-<arch>`, where `<os>` is `windows`, `macos` or `linux` and `<arch>` is `amd64` (Intel and AMD) or `arm64` (Apple silicon, Windows on Arm, Raspberry Pi). Choose a tagged release; `nightly` (files named `ikemen-host-dev-…`) changes after merges to `main`.
 
 Every release lists the SHA-256 of each file in `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` signs that list with the fork's release key. IKEMEN Server Host itself checks that signature before it uses any game file from the fork. To check the file you downloaded against `SHA256SUMS.txt`: on Windows, run `Get-FileHash <file>` in PowerShell and compare the hash with the file's line; on Linux, `sha256sum <file>`; on macOS, see below.
 
@@ -229,7 +229,7 @@ On the first page, choose **Make a server for my game**. The wizard saves after 
 2. **Programs.** Nakama, PostgreSQL and Caddy, with their size, source and license. **Download what is missing** fetches them and checks each against a fingerprint built into the program. **Use a copy I already have…** uses programs you already have instead.
 3. **Your game folder.**
    - **I already have a game folder**: choose the **Game folder** (**Browse…** opens a folder picker) and click **Look at this folder**. The page says what it found: the engine programs, whether the engine is a fork build with online play, the screenpack, its online menu items, and whether a server file (`data/online/servers.json`) is there yet. An engine that is not a fork build can be updated with **Update the engine files from the fork…**: it lists the files it would replace and, after **Back up and replace**, makes a backup zip first.
-   - **Start a new game folder from the IKEMEN GO fork**: choose **Which release** (**The latest release (recommended)**, the **Nightly build**, which changes every day, or **A release I name**), the systems to include, and **Make the game folder here** (a new, empty folder), then click **Download and unpack**. Every file is checked against the release's signed checksums.
+   - **Start a new game folder from the IKEMEN GO fork**: choose **Which release** (**The latest release (recommended)**, the **Nightly build**, which changes after merges to `main`, or **A release I name**), the systems to include, and **Make the game folder here** (a new, empty folder), then click **Download and unpack**. Every file is checked against the release's signed checksums.
 4. **Game identity.**
    - **Game id** (lowercase letters, digits and `_`): your game's name for ratings and leaderboards. Keep it for the game's whole life: changing it starts every rating over.
    - **Build** (letters, digits, `.`, `_` and `-`): only copies of the same build are matched or join the same lobby. Change it whenever two versions could not play each other: new characters, stages or screenpack, `save/config.ini`'s `[Common]` section, the scripts, or the engine.
