@@ -1,11 +1,18 @@
 # Builds Windows, Linux, macOS and Android packages and publishes them as a
 # GitHub release.
 #
+#   - A push to main (the repository's default branch), such as a merged pull
+#     request, rebuilds the rolling "nightly" release. The build starts 30
+#     minutes after the push, and another push before it is published starts
+#     over with a new 30 minutes, so merges close together share one build.
+#     Run the workflow manually on main to build right away; do that rather
+#     than re-run an older run, which would publish its older commit.
 #   - Every night at 8 PM Pacific time (America/Los_Angeles, so it follows
-#     daylight saving time), main (the repository's default branch) rebuilds
-#     the rolling "nightly" release. The night is skipped when main has no
-#     commit since the last nightly (the commit the "nightly" tag points at)
-#     and that release exists. A push to develop also rebuilds it.
+#     daylight saving time), main is built again if its newest commit has no
+#     nightly yet, for example because a build failed. Otherwise (the "nightly"
+#     tag points at that commit and the release exists) the night is skipped.
+#     GitHub often starts scheduled runs hours late.
+#   - A push to develop also rebuilds the nightly, without the wait.
 #   - A push to ci-test rebuilds the rolling "ci-test" pre-release.
 #   - Run manually from another branch, it publishes a "branch-<name>"
 #     pre-release; with a tag (vX.Y.Z or vX.Y.Z-rc.N) from a release/X.Y
@@ -39,7 +46,7 @@ on:
     - cron: '0 20 * * *'
       timezone: America/Los_Angeles
   push:
-    branches: [ develop, ci-test ]
+    branches: [ main, develop, ci-test ]
   workflow_dispatch:
     inputs:
       tag:
@@ -76,7 +83,10 @@ name: releases
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-  cancel-in-progress: true
+  # A new push or manual run replaces the one before it, which also restarts
+  # the 30 minute wait. The nightly schedule instead lets a run in progress
+  # finish and then skips the night if that run published the nightly.
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   check:
@@ -86,6 +96,13 @@ jobs:
     outputs:
       build: ${{ steps.decide.outputs.build }}
     steps:
+      # A push that arrives meanwhile cancels this run (see concurrency above)
+      # and waits its own 30 minutes, so this is normally still the newest
+      # commit when the wait ends. A push that starts no run, such as a
+      # [skip ci] commit, is picked up by the nightly schedule.
+      - name: Wait 30 minutes for more merges
+        if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+        run: sleep 1800
       - uses: actions/checkout@v7
       - name: Decide whether to build
         id: decide
@@ -1254,11 +1271,16 @@ jobs:
 
   release:
     name: publish release
-    # Runs when every build succeeded and "sign" either succeeded or was
-    # skipped (branch, ci-test and develop builds are not signed).
-    if: ${{ !cancelled() && github.actor != 'dependabot[bot]' && needs.build.result == 'success' && needs.hostapp.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    # Runs when every build succeeded and "sign" either succeeded or was not
+    # wanted (branch, ci-test and develop builds are not signed). always()
+    # rather than !cancelled(): this job deletes the rolling release before it
+    # publishes the new one, so a newer push must not cancel it in between.
+    # The Cancel button does not stop it either, hence the time limit (it
+    # normally takes about a minute).
+    if: ${{ always() && github.actor != 'dependabot[bot]' && needs.build.result == 'success' && needs.hostapp.result == 'success' && (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && needs.tag.outputs.sign != 'true')) }}
     needs: [tag, build, hostapp, sign]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -1361,7 +1383,7 @@ jobs:
         shell: bash
         run: |
           cat > nightly-release.md <<'EOF'
-          The nightly release is rebuilt at 8 PM Pacific time on each night after new commits to the default branch and contains the newest engine and screenpack files. It is intended for testing and may contain regressions or changes not yet covered by the stable documentation.
+          A rebuild of the nightly release starts 30 minutes after the last push to the default branch. The release contains the newest engine and screenpack files. It is intended for testing and may contain regressions or changes not yet covered by the stable documentation.
           EOF
 
       - name: Prepare RC release notes
