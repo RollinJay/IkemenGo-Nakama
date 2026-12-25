@@ -23,11 +23,11 @@ require (
 	github.com/veandco/go-sdl2 v0.5.0-alpha.7.0.20250220045537-7f43f67a3a12
 	github.com/xtaci/kcp-go/v5 v5.7.11
 	github.com/yuin/gopher-lua v1.1.2
-	golang.org/x/crypto v0.59.0
-	golang.org/x/image v0.48.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/image v0.49.0
 	golang.org/x/mobile v0.0.0-20261117202452-47699113848a
-	golang.org/x/sys v0.50.0
-	golang.org/x/text v0.44.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
 	gopkg.in/ini.v1 v1.68.0
 )
 
@@ -52,7 +52,7 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.3.0 // indirect
 	golang.org/x/exp v0.0.0-20261117202309-7a49493bfd90 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 )
 
 replace github.com/ikemen-engine/ggpo => ./third_party/ggpo
